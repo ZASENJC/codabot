@@ -226,6 +226,10 @@ fn pluginVisible(profile: &Profile, name: &str, plugin: &str, readOnly: bool) ->
         "permissionConnector" => profile.grantControl(),
         "skillOperator" | "pluginBuilder" | "mediaGeneration" => profile.hasWorkspace(),
         "files" => !(readOnly && matches!(name, "write" | "edit" | "downloadImage")),
+        "documents" => {
+            profile.hasWorkspace()
+                && !(readOnly && matches!(name, "docEdit" | "docCreate" | "docProposeChanges"))
+        }
         "harnessRemote" => {
             !matches!(profile.entry(), Entry::Mcp)
                 && !profile.restricted()

@@ -5,6 +5,7 @@ import { uploadNodeFile } from "@coda/nodes-scaffold/workspaceFiles";
 import { newCard } from "@coda/nodes-scaffold/connection";
 import { mediaDragType, readMediaDrag } from "@coda/nodes-scaffold/mediaDrag";
 import type { NodeOutput } from "@coda/nodes-scaffold/values";
+import { getDocumentExtension, getDocumentMimeType } from "@coda/contracts/documentFormats";
 import { useHost } from "../../../host";
 
 const { useWorkspaceFiles } = useHost();
@@ -124,28 +125,53 @@ export async function dropCanvasFiles(event: DragEvent, context: CanvasFileConte
   }
 }
 
-type CanvasFileKind = "image" | "audio" | "video" | "text";
-type CanvasFileContent = { path: string; mimeType: string } | { textSnapshot: string };
+type CanvasFileKind = "image" | "audio" | "video" | "text" | "file";
+type CanvasFileContent = { path: string; mimeType: string; size?: number; modifiedAt?: number } | { textSnapshot: string };
 
-// 按 MIME（缺失或泛型时按扩展名）判断节点类型，并确认对应基础节点已启用。
-function resolveCanvasFile(name: string, type: string, availableNodes: { type: string }[]) {
-  const fileType = type.split(";")[0]!.trim().toLowerCase();
-  const extension = name.includes(".") ? name.split(".").pop()!.toLowerCase() : "";
-  const mimeType = !fileType || fileType === "application/octet-stream" ? fileMimeTypes[extension] ?? fileType : fileType;
-  const kind: CanvasFileKind | undefined = mimeType.startsWith("image/") ? "image" : mimeType.startsWith("audio/") ? "audio" : mimeType.startsWith("video/") ? "video"
-    : mimeType.startsWith("text/") || /^application\/(json|xml|javascript|x-ndjson)$/.test(mimeType) ? "text" : undefined;
-  if (!kind) throw new Error(extension ? `${name}：该文件类型暂不支持导入工作台` : `${name}：暂不支持导入文件夹或没有扩展名的文件`);
+const maxDocumentBytes = 100 * 1024 * 1024;
+
+function requireCanvasNode(name: string, kind: CanvasFileKind, mimeType: string, extension: string, availableNodes: { type: string }[]) {
   const nodeType = `remote-${kind}Node`;
   if (!availableNodes.some(node => node.type === nodeType)) throw new Error(`${name}：请先安装并启用对应的基础节点`);
   return { kind, nodeType, mimeType, extension };
 }
 
+// 按 MIME（缺失或泛型时按扩展名）判断节点类型，文档格式统一按 documentFormats.ts 归入 fileNode，并确认对应基础节点已启用。
+function resolveCanvasFile(name: string, type: string, availableNodes: { type: string }[]) {
+  const fileType = type.split(";")[0]!.trim().toLowerCase();
+  const extension = name.includes(".") ? name.split(".").pop()!.toLowerCase() : "";
+  const mimeType = !fileType || fileType === "application/octet-stream" ? fileMimeTypes[extension] ?? fileType : fileType;
+  if (mimeType.startsWith("image/")) return requireCanvasNode(name, "image", mimeType, extension, availableNodes);
+  if (mimeType.startsWith("audio/")) return requireCanvasNode(name, "audio", mimeType, extension, availableNodes);
+  if (mimeType.startsWith("video/")) return requireCanvasNode(name, "video", mimeType, extension, availableNodes);
+  // 文档格式优先于 text/* 判定，避免 browser 对 .rtf / .csv 上报 text/* 时误建 textNode；仅按扩展名匹配，无扩展名与目录一律拒绝。
+  const docExtension = extension ? getDocumentExtension(name) : undefined;
+  const docMimeType = docExtension ? getDocumentMimeType(name) : undefined;
+  if (docExtension && docMimeType) return requireCanvasNode(name, "file", docMimeType, docExtension, availableNodes);
+  if (mimeType.startsWith("text/") || /^application\/(json|xml|javascript|x-ndjson)$/.test(mimeType)) {
+    return requireCanvasNode(name, "text", mimeType, extension, availableNodes);
+  }
+  throw new Error(extension ? `${name}：该文件类型暂不支持导入工作台` : `${name}：暂不支持导入文件夹或没有扩展名的文件`);
+}
+
 function addFileNode(flow: CanvasFileContext["flow"], node: { id: string; type: string; kind: CanvasFileKind; name: string }, position: { x: number; y: number }, index: number, content: CanvasFileContent) {
-  const output: NodeOutput | undefined = "path" in content
-    ? { dataType: node.kind === "image" ? "IMAGE" : node.kind === "audio" ? "AUDIO" : "VIDEO", value: { url: content.path, mimeType: content.mimeType } }
-    : undefined;
-  flow.addNodes(newCard({ id: node.id, type: node.type, position: { x: position.x + index * 32, y: position.y + index * 32 },
-    data: "textSnapshot" in content ? { label: node.name, textSnapshot: content.textSnapshot } : { label: node.name, outputs: { [node.kind]: output } } }));
+  let data: Record<string, unknown>;
+  if ("textSnapshot" in content) {
+    data = { label: node.name, textSnapshot: content.textSnapshot };
+  } else if (node.kind === "file") {
+    const output: NodeOutput = { dataType: "FILE", value: { url: content.path, mimeType: content.mimeType } };
+    data = {
+      label: node.name,
+      fileName: node.name,
+      ...(content.size !== undefined ? { fileSize: content.size } : {}),
+      ...(content.modifiedAt !== undefined ? { fileModifiedAt: content.modifiedAt } : {}),
+      outputs: { out: output },
+    };
+  } else {
+    const output: NodeOutput = { dataType: node.kind === "image" ? "IMAGE" : node.kind === "audio" ? "AUDIO" : "VIDEO", value: { url: content.path, mimeType: content.mimeType } };
+    data = { label: node.name, outputs: { [node.kind]: output } };
+  }
+  flow.addNodes(newCard({ id: node.id, type: node.type, position: { x: position.x + index * 32, y: position.y + index * 32 }, data }));
 }
 
 // 库里的文件已在工程内：新节点直接引用原路径，库与画布始终是同一份文件。
@@ -158,7 +184,7 @@ function placeLibraryFiles(library: { directory: string; items: LibraryDragItem[
     try {
       const fileName = item.path.split("/").pop()!;
       const { kind, nodeType, mimeType } = resolveCanvasFile(fileName, item.mimeType, availableNodes);
-      if (kind === "text") throw new Error(`${item.name}：库里只有图片、视频与音频`);
+      if (kind === "text" || kind === "file") throw new Error(`${item.name}：库里只有图片、视频与音频`);
       addFileNode(flow, { id: crypto.randomUUID(), type: nodeType, kind, name: item.name }, position, index, { path: item.path, mimeType });
     } catch (error) {
       showError(error);
@@ -182,15 +208,19 @@ export async function importCanvasFiles(droppedFiles: File[], position: { x: num
       let content: CanvasFileContent;
       if (kind === "text") {
         content = { textSnapshot: await file.text() };
+      } else if (kind === "file") {
+        if (!file.size || file.size > maxDocumentBytes) throw new Error(`${file.name}：文档文件不能为空且不能超过 100 MB`);
+        copiedPath = await uploadNodeFile(files, id, file);
+        content = { path: copiedPath, mimeType, size: file.size, modifiedAt: file.lastModified || undefined };
       } else {
         copiedPath = await uploadNodeFile(files, id, file);
         content = { path: copiedPath, mimeType };
       }
       signal.throwIfAborted();
       addFileNode(flow, { id, type: nodeType, kind, name: file.name }, position, index, content);
-      if (copiedPath && !pastedName.test(file.name)) imported.push({ path: copiedPath, originalName: file.name });
+      if (copiedPath && kind !== "file" && !pastedName.test(file.name)) imported.push({ path: copiedPath, originalName: file.name });
     } catch (error) {
-      if (copiedPath) await files.remove(copiedPath).catch(showError);
+      if (copiedPath) await files.remove(`assets/${id}`, true).catch(showError);
       if (!signal.aborted) showError(error);
     }
   }
@@ -199,7 +229,7 @@ export async function importCanvasFiles(droppedFiles: File[], position: { x: num
 
 const maxLocalTextBytes = 20 * 1024 * 1024;
 
-// 系统拖放的本机文件：由本机服务直接复制进 assets/<节点 ID>/，大视频不经页面内存；文本与网页拖入一致，读出内容存进节点后删除临时副本。
+// 系统拖放的本机文件：由本机服务直接复制进 assets/<节点 ID>/，大文件不经页面内存；文本与网页拖入一致，读出内容存进节点后删除临时副本。
 export async function importLocalCanvasFiles(paths: string[], position: { x: number; y: number }, context: CanvasFileContext) {
   const { signal, flow, availableNodes } = context;
   const files = useWorkspaceFiles(context.directory);
@@ -220,13 +250,16 @@ export async function importLocalCanvasFiles(paths: string[], position: { x: num
       if (kind === "text") {
         if (copied.size > maxLocalTextBytes) throw new Error(`${name}：文本文件超过 20 MB，暂不支持导入工作台`);
         content = { textSnapshot: await files.readText(copied.path) };
+      } else if (kind === "file") {
+        if (!copied.size || copied.size > maxDocumentBytes) throw new Error(`${name}：文档文件不能为空且不能超过 100 MB`);
+        content = { path: copied.path, mimeType, size: copied.size };
       } else {
         content = { path: copied.path, mimeType };
       }
       signal.throwIfAborted();
       addFileNode(flow, { id, type: nodeType, kind, name }, position, index, content);
       keep = kind !== "text";
-      if (keep) imported.push({ path: copied.path, originalName: name });
+      if (keep && kind !== "file") imported.push({ path: copied.path, originalName: name });
     } catch (error) {
       if (!signal.aborted) showError(error);
     } finally {

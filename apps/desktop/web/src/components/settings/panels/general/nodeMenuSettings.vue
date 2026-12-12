@@ -124,7 +124,7 @@
 <script setup lang="ts">
 import axios from "axios";
 import { computed, onBeforeUnmount, onMounted, ref, watch, type Component } from "vue";
-import { IconBox, IconFolder, IconFolderOpen, IconFolderMinus, IconRestore, IconChevronRight, IconEdit, IconEye, IconEyeOff, IconPlus, IconDragDrop, IconFileText, IconPhoto, IconVideo, IconMusic, IconMusicBolt, IconCube3dSphere, IconPhotoAi, IconCameraAi } from "@tabler/icons-vue";
+import { IconBox, IconFolder, IconFolderOpen, IconFolderMinus, IconRestore, IconChevronRight, IconEdit, IconEye, IconEyeOff, IconPlus, IconDragDrop, IconFileDescription, IconFileText, IconPhoto, IconVideo, IconMusic, IconMusicBolt, IconCube3dSphere, IconPhotoAi, IconCameraAi } from "@tabler/icons-vue";
 import { normalizeNodeMenu, resolveNodeMenu, serializeNodeMenu, type NodeMenuItem } from "@coda/contracts/nodeMenu";
 import { generalSettings, updateGeneralSettings } from "@/stores/settings";
 import actionButton from "@/components/ui/actionButton.vue";
@@ -142,6 +142,7 @@ const nodeIcons: Record<string, Component> = {
   "remote-imageNode": IconPhoto,
   "remote-videoNode": IconVideo,
   "remote-audioNode": IconMusic,
+  "remote-fileNode": IconFileDescription,
   "remote-audioGenerationNode": IconMusicBolt,
   "remote-director3dNode": IconCube3dSphere,
   "remote-imageGenerationNode": IconPhotoAi,

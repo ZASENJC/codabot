@@ -24,6 +24,7 @@ use storage::Disk;
 pub use storage::{ConvertStatus, HistoryDirectory, HistoryView, convertHistoryFile};
 use uuid::Uuid;
 pub use work::{DeleteTarget, WorkHistory};
+pub(crate) use work::recovery::{RecoveryDecision, RecoveryGate, toolStart};
 
 pub type Result<T> = std::result::Result<T, KernelError>;
 const limit: usize = 128 * 1024 * 1024;
@@ -205,15 +206,20 @@ impl History {
         Ok(())
     }
 
-    fn appendLineInner(&mut self, line: &str, reserve: usize, runAudit: bool) -> Result<String> {
+    fn appendLineInner(
+        &mut self,
+        line: &str,
+        reserve: usize,
+        runAudit: bool,
+        decisionBytes: Option<usize>,
+    ) -> Result<String> {
         self.writable()?;
-        if self
+        let size = self
             .bytes
             .len()
             .saturating_add(line.len() + 1)
-            .saturating_add(reserve)
-            > limit
-        {
+            .saturating_add(reserve);
+        if size > limit || !self.fitsDecisions(limit - size, decisionBytes)? {
             return Err(KernelError("EFBIG"));
         }
         // SessionFile::append 与内核共用同一引用和 C3 校验。提交失败时撤销本次追加。
@@ -246,7 +252,7 @@ impl History {
     }
 
     fn appendLine(&mut self, line: &str, reserve: usize) -> Result<String> {
-        self.appendLineInner(line, reserve, true)
+        self.appendLineInner(line, reserve, true, None)
     }
 
     fn hostEntry(&self, mut body: Value, parent: Option<&str>) -> Result<Value> {
@@ -277,7 +283,7 @@ impl History {
     /// 仅跳过 O(N) 全树 `legacy::audit` 复查（见 `botGroupChatDesign` §4.1）。
     pub(crate) fn appendHostFast(&mut self, body: Value) -> Result<String> {
         let row = self.hostEntry(body, self.leaf())?;
-        self.appendLineInner(&row.to_string(), self.reserved(), false)
+        self.appendLineInner(&row.to_string(), self.reserved(), false, None)
     }
 
     /// 供内存批量建档（如分叉快照）使用的 O(N) 追加：保留单行转换、128 MiB 上限与
@@ -289,7 +295,7 @@ impl History {
         }
         self.writable()?;
         let row = self.hostEntry(body, self.leaf())?;
-        self.appendLineInner(&row.to_string(), self.reserved(), false)
+        self.appendLineInner(&row.to_string(), self.reserved(), false, None)
     }
 
     /// 对当前历史树执行完整回放与引用审计（配合 `appendHostDeferred` 一次性校验）。
@@ -314,6 +320,7 @@ impl History {
         if self.resend.is_some() {
             return Err(KernelError("SESSION_BUSY"));
         }
+        self.requireResolved()?;
         if let Some(bytes) = work::deleteMessages(&self.tree, self.leaf(), target, &now())? {
             let leaf = self.leaf.clone();
             self.commit(
@@ -332,6 +339,7 @@ impl History {
             return Err(KernelError("SESSION_BUSY"));
         }
         let view = self.work()?;
+        view.recoveryGate(self.leaf())?;
         let (parent, _) = view
             .resendAnchor(self.leaf(), entryId)
             .map_err(|err| {
@@ -359,6 +367,7 @@ impl History {
             return Err(KernelError("SESSION_BUSY"));
         }
         let view = self.work()?;
+        view.recoveryGate(self.leaf())?;
         let (parent, mentions) = view.resendAnchor(self.leaf(), entryId)?;
         let old = self.leaf.clone().ok_or(conflict)?;
         let marker = if let Some(disk) = &mut self.disk {

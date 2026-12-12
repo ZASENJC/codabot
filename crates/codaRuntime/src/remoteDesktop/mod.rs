@@ -91,6 +91,8 @@ pub struct HostCapabilities {
     /// 按优先级从高到低排列。
     pub codecs: Vec<VideoCodec>,
     pub hardwareEncode: bool,
+    pub controlSupported: bool,
+    pub platform: String,
     pub windowCapture: bool,
     pub audio: bool,
     pub displays: Vec<DisplayInfo>,

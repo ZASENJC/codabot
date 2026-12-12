@@ -4,7 +4,7 @@
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep, type WorkflowStepConfig } from "cloudflare:workers";
 import type { Env, NewsIngestParams } from "./bindings";
 import { clusterAndScoreItems } from "./cluster";
-import { maybeFreezeDueEditions } from "./edition";
+import { amFreezeCron, dailyBriefingSourceIds, maybeFreezeDueEditions, pmFreezeCron } from "./edition";
 import { runCrawlCycle } from "./fetcher";
 import { preprocessPendingItems } from "./preprocess";
 import { ensureSeeded } from "./seed";
@@ -40,8 +40,11 @@ export async function runIngestDirect(env: Env, cron: string, now: number): Prom
   await ensureSeeded(env);
 
   let degraded = !env.LLM_API_KEY?.trim() || !env.LLM_BASE_URL?.trim();
-  if (cron === "15 0 * * *" || cron === "15 10 * * *") {
-    await maybeFreezeDueEditions(env.DB, cron, now, degraded);
+  if (cron === amFreezeCron || cron === pmFreezeCron) {
+    await runCrawlCycle(env.DB, env, now, dailyBriefingSourceIds.length, dailyBriefingSourceIds);
+    await clusterAndScoreItems(env.DB, now);
+    const prep = await preprocessPendingItems(env.DB, env, now);
+    await maybeFreezeDueEditions(env.DB, cron, now, degraded || prep.degraded);
     await bumpCacheVersion(env.DB, now);
     return;
   }
@@ -65,9 +68,13 @@ export class NewsIngestWorkflow extends WorkflowEntrypoint<Env, NewsIngestParams
     await step.do("ensure-seeded", stepRetry, () => ensureSeeded(this.env));
 
     const llmMissing = !this.env.LLM_API_KEY?.trim() || !this.env.LLM_BASE_URL?.trim();
-    if (cron === "15 0 * * *" || cron === "15 10 * * *") {
+    if (cron === amFreezeCron || cron === pmFreezeCron) {
+      await step.do("crawl-briefings", stepRetry, () =>
+        runCrawlCycle(this.env.DB, this.env, now, dailyBriefingSourceIds.length, dailyBriefingSourceIds));
+      await step.do("cluster-briefings", stepRetry, () => clusterAndScoreItems(this.env.DB, now));
+      const prep = await step.do("preprocess-briefings", stepRetry, () => preprocessPendingItems(this.env.DB, this.env, now));
       await step.do("freeze-edition", stepRetry, async () => {
-        await maybeFreezeDueEditions(this.env.DB, cron, now, llmMissing);
+        await maybeFreezeDueEditions(this.env.DB, cron, now, llmMissing || prep.degraded);
         await bumpCacheVersion(this.env.DB, now);
         return { frozen: true };
       });

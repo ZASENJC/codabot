@@ -2,7 +2,7 @@
   {
     "name": "read",
     "label": "read",
-    "description": "Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. For text files, output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.",
+    "description": "Read the contents of a file. Supports text/code files (including CSV), images (jpg, png, gif, webp, bmp), and binary/formatted documents on desktop (Word .doc/.docx/.docm/.dotx, Excel .xls/.xlsx/.xlsm/.xlsb/.xltx, PowerPoint .ppt/.pps/.pot/.pptx/.pptm/.ppsx/.ppsm/.potx, OpenDocument .odt/.ods/.odp, RTF, EPUB, and text-layer PDF — extracted to Markdown). Images are sent as attachments. For text and extracted documents, output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.",
     "promptSnippet": "Read file contents",
     "promptGuidelines": [
       "Use read to examine files instead of cat or sed."

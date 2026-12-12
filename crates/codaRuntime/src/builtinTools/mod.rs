@@ -19,6 +19,8 @@ pub(crate) use browser::{browserParameters, browserPrompt, browserToolDescriptio
 #[cfg(feature = "science")]
 pub(crate) use browser::{BrowserTurnCall, callBrowser};
 mod canvas;
+#[cfg(feature = "docsSession")]
+mod documents;
 mod exfilCard;
 pub mod ffmpeg;
 pub mod files;
@@ -314,9 +316,11 @@ pub trait BuiltinToolPlugin: Send + Sync + 'static {
 
 pub struct BuiltinToolRegistry;
 
-/// 全部 18 个原生 Rust 内置插件权威表（其中 `workspace`、`notionImport` 受 `feature = "work"` 门控，`harnessRemote` 受 `feature = "harness"` 门控）。
+/// 全部原生 Rust 内置插件权威表（其中 `documents` 受 `feature = "docsSession"` 门控，`workspace`、`notionImport` 受 `feature = "work"` 门控，`harnessRemote` 受 `feature = "harness"` 门控）。
 const registeredBuiltinTools: &[&'static dyn BuiltinToolPlugin] = &[
     &files::FilesBuiltinToolPlugin,
+    #[cfg(feature = "docsSession")]
+    &documents::DocumentsBuiltinToolPlugin,
     #[cfg(feature = "work")]
     &workspace::WorkspaceBuiltinToolPlugin,
     #[cfg(feature = "work")]
@@ -634,6 +638,15 @@ pub(crate) struct BuiltinToolExecutor {
 
 #[async_trait]
 impl ApprovedExecutor for BuiltinToolExecutor {
+    fn effect(&self, name: &str) -> crate::driver::ToolEffect {
+        use crate::driver::ToolEffect;
+        match (self.plugin.id(), name) {
+            ("files", _) => ToolEffect::files(name),
+            ("askUser", "askUser") => ToolEffect::Session,
+            _ => ToolEffect::External,
+        }
+    }
+
     async fn execute(
         &self,
         approved: ApprovedCall,
@@ -719,6 +732,7 @@ impl ApprovedExecutor for BuiltinToolExecutor {
             _ if stopped => bail!("工具调用已取消"),
             Err(_elapsed) => {
                 callCancel.cancel();
+                approved.uncertain();
                 let timeoutErr = hostFailure(504, "TIMEOUT", "工具执行超时");
                 Ok(approved.finish(hostFailureToResult(&timeoutErr)?, false))
             }
@@ -731,7 +745,17 @@ impl ApprovedExecutor for BuiltinToolExecutor {
                 Ok(approved.finish(output.result, false))
             }
             Ok(Err(error)) if error.code.as_str() == "CANCELLED" => bail!("工具调用已取消"),
-            Ok(Err(error)) => Ok(approved.finish(hostFailureToResult(&error)?, false)),
+            Ok(Err(error)) => {
+                let pageReply =
+                    self.plugin.id() == "canvas" && error.code.as_str() == "UPSTREAM_ERROR";
+                if !pageReply
+                    && (matches!(error.status, 408 | 500 | 502 | 504)
+                        || error.code.as_str() == "TIMEOUT")
+                {
+                    approved.uncertain();
+                }
+                Ok(approved.finish(hostFailureToResult(&error)?, false))
+            }
         }
     }
 }

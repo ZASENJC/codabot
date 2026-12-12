@@ -191,7 +191,7 @@
                 <actionButton v-if="running && appendReady" class="sendButton stopButton" variant="brand" iconOnly compactTouch :aria-label="translate('停止生成')" :title="translate('停止生成')" @click="emit('stop')">
                   <icon-player-stop-filled :size="14" aria-hidden="true" />
                 </actionButton>
-                <actionButton class="sendButton" :variant="running && !appendReady ? 'brand' : 'ink'" iconOnly compactTouch :disabled="!running && locked" :aria-label="sendLabel" :title="sendLabel" @click="running && !appendReady ? emit('stop') : trySubmit()">
+                <actionButton class="sendButton" :variant="running && !appendReady ? 'brand' : 'ink'" iconOnly compactTouch :disabled="!running && (locked || sendBlocked)" :aria-label="sendLabel" :title="sendLabel" @click="running && !appendReady ? emit('stop') : trySubmit()">
                   <icon-player-stop-filled v-if="running && !appendReady" :size="14" aria-hidden="true" />
                   <icon-arrow-up v-else :size="16" aria-hidden="true" />
                 </actionButton>
@@ -203,7 +203,7 @@
           <actionButton v-if="running && appendReady" class="sendButton stopButton" variant="brand" iconOnly compactTouch :aria-label="translate('停止生成')" :title="translate('停止生成')" @click="emit('stop')">
             <icon-player-stop-filled :size="14" aria-hidden="true" />
           </actionButton>
-          <actionButton class="sendButton" :variant="running && !appendReady ? 'brand' : 'ink'" iconOnly compactTouch :disabled="!running && locked" :aria-label="sendLabel" :title="sendLabel" @click="onHarnessSendClick">
+          <actionButton class="sendButton" :variant="running && !appendReady ? 'brand' : 'ink'" iconOnly compactTouch :disabled="!running && (locked || sendBlocked)" :aria-label="sendLabel" :title="sendLabel" @click="onHarnessSendClick">
             <icon-player-stop-filled v-if="running && !appendReady" :size="14" aria-hidden="true" />
             <icon-arrow-up v-else :size="16" aria-hidden="true" />
           </actionButton>
@@ -282,7 +282,7 @@ import xSender, { type AnyTagProps } from "x-sender";
 import "x-sender/lib/XSender.css";
 import { createXSender, guardXSenderComposition } from "@coda/node-shared/xSenderComposition";
 
-const props = defineProps<{ active: boolean; disabled: boolean; modelSaving?: boolean; busy: boolean; remoteRunning: boolean; appendable?: boolean; deletingId?: string; directory?: string; contextUsage?: AgentContext; stats?: AgentStats; contextWindow: number; placeholder?: string; inputHistory?: string[]; showGoalToggle?: boolean; goalToggleDisabled?: boolean }>();
+const props = defineProps<{ active: boolean; disabled: boolean; modelSaving?: boolean; busy: boolean; remoteRunning: boolean; sendBlocked?: boolean; appendable?: boolean; deletingId?: string; directory?: string; contextUsage?: AgentContext; stats?: AgentStats; contextWindow: number; placeholder?: string; inputHistory?: string[]; showGoalToggle?: boolean; goalToggleDisabled?: boolean }>();
 const emit = defineEmits<{ submit: []; stop: []; openKeyboard: []; modelPicked: [pick: BotModelPick] }>();
 const selectedModel = defineModel<string>("selectedModel", { required: true });
 const reasoningEffort = defineModel<string>("reasoningEffort", { required: true });
@@ -948,6 +948,7 @@ async function fillPrompt(prompt: string, optionsOrAttachments?: FillPromptOptio
     ? { attachments: optionsOrAttachments }
     : (optionsOrAttachments ?? {});
   const append = Boolean(options.append);
+  if (append && editingId.value !== undefined) return false;
   const instance = sender;
   if (!instance && !append) return false;
   const promptLines = promptToLines(prompt);
@@ -1163,6 +1164,7 @@ function looksLikeCloudflareToken(text: string): boolean {
 }
 
 function trySubmit() {
+  if (props.sendBlocked) return;
   const rawPrompt = getDraftContent();
   if (draftQuotes.value.length && !rawPrompt.trim() && !draftAttachments.value.length && !hasQuoteReply.value) {
     toast.info("请输入针对引用内容的回复");
@@ -1271,7 +1273,15 @@ watch(senderElement, (element, _previous, onCleanup) => {
     chatStyle: harnessSurface
       ? { minHeight: harnessExpanded.value ? "36px" : "42px", maxHeight: "164px", fontSize: "14px", lineHeight: "22px" }
       : { minHeight: compact ? "40px" : "44px", maxHeight: "50vh", fontSize: "14px", lineHeight: "24px" },
-    keyboardSendFun: event => event.key === "Enter" && !event.shiftKey && !event.altKey && !event.isComposing && (!touchInput.value || event.ctrlKey || event.metaKey),
+    keyboardSendFun: event => {
+      if (event.key !== "Enter" || event.shiftKey || event.altKey || event.isComposing || event.keyCode === 229) return false;
+      // 从文档提问区回车加入草稿会转移焦点，按住同一个键不能继续发送或改写草稿。
+      if (event.repeat) {
+        event.preventDefault();
+        return false;
+      }
+      return !touchInput.value || event.ctrlKey || event.metaKey;
+    },
     keyboardWrapFun: event => event.key === "Enter" && !event.isComposing && (event.shiftKey || event.altKey || touchInput.value && !event.ctrlKey && !event.metaKey),
   });
   sender = instance;

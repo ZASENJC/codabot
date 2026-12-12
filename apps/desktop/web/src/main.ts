@@ -1,5 +1,6 @@
-// 必须是入口的第一个导入：线上 Web 的会话层在模块求值时接管 fetch 与 axios 默认适配器。
+// 必须是入口的前两个导入：线上 Web 会话层与桌面回环常驻流多路复用须在模块求值时接管 fetch / EventSource。
 import "@/lib/webSession";
+import "@/lib/streamMux";
 import "@/lib/viewport";
 import "@/lib/imeEnter";
 import { createApp, h, nextTick, reactive, ref, watch } from "vue";
@@ -81,12 +82,10 @@ const desktopPage = isDesktop && !isModuleWindow && window.top === window ? {
     stopLeaveWatch?.();
     this.leave = id;
     this.approved = null;
-    const { cancelWindowsUpdate, leaveKeepingWindows, prepareWindowsForUpdate } = await import("@/lib/moduleWindows");
+    const { cancelWindowsUpdate, prepareWindowsForUpdate } = await import("@/lib/moduleWindows");
     try {
-      const { canAutoUpdateLeave, leaveHarness, leaveNews, leaveScience, leaveWork } = await import("@/lib/modeRoute");
-      // 模块独立窗口先各自走离开流程（不关闭，随应用重启关闭，重启后按记录恢复）。
-      const allowed = (await prepareWindowsForUpdate())
-        && (await leaveKeepingWindows(async () => (await leaveWork()) && (await leaveHarness()) && (await leaveScience()) && (await leaveNews())));
+      const { canAutoUpdateLeave } = await import("@/lib/modeRoute");
+      const allowed = await prepareWindowsForUpdate();
       if (this.leave !== id) return;
       this.approved = allowed && canAutoUpdateLeave.value;
       if (!this.approved) cancelWindowsUpdate();

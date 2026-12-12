@@ -24,7 +24,7 @@ pub enum WorkAction {
     List,
     Get,
     GoalGet,
-    GoalCancel,
+    GoalWrite,
     Create,
     Rename,
     Archive,
@@ -77,7 +77,7 @@ impl WorkAction {
             (Method::GET, "list", Self::List),
             (Method::GET, "get", Self::Get),
             (Method::GET, "goal", Self::GoalGet),
-            (Method::POST, "goal", Self::GoalCancel),
+            (Method::POST, "goal", Self::GoalWrite),
             (Method::POST, "create", Self::Create),
             (Method::PATCH, "rename", Self::Rename),
             (Method::PATCH, "archive", Self::Archive),
@@ -152,6 +152,9 @@ pub fn historyError(err: KernelError) -> TurnError {
         "INVALID_SESSION_NAME" => (400, "会话名称无效"),
         "EACCES" => (403, "没有访问此会话的权限"),
         "HISTORY_READONLY" => (409, "历史记录只读，无法修改"),
+        "TOOL_RECOVERY_REQUIRED" => (409, "上次工具执行结果待核实，请主人核实后再继续"),
+        "TOOL_RECOVERY_CONFLICT" => (409, "核实记录已变化，请刷新会话后重试"),
+        "TOOL_ALREADY_APPLIED" => (409, "该操作已核实生效，请从核实后的消息继续或新建会话"),
         "leaseLost" | "leaseHeld" => (409, "工作区占用已变化，请重新打开工程"),
         "ESTALE" | "EBUSY" | "EEXIST" | "SESSION_BUSY" => {
             (409, "会话正在使用或已变化，请重新打开对话")
@@ -284,43 +287,17 @@ fn execute(
         }
         WorkAction::GoalGet => {
             if let Some(active) = host.activeHistory(target, file)? {
-                if active.work.parentSession().is_some() {
-                    return Err(TurnError::forbidden("子会话不支持会话目标"));
-                }
                 let leaf = request.leaf.as_deref().or(active.leaf.as_deref());
                 let running = active.goalRunning && leaf == active.leaf.as_deref();
-                let goal = active
-                    .work
-                    .sessionGoal(leaf)
-                    .map_err(historyError)?
-                    .map(|record| crate::goal::projectGoal(&record, running));
-                return Ok(json!({ "goal": goal }));
+                return goalView(&active.work, leaf, Some(running));
             }
             let stored = dir.read(file).map_err(historyError)?;
-            if stored.work.parentSession().is_some() {
-                return Err(TurnError::forbidden("子会话不支持会话目标"));
-            }
             let leaf = request.leaf.as_deref().or_else(|| stored.work.lastLeaf());
-            let goal = stored
-                .work
-                .sessionGoal(leaf)
-                .map_err(historyError)?
-                .map(|record| crate::goal::projectGoal(&record, false));
-            Ok(json!({ "goal": goal }))
+            goalView(&stored.work, leaf, children.contains(file).then_some(false))
         }
-        WorkAction::GoalCancel => {
-            let goalId = request
-                .goalId
-                .as_deref()
-                .ok_or_else(|| TurnError::bad("参数错误"))?;
-            let revision = request
-                .revision
-                .ok_or_else(|| TurnError::bad("参数错误"))?;
-            if request.goalAction.as_deref() != Some("cancel") {
-                return Err(TurnError::bad("参数错误"));
-            }
-            let goalRunning = || crate::goal::goalRunningError("目标正在推进中，请先停止当前回复后再终止");
-            if host.activeHistory(target, file)?.is_some() {
+        WorkAction::GoalWrite => {
+            let goalRunning = || crate::goal::goalRunningError("对话正在进行中，请先停止当前回复");
+            if children.contains(file) || host.activeHistory(target, file)?.is_some() {
                 return Err(goalRunning());
             }
             let mut history = dir.take(file, Selection::Last).map_err(|err| match err.0 {
@@ -331,20 +308,27 @@ fn execute(
             if work.parentSession().is_some() {
                 return Err(TurnError::forbidden("子会话不支持会话目标"));
             }
-            let Some(record) = work.sessionGoal(history.leaf()).map_err(historyError)? else {
-                return Err(crate::goal::goalConflictError("目标状态已变更，请刷新后重试"));
-            };
-            let next = record
-                .cancel(goalId, revision, crate::goal::nowIso())
-                .map_err(crate::goal::goalErrorToTurn)?;
-            history
-                .appendHost(crate::goal::encodeGoalRow(
-                    crate::goal::GoalEventKind::Cancelled,
-                    crate::goal::GoalActor::Owner,
-                    &next,
-                ))
-                .map_err(historyError)?;
-            Ok(json!({ "goal": crate::goal::projectGoal(&next, false) }))
+            match request.goalWrite.ok_or_else(|| TurnError::bad("参数错误"))? {
+                input::GoalWrite::Resolve(decision) => {
+                    history.resolveTool(&decision).map_err(historyError)?;
+                }
+                input::GoalWrite::Cancel { goalId, revision } => {
+                    let Some(record) = work.sessionGoal(history.leaf()).map_err(historyError)? else {
+                        return Err(crate::goal::goalConflictError("目标状态已变更，请刷新后重试"));
+                    };
+                    let next = record
+                        .cancel(&goalId, revision, crate::goal::nowIso())
+                        .map_err(crate::goal::goalErrorToTurn)?;
+                    history
+                        .appendHost(crate::goal::encodeGoalRow(
+                            crate::goal::GoalEventKind::Cancelled,
+                            crate::goal::GoalActor::Owner,
+                            &next,
+                        ))
+                        .map_err(historyError)?;
+                }
+            }
+            goalView(&history.work().map_err(historyError)?, history.leaf(), None)
         }
         WorkAction::Rename => {
             let name = request
@@ -454,14 +438,17 @@ fn execute(
                     "对话正在进行中，请等待结束后再创建分支",
                 ));
             }
-            let stored = dir.read(file).map_err(historyError)?;
-            if stored.work.parentSession().is_some() {
+            // 创建新文件前保持源会话的单写者占有，避免核实检查后父会话又派发工具。
+            let source = dir.take(file, Selection::Last).map_err(historyError)?;
+            let work = source.work().map_err(historyError)?;
+            if work.parentSession().is_some() {
                 return Err(TurnError::forbidden("子会话不支持创建对话分支"));
             }
-            let leaf = stored.work.lastLeaf();
-            let branch = stored.work.branch(leaf).map_err(historyError)?;
+            let leaf = source.leaf();
+            work.recoveryGate(leaf).map_err(historyError)?;
+            let branch = work.branch(leaf).map_err(historyError)?;
             let range = locateConversationForkRange(&branch, forkTarget).map_err(historyError)?;
-            let sourceDetail = stored.work.detail(file, leaf).map_err(historyError)?;
+            let sourceDetail = work.detail(file, leaf).map_err(historyError)?;
             let forkName = forkSessionName(sourceDetail["name"].as_str().unwrap_or_default());
             let initialRows = forkInitialRows(&branch, &range.entries, &forkName);
             let forked = dir
@@ -503,6 +490,26 @@ fn execute(
         }
         _ => unreachable!(),
     }
+}
+
+/// Some(false) 表示普通回合仍在执行，进行中的调用不能作为中断项交给主人。
+fn goalView(
+    work: &WorkHistory,
+    leaf: Option<&str>,
+    activeGoal: Option<bool>,
+) -> Result<Value, TurnError> {
+    if work.parentSession().is_some() {
+        return Err(TurnError::forbidden("子会话不支持会话目标"));
+    }
+    let recovery = if activeGoal.is_none() && leaf == work.lastLeaf() {
+        work.recovery(leaf).map_err(historyError)?
+    } else {
+        Vec::new()
+    };
+    let goal = work.sessionGoal(leaf).map_err(historyError)?.map(|record| {
+        crate::goal::projectGoalWithRecovery(&record, activeGoal == Some(true), !recovery.is_empty())
+    });
+    Ok(json!({ "goal": goal, "recovery": recovery, "running": activeGoal.is_some() }))
 }
 
 fn forkSessionName(base: &str) -> String {

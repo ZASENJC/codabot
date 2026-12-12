@@ -19,6 +19,8 @@ export const sharedModules = {
   "@coda/i18n/vue": "codaWorkbenchHost.i18n",
   // 模型图标的 SVG 随宿主构建发布，工作台直接用宿主那份，不另带几百个图标文件。
   "@coda/model-icons": "codaWorkbenchHost.modelIcons",
+  // 共享文档引擎基础包随桌面宿主提供，工作台不重复打包。
+  "@coda/doc-editors": "codaWorkbenchHost.docEditors",
 };
 
 export default defineConfig({

@@ -90,7 +90,7 @@ function onBackdropClick() {
 
 function hasOpenFloatingOverlay() {
   if (typeof document === "undefined") return false;
-  for (const el of document.querySelectorAll<HTMLElement>(".dropdownMenuSurface, .popoverSurface, .selectPopper, .popConfirmSurface")) {
+  for (const el of document.querySelectorAll<HTMLElement>(".dropdownMenuSurface, .popoverSurface, .selectPopper, .popConfirmSurface, .pptSlideshowOverlay")) {
     if (window.getComputedStyle(el).display !== "none") return true;
   }
   return false;

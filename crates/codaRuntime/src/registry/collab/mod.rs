@@ -108,6 +108,25 @@ impl CollabExecutor {
 
 #[async_trait]
 impl ApprovedExecutor for CollabExecutor {
+    fn effect(&self, name: &str) -> crate::driver::ToolEffect {
+        use crate::driver::ToolEffect;
+        match name {
+            "todoPlan" => ToolEffect::Session,
+            _ => ToolEffect::External,
+        }
+    }
+
+    fn changesBinding(&self, call: &crate::approval::ToolCall) -> bool {
+        matches!(
+            (
+                call.name.as_str(),
+                call.params["action"].as_str().map(str::trim)
+            ),
+            ("botWorkspace", Some("set" | "reset"))
+                | ("botPlugins", Some("set" | "reset" | "bind" | "unbind"))
+        )
+    }
+
     async fn execute(
         &self,
         call: ApprovedCall,

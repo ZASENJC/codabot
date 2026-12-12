@@ -855,7 +855,9 @@ impl RemoteWorkspaceClient {
         body: &Value,
         cancel: &CancellationToken,
     ) -> WorkResult<DocLockRecord> {
-        let path = format!("/api/v1/docs/{}/lock", encodePathSegment(docId));
+        // 旧 Worker 忽略代次参数。续期和释放走新路径，避免误改新锁。
+        let action = if body["acquiredAt"].is_null() { "lock" } else { "renewLock" };
+        let path = format!("/api/v1/docs/{}/{action}", encodePathSegment(docId));
         let data = self
             .callAuthedDataValue(vault, workspaceId, Method::POST, &path, Some(body), cancel)
             .await?;
@@ -867,13 +869,14 @@ impl RemoteWorkspaceClient {
         vault: &WorkspaceVaultStore,
         workspaceId: &str,
         docId: &str,
+        acquiredAt: i64,
         cancel: &CancellationToken,
-    ) -> WorkResult<()> {
-        let path = format!("/api/v1/docs/{}/unlock", encodePathSegment(docId));
-        let _ = self
-            .callAuthedDataValue(vault, workspaceId, Method::POST, &path, Some(&json!({})), cancel)
+    ) -> WorkResult<bool> {
+        let path = format!("/api/v1/docs/{}/releaseLock", encodePathSegment(docId));
+        let data = self
+            .callAuthedDataValue(vault, workspaceId, Method::POST, &path, Some(&json!({ "acquiredAt": acquiredAt })), cancel)
             .await?;
-        Ok(())
+        Ok(data["unlocked"].as_bool().unwrap_or(false))
     }
 
     pub async fn shareDoc(
@@ -1564,6 +1567,42 @@ impl RemoteWorkspaceClient {
         let data = unwrapDataEnvelope(val);
         serde_json::from_value(stripNullObjectFields(unwrapFieldOrSelf(&data, "attachment")))
             .map_err(Into::into)
+    }
+
+    pub async fn downloadAttachmentWithMeta(
+        &self,
+        vault: &WorkspaceVaultStore,
+        workspaceId: &str,
+        attachmentId: &str,
+        cancel: &CancellationToken,
+    ) -> WorkResult<(Option<String>, Vec<u8>)> {
+        let rec = vault
+            .getRemoteWorkspace(workspaceId)?
+            .ok_or_else(|| WorkError::notFound("找不到目标在线协作空间"))?;
+        let token = vault.loadBoundToken(workspaceId, &rec.workerOrigin)?;
+        let fullUrl = format!(
+            "{}/api/v1/attachments/{}",
+            rec.workerOrigin,
+            encodePathSegment(attachmentId)
+        );
+        let (status, bytes, _, respContentType) = self
+            .sendRawDetailed(
+                Method::GET,
+                &fullUrl,
+                Some(&token),
+                None,
+                None,
+                &[],
+                apiRequestTimeout,
+                maxAttachmentResponseBytes,
+                cancel,
+            )
+            .await?;
+        drop(token);
+        if (200..300).contains(&status) {
+            return Ok((respContentType, bytes));
+        }
+        Err(mapHttpErrorBody(status, &bytes))
     }
 
     pub async fn downloadAttachment(

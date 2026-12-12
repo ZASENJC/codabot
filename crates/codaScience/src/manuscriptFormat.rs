@@ -1,18 +1,15 @@
 //! 文稿多格式原生编解码、壳层保留写回、首次原件备份与 Word 原生修订追踪（Track Changes）。
 //!
-//! 覆盖三层文稿生命周期：
-//! 1. **纯文本与标记格式**：`.md` `.markdown` `.mdx` `.txt` `.tex` `.rst` `.adoc` `.org` 原位读写；
-//! 2. **原生富文本直编与壳层保留**：`.docx` `.docm` `.odt` `.rtf` `.html` `.htm` `.xhtml` `.doc`，
-//!    读入后进入统一 TipTap 3 编辑器并支持 AI 改稿内联 diff；覆写前首次自动在
-//!    `.coda/science/backups/` 保留原件备份，`.docx`/`.odt`/`.html` 保留原样式/页眉/页脚/媒体壳层；
-//! 3. **Word 原生修订追踪（Track Changes）**：支持将待审 AI 修改建议直接以 `<w:del>`/`<w:ins>` +
-//!    `word/comments.xml` 写回 `.docx`，或从任意文稿导出「Word 修订版（.docx）」。
+//! 通用编码探测、`.doc` 变体嗅探、RTF/ODT 解码与 `.coda/docs/backups/` 原件备份已下沉并复用
+//! `coda_docs::word` 与 `coda_docs::session::backup`（保留兼容读取历史 `.coda/science/backups/`）；
+//! 本模块专注于论文工作区 `manuscript/` 路径边界、无损往返防护（`409 LOSSY_ROUNDTRIP_BLOCKED`）
+//! 与 Science AI 改稿建议账本联动。
 
 use crate::{
     error::{ScienceError, ScienceResult},
     sources::decodeXmlEntityRef,
     workspace::{
-        ensureWorkspaceDirs, isDirectTextManuscriptExtension, sha256Hex, splitFrontmatter,
+        ensureWorkspaceDirs, isDirectTextManuscriptExtension, splitFrontmatter,
         validateRelativeSegments, writeWorkspaceBytes,
     },
 };
@@ -89,105 +86,60 @@ pub struct ZipEntryData {
 // 编码检测、`.doc` 变体嗅探与原件自动备份
 // ---------------------------------------------------------------------------
 
+fn mapDocError(err: coda_docs::error::DocError) -> ScienceError {
+    match err.status {
+        403 => ScienceError::forbidden(err.message),
+        404 => ScienceError::notFound(err.message),
+        409 => ScienceError::conflict("CONFLICT", err.message),
+        _ => ScienceError::bad(err.message),
+    }
+}
+
 pub fn decodeTextWithGbFallback(bytes: &[u8]) -> ScienceResult<String> {
-    if bytes.len() > maxManuscriptBinaryBytes {
-        return Err(ScienceError::bad("文稿文件大小不能超过 40 MB"));
-    }
-    if bytes.starts_with(&[0xFF, 0xFE]) {
-        let (decoded, _, hadErr) = encoding_rs::UTF_16LE.decode(&bytes[2..]);
-        if !hadErr && !decoded.contains('\0') {
-            return Ok(decoded.into_owned());
-        }
-        return Err(ScienceError::bad("UTF-16LE 文本编码无效"));
-    }
-    if bytes.starts_with(&[0xFE, 0xFF]) {
-        let (decoded, _, hadErr) = encoding_rs::UTF_16BE.decode(&bytes[2..]);
-        if !hadErr && !decoded.contains('\0') {
-            return Ok(decoded.into_owned());
-        }
-        return Err(ScienceError::bad("UTF-16BE 文本编码无效"));
-    }
-    let cleanBytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
-    if let Ok(s) = std::str::from_utf8(cleanBytes)
-        && !s.contains('\0')
-    {
-        return Ok(s.to_owned());
-    }
-    if !cleanBytes.contains(&0) {
-        let (decoded, _, hadErr) = encoding_rs::GB18030.decode(cleanBytes);
-        if !hadErr {
-            return Ok(decoded.into_owned());
-        }
-    }
-    Err(ScienceError::bad(
-        "文件不是受支持的 UTF-8 / UTF-16 / GB18030 文本",
-    ))
-}
-
-fn stripLeadingBomAndWs(bytes: &[u8]) -> &[u8] {
-    let rest = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
-    let idx = rest
-        .iter()
-        .position(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
-        .unwrap_or(rest.len());
-    &rest[idx..]
-}
-
-fn looksLikeHtmlOrXmlDoc(bytes: &[u8]) -> bool {
-    let head = stripLeadingBomAndWs(bytes);
-    let probeLen = head.len().min(512);
-    let prefix = String::from_utf8_lossy(&head[..probeLen]).to_ascii_lowercase();
-    prefix.starts_with("<html")
-        || prefix.starts_with("<!doctype")
-        || prefix.starts_with("<?xml")
-        || prefix.starts_with("<w:worddocument")
-        || prefix.starts_with("<o:")
-        || prefix.contains("xmlns:w=\"urn:schemas-microsoft-com:office:word\"")
+    coda_docs::word::compat::decodeTextWithGbFallback(bytes).map_err(mapDocError)
 }
 
 pub fn detectDocVariant(bytes: &[u8]) -> DocVariant {
-    if bytes.starts_with(b"PK\x03\x04") {
-        return DocVariant::DocxZip;
+    match coda_docs::word::compat::detectDocVariant(bytes) {
+        coda_docs::word::compat::DocVariant::DocxZip => DocVariant::DocxZip,
+        coda_docs::word::compat::DocVariant::Rtf => DocVariant::Rtf,
+        coda_docs::word::compat::DocVariant::HtmlWord => DocVariant::HtmlWord,
+        coda_docs::word::compat::DocVariant::Ole2Binary => DocVariant::Ole2Binary,
     }
-    let trimmedHead = stripLeadingBomAndWs(bytes);
-    if trimmedHead.starts_with(b"{\\rtf") {
-        return DocVariant::Rtf;
-    }
-    if looksLikeHtmlOrXmlDoc(bytes) {
-        return DocVariant::HtmlWord;
-    }
-    DocVariant::Ole2Binary
 }
 
-pub fn backupRelPathFor(relPath: &str) -> String {
+fn normalizedBackupKeyAndLeaf(relPath: &str) -> (String, String) {
     let normalized = validateRelativeSegments(relPath.trim())
         .map(|parts| parts.join("/"))
         .unwrap_or_else(|_| relPath.trim().to_owned());
-    let hash = sha256Hex(normalized.as_bytes());
     let leaf = Path::new(&normalized)
         .file_name()
         .and_then(|s| s.to_str())
-        .unwrap_or("doc");
-    let safeLeaf: String = leaf
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .take(48)
-        .collect();
-    format!(".coda/science/backups/{}-{}.orig", &hash[..16], safeLeaf)
+        .unwrap_or("doc")
+        .to_owned();
+    (normalized, leaf)
 }
 
+fn legacyScienceBackupRelPathFor(relPath: &str) -> String {
+    let (normalized, leaf) = normalizedBackupKeyAndLeaf(relPath);
+    let fileName = coda_docs::session::backup::backupFileName(&normalized, &leaf);
+    format!(".coda/science/backups/{fileName}")
+}
+
+/// 统一原件备份路径（`.coda/docs/backups/`，命名复用 `coda_docs::session::backup::backupFileName`）。
+pub fn backupRelPathFor(relPath: &str) -> String {
+    let (normalized, leaf) = normalizedBackupKeyAndLeaf(relPath);
+    let fileName = coda_docs::session::backup::backupFileName(&normalized, &leaf);
+    format!(".coda/docs/backups/{fileName}")
+}
+
+/// 检查是否已存在原件备份（兼容读取历史 `.coda/science/backups/` 与现行 `.coda/docs/backups/`）。
 pub fn hasOriginalBackup(workspace: &Path, relPath: &str) -> bool {
-    let rel = backupRelPathFor(relPath);
-    workspace.join(rel).is_file()
+    workspace.join(backupRelPathFor(relPath)).is_file()
+        || workspace.join(legacyScienceBackupRelPathFor(relPath)).is_file()
 }
 
-/// 首次覆写前自动原子保存原件备份；若备份已存在则保留最初原件并返回 `None`。
+/// 首次覆写前自动原子保存原件备份；若现行或旧版备份已存在则保留最初原件并返回 `None`。
 pub fn ensureOriginalBackup(
     workspace: &Path,
     clientId: Option<&str>,
@@ -198,10 +150,19 @@ pub fn ensureOriginalBackup(
         return Ok(None);
     }
     let rel = backupRelPathFor(relPath);
-    if workspace.join(&rel).exists() {
+    let legacyRel = legacyScienceBackupRelPathFor(relPath);
+    if workspace.join(&rel).exists() || workspace.join(&legacyRel).exists() {
         return Ok(None);
     }
-    ensureWorkspaceDirs(workspace, clientId, &[".coda/science/backups"])?;
+    ensureWorkspaceDirs(workspace, clientId, &[".coda/docs/backups"])?;
+    let _ = writeWorkspaceBytes(
+        workspace,
+        clientId,
+        ".coda/docs/backups/.gitignore",
+        b"*\n",
+        WriteMode::Exclusive,
+        None,
+    );
     match writeWorkspaceBytes(
         workspace,
         clientId,
@@ -1386,740 +1347,22 @@ fn formatTableRows(rows: &[Vec<String>]) -> String {
 }
 
 pub fn parseOdtToMarkdown(bytes: &[u8]) -> ScienceResult<String> {
-    let entries = readZipEntries(bytes)?;
-    let contentEntry = entries
-        .iter()
-        .find(|e| e.name.eq_ignore_ascii_case("content.xml"))
-        .ok_or_else(|| ScienceError::bad("ODT 中缺少正文 content.xml"))?;
-    let xmlStr = std::str::from_utf8(&contentEntry.data)
-        .map_err(|_| ScienceError::bad("ODT content.xml 不是有效 UTF-8"))?;
-
-    let mut reader = Reader::from_str(xmlStr);
-    reader.config_mut().trim_text(false);
-
-    let mut blocks = Vec::new();
-    let mut inTextBody = false;
-    let mut inPara = false;
-    let mut headingLevel: Option<u8> = None;
-    let mut listDepth = 0usize;
-    let mut tableDepth = 0usize;
-    let mut currentTable: Vec<Vec<String>> = Vec::new();
-    let mut currentRow: Vec<String> = Vec::new();
-    let mut inCell = false;
-    let mut cellText = String::new();
-    let mut paraText = String::new();
-
-    loop {
-        match reader.read_event() {
-            Ok(Event::Start(ref e)) => {
-                let local = e.local_name();
-                match local.as_ref() {
-                    "text" if e.name().as_ref().starts_with("office:") => {
-                        inTextBody = true;
-                    }
-                    "table" if inTextBody => {
-                        tableDepth += 1;
-                        if tableDepth == 1 {
-                            currentTable.clear();
-                        }
-                    }
-                    "table-row" if tableDepth == 1 => {
-                        currentRow.clear();
-                    }
-                    "table-cell" if tableDepth == 1 => {
-                        inCell = true;
-                        cellText.clear();
-                    }
-                    "list" if inTextBody => {
-                        listDepth += 1;
-                    }
-                    "h" if inTextBody => {
-                        inPara = true;
-                        paraText.clear();
-                        let lvl = attrVal(e, "outline-level")
-                            .and_then(|s| s.parse::<u8>().ok())
-                            .unwrap_or(1)
-                            .clamp(1, 4);
-                        headingLevel = Some(lvl);
-                    }
-                    "p" if inTextBody => {
-                        inPara = true;
-                        paraText.clear();
-                        headingLevel = None;
-                    }
-                    _ => {}
-                }
-            }
-            Ok(Event::Empty(ref e)) if inPara => {
-                match e.local_name().as_ref() {
-                    "s" => paraText.push(' '),
-                    "tab" => paraText.push(' '),
-                    "line-break" => paraText.push('\n'),
-                    _ => {}
-                }
-            }
-            Ok(Event::Text(ref t)) if inPara => {
-                paraText.push_str(&t.xml10_content());
-            }
-            Ok(Event::GeneralRef(ref r)) if inPara => {
-                paraText.push_str(&decodeXmlEntityRef(r));
-            }
-            Ok(Event::End(ref e)) => {
-                let local = e.local_name();
-                match local.as_ref() {
-                    "h" | "p" if inPara => {
-                        inPara = false;
-                        let trimmed = paraText.trim().to_owned();
-                        paraText.clear();
-                        if inCell {
-                            if !trimmed.is_empty() {
-                                if !cellText.is_empty() {
-                                    cellText.push(' ');
-                                }
-                                cellText.push_str(&trimmed.replace(['\n', '|'], " "));
-                            }
-                        } else if !trimmed.is_empty() {
-                            if let Some(lvl) = headingLevel.take() {
-                                blocks.push(format!("{} {trimmed}", "#".repeat(usize::from(lvl))));
-                            } else if listDepth > 0 {
-                                blocks.push(format!("- {trimmed}"));
-                            } else {
-                                blocks.push(trimmed);
-                            }
-                        }
-                        headingLevel = None;
-                    }
-                    "list" if listDepth > 0 => {
-                        listDepth -= 1;
-                    }
-                    "table-cell" if inCell && tableDepth == 1 => {
-                        inCell = false;
-                        currentRow.push(std::mem::take(&mut cellText));
-                    }
-                    "table-row" if tableDepth == 1 => {
-                        if !currentRow.is_empty() {
-                            currentTable.push(std::mem::take(&mut currentRow));
-                        }
-                    }
-                    "table" if tableDepth > 0 => {
-                        tableDepth -= 1;
-                        if tableDepth == 0 && !currentTable.is_empty() {
-                            blocks.push(formatTableRows(&currentTable));
-                            currentTable.clear();
-                        }
-                    }
-                    "text" if e.name().as_ref().starts_with("office:") => {
-                        inTextBody = false;
-                    }
-                    _ => {}
-                }
-            }
-            Ok(Event::Eof) => break,
-            Err(err) => {
-                return Err(ScienceError::bad(format!("解析 ODT XML 失败：{err}")));
-            }
-            _ => {}
-        }
-    }
-
-    Ok(normalizeExtractedMarkdown(&blocks.join("\n\n")))
+    let md = coda_docs::word::compat::parseOdtToMarkdown(bytes).map_err(mapDocError)?;
+    Ok(normalizeExtractedMarkdown(&md))
 }
 
-fn rtfCodepageEncoding(cpg: u32) -> Option<&'static encoding_rs::Encoding> {
-    match cpg {
-        65001 => Some(encoding_rs::UTF_8),
-        1252 => Some(encoding_rs::WINDOWS_1252),
-        1250 => Some(encoding_rs::WINDOWS_1250),
-        1251 => Some(encoding_rs::WINDOWS_1251),
-        1253 => Some(encoding_rs::WINDOWS_1253),
-        1254 => Some(encoding_rs::WINDOWS_1254),
-        1255 => Some(encoding_rs::WINDOWS_1255),
-        1256 => Some(encoding_rs::WINDOWS_1256),
-        1257 => Some(encoding_rs::WINDOWS_1257),
-        1258 => Some(encoding_rs::WINDOWS_1258),
-        874 => Some(encoding_rs::WINDOWS_874),
-        932 => Some(encoding_rs::SHIFT_JIS),
-        936 | 54936 => Some(encoding_rs::GB18030),
-        949 => Some(encoding_rs::EUC_KR),
-        950 => Some(encoding_rs::BIG5),
-        _ => None,
-    }
-}
-
-fn rtfFcharsetToCodepage(charset: i32) -> Option<u32> {
-    match charset {
-        0 => Some(1252),
-        1 => None,
-        128 => Some(932),
-        129 => Some(949),
-        134 => Some(936),
-        136 => Some(950),
-        161 => Some(1253),
-        162 => Some(1254),
-        163 => Some(1258),
-        177 => Some(1255),
-        178 => Some(1256),
-        186 => Some(1257),
-        204 => Some(1251),
-        222 => Some(874),
-        238 => Some(1250),
-        _ => Some(0),
-    }
-}
-
-/// 纯 Rust 有界 RTF 解析器：支持 `\uN?` UTF-16 中文与符号、`\'hh` 字节编码、跳过元数据组、`\b`/`\i`/`\par`/`\fsN`。
+/// 纯 Rust 有界 RTF 解析器：委托 `coda_docs::word::compat` 执行代码页与代理对跟踪解析。
 pub fn parseRtfToMarkdown(bytes: &[u8]) -> ScienceResult<String> {
     Ok(parseRtfToMarkdownTracked(bytes)?.0)
 }
 
 fn parseRtfToMarkdownTracked(bytes: &[u8]) -> ScienceResult<(String, bool, bool)> {
-    if bytes.len() > maxManuscriptBinaryBytes {
-        return Err(ScienceError::bad("RTF 文件大小不能超过 40 MB"));
-    }
-    let text = String::from_utf8_lossy(bytes);
-    let chars: Vec<char> = text.chars().collect();
-    let len = chars.len();
-    let mut i = 0usize;
-
-    #[derive(Clone)]
-    struct RtfState {
-        bold: bool,
-        italic: bool,
-        fs: u16,
-        uc: usize,
-        fontId: i32,
-        inFontTbl: bool,
-        skip: bool,
-    }
-
-    let mut stack = vec![RtfState {
-        bold: false,
-        italic: false,
-        fs: 24,
-        uc: 1,
-        fontId: 0,
-        inFontTbl: false,
-        skip: false,
-    }];
-    let mut paras: Vec<String> = Vec::new();
-    let mut curPara = String::new();
-    let mut hexBuf: Vec<u8> = Vec::new();
-    let mut pendingIgnorable = false;
-    let mut paraStartBold = false;
-    let mut paraStartFs = 24u16;
-    let mut pendingHighSurrogate: Option<u16> = None;
-    let mut hadUnpairedSurrogate = false;
-    let mut declaredCpg: Option<u32> = None;
-    let mut hadUnsupportedCharset = false;
-    let mut hasPerFontCpg = false;
-    let mut fontCpgMap: HashMap<i32, u32> = HashMap::new();
-    let mut currentFontEntryId: Option<i32> = None;
-    let mut hadLossyCodepage = false;
-
-    let clearPendingSurrogate =
-        |pendingHighSurrogate: &mut Option<u16>, hadUnpairedSurrogate: &mut bool| {
-            if pendingHighSurrogate.take().is_some() {
-                *hadUnpairedSurrogate = true;
-            }
-        };
-
-    let flushHex = |hexBuf: &mut Vec<u8>,
-                    curPara: &mut String,
-                    skip: bool,
-                    activeFontId: i32,
-                    fontCpgMap: &HashMap<i32, u32>,
-                    declaredCpg: Option<u32>,
-                    hadUnsupportedCharset: bool,
-                    hasPerFontCpg: bool,
-                    hadLossyCodepage: &mut bool| {
-        if hexBuf.is_empty() {
-            return;
-        }
-        let raw = std::mem::take(hexBuf);
-        if skip {
-            return;
-        }
-        let hasNonAscii = raw.iter().any(|&b| b >= 0x80);
-        let activeFontCpg = fontCpgMap.get(&activeFontId).copied();
-        let effectiveCpg = activeFontCpg.or(declaredCpg);
-        let hasMismatchedFontCharset = fontCpgMap
-            .values()
-            .any(|&cpg| declaredCpg != Some(cpg));
-        if hasNonAscii && (hadUnsupportedCharset || hasPerFontCpg || hasMismatchedFontCharset) {
-            *hadLossyCodepage = true;
-        }
-        if let Some(cpg) = effectiveCpg {
-            if let Some(enc) = rtfCodepageEncoding(cpg) {
-                if cpg == 1252
-                    && raw
-                        .iter()
-                        .any(|&b| matches!(b, 0x81 | 0x8D | 0x8F | 0x90 | 0x9D))
-                {
-                    *hadLossyCodepage = true;
-                }
-                let (decoded, _, hadErrors) = enc.decode(&raw);
-                if hadErrors {
-                    *hadLossyCodepage = true;
-                }
-                curPara.push_str(&decoded);
-            } else {
-                if hasNonAscii {
-                    *hadLossyCodepage = true;
-                }
-                if let Ok(s) = std::str::from_utf8(&raw) {
-                    curPara.push_str(s);
-                } else {
-                    let (decoded, _, _) = encoding_rs::WINDOWS_1252.decode(&raw);
-                    curPara.push_str(&decoded);
-                }
-            }
-        } else if let Ok(s) = std::str::from_utf8(&raw) {
-            curPara.push_str(s);
-        } else {
-            *hadLossyCodepage = true;
-            let (decoded, _, _) = encoding_rs::GB18030.decode(&raw);
-            curPara.push_str(&decoded);
-        }
-    };
-
-    let flushPara = |curPara: &mut String,
-                     paras: &mut Vec<String>,
-                     paraStartBold: &mut bool,
-                     paraStartFs: &mut u16| {
-        let trimmed = curPara.trim().to_owned();
-        curPara.clear();
-        if !trimmed.is_empty() {
-            if *paraStartFs >= 34 && *paraStartBold {
-                paras.push(format!("# {trimmed}"));
-            } else if *paraStartFs >= 28 && *paraStartBold {
-                paras.push(format!("## {trimmed}"));
-            } else {
-                paras.push(trimmed);
-            }
-        }
-        *paraStartBold = false;
-        *paraStartFs = 24;
-    };
-
-    while i < len {
-        let ch = chars[i];
-        let activeFontId = stack.last().map(|s| s.fontId).unwrap_or(0);
-        match ch {
-            '{' => {
-                clearPendingSurrogate(&mut pendingHighSurrogate, &mut hadUnpairedSurrogate);
-                let top = stack.last().cloned().unwrap();
-                flushHex(
-                    &mut hexBuf,
-                    &mut curPara,
-                    top.skip,
-                    activeFontId,
-                    &fontCpgMap,
-                    declaredCpg,
-                    hadUnsupportedCharset,
-                    hasPerFontCpg,
-                    &mut hadLossyCodepage,
-                );
-                stack.push(top);
-                pendingIgnorable = false;
-                i += 1;
-            }
-            '}' => {
-                clearPendingSurrogate(&mut pendingHighSurrogate, &mut hadUnpairedSurrogate);
-                let top = stack.last().cloned().unwrap();
-                flushHex(
-                    &mut hexBuf,
-                    &mut curPara,
-                    top.skip,
-                    activeFontId,
-                    &fontCpgMap,
-                    declaredCpg,
-                    hadUnsupportedCharset,
-                    hasPerFontCpg,
-                    &mut hadLossyCodepage,
-                );
-                if top.inFontTbl {
-                    currentFontEntryId = None;
-                }
-                if stack.len() > 1 {
-                    stack.pop();
-                }
-                pendingIgnorable = false;
-                i += 1;
-            }
-            '\r' | '\n' => {
-                i += 1;
-            }
-            '\\' => {
-                i += 1;
-                if i >= len {
-                    break;
-                }
-                let next = chars[i];
-                let skipNow = stack.last().is_some_and(|s| s.skip);
-                match next {
-                    '*' => {
-                        pendingIgnorable = true;
-                        i += 1;
-                    }
-                    '\\' | '{' | '}' => {
-                        clearPendingSurrogate(&mut pendingHighSurrogate, &mut hadUnpairedSurrogate);
-                        flushHex(
-                            &mut hexBuf,
-                            &mut curPara,
-                            skipNow,
-                            activeFontId,
-                            &fontCpgMap,
-                            declaredCpg,
-                            hadUnsupportedCharset,
-                            hasPerFontCpg,
-                            &mut hadLossyCodepage,
-                        );
-                        if !skipNow {
-                            curPara.push(next);
-                        }
-                        i += 1;
-                    }
-                    '~' => {
-                        clearPendingSurrogate(&mut pendingHighSurrogate, &mut hadUnpairedSurrogate);
-                        flushHex(
-                            &mut hexBuf,
-                            &mut curPara,
-                            skipNow,
-                            activeFontId,
-                            &fontCpgMap,
-                            declaredCpg,
-                            hadUnsupportedCharset,
-                            hasPerFontCpg,
-                            &mut hadLossyCodepage,
-                        );
-                        if !skipNow {
-                            curPara.push(' ');
-                        }
-                        i += 1;
-                    }
-                    '-' | '_' => {
-                        clearPendingSurrogate(&mut pendingHighSurrogate, &mut hadUnpairedSurrogate);
-                        flushHex(
-                            &mut hexBuf,
-                            &mut curPara,
-                            skipNow,
-                            activeFontId,
-                            &fontCpgMap,
-                            declaredCpg,
-                            hadUnsupportedCharset,
-                            hasPerFontCpg,
-                            &mut hadLossyCodepage,
-                        );
-                        i += 1;
-                    }
-                    '\'' => {
-                        clearPendingSurrogate(&mut pendingHighSurrogate, &mut hadUnpairedSurrogate);
-                        if i + 2 < len
-                            && let Ok(byteVal) = u8::from_str_radix(
-                                &chars[i + 1..i + 3].iter().collect::<String>(),
-                                16,
-                            )
-                        {
-                            if !skipNow {
-                                hexBuf.push(byteVal);
-                            }
-                            i += 3;
-                        } else {
-                            i += 1;
-                        }
-                    }
-                    c if c.is_ascii_alphabetic() => {
-                        flushHex(
-                            &mut hexBuf,
-                            &mut curPara,
-                            skipNow,
-                            activeFontId,
-                            &fontCpgMap,
-                            declaredCpg,
-                            hadUnsupportedCharset,
-                            hasPerFontCpg,
-                            &mut hadLossyCodepage,
-                        );
-                        let wordStart = i;
-                        while i < len && chars[i].is_ascii_alphabetic() {
-                            i += 1;
-                        }
-                        let word: String = chars[wordStart..i].iter().collect();
-                        let mut sign = 1i32;
-                        let mut param: Option<i32> = None;
-                        if i < len && chars[i] == '-' {
-                            sign = -1;
-                            i += 1;
-                        }
-                        let digStart = i;
-                        while i < len && chars[i].is_ascii_digit() {
-                            i += 1;
-                        }
-                        if i > digStart
-                            && let Ok(num) = chars[digStart..i].iter().collect::<String>().parse::<i32>()
-                        {
-                            param = Some(sign * num);
-                        }
-                        if i < len && chars[i] == ' ' {
-                            i += 1;
-                        }
-
-                        if pendingIgnorable {
-                            pendingIgnorable = false;
-                            if let Some(top) = stack.last_mut() {
-                                top.skip = true;
-                            }
-                            continue;
-                        }
-
-                        if word == "ansicpg" {
-                            declaredCpg = param.and_then(|v| u32::try_from(v).ok());
-                            continue;
-                        }
-                        if matches!(word.as_str(), "mac" | "pc" | "pca") {
-                            hadUnsupportedCharset = true;
-                            continue;
-                        }
-                        if word == "deff" && !stack.last().is_some_and(|s| s.inFontTbl) {
-                            if let Some(fid) = param {
-                                if let Some(rootState) = stack.first_mut() {
-                                    rootState.fontId = fid;
-                                }
-                                if let Some(top) = stack.last_mut() {
-                                    top.fontId = fid;
-                                }
-                            }
-                            continue;
-                        }
-                        if word == "fonttbl" {
-                            if let Some(top) = stack.last_mut() {
-                                top.skip = true;
-                                top.inFontTbl = true;
-                            }
-                            currentFontEntryId = None;
-                            continue;
-                        }
-                        if stack.last().is_some_and(|s| s.inFontTbl) {
-                            if word == "f" {
-                                currentFontEntryId = param;
-                                continue;
-                            }
-                            if word == "fcharset" {
-                                if let Some(cs) = param
-                                    && let Some(cpg) = rtfFcharsetToCodepage(cs)
-                                    && let Some(fid) = currentFontEntryId
-                                {
-                                    fontCpgMap.entry(fid).or_insert(cpg);
-                                }
-                                continue;
-                            }
-                            if word == "cpg" {
-                                hasPerFontCpg = true;
-                                if let Some(cpg) = param.and_then(|v| u32::try_from(v).ok())
-                                    && let Some(fid) = currentFontEntryId
-                                {
-                                    fontCpgMap.insert(fid, cpg);
-                                }
-                                continue;
-                            }
-                        } else if word == "cpg" {
-                            hasPerFontCpg = true;
-                            continue;
-                        } else if word == "fcharset" {
-                            hadUnsupportedCharset = true;
-                            continue;
-                        }
-
-                        if matches!(
-                            word.as_str(),
-                            "colortbl" | "stylesheet" | "info" | "pict" | "object" | "fldinst" | "header" | "footer" | "headerl" | "headerr" | "headerf" | "footerl" | "footerr" | "footerf"
-                        ) {
-                            if let Some(top) = stack.last_mut() {
-                                top.skip = true;
-                            }
-                            continue;
-                        }
-
-                        let stateSkip = stack.last().is_some_and(|s| s.skip);
-                        if stateSkip {
-                            continue;
-                        }
-
-                        if word != "u" {
-                            clearPendingSurrogate(&mut pendingHighSurrogate, &mut hadUnpairedSurrogate);
-                        }
-
-                        match word.as_str() {
-                            "par" => flushPara(&mut curPara, &mut paras, &mut paraStartBold, &mut paraStartFs),
-                            "line" => curPara.push('\n'),
-                            "tab" => curPara.push(' '),
-                            "emdash" => curPara.push('—'),
-                            "endash" => curPara.push('–'),
-                            "bullet" => curPara.push('•'),
-                            "f" => {
-                                if let Some(fid) = param
-                                    && let Some(top) = stack.last_mut()
-                                {
-                                    top.fontId = fid;
-                                }
-                            }
-                            "b" => {
-                                if let Some(top) = stack.last_mut() {
-                                    top.bold = param != Some(0);
-                                    if curPara.trim().is_empty() {
-                                        paraStartBold = top.bold;
-                                    }
-                                }
-                            }
-                            "i" => {
-                                if let Some(top) = stack.last_mut() {
-                                    top.italic = param != Some(0);
-                                }
-                            }
-                            "fs" => {
-                                if let Some(fs) = param.and_then(|v| u16::try_from(v).ok())
-                                    && let Some(top) = stack.last_mut()
-                                {
-                                    top.fs = fs;
-                                    if curPara.trim().is_empty() {
-                                        paraStartFs = fs;
-                                    }
-                                }
-                            }
-                            "uc" => {
-                                if let Some(uc) = param.and_then(|v| usize::try_from(v).ok())
-                                    && let Some(top) = stack.last_mut()
-                                {
-                                    top.uc = uc.min(16);
-                                }
-                            }
-                            "u" => {
-                                if let Some(val) = param {
-                                    let code = if val < 0 {
-                                        (val + 65536) as u16
-                                    } else {
-                                        val as u16
-                                    };
-                                    if (0xD800..=0xDBFF).contains(&code) {
-                                        clearPendingSurrogate(
-                                            &mut pendingHighSurrogate,
-                                            &mut hadUnpairedSurrogate,
-                                        );
-                                        pendingHighSurrogate = Some(code);
-                                    } else if (0xDC00..=0xDFFF).contains(&code) {
-                                        if let Some(hi) = pendingHighSurrogate.take() {
-                                            let cp = 0x10000
-                                                + ((u32::from(hi) - 0xD800) << 10)
-                                                + (u32::from(code) - 0xDC00);
-                                            if let Some(c) = char::from_u32(cp) {
-                                                curPara.push(c);
-                                            }
-                                        } else {
-                                            hadUnpairedSurrogate = true;
-                                        }
-                                    } else {
-                                        clearPendingSurrogate(
-                                            &mut pendingHighSurrogate,
-                                            &mut hadUnpairedSurrogate,
-                                        );
-                                        if let Some(c) = char::from_u32(u32::from(code)) {
-                                            curPara.push(c);
-                                        }
-                                    }
-                                    let mut toSkip = stack.last().map(|s| s.uc).unwrap_or(1);
-                                    while toSkip > 0 && i < len {
-                                        if chars[i] == '\r' || chars[i] == '\n' {
-                                            i += 1;
-                                            continue;
-                                        }
-                                        if chars[i] == '}' || chars[i] == '{' {
-                                            break;
-                                        }
-                                        if chars[i] == '\\' {
-                                            if i + 1 < len
-                                                && (chars[i + 1].is_ascii_alphabetic()
-                                                    || chars[i + 1] == '*')
-                                            {
-                                                break;
-                                            }
-                                            if i + 3 < len && chars[i + 1] == '\'' {
-                                                i += 4;
-                                            } else if i + 1 < len {
-                                                i += 2;
-                                            } else {
-                                                i += 1;
-                                            }
-                                        } else {
-                                            i += 1;
-                                        }
-                                        toSkip -= 1;
-                                    }
-                                }
-                            }
-                            _ => {
-                                if word == "pard" && curPara.trim().is_empty() {
-                                    paraStartBold = false;
-                                    paraStartFs = 24;
-                                }
-                            }
-                        }
-                    }
-                    _ => {
-                        i += 1;
-                    }
-                }
-            }
-            c => {
-                clearPendingSurrogate(&mut pendingHighSurrogate, &mut hadUnpairedSurrogate);
-                if c == ';' && stack.last().is_some_and(|s| s.inFontTbl) {
-                    currentFontEntryId = None;
-                }
-                let skipNow = stack.last().is_some_and(|s| s.skip);
-                flushHex(
-                    &mut hexBuf,
-                    &mut curPara,
-                    skipNow,
-                    activeFontId,
-                    &fontCpgMap,
-                    declaredCpg,
-                    hadUnsupportedCharset,
-                    hasPerFontCpg,
-                    &mut hadLossyCodepage,
-                );
-                pendingIgnorable = false;
-                if !skipNow {
-                    if curPara.trim().is_empty()
-                        && let Some(top) = stack.last()
-                    {
-                        paraStartBold = top.bold;
-                        paraStartFs = top.fs;
-                    }
-                    curPara.push(c);
-                }
-                i += 1;
-            }
-        }
-    }
-
-    clearPendingSurrogate(&mut pendingHighSurrogate, &mut hadUnpairedSurrogate);
-    let skipTail = stack.last().is_some_and(|s| s.skip);
-    let tailFontId = stack.last().map(|s| s.fontId).unwrap_or(0);
-    flushHex(
-        &mut hexBuf,
-        &mut curPara,
-        skipTail,
-        tailFontId,
-        &fontCpgMap,
-        declaredCpg,
-        hadUnsupportedCharset,
-        hasPerFontCpg,
-        &mut hadLossyCodepage,
-    );
-    flushPara(&mut curPara, &mut paras, &mut paraStartBold, &mut paraStartFs);
+    let report = coda_docs::word::compat::parseRtfToIrTracked(bytes).map_err(mapDocError)?;
+    let md = coda_docs::word::ir::docIrToMarkdown(&report.ir, &std::collections::BTreeMap::new());
     Ok((
-        normalizeExtractedMarkdown(&paras.join("\n\n")),
-        hadUnpairedSurrogate,
-        hadLossyCodepage,
+        normalizeExtractedMarkdown(&md),
+        report.hadUnpairedSurrogate,
+        report.hadLossyCodepage,
     ))
 }
 
@@ -2336,20 +1579,37 @@ pub fn extractNativeEditableBytesToMarkdown(
     }
 }
 
-/// 供 `coda-science` 内部工具/索引读取真 OLE2 二进制 `.doc`（限制 20 MiB）。
-#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+/// 供 `coda-science` 内部同步索引路径读取真 OLE2 二进制 `.doc`（限制 20 MiB，经 `coda-docs` 隔离抽取子进程执行）。
 pub fn extractOle2DocFallback(bytes: &[u8]) -> ScienceResult<String> {
     if bytes.len() > 20 * 1024 * 1024 {
         return Err(ScienceError::bad("二进制 .doc 文件超出 20 MB 解析上限"));
     }
-    anydoc::to_markdown_bytes(bytes, anydoc::Format::Doc)
-        .map(|s| normalizeExtractedMarkdown(&s))
-        .map_err(|err| ScienceError::bad(format!("解析二进制 .doc 失败：{err}")))
+    coda_docs::extract::extractDocumentTextBlocking(
+        "manuscript.doc",
+        bytes.to_vec(),
+        coda_docs::format::DocFormat::Doc,
+    )
+    .map(|s| normalizeExtractedMarkdown(&s))
+    .map_err(|err| ScienceError::bad(format!("解析二进制 .doc 失败：{}", err.message)))
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
-pub fn extractOle2DocFallback(_bytes: &[u8]) -> ScienceResult<String> {
-    Err(ScienceError::bad("当前平台不支持原生二进制 .doc 解析"))
+/// 异步版真 OLE2 二进制 `.doc` 抽取（支持取消，不阻塞 Tokio 工作线程）。
+pub async fn extractOle2DocFallbackAsync(
+    bytes: &[u8],
+    cancel: Option<&tokio_util::sync::CancellationToken>,
+) -> ScienceResult<String> {
+    if bytes.len() > 20 * 1024 * 1024 {
+        return Err(ScienceError::bad("二进制 .doc 文件超出 20 MB 解析上限"));
+    }
+    coda_docs::extract::extractDocumentText(
+        "manuscript.doc",
+        bytes.to_vec(),
+        coda_docs::format::DocFormat::Doc,
+        cancel,
+    )
+    .await
+    .map(|s| normalizeExtractedMarkdown(&s))
+    .map_err(ScienceError::from)
 }
 
 // ---------------------------------------------------------------------------

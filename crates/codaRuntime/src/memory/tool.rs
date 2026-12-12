@@ -299,27 +299,22 @@ impl MemoryStore {
     }
 
     pub(crate) fn syncContextArchives(&self, context: &MemoryContext) {
-        if let Some(ref target) = context.archiveTarget {
-            let hasAny = self
-                .lock()
-                .ok()
-                .and_then(|st| st.db().ok().and_then(|db| Self::listScopeActive(db, &target.scope).ok()))
-                .is_some_and(|rows| !rows.is_empty());
-            let diskExists = ScopedFiles::openUnleased(&target.rootDir)
-                .ok()
-                .is_some_and(|sc| sc.stat(&target.archiveRelPath).is_ok());
-            if hasAny || diskExists {
+        for target in [context.archiveTarget.as_ref(), context.sharedArchiveTarget.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            let needsExport = self.lock().is_ok_and(|state| {
+                let Ok(db) = state.db() else {
+                    return false;
+                };
+                Self::listScopeActive(db, &target.scope).is_ok_and(|rows| !rows.is_empty())
+                    || Self::readDigestRow(db, &target.digestKey)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|d| d.archiveStale && !d.fileSha256.is_empty())
+            });
+            if needsExport {
                 let _ = self.exportTargetArchive(target);
-            }
-        }
-        if let Some(ref shared) = context.sharedArchiveTarget {
-            let hasAny = self
-                .lock()
-                .ok()
-                .and_then(|st| st.db().ok().and_then(|db| Self::listScopeActive(db, "owner").ok()))
-                .is_some_and(|rows| !rows.is_empty());
-            if hasAny {
-                let _ = self.exportTargetArchive(shared);
             }
         }
     }
@@ -391,21 +386,7 @@ impl MemoryStore {
                 && let Some((existing, sim)) = search::maxSimilarityInScope(&tx, scope, model, qVec)?
                 && sim >= 0.92
             {
-                let nextTier = if tierCode == "S" || existing.tier == "S" {
-                    "S"
-                } else {
-                    "A"
-                };
-                tx.execute(
-                    "update memories set tier = ?, why = coalesce(?, why), hitCount = hitCount + 1, lastHitAt = strftime('%Y-%m-%dT%H:%M:%fZ','now') where id = ?",
-                    rusqlite::params![nextTier, args.why.as_deref(), existing.id],
-                )?;
-                store::markDirtyForScope(&tx, scope)?;
-                let updated = tx.query_row(
-                    &format!("select {} from memories m where id = ?", store::columns),
-                    [&existing.id],
-                    store::entry,
-                )?;
+                let updated = store::reinforce(&tx, &existing, tierCode, pinned, args.why.as_deref())?;
                 tx.commit()?;
                 return Ok(json!({
                     "added": context.show(&updated),

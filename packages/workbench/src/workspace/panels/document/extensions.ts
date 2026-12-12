@@ -2,6 +2,7 @@ import axios from "axios";
 import * as vue from "vue";
 import * as elementPlus from "element-plus";
 import * as i18n from "@coda/i18n/vue";
+import * as docEditors from "@coda/doc-editors";
 import { defineExt, type ExtDefinition, type ExtResource } from "@coda/ext-scaffold/runtime";
 import { useHost } from "../../../host";
 
@@ -20,8 +21,11 @@ export type InstalledExtension = Omit<ExtDefinition, "load"> & {
   loadError?: string;
   config?: Record<string, unknown>;
 };
-const host = window as typeof window & { codaExts?: Record<string, ExtDefinition> };
-Object.assign(host, { codaExtHost: { vue, elementPlus, i18n } });
+const host = window as typeof window & {
+  codaExts?: Record<string, ExtDefinition>;
+  codaDocEditorsHost?: typeof docEditors;
+};
+Object.assign(host, { codaExtHost: { vue, elementPlus, i18n }, codaDocEditorsHost: docEditors });
 const requests = new Map<string, Promise<ExtDefinition>>();
 const scriptQueues = new Map<string, Promise<unknown>>();
 const configSaves = new Map<string, Promise<void>>();
@@ -99,6 +103,9 @@ function loadExtension(extension: InstalledExtension) {
       if (!response.ok) throw new Error(`扩展加载失败：${extension.displayName}（HTTP ${response.status}）`);
       const code = await response.text();
       if (code.includes("codaTiptapHost")) await import("../../../tiptapHost");
+      if (code.includes("codaDocEditorsHost") && !host.codaDocEditorsHost) {
+        Object.assign(host, { codaDocEditorsHost: docEditors });
+      }
       if (requestedRevision !== revision) throw new Error("文件扩展已更新，请重新打开");
       return new Promise<ExtDefinition>((resolve, reject) => {
         const script = document.createElement("script");

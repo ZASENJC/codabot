@@ -16,6 +16,7 @@ import glowField from "@/components/ui/glowField.vue";
 import imageGenCard from "@/components/ui/imageGenCard.vue";
 import thinkingOrb from "@/components/ui/thinkingOrb.vue";
 import spinnerIcon from "@/components/ui/spinnerIcon.vue";
+import trajectoryGraph from "@/components/ui/trajectoryGraph/trajectoryGraph.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
 import selectBox from "@/components/ui/selectBox.vue";
 import selectGroup from "@/components/ui/selectGroup.vue";
@@ -24,7 +25,7 @@ import textInput from "@/components/ui/textInput.vue";
 import { toast } from "@/components/ui/toast";
 import { confirmDialog } from "@/components/ui/confirmDialog";
 import { changeTheme, darkTheme, ensureAiModelsLoaded, modelChoices, resolveModelChoice, saveSettings, settings, type ResolvedAiModel } from "@/stores/settings";
-import { hostCapabilities } from "@/lib/host";
+import { hostCapabilities, isWeb } from "@/lib/host";
 import { isStandaloneApp } from "@/lib/appProduct";
 import { isDesktop, isRemoteConnection } from "@/lib/platform";
 import { paneContext, paneNarrowScreen } from "@/lib/paneContext";
@@ -33,6 +34,7 @@ import { appShortcutHintFor } from "@/lib/appShortcuts";
 import { useMenuCommand } from "@/lib/menuCommand";
 import { registerScienceLeaveGuard, staysOnScreen } from "@/lib/modeRoute";
 import { acquireLease, clientId, confirmLeaseAfterRejection, releaseLease } from "@/lib/projectLease";
+import { ensureDocEditors, registerDocTiptapLoader } from "@/lib/docHost";
 import { ensureElementPlus } from "@/lib/elementPlus";
 import { loadScienceModule } from "@/lib/scienceSource";
 
@@ -161,6 +163,7 @@ function createScienceHost(): ScienceHost {
       imageEditor: defineAsyncComponent(() => import("@/components/ui/imageEditor/index.vue")),
       spinnerIcon,
       scienceMark,
+      trajectoryGraph,
     },
   };
 }
@@ -170,9 +173,16 @@ let loading: Promise<Awaited<ReturnType<typeof loadScienceModule>>> | undefined;
 
 export function loadScience() {
   ensureAiModelsLoaded();
-  return loading ??= Promise.all([ensureElementPlus(), loadScienceModule()])
-    .then(([, science]) => {
+  return loading ??= Promise.all([
+    ensureElementPlus(),
+    isWeb ? Promise.resolve() : ensureDocEditors().catch(() => undefined),
+    loadScienceModule(),
+  ])
+    .then(([, , science]) => {
       science.installScience(host ??= createScienceHost());
+      if (!isWeb && typeof science.loadDocTiptap === "function") {
+        registerDocTiptapLoader(() => science.loadDocTiptap());
+      }
       return science;
     })
     .catch(error => {

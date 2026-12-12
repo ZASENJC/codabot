@@ -10,7 +10,7 @@
 
 工程只保存在一台实际设备（桌面客户端或移动端）上，服务端不保存工程文件；线上 Web 已无工作台与本地文件夹能力，仅保留 Coda Cloud 轻量单会话与跨端接力入口（见第 3 节）。桌面上的工程可经跨端接力（见第 4 节）在线上 Web 或手机浏览器中打开继续，文件仍在桌面。每个工程有不可变的 `projectId`；目录只是存放位置，移动目录时新旧 `.coda.json` 的 `projectId` 必须相同。
 
-- 新建工程（含线上 Web 新建）一律是 `origin:"desktop"`，不绑定账号；切换账号、租户或离线使用自定义供应商都可继续使用该工程。接力按桌面与页面的登录账号判定，不写入清单。
+- 桌面新建工程一律是 `origin:"desktop"`，不绑定账号；切换账号、租户或离线使用自定义供应商都可继续使用该工程。接力按桌面与页面的登录账号判定，不写入清单。
 - `origin:"cloud"` 只存在于旧线上接手功能下线前接手到本地的工程：照常作为本地工程打开和编辑，清单不被改写；联网生产仍按清单绑定的站点与账号核对，不一致只提示、不静默改绑或新建。
 
 ## 2. 严格工程清单与素材路径
@@ -42,7 +42,7 @@
   - **设备接口**：`GET /__relay/devices`（本地验签）、`POST /__relay/toggle`（实时核验，转给电脑切换并等它回报，最多 10 秒）供桌面、安卓与线上 Web（`azp` 为 `codaDesktop` 或 `codaWorkbench`）使用；`POST /__relay/client` 由作为客户端的设备登记自己的名称、连接对象与链路（实时核验）。设备列表返回离线电脑最后上报的内网地址与证书，供内网直连在 Web 或中继暂时不可用时也能建立信任。
   - **浏览器接力**（线上 Web 的可选入口）：Web 首页 Dock 的“接力”经 Web 的 `/api/cloud/relay/devices`、`toggle` 读写中继（用 Web 会话的访问令牌），`/api/cloud/relay/open` 在电脑在线且已开启时签发 60 秒内有效、只能用一次的进入票据（`CODA_RELAY_TICKET_SECRET` 与中继 `RELAY_TICKET_SECRET` 相同，AES-256-GCM 密封）并整页跳到中继 `/__relay/enter`；中继立即经 Web `/api/cloud/relay/renew` 换成 5 分钟的浏览器票据写入本域 `__Host-codaRelay` Cookie。写请求每次回 Web 续签（实时核验工作台会话），读请求在票据有效期内本地校验、过期后续签；浏览器票据过期超过 12 小时不再续签。中继在转发前比对 `x-coda-user`：与票据用户不同、或写请求缺少该头，返回 409 并带 `x-coda-identity: mismatch`。接力页面启动时在会话切换锁内经只读账号接口固定身份，然后才加载设置、挂载业务页面；fetch 与 axios 都携带该身份。
   - `/assets/` 下带哈希的文件按“账号 + 电脑 + 路径”缓存在 Cloudflare 节点，不跨账号共享。
-- **开关与后台常驻**：桌面登录后始终保持与中继的连接（只报在线，不转发请求）；接力是否开启可在线上 Web 的“接力”或客户端设备列表里按电脑切换（经中继 `/__relay/toggle`）。桌面设置“设备互联”中的“默认开启接力”（有账号登录态时默认开启，仅当用户显式关闭时记录 `userDisabledRelay`）决定 APP 启动时的初始状态，切换时立即生效。接力关闭时中继与桌面都拒绝该电脑的接力请求。桌面本机“设置 → 设备互联 → 后台常驻”另提供**开机自动启动**（`settings.deviceLink.autoStart`：Windows `HKCU\...\Run`、macOS LaunchAgent、Linux XDG autostart，关闭时清除不残留）与**无窗启动（仅托盘）**（`settings.deviceLink.startHidden` 或命令行 `--start-hidden`，启动时不创建主窗口、托盘常驻、接力照常在线，点托盘或二次打开即显示主窗口）；相关路由 `GET`/`POST /api/desktop/startup` 与 `settings.deviceLink` 仅允许电脑本机主人修改。`RelayAgent` 监听系统睡眠唤醒与网络接口变化（Windows 原生电源/网卡回调 + 全平台挂钟跳变与 macOS/Linux 网卡快照），触发 `loopWake` 与 3 秒快速探活，半开死链断开后即刻零退避重连。
+- **开关与后台常驻**：桌面登录后始终保持与中继的连接（只报在线，不转发请求）；接力是否开启可在线上 Web 的“接力”或客户端设备列表里按电脑切换（经中继 `/__relay/toggle`）。桌面设置“设备互联”中的“默认开启接力”（有账号登录态时默认开启，仅当用户显式关闭时记录 `userDisabledRelay`）决定 APP 启动时的初始状态，切换时立即生效。接力关闭时中继与桌面都拒绝该电脑的接力请求。桌面本机“设置 → 通用 → 启动”另提供**开机自动启动**（`settings.deviceLink.autoStart`：Windows `HKCU\...\Run`、macOS LaunchAgent、Linux XDG autostart，正式版 Coda Bot 首次启动默认开启，关闭或卸载时清除不残留、关闭后不再重开）与**无窗启动（仅托盘）**（`settings.deviceLink.startHidden` 或命令行 `--start-hidden`，默认关闭；开启后启动时不创建主窗口、托盘常驻、接力照常在线，点托盘或二次打开即显示主窗口）；相关路由 `GET`/`POST /api/desktop/startup` 与 `settings.deviceLink` 仅允许电脑本机主人修改。`RelayAgent` 监听系统睡眠唤醒与网络接口变化（Windows 原生电源/网卡回调 + 全平台挂钟跳变与 macOS/Linux 网卡快照），触发 `loopWake` 与 3 秒快速探活，半开死链断开后即刻零退避重连。
 - **进入与退出、主工作区同步与自适应内网接力**：
   - 浏览器进入后中继整页切到 `/?relay=1`，之后的页面与接口都由该电脑提供。Dock 的“断开接力”经中继 `/api/cloud/relay/exit` 回到线上 Web；打开首页时若电脑离线、接力已关闭或登录失效，中继清除接力 Cookie 回到线上 Web。不能选择本地文件夹的浏览器（如手机）登录后直接打开接力列表。
   - **四象限连接策略与模型权限矩阵**：

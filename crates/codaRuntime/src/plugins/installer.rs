@@ -62,6 +62,7 @@ pub(crate) async fn lockTool(name: &str) -> tokio::sync::OwnedMutexGuard<()> {
 
 pub(crate) const staticBuiltinTools: &[&str] = &[
     "files",
+    "documents",
     "workspace",
     "harnessRemote",
     "askUser",
@@ -88,7 +89,7 @@ pub(crate) const staticBuiltinSkills: &[&str] = &[
     "memoryImport",
     "workflow",
 ];
-const coreBotTools: &[&str] = &["files", "askUser", "canvas", "pluginBuilder"];
+const coreBotTools: &[&str] = &["files", "documents", "askUser", "canvas", "pluginBuilder"];
 
 const reservedPluginNames: &[&str] = &[
     "con",
@@ -590,6 +591,12 @@ pub(crate) fn reservedHostToolNames() -> BTreeSet<String> {
         "openProject",
         "getSettings",
         "updateSettings",
+        "docInspect",
+        "docRead",
+        "docRender",
+        "docEdit",
+        "docCreate",
+        "docProposeChanges",
     ];
     names.into_iter().map(str::to_owned).collect()
 }

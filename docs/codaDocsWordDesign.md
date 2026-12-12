@@ -1,6 +1,6 @@
 # Coda 原生 Word 引擎（D2：`codaDocs::word`）设计
 
-> 状态（2026-12-11）：立项设计定稿（同日审核修订：阶段号改为 D2；补充跨块结构、属性三方合并、格式修订只读、批注线程部件与稳定 ID 规则；撤销统一到 Rust 会话；样本回归移出仓库；移动端后续适配），尚未开始实施。前置 [`codaDocsCoreDesign.md`](./codaDocsCoreDesign.md) 的 D0c；导出 PDF 依赖 D4。
+> 状态（2026-12-11）：D2 原生 Word 引擎（`codaDocs::word`、Science 资产下沉、`/api/docs/{create,export}`、Agent `documents` 写工具、`@coda/doc-editors/{viewer/word,word}`、`ext-word` 与协作空间 `.docx` 导入导出）已实施；导出 PDF 分页排版仍留待 D4。
 > 权威边界：全局架构、依赖与许可、分期与性能预算服从 [`docs/codaDocsDesign.md`](./codaDocsDesign.md)；会话、局部写回、安全写回与前端注入契约服从 [`docs/codaDocsCoreDesign.md`](./codaDocsCoreDesign.md)；全仓规范服从 [`AGENTS.md`](../AGENTS.md) 与 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)。
 
 ---
@@ -14,8 +14,8 @@ D2 把 Science 已验证的 Word 编解码与修订写回下沉为通用引擎�
 | 层级 | 格式 | 能力 |
 | --- | --- | --- |
 | **原生直编** | `.docx`、`.docm`、`.dotx` | DocIR 解析、样式 / 表格 / 图片保留、局部写回、原生修订与批注、从零生成；`.docm` 保存为 `.docx` 时剥离宏与 `vbaProject.bin`；打开 `.dotx` 默认「按模板新建 `.docx`」，也可直接编辑模板本身 |
-| **兼容直编 / 升级** | `.rtf`、`.odt`、HTML 伪装的 `.doc` | 兼容解析、预览与编辑；原位保存或升级为 `.docx` 副本 |
-| **只读 + 升级** | 旧版 OLE2 `.doc` | 经 `cfb` 与抽取只读预览，可升级生成 `.docx` 后编辑 |
+| **兼容直编 / 升级** | `.rtf`、`.odt` | 兼容解析、预览与编辑；原位保存或升级为 `.docx` 副本 |
+| **只读 + 升级** | 旧版 OLE2 `.doc`、HTML 伪装的 `.doc` | 经 `cfb` / HTML 解析只读预览（禁止以 `.docx` 二进制原位覆盖 `.doc`），可另存/升级生成 `.docx` 后编辑 |
 
 ### 1.2 关键决策（`CDW-D1` ～ `CDW-D10`）
 
@@ -202,6 +202,14 @@ pub enum WordInline {
 5. **Agent 工具**：`docInspect`（大纲、段落数、表格、修订与批注摘要）、`docRead`（按块区间或表格读取，返回块 ID 与版本标记）、`docEdit`（局部编辑；文件已打开时进入活会话）、`docProposeChanges`（以原生修订与批注写入，供主人逐条审阅）、`docCreate`（从 Markdown 或章节大纲生成 `.docx`）。
 
 ---
+
+### 6.1 从 Bot 选段发起修订请求
+
+在当前单聊中引用一个 `.docx`、`.docm` 或 `.dotx` 的单段正文后，符合条件的选段显示「Word 修订」。选段必须在当前预览段落中唯一，未截短，且该段不含可见插入或删除修订。表格、多段、多个引用和旧格式只提供普通提问。
+
+切换到修订模式后，「加入修订请求」仍只追加对话草稿，收起预览以释放查看器。发送后提示 Agent 先用 `docRead` 核对块、原文与版本，仅用 `docProposeChanges` 提交署名 Coda 的原生修订和理由。请求依赖工具可用性、权限与原文匹配，写入和保存结果以工具回执为准。已打开的 Work 编辑会话遵循原有保存规则。
+
+Work 的修订栏可按作者字段筛选 Coda 署名，署名只用于筛选。删除与插入分别展示、逐条接受或拒绝。筛选时隐藏全部接受和全部拒绝，避免处理其他作者的修订。输入法组字、正文同步、加载或保存期间暂缓处理修订。只有编号为安全整数且在完整修订列表中唯一时才允许单条处理。若外部修订与本地输入冲突，编辑器暂停提交和保存，保留屏幕上的正文。先复制需保留的输入，再点「已备份，载入会话正文」同步。未同步输入仅保留在当前编辑器，关闭前须自行备份。
 
 ## 7. 验证与性能
 

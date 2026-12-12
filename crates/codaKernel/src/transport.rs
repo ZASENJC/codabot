@@ -9,6 +9,10 @@ use axum::{
     http::{HeaderValue, Request, StatusCode, header},
     response::Response,
 };
+pub use budget::{
+    budgetToolOutputs, minimumModelOutput, modelRequestLimits, plainToolText, preflightToolOutputs,
+    toolAllowances, toolOutputPrefix, toolOutputReserve,
+};
 use coda::embedded::{
     Block, BoxFuture, CancellationToken, Content, Message, ModelDelta, ModelReply, ModelRequest,
     ModelTransport,
@@ -191,6 +195,11 @@ pub(super) async fn nextFrameWithIdle(frames: &mut ProxyModelFrames) -> Result<V
         Ok(Err(err)) => Err(err.into()),
     }
 }
+
+pub const maxModelMessages: usize = 4_000;
+pub const messageLimitCode: &str = "MODEL_MESSAGE_LIMIT";
+pub const messageLimitHint: &str =
+    "当前请求超过 4,000 条消息上限。请从较早的消息处分支继续，或新建对话。";
 
 /// 只能由已核验工程、目录和接力上下文的宿主构造。协议和模型能力均来自该目录项。
 #[derive(Clone, PartialEq, Eq, Deserialize)]
@@ -600,6 +609,10 @@ pub struct DesktopModelTransport {
     signed: Mutex<HashMap<String, Vec<(usize, Value)>>>,
 }
 
+fn workspaceVariants(path: &str) -> [String; 2] {
+    [path.replace('\\', "/"), path.replace('/', "\\")]
+}
+
 impl DesktopModelTransport {
     fn post(&self, path: &str) -> axum::http::request::Builder {
         Request::post(path)
@@ -646,7 +659,11 @@ impl DesktopModelTransport {
         let usesTools = !req.tools.is_empty() || req.messages.iter().any(|m| matches!(m, Message::Tool {..}) || matches!(m, Message::Assistant {blocks} if blocks.iter().any(|b| matches!(b, Block::ToolCall {..}))));
         ensure!(!usesTools || self.grant.toolCalls, "模型未声明工具调用能力");
         ensure!(
-            req.messages.len() <= 4000 && !req.messages.is_empty() && req.tools.len() <= 256,
+            req.messages.len() <= maxModelMessages,
+            crate::KernelError(messageLimitCode)
+        );
+        ensure!(
+            !req.messages.is_empty() && req.tools.len() <= 256,
             "消息或工具数量无效"
         );
         let level = req.settings.thinking_level.as_deref();
@@ -678,15 +695,14 @@ impl DesktopModelTransport {
         };
         let output = window.saturating_sub(budget::promptTokens(req)?).min(max);
         ensure!(output > 0, crate::KernelError("MODEL_CONTEXT_LIMIT"));
-        // 在线网关按 x-coda-session-id 自己补缓存键；离线自定义供应商直连上游，由这里补齐。
+        let minimum = minimumModelOutput(self.grant.protocol, level);
+        // 在线网关按 x-coda-session-id 自行处理缓存，直连上游时才由这里补齐。
         let offline = !matches!(self.grant.target, Target::Online { .. });
         let offlineResponses = responses && offline;
-        if self.anthropic() && offline {
-            addCacheBreakpoints(&mut payload);
-        }
+        let compaction = req.purpose == coda::embedded::RequestPurpose::Compaction;
         if responses {
             ensure!(
-                output >= 16,
+                output >= minimum,
                 crate::KernelError("MODEL_RESPONSES_MIN_OUTPUT")
             );
             payload["max_output_tokens"] = json!(output);
@@ -697,6 +713,9 @@ impl DesktopModelTransport {
             payload["max_tokens"] = json!(output);
         }
         if self.anthropic() {
+            if offline {
+                addCacheBreakpoints(&mut payload, compaction);
+            }
             if let Some(level) = level.filter(|v| *v != "off") {
                 if let Some(claude46) = adaptiveClaude(&self.upstream) {
                     let effort = match level {
@@ -743,7 +762,7 @@ impl DesktopModelTransport {
             bytes,
             sessionId: req.session_id.clone(),
             offlineResponses,
-            compaction: req.purpose == coda::embedded::RequestPurpose::Compaction,
+            compaction,
             interleavedThinking: self.anthropic() && payload["thinking"]["type"] == "enabled",
             usesTools,
             thinking: level.map(str::to_owned),
@@ -756,9 +775,10 @@ impl DesktopModelTransport {
         if self.workspace.len() <= 1 || s.starts_with("data:") {
             return s.to_owned();
         }
+        let [forward, back] = workspaceVariants(&self.workspace);
         s.replace(&self.workspace, "{workspace}")
-            .replace(&self.workspace.replace('\\', "/"), "{workspace}")
-            .replace(&self.workspace.replace('/', "\\"), "{workspace}")
+            .replace(&forward, "{workspace}")
+            .replace(&back, "{workspace}")
     }
     fn scrubValue(&self, v: &mut Value) {
         match v {
@@ -797,14 +817,17 @@ impl DesktopModelTransport {
                     Ok(
                         json!({"type":"image","source":{"type":"base64","media_type":mime_type,"data":data}}),
                     )
-                } else if self.grant.protocol == ModelProtocol::OpenAiResponses {
-                    Ok(
-                        json!({"type":"input_image","detail":"auto","image_url":format!("data:{mime_type};base64,{data}")}),
-                    )
                 } else {
-                    Ok(
-                        json!({"type":"image_url","image_url":{"url":format!("data:{mime_type};base64,{data}")}}),
-                    )
+                    let url = Value::String(format!("data:{mime_type};base64,{data}"));
+                    if self.grant.protocol == ModelProtocol::OpenAiResponses {
+                        let mut part = json!({"type":"input_image","detail":"auto"});
+                        part["image_url"] = url;
+                        Ok(part)
+                    } else {
+                        let mut part = json!({"type":"image_url","image_url":{}});
+                        part["image_url"]["url"] = url;
+                        Ok(part)
+                    }
                 }
             }
         }
@@ -842,7 +865,7 @@ impl DesktopModelTransport {
         let mut toolImages = Vec::new();
         let mut history = req.messages.iter().peekable();
         while let Some(msg) = history.next() {
-            let message = match msg {
+            let mut message = match msg {
                 Message::System { content } => {
                     ensure!(
                         !native || messages.is_empty(),
@@ -856,13 +879,15 @@ impl DesktopModelTransport {
                 }
                 Message::Custom(crate::embedded::CustomMessage { content, .. })
                 | Message::User { content } => {
-                    json!({"role":"user","content":self.parts(content, &mut imageBytes)?})
+                    multipartMessage("user", self.parts(content, &mut imageBytes)?)
                 }
                 Message::Assistant { blocks } => self.assistant(blocks)?,
                 Message::Tool {
                     call_id, result, ..
                 } if native => {
-                    json!({"role":"user","content":[{"type":"tool_result","tool_use_id":call_id,"is_error":result.is_error,"content":self.parts(&result.content, &mut imageBytes)?}]})
+                    let mut part = json!({"type":"tool_result","tool_use_id":call_id,"is_error":result.is_error});
+                    part["content"] = Value::Array(self.parts(&result.content, &mut imageBytes)?);
+                    multipartMessage("user", vec![part])
                 }
                 Message::Tool {
                     call_id, result, ..
@@ -903,12 +928,10 @@ impl DesktopModelTransport {
                     .last_mut()
                     .and_then(|m| m["content"].as_array_mut())
                     .ok_or_else(|| anyhow!("无效消息块"))?;
-                previous.extend(
+                previous.append(
                     message["content"]
-                        .as_array()
-                        .ok_or_else(|| anyhow!("无效消息块"))?
-                        .iter()
-                        .cloned(),
+                        .as_array_mut()
+                        .ok_or_else(|| anyhow!("无效消息块"))?,
                 );
             } else {
                 messages.push(message);
@@ -917,10 +940,11 @@ impl DesktopModelTransport {
                 let mut parts =
                     vec![json!({"type":"text","text":"Attached image(s) from tool result:"})];
                 parts.append(&mut toolImages);
-                messages.push(json!({"role":"user","content":parts}));
+                messages.push(multipartMessage("user", parts));
             }
         }
-        let mut body = json!({"model":self.upstream,"stream":true,"messages":messages});
+        let mut body = json!({"model":self.upstream,"stream":true});
+        body["messages"] = Value::Array(messages);
         if native {
             if !system.is_empty() {
                 body["system"] = json!(system.join("\n\n"));
@@ -996,7 +1020,7 @@ impl DesktopModelTransport {
             if parts.is_empty() {
                 parts.push(json!({"type":"text","text":"（无正文）"}));
             }
-            return Ok(json!({"role":"assistant","content":parts}));
+            return Ok(multipartMessage("assistant", parts));
         }
         if text.is_empty() && calls.is_empty() {
             text.push_str("（无正文）");
@@ -1044,16 +1068,29 @@ fn adaptiveClaude(model: &str) -> Option<bool> {
     }
 }
 
-/// 直连 Anthropic Messages 的提示词缓存（块级 `cache_control`，5 分钟）：系统提示（没有时为最后一个工具）
-/// 带一个标记，连同工具声明一起缓存；请求带工具或已有助手回合时，再在最新一条消息的最后一个可缓存块上加一个，
-/// 下一次请求读取整段历史，共不超过两个标记。不带工具的单轮请求（如压缩摘要）只标系统提示，不为一次性内容付写入加价。
-fn addCacheBreakpoints(body: &mut Value) {
+// json! 会重新序列化嵌入的表达式，直接移入内容数组以免复制已有的文本和图片。
+fn multipartMessage(role: &str, parts: Vec<Value>) -> Value {
+    let mut message = json!({"role":role});
+    message["content"] = Value::Array(parts);
+    message
+}
+
+/// 直连 Messages 的固定前缀和续轮消息各最多一个标记。压缩输入即使含助手历史也只标固定前缀。
+fn addCacheBreakpoints(body: &mut Value, compaction: bool) {
     let marker = json!({"type": "ephemeral"});
     let hasTools = body["tools"].as_array().is_some_and(|t| !t.is_empty());
-    if let Some(system) = body["system"].as_str().map(str::to_owned) {
-        body["system"] = json!([{"type": "text", "text": system, "cache_control": marker}]);
-    } else if let Some(tool) = body["tools"].as_array_mut().and_then(|t| t.last_mut()) {
+    if body["system"]
+        .as_str()
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        let mut block = json!({"type": "text", "cache_control": marker});
+        block["text"] = body["system"].take();
+        body["system"] = Value::Array(vec![block]);
+    } else if hasTools && let Some(tool) = body["tools"].as_array_mut().and_then(|t| t.last_mut()) {
         tool["cache_control"] = marker.clone();
+    }
+    if compaction {
+        return;
     }
     let Some(messages) = body["messages"].as_array_mut() else {
         return;
@@ -1061,24 +1098,23 @@ fn addCacheBreakpoints(body: &mut Value) {
     if !hasTools && !messages.iter().any(|m| m["role"] == "assistant") {
         return;
     }
-    let Some(blocks) = messages
+    fn cacheable(block: &Value) -> bool {
+        match block["type"].as_str() {
+            Some("text") => block["text"].as_str().is_some_and(|t| !t.trim().is_empty()),
+            Some("tool_result") => match &block["content"] {
+                Value::String(text) => !text.trim().is_empty(),
+                Value::Array(parts) => parts.iter().any(cacheable),
+                _ => false,
+            },
+            Some("image" | "tool_use" | "document") => true,
+            _ => false,
+        }
+    }
+    if let Some(blocks) = messages
         .last_mut()
         .and_then(|m| m["content"].as_array_mut())
-    else {
-        return;
-    };
-    // 思考块与空文本不能带标记。
-    let cacheable = |block: &Value| match block["type"].as_str() {
-        Some("text") => block["text"].as_str().is_some_and(|t| !t.is_empty()),
-        Some("tool_result") => match &block["content"] {
-            Value::String(text) => !text.is_empty(),
-            Value::Array(parts) => !parts.is_empty(),
-            _ => false,
-        },
-        Some("image" | "tool_use" | "document") => true,
-        _ => false,
-    };
-    if let Some(block) = blocks.iter_mut().rev().find(|b| cacheable(b)) {
+        && let Some(block) = blocks.iter_mut().rev().find(|b| cacheable(b))
+    {
         block["cache_control"] = marker;
     }
 }

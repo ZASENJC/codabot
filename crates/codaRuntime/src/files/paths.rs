@@ -1,4 +1,4 @@
-use super::{FilePolicy, FileResult};
+use super::{FilePolicy, FileResult, WorkspaceMode};
 use coda_core::{
     lease::Leases,
     storage::{PathKey, ScopedFiles, StorageError},
@@ -264,6 +264,87 @@ impl WorkspaceFiles {
             return Err("全局技能目录仅供本机读取".into());
         }
         Ok(target)
+    }
+
+    /// 供原生文档工具（`documents`）复用工作区边界、Bot 目录隔离与受保护路径校验；
+    /// `allowOpenDocument` 为 `true` 时允许修改正在打开的二进制文档（经 `DocSessionManager` 走活会话）。
+    pub fn resolveDocumentTarget(
+        &self,
+        input: &str,
+        write: bool,
+        policy: &FilePolicy,
+        allowOpenDocument: bool,
+    ) -> FileResult<(PathBuf, String, String)> {
+        let target = self.resolve(input, write, false)?;
+        if write {
+            if policy.mode != WorkspaceMode::ReadWrite {
+                return Err("当前对话对工作区仅有只读权限，不能修改或创建文档".into());
+            }
+            if target.relative.is_empty()
+                || [&self.workspace.path, &self.cwd()]
+                    .iter()
+                    .any(|p| relative(&target.absolute, p).is_some())
+            {
+                return Err("不能修改工作区根目录".into());
+            }
+            if target
+                .relative
+                .split('/')
+                .any(|seg| seg.eq_ignore_ascii_case(".memory"))
+            {
+                return Err("这是内部记忆档案目录，请通过记忆工具或记忆面板维护".into());
+            }
+            let key = PathKey::resolve(&target.absolute).map_err(error)?;
+            checkProtectedPathKey(&key, policy.protectedPaths)?;
+            if !allowOpenDocument {
+                checkProtectedPathKey(&key, policy.openDocuments)?;
+            }
+            for protected in policy.protectedPaths {
+                if relative(protected, &target.absolute).is_some()
+                    || relative(&target.absolute, protected).is_some()
+                {
+                    return Err("这是内部受保护文件，不能修改".into());
+                }
+            }
+            if !allowOpenDocument {
+                for opened in policy.openDocuments {
+                    if relative(opened, &target.absolute).is_some()
+                        || relative(&target.absolute, opened).is_some()
+                    {
+                        return Err("文档正在打开中，请通过文档会话工具编辑".into());
+                    }
+                }
+            }
+            if let Some(id) = &self.grant.botStoreId
+                && let Some(rel) = relative(&self.workspace.path, &target.absolute)
+            {
+                let first = top(&rel);
+                if !(first.eq_ignore_ascii_case(id)
+                    || matches!(first, "shared" | "assets" | "skill"))
+                {
+                    return Err("请写入自己的文件夹或共享目录".into());
+                }
+                if self.grant.restricted && first == "skill" {
+                    return Err("受限设备不允许修改技能目录".into());
+                }
+            }
+        } else {
+            // 读取前经 ScopedFiles::stat 校验无符号链接越出工作区边界
+            target.scope.stat(&target.relative).map_err(error)?;
+        }
+
+        let scopeRoot = [
+            self.globalSkills.as_ref(),
+            self.bound.as_ref(),
+            Some(&self.workspace),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|root| std::ptr::eq(&root.scope, target.scope))
+        .map(|root| root.path.clone())
+        .unwrap_or_else(|| self.workspace.path.clone());
+
+        Ok((scopeRoot, target.relative, self.grant.clientId.clone()))
     }
 
     pub(super) fn writable(

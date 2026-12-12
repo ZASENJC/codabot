@@ -5,7 +5,7 @@
     width="920px"
     wide
     :closeOnBackdrop="false"
-    @update:modelValue="emit('update:modelValue', $event)">
+    @update:modelValue="closeMerge">
     <div class="conflictBody">
       <div class="conflictBanner" role="alert">
         <icon-alert-triangle :size="18" aria-hidden="true" />
@@ -19,7 +19,7 @@
         <section class="diffColumn">
           <header class="diffColHeader">
             <span>远端最新版本 (v{{ latest.revision }})</span>
-            <button type="button" class="miniBtn" @click="useRemoteText">全部填入合并区</button>
+            <button type="button" class="miniBtn" :disabled="busy" @click="useRemoteText">全部填入合并区</button>
           </header>
           <div class="diffLines">
             <div
@@ -37,17 +37,19 @@
         <section class="diffColumn">
           <header class="diffColHeader">
             <span>我的本地草稿（可直接在下方合并编辑）</span>
-            <button type="button" class="miniBtn" @click="useLocalText">重置为我的草稿</button>
+            <button type="button" class="miniBtn" :disabled="busy" @click="useLocalText">重置为我的草稿</button>
           </header>
           <div class="mergeInputs">
             <input
               v-model="mergedTitle"
+              :readonly="busy"
               type="text"
               class="titleInput"
               aria-label="合并后的文档标题"
               placeholder="文档标题" />
             <textarea
               v-model="mergedMd"
+              :readonly="busy"
               class="mergeTextarea"
               rows="12"
               aria-label="合并后的 Markdown 正文" />
@@ -68,7 +70,7 @@
         variant="secondary"
         size="medium"
         :disabled="busy"
-        @click="emit('resolve', { action: 'saveCopy', title: localTitle, contentMd: localMd })">
+        @click="emit('resolve', { action: 'saveCopy', title: mergedTitle.trim() || localTitle, contentMd: mergedMd })">
         <icon-copy :size="15" aria-hidden="true" />
         <span>另存为新文档副本</span>
       </actionButton>
@@ -76,7 +78,7 @@
         variant="ink"
         size="medium"
         :loading="busy"
-        :disabled="!mergedTitle.trim()"
+        :disabled="busy || !mergedTitle.trim()"
         @click="emit('resolve', { action: 'merge', title: mergedTitle.trim(), contentMd: mergedMd })">
         <icon-git-merge :size="15" aria-hidden="true" />
         <span>合并编辑后保存（基于 v{{ latest.revision }}）</span>
@@ -93,7 +95,7 @@ import collabModal from "./collabModal.vue";
 import { computeLineDiff } from "./diffUtils";
 import type { WorkspaceDocument } from "./api";
 
-const { components: { actionButton } } = useHost();
+const { confirmDialog, components: { actionButton } } = useHost();
 
 const props = defineProps<{
   modelValue: boolean;
@@ -111,14 +113,23 @@ const emit = defineEmits<{
 const mergedTitle = ref(props.localTitle);
 const mergedMd = ref(props.localMd);
 
-watch(
-  () => [props.modelValue, props.localTitle, props.localMd, props.latest.revision],
-  () => {
-    mergedTitle.value = props.localTitle;
-    mergedMd.value = props.localMd;
-  },
-  { immediate: true },
-);
+async function closeMerge() {
+  if (props.busy) return;
+  if (mergedTitle.value !== props.localTitle || mergedMd.value !== props.localMd) {
+    const discard = await confirmDialog.confirm("关闭会放弃合并区的修改，原草稿仍会保留。", "放弃合并修改？", {
+      confirmButtonText: "放弃合并修改",
+      cancelButtonText: "继续合并",
+      type: "warning",
+    }).then(() => true, () => false);
+    if (!discard || props.busy) return;
+  }
+  emit("update:modelValue", false);
+}
+
+// 二次冲突只更新远端对照，不能重置正在合并的文字。
+watch(() => props.modelValue, open => {
+  if (open) useLocalText();
+});
 
 const diffLines = computed(() => computeLineDiff(props.latest.contentMd || "", props.localMd || ""));
 

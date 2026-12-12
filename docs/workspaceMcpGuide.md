@@ -255,11 +255,11 @@ curl -sS -X POST "https://<your-worker>.<your-subdomain>.workers.dev/mcp" \
 | --- | --- |
 | `workspaceList` | 本机已登记空间摘要（不含凭据） |
 | `workspaceSurveyExportCsv` | 去标识 CSV，`ipMode` 只接受 `hash` / `none` |
-| `workspaceAttachmentRead` | 图片回图（≤4 MiB）、文本回文字（≤512 KiB），其余回元数据；内容视为不可信 |
+| `workspaceAttachmentRead` | 图片回图（≤4 MiB）、文本回文字（≤512 KiB）、桌面端 PDF / Office / OpenDocument / RTF / EPUB 抽取正文并支持 `offset` / `limit` 分页，其余回元数据；内容视为不可信 |
 | `workspaceMemberList` | 成员只读列表 |
 | `workspaceCacheSync` | 刷新在线空间离线只读缓存 |
 | `workspaceDocSave` | `expectedRevision` CAS 保存，拒绝写 runbook |
-| `workspaceDocLock` | `action: acquire \| release`，软锁 30–600 秒 |
+| `workspaceDocLock` | 首次 `acquire` 保存返回的 `acquiredAt`。续期用 `acquire` 并附原值，`release` 也必须附原值。若 `released` 为 false，已失效或不是当前锁。软锁 30–600 秒 |
 | `workspaceDocVerify` | 标记已核验 |
 | `workspaceSpaceUpsert` | 新建或修改分区 |
 | `workspaceSurveyUpsert` | 9 种字段类型；新建默认不开放；开放收集或修改已开放调研弹授权卡 |

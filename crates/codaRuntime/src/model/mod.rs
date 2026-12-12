@@ -227,6 +227,9 @@ impl BoundModel {
     pub fn description(&self) -> &ModelDescription {
         &self.description
     }
+    pub(crate) fn workspace(&self) -> &str {
+        &self.workspace
+    }
     pub(crate) fn isLocalOwner(&self) -> bool {
         self.selection.device == DeviceAccess::LocalOwner
     }

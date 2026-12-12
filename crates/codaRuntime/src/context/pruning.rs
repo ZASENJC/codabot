@@ -1,8 +1,12 @@
 use super::{ProjectionHost, ProjectionOptions, checkCancellation};
 use anyhow::{Result, anyhow};
 use coda_kernel::embedded::{CancellationToken, Content, Message, ToolResult};
+use coda_kernel::transport::toolOutputPrefix;
 use serde_json::{Value, json};
-use std::{borrow::Cow, collections::HashMap};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+};
 
 const minLength: usize = 1200;
 const keepLength: usize = 200;
@@ -56,49 +60,34 @@ fn selectPruneIndex(
     (saving >= minSaving).then_some(next).flatten()
 }
 
-fn textParts(message: &Value) -> impl Iterator<Item = &str> {
-    message["content"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|part| {
-            (part["type"] == "text")
-                .then(|| part["text"].as_str())
-                .flatten()
-        })
-}
-
-fn textLength(message: &Value) -> usize {
-    textParts(message).map(utf16Len).sum()
-}
-
 fn findBoundary(messages: &[Cow<'_, Value>], id: &str) -> Option<usize> {
-    messages
+    let mut matches = messages
         .iter()
-        .position(|m| !id.is_empty() && m["role"] == "toolResult" && m["toolCallId"] == id)
+        .enumerate()
+        .filter(|(_, m)| !id.is_empty() && m["role"] == "toolResult" && m["toolCallId"] == id);
+    let (index, _) = matches.next()?;
+    matches.next().is_none().then_some(index)
 }
 
-fn pruneMessage(message: &mut Cow<'_, Value>) {
-    let text = textParts(message).collect::<Vec<_>>().join("\n");
-    let note = pruneText(&text, keepLength);
-    let mut blocks = vec![json!({"type":"text", "text": note})];
-    blocks.extend(
-        message["content"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|p| p["type"] != "text")
-            .cloned(),
-    );
-    message.to_mut()["content"] = Value::Array(blocks);
+fn pruneMessage(message: &mut Cow<'_, Value>, length: usize, workspace: &str) {
+    let Some(text) = message["content"][0]["text"].as_str() else {
+        return;
+    };
+    let prefix = toolOutputPrefix(text, keepLength, workspace);
+    let omitted = length - prefix.encode_utf16().count();
+    let note =
+        format!("{prefix}\n[Earlier tool output: {omitted} UTF-16 units omitted to save context.]");
+    message.to_mut()["content"] = json!([{"type":"text", "text":note}]);
 }
 
 pub(super) fn prune(
     messages: &mut [Cow<'_, Value>],
+    lengths: &[Option<usize>],
     branch: &[Value],
     nowMs: i64,
     host: &mut (impl ProjectionHost + ?Sized),
     cancel: &CancellationToken,
+    workspace: &str,
 ) -> Result<()> {
     let saved = branch
         .iter()
@@ -111,10 +100,6 @@ pub(super) fn prune(
         .iter()
         .rposition(|m| m["role"] == "user")
         .unwrap_or(messages.len());
-    let lengths: Vec<_> = messages
-        .iter()
-        .map(|m| (m["role"] == "toolResult").then(|| textLength(m)))
-        .collect();
     let cold = messages
         .iter()
         .rev()
@@ -122,19 +107,22 @@ pub(super) fn prune(
         .and_then(|m| m["timestamp"].as_f64())
         .is_some_and(|t| nowMs as f64 - t > 300_000.0);
     let minSaving = if cold { 8_000 } else { 80_000 };
-    if let Some(nextIdx) = selectPruneIndex(&lengths, boundary, end, minSaving)
-        && let Some(id) = messages[nextIdx]["toolCallId"]
+    if let Some(index) = selectPruneIndex(lengths, boundary, end, minSaving)
+        && let Some(_) = messages[index]["toolCallId"]
             .as_str()
             .filter(|id| !id.is_empty())
     {
         checkCancellation(cancel)?;
-        host.appendCustom("codaPrune", json!({"toolCallId":id}))?;
-        boundary = findBoundary(messages, id);
+        host.appendCustom(
+            "codaPrune",
+            json!({"toolCallId":messages[index]["toolCallId"]}),
+        )?;
+        boundary = Some(index);
     }
     if let Some(index) = boundary {
-        for message in &mut messages[..=index] {
-            if message["role"] == "toolResult" && textLength(message) > minLength {
-                pruneMessage(message);
+        for (message, length) in messages[..=index].iter_mut().zip(lengths) {
+            if let Some(length) = length.filter(|len| *len > minLength) {
+                pruneMessage(message, length, workspace);
             }
         }
     }
@@ -290,11 +278,13 @@ fn progressKey(row: &Value) -> Option<(String, u64)> {
 
 pub(super) fn progress(
     messages: &mut [Cow<'_, Value>],
+    lengths: &[Option<usize>],
     branch: &[Value],
     host: &mut (impl ProjectionHost + ?Sized),
     options: &ProjectionOptions,
     cancel: &CancellationToken,
-) -> Result<()> {
+) -> Result<HashSet<String>> {
+    let mut appended = HashSet::new();
     let mut notes: HashMap<_, _> = branch
         .iter()
         .filter(|r| r["type"] == "custom" && r["customType"] == "codaToolProgressNote")
@@ -328,7 +318,11 @@ pub(super) fn progress(
             }
         }
     }
-    for message in messages.iter_mut().filter(|m| m["role"] == "toolResult") {
+    for (message, length) in messages
+        .iter_mut()
+        .zip(lengths)
+        .filter(|(m, _)| m["role"] == "toolResult")
+    {
         let Some(note) = progressKey(message)
             .and_then(|key| notes.get(&key))
             .filter(|s| !s.is_empty())
@@ -345,7 +339,13 @@ pub(super) fn progress(
                 .as_array_mut()
                 .ok_or_else(|| anyhow!("工具结果正文无效"))?
                 .push(block);
+            // 只记录本次确实给可摘录的单段正文追加了独立进度块的调用。
+            if length.is_some()
+                && let Some(id) = message["toolCallId"].as_str()
+            {
+                appended.insert(id.to_owned());
+            }
         }
     }
-    Ok(())
+    Ok(appended)
 }

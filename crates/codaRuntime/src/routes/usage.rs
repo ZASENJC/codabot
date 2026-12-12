@@ -1,11 +1,7 @@
 //! 每日文本模型用量账本（`<data>/dailyUsage.json`）与 `GET /api/usage/{daily,activity}`。
 #![allow(non_snake_case, non_upper_case_globals)]
 use super::{Caller, Control, Fail, Reply, invalidField, strictObject};
-use crate::{
-    dispatch::RequestSource,
-    media::{storage::writeAtomicFile, validation::hasMediaModelPrice},
-    turn::TurnError,
-};
+use crate::{dispatch::RequestSource, media::storage::writeAtomicFile, turn::TurnError};
 use axum::http::StatusCode;
 use chrono::{Datelike, Duration, Local, NaiveDate};
 use coda_core::storage::{LockKind, PathKey, WriteQueue};
@@ -110,7 +106,8 @@ fn loadLedgerSync(dataDir: &Path) -> Result<Ledger, Fail> {
     Ok(parsed)
 }
 
-fn estimateUsd(pricing: Option<&Value>, usage: TokenUsage) -> Option<f64> {
+// 返回已计价的美元金额和未计价的 Token 数。无可用计价方式时，整次请求未计价。
+fn estimateUsd(pricing: Option<&Value>, usage: TokenUsage) -> Option<(f64, f64)> {
     let pricing = pricing?.as_object()?;
     if pricing
         .get("unsupportedReason")
@@ -118,43 +115,47 @@ fn estimateUsd(pricing: Option<&Value>, usage: TokenUsage) -> Option<f64> {
     {
         return None;
     }
-    if !hasMediaModelPrice(Some(&Value::Object(pricing.clone()))) {
-        return None;
-    }
-    let ratio = pricing
-        .get("groupRatio")
-        .and_then(Value::as_f64)
-        .filter(|n| n.is_finite() && *n > 0.0)
-        .unwrap_or(1.0);
-    if pricing.get("quotaType").and_then(Value::as_i64) == Some(1) {
-        return pricing
-            .get("callPrice")
-            .and_then(Value::as_f64)
-            .filter(|n| n.is_finite())
-            .map(|c| c * ratio);
+    // 文本目录允许明确的零价，缺价不能补零，也不能套用其他类别的单价。
+    let rate = |value: &Value| value.as_f64().filter(|n| n.is_finite() && *n >= 0.0);
+    let ratio = match pricing.get("groupRatio") {
+        Some(value) => rate(value).filter(|n| *n > 0.0)?,
+        None => 1.0,
+    };
+    match pricing.get("quotaType")?.as_i64()? {
+        1 => {
+            let usd = rate(pricing.get("callPrice")?)? * ratio;
+            return usd.is_finite().then_some((usd, 0.0));
+        }
+        0 => {}
+        _ => return None,
     }
     let rates = pricing.get("tokenPrices")?.as_object()?;
-    let inputRate = rates.get("input")?.as_f64()?;
-    let outputRate = rates.get("output").and_then(Value::as_f64).unwrap_or(0.0);
-    let cacheReadRate = rates
-        .get("cacheRead")
-        .and_then(Value::as_f64)
-        .unwrap_or(inputRate);
-    let cacheWriteRate = rates
-        .get("cacheWrite")
-        .and_then(Value::as_f64)
-        .unwrap_or(inputRate);
-    let perMillion = (usage.input as f64) * inputRate
-        + (usage.output as f64) * outputRate
-        + (usage.cacheRead as f64) * cacheReadRate
-        + (usage.cacheWrite as f64) * cacheWriteRate;
-    Some(perMillion / 1_000_000.0 * ratio)
+    let mut usd = 0.0;
+    let mut unpricedTokens = 0.0;
+    for (key, tokens) in [
+        ("input", usage.input),
+        ("output", usage.output),
+        ("cacheRead", usage.cacheRead),
+        ("cacheWrite", usage.cacheWrite),
+    ] {
+        let cost = rates
+            .get(key)
+            .and_then(rate)
+            .map(|price| tokens as f64 / 1_000_000.0 * price * ratio);
+        if let Some(amount) = cost.filter(|amount| amount.is_finite()) {
+            usd += amount;
+        } else {
+            unpricedTokens += tokens as f64;
+        }
+    }
+    usd.is_finite().then_some((usd, unpricedTokens))
 }
 
 /// 异步记账，失败不影响模型响应（对照 `recordModelUsage`）。
 pub(crate) fn recordModelUsage(dataDir: PathBuf, model: UsageModelInfo, usage: TokenUsage) {
-    let total = usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
-    if total == 0 {
+    let total =
+        usage.input as f64 + usage.output as f64 + usage.cacheRead as f64 + usage.cacheWrite as f64;
+    if total == 0.0 {
         return;
     }
     tokio::task::spawn_blocking(move || {
@@ -186,7 +187,8 @@ pub(crate) fn recordModelUsage(dataDir: PathBuf, model: UsageModelInfo, usage: T
             Err(err) if err.kind() == io::ErrorKind::NotFound => Ledger::default(),
             Err(_) => return,
         };
-        let usd = estimateUsd(model.pricing.as_ref(), usage);
+        let (usd, unpricedTokens) =
+            estimateUsd(model.pricing.as_ref(), usage).unwrap_or((0.0, total));
         let dayMap = ledger.days.entry(day).or_default();
         let prev = dayMap.get(&model.modelId);
         let next = UsageEntry {
@@ -197,9 +199,8 @@ pub(crate) fn recordModelUsage(dataDir: PathBuf, model: UsageModelInfo, usage: T
             output: prev.map_or(0.0, |p| p.output) + usage.output as f64,
             cacheRead: prev.map_or(0.0, |p| p.cacheRead) + usage.cacheRead as f64,
             cacheWrite: prev.map_or(0.0, |p| p.cacheWrite) + usage.cacheWrite as f64,
-            usd: prev.map_or(0.0, |p| p.usd) + usd.unwrap_or(0.0),
-            unpricedTokens: prev.map_or(0.0, |p| p.unpricedTokens)
-                + if usd.is_none() { total as f64 } else { 0.0 },
+            usd: prev.map_or(0.0, |p| p.usd) + usd,
+            unpricedTokens: prev.map_or(0.0, |p| p.unpricedTokens) + unpricedTokens,
         };
         dayMap.insert(model.modelId, next);
         ledger.days.retain(|k, _| k.as_str() >= oldest.as_str());

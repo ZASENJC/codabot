@@ -187,12 +187,78 @@ function parseBoundedInt(raw: string | undefined, fallback: number, min: number,
   return max !== undefined ? Math.min(max, clamped) : clamped;
 }
 
+const fallbackBatchPageSize = 200;
+const maxFallbackPages = 25;
+const d1BatchChunkSize = 20;
+
+function buildUpdateStatement(
+  db: D1Database,
+  item: ItemRow,
+  outcome: PreprocessedResult,
+  now: number,
+): D1PreparedStatement {
+  return db
+    .prepare(
+      `UPDATE items
+       SET zhTitle = ?1, oneLiner = ?2, tagsJson = ?3, funScore = ?4,
+           llmEnriched = 1, updatedAt = ?5
+       WHERE id = ?6`,
+    )
+    .bind(
+      outcome.zhTitle,
+      outcome.oneLiner,
+      JSON.stringify(outcome.tags),
+      outcome.funScore,
+      now,
+      item.id,
+    );
+}
+
+async function flushStatements(db: D1Database, statements: D1PreparedStatement[]): Promise<void> {
+  for (let i = 0; i < statements.length; i += d1BatchChunkSize) {
+    await db.batch(statements.slice(i, i + d1BatchChunkSize));
+  }
+}
+
+async function drainFallbackPreprocess(db: D1Database, now: number): Promise<number> {
+  let processed = 0;
+  for (let page = 0; page < maxFallbackPages; page++) {
+    const pending = await db
+      .prepare(
+        `SELECT * FROM items
+         WHERE llmEnriched = 0
+         ORDER BY hotScore DESC, publishedAt DESC
+         LIMIT ?1`,
+      )
+      .bind(fallbackBatchPageSize)
+      .all<ItemRow>();
+
+    if (pending.results.length === 0) break;
+
+    const statements = pending.results.map(item =>
+      buildUpdateStatement(db, item, fallbackPreprocess(item), now),
+    );
+    await flushStatements(db, statements);
+    processed += pending.results.length;
+
+    if (pending.results.length < fallbackBatchPageSize) break;
+  }
+  return processed;
+}
+
 export async function preprocessPendingItems(
   db: D1Database,
   env: Env,
   now: number,
 ): Promise<{ processed: number; llmCalls: number; degraded: boolean }> {
   const dailyCap = parseBoundedInt(env.NEWS_LLM_DAILY_CAP, 40, 0);
+  const llmConfigured = Boolean(env.LLM_API_KEY?.trim() && env.LLM_BASE_URL?.trim());
+
+  if (!llmConfigured || dailyCap <= 0) {
+    const processed = await drainFallbackPreprocess(db, now);
+    return { processed, llmCalls: 0, degraded: true };
+  }
+
   const batchLimit = parseBoundedInt(env.NEWS_LLM_BATCH_LIMIT, 20, 1, 40);
   const pending = await db
     .prepare(
@@ -205,19 +271,18 @@ export async function preprocessPendingItems(
     .all<ItemRow>();
 
   if (pending.results.length === 0) {
-    return { processed: 0, llmCalls: 0, degraded: !env.LLM_API_KEY?.trim() || !env.LLM_BASE_URL?.trim() || dailyCap <= 0 };
+    return { processed: 0, llmCalls: 0, degraded: false };
   }
 
   const day = beijingDay(now);
-  let llmConfigured = Boolean(env.LLM_API_KEY?.trim() && env.LLM_BASE_URL?.trim());
   let circuitOpen = false;
   let llmCalls = 0;
-  let degraded = !llmConfigured;
+  let degraded = false;
 
   const statements: D1PreparedStatement[] = [];
   for (const item of pending.results) {
     let outcome: PreprocessedResult | null = null;
-    if (llmConfigured && !circuitOpen) {
+    if (!circuitOpen) {
       const reserved = await reserveLlmQuota(db, day, dailyCap, now);
       if (!reserved) {
         circuitOpen = true;
@@ -239,31 +304,18 @@ export async function preprocessPendingItems(
       outcome = fallbackPreprocess(item);
     }
 
-    statements.push(
-      db
-        .prepare(
-          `UPDATE items
-           SET zhTitle = ?1, oneLiner = ?2, tagsJson = ?3, funScore = ?4,
-               llmEnriched = 1, updatedAt = ?5
-           WHERE id = ?6`,
-        )
-        .bind(
-          outcome.zhTitle,
-          outcome.oneLiner,
-          JSON.stringify(outcome.tags),
-          outcome.funScore,
-          now,
-          item.id,
-        ),
-    );
+    statements.push(buildUpdateStatement(db, item, outcome, now));
   }
 
-  for (let i = 0; i < statements.length; i += 20) {
-    await db.batch(statements.slice(i, i + 20));
+  await flushStatements(db, statements);
+  let processed = pending.results.length;
+
+  if (circuitOpen) {
+    processed += await drainFallbackPreprocess(db, now);
   }
 
   return {
-    processed: pending.results.length,
+    processed,
     llmCalls,
     degraded,
   };

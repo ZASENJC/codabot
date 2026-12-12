@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     approval::ApprovedCall,
-    files::{FilePolicy, ImageOptions, WorkspaceFiles, WorkspaceMode},
+    files::{ImageOptions, OwnedFilePolicy, WorkspaceFiles, WorkspaceMode},
     memory::{MemoryContext, MemoryEmbedder, MemoryStore},
     shell::{ShellMode, ShellRequest, runShell, services},
 };
@@ -27,6 +27,9 @@ fn finished(approved: &ApprovedCall, result: Result<Value>) -> Result<KernelTool
 }
 #[async_trait]
 impl ApprovedExecutor for FileExecutor {
+    fn effect(&self, name: &str) -> ToolEffect {
+        ToolEffect::files(name)
+    }
     async fn execute(
         &self,
         approved: ApprovedCall,
@@ -36,26 +39,24 @@ impl ApprovedExecutor for FileExecutor {
         let files = self.files.clone();
         let policy = self.policy.clone();
         let image = self.image;
-        tokio::task::spawn_blocking(move || {
-            let current = policy()?;
-            approved.checkActive()?;
-            let result = files
-                .execute(
-                    approved.name(),
-                    approved.params(),
-                    &FilePolicy {
-                        mode: current.mode,
-                        protectedPaths: &current.protectedPaths,
-                        openDocuments: &current.openDocuments,
-                        builtinSkills: &current.builtinSkills,
-                    },
-                    &image,
-                    &cancel,
-                )
-                .map_err(anyhow::Error::msg);
-            finished(&approved, result)
-        })
-        .await?
+        let current = tokio::task::spawn_blocking(move || policy()).await??;
+        approved.checkActive()?;
+        let result = files
+            .executeAsync(
+                approved.name().to_owned(),
+                approved.params().clone(),
+                OwnedFilePolicy {
+                    mode: current.mode,
+                    protectedPaths: current.protectedPaths,
+                    openDocuments: current.openDocuments,
+                    builtinSkills: current.builtinSkills,
+                },
+                image,
+                cancel,
+            )
+            .await
+            .map_err(anyhow::Error::msg);
+        finished(&approved, result)
     }
 }
 pub struct ShellExecutor {
@@ -67,6 +68,12 @@ pub struct ShellExecutor {
 }
 #[async_trait]
 impl ApprovedExecutor for ShellExecutor {
+    fn effect(&self, name: &str) -> ToolEffect {
+        match name {
+            "bashOutput" => ToolEffect::Session,
+            _ => ToolEffect::External,
+        }
+    }
     async fn execute(
         &self,
         approved: ApprovedCall,
@@ -108,6 +115,14 @@ impl ApprovedExecutor for ShellExecutor {
                 let result = services::start(owner, command, &cwd, path.as_deref(), || {
                     cancel.is_cancelled() || approved.checkActive().is_err()
                 });
+                if let Err(error) = &result
+                    && matches!(
+                        error.kind(),
+                        std::io::ErrorKind::Interrupted | std::io::ErrorKind::TimedOut
+                    )
+                {
+                    approved.uncertain();
+                }
                 return finished(&approved, result.map_err(Into::into));
             }
             let timeout = args
@@ -129,6 +144,12 @@ impl ApprovedExecutor for ShellExecutor {
                     }
                 }),
             );
+            // 正常非零退出仍有进程回执；超时、被中断或丢失进程输出则不能假定未生效。
+            if let Err(error) = &result
+                && error.kind() != std::io::ErrorKind::InvalidInput
+            {
+                approved.uncertain();
+            }
             finished(&approved, result.map_err(Into::into))
         })
         .await?

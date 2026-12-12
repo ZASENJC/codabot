@@ -256,6 +256,17 @@ Section "Uninstall"
     IfErrors uninstallFailed
   ${EndIf}
   ClearErrors
+  ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${appName}"
+  IfErrors skipAutoStartCleanup
+  StrCpy $1 '$\"$INSTDIR\'
+  StrLen $2 $1
+  StrCpy $3 $0 $2
+  ${If} $3 == $1
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${appName}"
+  ${EndIf}
+skipAutoStartCleanup:
+  ClearErrors
+  ClearErrors
   ; ACT: 清理成功后才移除卸载入口；文件被占用时保留入口供用户重试。
   Delete "$INSTDIR\UninstallNSIS.exe"
   IfErrors uninstallFailed

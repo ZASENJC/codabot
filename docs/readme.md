@@ -31,13 +31,15 @@
 
 ## 立项设计
 
+- [News 官方推送与客户端同步](./newsOfficialFeedDesign.md)
+
 各立项的阶段状态以文档开头的状态行与 [文档地图](./docMap.md) 为准，这里只列主题。
 
 - [内置工具原生 Rust 化与客户端构建链去 Bun](./nativeToolsAndRustBuildDesign.md)：内置工具原生化与 `build.rs` 去 Bun（已完成），`cargo xtask` 构建发版编排（规划中）。
 - [Coda for Science](./scienceDesign.md)：双安装形态、嵌入 Coda Bot、论文工作区、学术信源、多模型圆桌与绘图留痕。
 - [Coda for Work 协作空间](./workWorkspaceDesign.md)、[协作空间工具包](./workWorkspaceToolkitDesign.md) 与 [Workspace MCP 接入指南](./workspaceMcpGuide.md)：离线本地与自建 `apps/workspace` 双形态、协作空间原生工具及三个 MCP 出口。
-- [Coda 通用原生文档引擎总纲](./codaDocsDesign.md)（附 [D0a–D0c 底座与读取修复](./codaDocsCoreDesign.md)、[D1 / D4 PDF](./codaDocsPdfDesign.md)、[D2 Word](./codaDocsWordDesign.md)、[D3 Excel](./codaDocsExcelDesign.md)、[D5 PPT](./codaDocsPptDesign.md)）：纯 Rust + 许可白名单依赖的 Word / Excel / PDF / PPT 读取、查看、编辑与生成底层模块（`crates/codaDocs`）及共享前端包 `@coda/doc-editors`，能力归 Coda for Work 并服务全仓各模块；v1 只交付桌面三端（立项设计定稿，D0a–D5 未开工）。
-- [模块分屏与独立窗口](./moduleSplitDesign.md)：从左侧一级入口导航轨把模块拖到页面里左右 / 上下分屏（分区尺寸可调），或拖出窗口单独显示；仅桌面 Coda Bot（MS0–MS3 已在立项分支实现，未合入 `dev`）。
+- [Coda 通用原生文档引擎总纲](./codaDocsDesign.md)（附 [D0a–D0c 底座与读取修复](./codaDocsCoreDesign.md)、[D1 / D4 PDF](./codaDocsPdfDesign.md)、[D2 Word](./codaDocsWordDesign.md)、[D3 Excel](./codaDocsExcelDesign.md)、[D5 PPT](./codaDocsPptDesign.md)）：纯 Rust + 许可白名单依赖的 Word / Excel / PDF / PPT 读取、查看、编辑与生成底层模块（`crates/codaDocs`）及共享前端包 `@coda/doc-editors`，能力归 Coda for Work 并服务全仓各模块；v1 只交付桌面三端（D0a–D5 已实现，待跨平台验收）。
+- [模块分屏与独立窗口](./moduleSplitDesign.md)：从左侧一级入口导航轨把模块拖到页面里左右 / 上下分屏（分区尺寸可调），或拖出窗口单独显示；仅桌面 Coda Bot（MS0–MS3 已合入 `dev`，Linux 虚拟显示已部分验证）。
 - [Coda Harness 远程 VPS 侧边栏](./harnessRemoteDesign.md)：真实 TUI 操控、文件与端口、工作树镜像同步。
 - [Coda Harness 远程工具包开放](./harnessRemoteToolkitDesign.md)：侧栏 VPS 能力做成工具，开放给 codacli、ACP 内核与对外 MCP。
 - [Coda Harness 远程联调](./harnessRemoteLinkDesign.md)：远端 Agent 读写本机同步工作区、请求本机命令。
@@ -45,6 +47,7 @@
 - [Coda Harness 外部 ACP 内核接入](./harnessAcpDesign.md) 与 [本机 DeepSeek Harness 内核](./harnessDshDesign.md)：`agy acp` 与 `dsh --profile acp` 两个本机 ACP 内核。
 - [Coda Harness 本机 Codex CLI 与会话性能优化](./harnessCodexDesign.md)：原生与 Coda 模型通道、会话恢复、Claude Code 与 Antigravity 性能优化和跨平台验收。
 - [Coda Harness 会话指令](./harnessSlashCommandsDesign.md)：技能与面板动作搜索、ACP 命令来源与键盘交互。
+- [工作连续性与用量可信度修复计划](./productReliabilityPlan.md)（分支已实现，待实机验收）。覆盖草稿与版本保护、独立窗口、远程发送、记忆纠错、生成预算、上下文、费用与统计九项验收。
 - [Coda Harness 问题修复计划](./harnessFixPlan.md)：五路只读审查汇总的 6 个工作流 48 条修复与执行规则。
 - [受控浏览器安全与能力加固](./browserUseDesign.md)：网页污点、外传闸门、敏感输入交还主人与远程接管面板。
 - [Coda Bot 分层记忆与周期整理](./tieredMemoryDesign.md)：高低熵分层、周期整理、遗忘与旁路提取。
@@ -53,6 +56,7 @@
 - [持久化会话目标与自动续跑](./sessionGoalDesign.md)：`sessionGoal` 与自动续跑。
 - [IM 连接改造（首期 QQ）](./imConnectorDesign.md)：收发分离、权限连接器与 QQ 会话记忆。
 - [客户端诊断日志](./diagnosticLogDesign.md)：后端 `tracing` 落盘、请求编号与问题反馈附带日志。
+- [远控媒体与显示器升级](./remoteDesktopMediaDesign.md)（计划分支实现，待实机验收），覆盖动态尺寸、GPU 传递、Wayland、多编码协商、物理与虚拟显示器。
 - [Coda Bot 宿主机桌面远程控制](./remoteDesktopDesign.md)：常驻、局域网查看、虚拟指针，以及键鼠控制（RD1c）与自建 TURN 查看端中转（RD2a，已合入 `dev`，含 [`deploy/selfHostedTurn/`](../deploy/selfHostedTurn/readme.md)，待 Windows 跨网与多缩放实机验收）与规划中的官方有限中转节点（RD2c，`RD-D19`）。
 - [Coda News](./newsDesign.md)：科技 / AI 资讯伴侣模块、`apps/news` 聚合与全局伴随抽屉。
 - [Coda Bot Android 重构（卡牌舞台）](./mobileCodaDesign.md)：Android 卡牌舞台 MVP。
@@ -90,7 +94,7 @@
 | [codaScience](../crates/codaScience/readme.md) | Coda for Science 原生科研后端（论文独立工作区、四大信源、Zotero、多模态 OCR、圆桌与绘图留痕） |
 | [codaNews](../crates/codaNews/readme.md) | Coda News 原生本地资讯与伴读引擎（SQLite `<data>/news/news.db`、RSS/Atom/OPML、防 SSRF 抓正文与云端离线镜像） |
 | [codaMobile](../crates/codaMobile/readme.md) | 移动端协议校验、Android 服务桥与 iOS 登录/接力适配 |
-| [codaRemoteDesktop](../crates/codaRemoteDesktop/readme.md) | 宿主机桌面远程控制独立媒体工作进程（Windows DXGI/GDI、MF H.264 编解码、STUN 反射、`SendInput` 键鼠注入、`str0m` WebRTC，仅桌面 `product-bot` 可选链接） |
+| [codaRemoteDesktop](../crates/codaRemoteDesktop/readme.md) | 宿主机桌面远程控制独立媒体工作进程（Windows、macOS、Linux X11 / Wayland 采集、H.264 与可选 HEVC / AV1 编码、STUN 反射、键鼠注入、`str0m` WebRTC，仅桌面 `product-bot` 可选链接） |
 | [codaRuntime](../crates/codaRuntime/readme.md) | 桌面与 Android 全部原生业务：回合、审查、上下文与双库分层记忆、原生内置工具组与执行器、插件编译安装、内外部 MCP、媒体任务、宿主机远控控制面与前端登记路由 |
 
 ### 共享包（`packages/`）

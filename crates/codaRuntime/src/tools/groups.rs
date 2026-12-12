@@ -66,7 +66,7 @@ pub struct RunTarget {
     pub runId: String,
 }
 
-/// 每次更新保持原注册次序、工具来源及当前修订，供下一次模型请求和逐次授权共用。
+/// 从本次授权的注册项生成声明，供下一次模型请求和逐次授权共用。
 #[derive(Clone, Debug)]
 pub struct ToolSnapshot {
     pub revision: u64,
@@ -147,6 +147,23 @@ fn snapshot(
     tools.retain(|tool| !hidden.contains(tool.name()));
     if !groups.is_empty() {
         tools.push(loadTool(&groups)?);
+        // 分支只保存组序。每次从当前目录重建常驻项、loadTools 和各组，组内保持注册顺序。
+        // 跨组工具须等所有所属组都展开，归到最后展开的组，避免后续展开重排旧声明。
+        let mut order = BTreeMap::new();
+        for (index, name) in loaded.iter().enumerate() {
+            if let Some(group) = groups.iter().find(|g| &g.name == name) {
+                for tool in &group.tools {
+                    order.insert(tool.as_str(), index + 1);
+                }
+            }
+        }
+        tools.sort_by_key(|tool| {
+            if tool.source == Source::LoadTools {
+                Some(0)
+            } else {
+                order.get(tool.name()).copied()
+            }
+        });
     }
     if tools.len() > 256 {
         return Err(invalid("工具数量超过内核上限"));
@@ -319,7 +336,8 @@ impl RunTools {
             policy,
             cancel,
         )?;
-        let next = snapshot(revision, tools, self.initialGroups.clone(), &loaded)?;
+        let groups = intersectGroups(&self.initialGroups, &tools);
+        let next = snapshot(revision, tools, groups, &loaded)?;
         publish(
             target,
             &next,

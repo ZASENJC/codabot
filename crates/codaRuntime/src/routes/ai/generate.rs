@@ -9,7 +9,7 @@
 //! - 输出 SSE `text` / `reasoning` / `done` / `error`，客户端断开即取消上游流；
 //! - 完成后将 Token 用量记入 `<data>/dailyUsage.json`。
 //!
-//! - `FILE` 参考经 `crate::docExtract` 解码受支持纯文本或抽取 PDF/Office/EPUB/RTF/CSV 文字，
+//! - `FILE` 参考经 `coda_docs` 解码受支持纯文本或抽取 PDF/Office/EPUB/RTF/CSV 文字，
 //!   附输入大小、ZIP 炸弹前置校验、30 秒超时与输出长度上限。
 use super::super::{
     Caller, Control, Fail, Out,
@@ -19,7 +19,6 @@ use super::super::{
 use crate::{
     desktop::model::official,
     dispatch::RequestSource,
-    docExtract,
     media::{
         storage::{readWorkspaceReference, resolveSafePath},
         tasks::readProjectManifestAllowOffline,
@@ -150,7 +149,7 @@ async fn readReferences(directory: &Path, refs: &[Value]) -> Result<Vec<Resolved
                     .and_then(Value::as_str)
                     .filter(|s| (1..=128).contains(&s.encode_utf16().count()))
                     .ok_or_else(|| invalidField("references"))?;
-                let kind = docExtract::classifyFile(relPath, mime)
+                let kind = coda_docs::format::classifyFile(relPath, mime)
                     .ok_or_else(|| TurnError::bad("不支持此参考文件格式"))?;
                 let dirOwned = directory.to_path_buf();
                 let relOwned = relPath.to_owned();
@@ -159,15 +158,29 @@ async fn readReferences(directory: &Path, refs: &[Value]) -> Result<Vec<Resolved
                         .await
                         .map_err(|_| super::super::unavailable())??;
                 let decoded = match kind {
-                    docExtract::FileKind::PlainText => docExtract::decodeTextBytes(&bytes)
-                        .map_err(|e| TurnError::new(e.status, e.message))?,
-                    docExtract::FileKind::Document(format) => {
-                        let extracted = docExtract::extractDocumentText(relPath, bytes, format)
-                            .await
-                            .map_err(|e| TurnError::new(e.status, e.message))?;
+                    coda_docs::format::FileKind::PlainText => {
+                        coda_docs::format::decodeTextBytes(&bytes).map_err(|e| {
+                            TurnError::new(
+                                StatusCode::from_u16(e.status).unwrap_or(StatusCode::BAD_REQUEST),
+                                e.message,
+                            )
+                        })?
+                    }
+                    coda_docs::format::FileKind::Document(format) => {
+                        let extracted =
+                            coda_docs::extract::extractDocumentText(relPath, bytes, format, None)
+                                .await
+                                .map_err(|e| {
+                                    TurnError::new(
+                                        StatusCode::from_u16(e.status)
+                                            .unwrap_or(StatusCode::BAD_REQUEST),
+                                        e.message,
+                                    )
+                                })?;
                         totalExtractedTextBytes =
                             totalExtractedTextBytes.saturating_add(extracted.len());
-                        if totalExtractedTextBytes > docExtract::maxTotalExtractedTextBytes {
+                        if totalExtractedTextBytes > coda_docs::extract::maxTotalExtractedTextBytes
+                        {
                             return Err(TurnError::bad(&format!(
                                 "读取文档 {relPath} 失败：参考文档累计提取文本超过安全长度上限"
                             ))

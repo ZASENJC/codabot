@@ -19,7 +19,7 @@
           <span class="metricValue">{{ goal.segmentRounds }} / {{ goal.maxGoalRounds }}</span>
         </div>
         <div class="metricItem">
-          <span class="metricLabel">本段请求</span>
+          <span class="metricLabel">本段主会话生成尝试</span>
           <span class="metricValue">{{ goal.segmentRequests }} / {{ goal.maxGoalRequests }}</span>
         </div>
         <div class="metricItem">
@@ -38,7 +38,7 @@
         <div class="resumeRow">
           <div class="resumeText">
             <span class="resumeTitle">继续本段最多轮数</span>
-            <span class="resumeDesc">每次继续重新计算本段预算，最多 {{ goal.maxGoalRequests }} 次模型请求</span>
+            <span class="resumeDesc">每次继续重新计算本段预算，最多 {{ goal.maxGoalRequests }} 次主会话生成尝试</span>
           </div>
           <numberInput
             v-model="resumeRounds"
@@ -47,7 +47,7 @@
             :step="1"
             :precision="0"
             size="small"
-            :disabled="actionsDisabled"
+            :disabled="actionsDisabled || resumeDisabled"
             aria-label="继续本段最多续跑轮数" />
         </div>
       </section>
@@ -81,7 +81,7 @@
         variant="ink"
         size="medium"
         compactTouch
-        :disabled="actionsDisabled"
+        :disabled="actionsDisabled || resumeDisabled"
         @click="onResume">
         <icon-player-play :size="16" aria-hidden="true" />
         <span>继续推进</span>
@@ -119,6 +119,7 @@ const props = defineProps<{
   goal: SessionGoalSnapshot;
   cancelling?: boolean;
   actionsDisabled?: boolean;
+  resumeDisabled?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -143,6 +144,7 @@ const statusLabel = computed(() => goalStatusLabel(props.goal));
 const summaryHeading = computed(() => goalSummaryHeading(props.goal));
 
 const pauseDescription = computed(() => {
+  if (isPaused.value && props.resumeDisabled) return "请先核实中断的操作再继续。终止目标后仍需核实这些操作。";
   if (!isPaused.value || !props.goal.pauseReason) return "";
   return goalPauseDescriptions[props.goal.pauseReason];
 });

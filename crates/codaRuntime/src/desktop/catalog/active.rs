@@ -370,6 +370,10 @@ impl ApprovalHost for Live {
 pub(super) struct GroupExecutor(Weak<Live>);
 #[async_trait]
 impl ApprovedExecutor for GroupExecutor {
+    fn effect(&self, _: &str) -> crate::driver::ToolEffect {
+        crate::driver::ToolEffect::Session
+    }
+
     async fn execute(
         &self,
         approved: ApprovedCall,

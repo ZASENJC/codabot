@@ -91,7 +91,20 @@
       </section>
 
       <section class="managerSection">
-        <h3 class="sectionHeading">已添加的订阅源（{{ sources.length }}）</h3>
+        <div class="opmlHead">
+          <h3 class="sectionHeading">已添加的订阅源（{{ sources.length }}）</h3>
+          <component
+            :is="actionButton"
+            v-if="sources.length > 0"
+            variant="secondary"
+            size="small"
+            :loading="refreshingAll"
+            :disabled="Boolean(refreshingId) || store.state.refreshing"
+            @click="handleRefreshAllLocal">
+            <icon-refresh :size="14" aria-hidden="true" />
+            <span>刷新本地信源</span>
+          </component>
+        </div>
         <div v-if="sources.length === 0" class="emptySources">
           还没有自定义订阅源，可在上方输入 RSS / Atom / JSON Feed 地址或导入 OPML。
         </div>
@@ -110,6 +123,18 @@
             </div>
 
             <div class="sourceControls">
+              <component
+                :is="actionButton"
+                variant="secondary"
+                size="compact"
+                iconOnly
+                :loading="refreshingId === source.id"
+                :disabled="refreshingAll || store.state.refreshing"
+                :aria-label="`刷新 ${source.name}`"
+                :title="`刷新 ${source.name}`"
+                @click="handleRefreshSource(source)">
+                <icon-refresh :size="14" aria-hidden="true" />
+              </component>
               <component
                 :is="toggleSwitch"
                 size="small"
@@ -140,7 +165,7 @@
 
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { IconDownload, IconPlus, IconTrash, IconUpload } from "@tabler/icons-vue";
+import { IconDownload, IconPlus, IconRefresh, IconTrash, IconUpload } from "@tabler/icons-vue";
 import type { NewsSource, NewsSourceKind } from "@coda/contracts/news";
 import { useNewsHost } from "../host";
 import { useNewsStore } from "../store";
@@ -162,6 +187,8 @@ const newName = ref("");
 const newKind = ref<NewsSourceKind>("rss");
 const addError = ref("");
 const adding = ref(false);
+const refreshingAll = ref(false);
+const refreshingId = ref("");
 const deletingId = ref("");
 const importingOpml = ref(false);
 const exportingOpml = ref(false);
@@ -193,6 +220,26 @@ async function handleAddSource() {
     addError.value = error instanceof Error ? error.message : "添加订阅源失败";
   } finally {
     adding.value = false;
+  }
+}
+
+async function handleRefreshAllLocal() {
+  if (refreshingAll.value || refreshingId.value || store.state.refreshing) return;
+  refreshingAll.value = true;
+  try {
+    await store.refresh({ scope: "local", force: true });
+  } finally {
+    refreshingAll.value = false;
+  }
+}
+
+async function handleRefreshSource(source: NewsSource) {
+  if (refreshingAll.value || refreshingId.value || store.state.refreshing) return;
+  refreshingId.value = source.id;
+  try {
+    await store.refresh({ scope: "local", sourceId: source.id, force: true });
+  } finally {
+    refreshingId.value = "";
   }
 }
 

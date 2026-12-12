@@ -39,6 +39,8 @@ const maxCsvBytes: usize = 20 * 1024 * 1024;
 const maxCsvToolChars: usize = 1_000_000;
 const maxAttachmentTextBytes: usize = 512 * 1024;
 const maxAttachmentImageBytes: usize = 4 * 1024 * 1024;
+const maxAttachmentDocPageLines: usize = 2000;
+const maxAttachmentDocPageBytes: usize = 50 * 1024;
 
 #[async_trait]
 pub trait WorkspacePageOpener: Send + Sync {
@@ -561,23 +563,126 @@ async fn executeInner(
         "workspaceAttachmentRead" => {
             let wsId = resolveWorkspaceId(ctx, args)?;
             let attachmentId = reqArg(args, "attachmentId")?;
-            let bytes = ctx.adapter.readAttachment(&wsId, attachmentId, cancel).await?;
+            let rawOffset = optUsize(args, "offset")?;
+            let rawLimit = optUsize(args, "limit")?;
+            if rawOffset == Some(0) {
+                return Err(WorkError::bad("offset 须为大于等于 1 的整数"));
+            }
+            if rawLimit == Some(0) {
+                return Err(WorkError::bad("limit 须为大于等于 1 的整数"));
+            }
+            let hasPaging = rawOffset.is_some() || rawLimit.is_some();
+            let offset = rawOffset.unwrap_or(1);
+            let limit = rawLimit.unwrap_or(maxAttachmentDocPageLines).min(maxAttachmentDocPageLines);
+
+            let (fileNameOpt, mimeOpt, bytes) = ctx
+                .adapter
+                .readAttachmentWithMeta(&wsId, attachmentId, cancel)
+                .await?;
             let sizeBytes = bytes.len();
             if let Some(mime) = sniffImageMime(&bytes) {
                 if sizeBytes > maxAttachmentImageBytes {
-                    return Ok(json!({ "attachmentId": attachmentId, "kind": "binary", "mime": mime, "sizeBytes": sizeBytes, "note": "图片超过 4 MiB，未内联" }));
+                    return Ok(json!({ "attachmentId": attachmentId, "kind": "binary", "mime": mime, "sizeBytes": sizeBytes, "note": "图片超过 4 MiB，未内联", "untrusted": true }));
                 }
                 let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
                 return Ok(json!({ "attachmentId": attachmentId, "kind": "image", "mime": mime, "sizeBytes": sizeBytes, "imageBase64": data, "untrusted": true }));
+            }
+            let fileName = fileNameOpt.as_deref().unwrap_or(attachmentId);
+            let declaredMime = mimeOpt.as_deref().unwrap_or("");
+            if let Some(docFormat) =
+                coda_docs::format::detectBinaryDocument(fileName, declaredMime, &bytes)
+            {
+                let resolvedMime = if !declaredMime.is_empty()
+                    && declaredMime != "application/octet-stream"
+                {
+                    declaredMime.to_owned()
+                } else {
+                    docFormat.defaultMime().to_owned()
+                };
+                match coda_docs::extract::extractDocumentText(
+                    fileName,
+                    bytes,
+                    docFormat,
+                    Some(cancel),
+                )
+                .await
+                {
+                    Ok(extracted) => {
+                        let page = pageAttachmentText(
+                            &extracted,
+                            offset,
+                            limit,
+                            maxAttachmentDocPageBytes,
+                        )?;
+                        let mut out = json!({
+                            "attachmentId": attachmentId,
+                            "kind": "document",
+                            "format": docFormat.formatName(),
+                            "mime": resolvedMime,
+                            "sizeBytes": sizeBytes,
+                            "text": page.text,
+                            "offset": offset,
+                            "returnedLines": page.returnedLines,
+                            "totalLines": page.totalLines,
+                            "truncated": page.truncated,
+                            "untrusted": true,
+                        });
+                        if let Some(nextOffset) = page.nextOffset
+                            && let Some(obj) = out.as_object_mut()
+                        {
+                            obj.insert("nextOffset".into(), json!(nextOffset));
+                        }
+                        return Ok(out);
+                    }
+                    Err(err) if err.code == "CANCELLED" => return Err(WorkError::cancelled()),
+                    Err(err) => {
+                        return Ok(json!({
+                            "attachmentId": attachmentId,
+                            "kind": "binary",
+                            "format": docFormat.formatName(),
+                            "mime": resolvedMime,
+                            "sizeBytes": sizeBytes,
+                            "note": err.message,
+                            "untrusted": true,
+                        }));
+                    }
+                }
             }
             if sizeBytes <= maxAttachmentTextBytes
                 && !bytes.contains(&0)
                 && let Ok(text) = std::str::from_utf8(&bytes)
             {
-                return Ok(json!({ "attachmentId": attachmentId, "kind": "text", "sizeBytes": sizeBytes, "text": text, "untrusted": true }));
+                if hasPaging {
+                    let page =
+                        pageAttachmentText(text, offset, limit, maxAttachmentDocPageBytes)?;
+                    let mut out = json!({
+                        "attachmentId": attachmentId,
+                        "kind": "text",
+                        "sizeBytes": sizeBytes,
+                        "text": page.text,
+                        "offset": offset,
+                        "returnedLines": page.returnedLines,
+                        "totalLines": page.totalLines,
+                        "truncated": page.truncated,
+                        "untrusted": true,
+                    });
+                    if let Some(nextOffset) = page.nextOffset
+                        && let Some(obj) = out.as_object_mut()
+                    {
+                        obj.insert("nextOffset".into(), json!(nextOffset));
+                    }
+                    return Ok(out);
+                }
+                return Ok(json!({ "attachmentId": attachmentId, "kind": "text", "sizeBytes": sizeBytes, "text": text, "truncated": false, "untrusted": true }));
             }
-            let mime = if bytes.starts_with(b"%PDF-") { "application/pdf" } else { "application/octet-stream" };
-            Ok(json!({ "attachmentId": attachmentId, "kind": "binary", "mime": mime, "sizeBytes": sizeBytes, "note": "二进制附件只返回元数据" }))
+            let mime = if !declaredMime.is_empty() {
+                declaredMime
+            } else if bytes.starts_with(b"%PDF-") {
+                "application/pdf"
+            } else {
+                "application/octet-stream"
+            };
+            Ok(json!({ "attachmentId": attachmentId, "kind": "binary", "mime": mime, "sizeBytes": sizeBytes, "note": "二进制附件只返回元数据", "untrusted": true }))
         }
         "workspaceMemberList" => {
             let wsId = resolveWorkspaceId(ctx, args)?;
@@ -625,11 +730,13 @@ async fn executeInner(
             let docId = reqArg(args, "docId")?;
             let holderId = ctx.callerActor();
             if argStr(args, "action") == Some("release") {
-                ctx.adapter.releaseDocLock(&wsId, docId, &holderId, cancel).await?;
-                return Ok(json!({ "released": true, "docId": docId }));
+                let acquiredAt = reqI64(args, "acquiredAt")?;
+                let released = ctx.adapter.releaseDocLock(&wsId, docId, &holderId, acquiredAt, cancel).await?;
+                return Ok(json!({ "released": released, "docId": docId }));
             }
             let ttl = args.get("ttlSeconds").and_then(Value::as_i64).unwrap_or(120);
-            let lock = ctx.adapter.acquireDocLock(&wsId, docId, &holderId, &ctx.callerLabel(), ttl, cancel).await?;
+            let acquiredAt = args.get("acquiredAt").map(|_| reqI64(args, "acquiredAt")).transpose()?;
+            let lock = ctx.adapter.acquireDocLock(&wsId, docId, &holderId, &ctx.callerLabel(), ttl, false, acquiredAt, cancel).await?;
             Ok(serde_json::to_value(lock)?)
         }
         "workspaceDocVerify" => {
@@ -693,7 +800,7 @@ async fn executeInner(
                 cancel,
             )
             .await?;
-            Ok(serde_json::to_value(ctx.adapter.restoreDocRevision(&wsId, docId, targetRevision, expectedRevision, cancel).await?)?)
+            Ok(serde_json::to_value(ctx.adapter.restoreDocRevision(&wsId, docId, &json!(targetRevision), expectedRevision, cancel).await?)?)
         }
         "workspaceDocShare" => {
             let wsId = resolveWorkspaceId(ctx, args)?;
@@ -939,4 +1046,73 @@ fn parseOptionalEpochMs(val: Option<&Value>) -> WorkResult<Option<Option<i64>>> 
         }
         _ => Err(WorkError::bad("dueAt 参数类型无效")),
     }
+}
+
+fn optUsize(args: &Value, key: &str) -> WorkResult<Option<usize>> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .map(Some)
+            .ok_or_else(|| WorkError::bad(format!("{key} 须为非负整数"))),
+    }
+}
+
+struct AttachmentTextPage {
+    text: String,
+    returnedLines: usize,
+    totalLines: usize,
+    truncated: bool,
+    nextOffset: Option<usize>,
+}
+
+fn pageAttachmentText(
+    content: &str,
+    offset: usize,
+    limit: usize,
+    maxBytes: usize,
+) -> WorkResult<AttachmentTextPage> {
+    let lines: Vec<&str> = content.split('\n').collect();
+    let totalLines = lines.len();
+    let start = offset.saturating_sub(1);
+    if start >= totalLines {
+        return Err(WorkError::bad(format!(
+            "offset ({offset}) 超出附件总行数（{totalLines}）"
+        )));
+    }
+    let end = start.saturating_add(limit).min(totalLines);
+    let mut out = String::new();
+    let mut count = 0usize;
+    let mut clippedLine = false;
+    for &line in &lines[start..end] {
+        let sep = usize::from(count > 0);
+        if out.len() + sep + line.len() > maxBytes {
+            if count == 0 {
+                let mut cut = maxBytes.min(line.len());
+                while cut > 0 && !line.is_char_boundary(cut) {
+                    cut -= 1;
+                }
+                out.push_str(&line[..cut]);
+                count = 1;
+                clippedLine = true;
+            }
+            break;
+        }
+        if count > 0 {
+            out.push('\n');
+        }
+        out.push_str(line);
+        count += 1;
+    }
+    let nextIdx = start.saturating_add(count);
+    let truncated = nextIdx < totalLines || clippedLine;
+    let nextOffset = (nextIdx < totalLines).then_some(nextIdx + 1);
+    Ok(AttachmentTextPage {
+        text: out,
+        returnedLines: count,
+        totalLines,
+        truncated,
+        nextOffset,
+    })
 }

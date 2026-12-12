@@ -143,6 +143,8 @@ pub struct TurnCredential {
 pub struct RemoteDesktopSettings {
     #[serde(default)]
     pub enabled: bool,
+    #[serde(default)]
+    pub allowVirtualDisplay: bool,
     #[serde(default = "defaultPublicStunEnabled")]
     pub publicStunEnabled: bool,
     #[serde(default)]
@@ -159,6 +161,7 @@ impl Default for RemoteDesktopSettings {
     fn default() -> Self {
         Self {
             enabled: false,
+            allowVirtualDisplay: false,
             publicStunEnabled: true,
             routePolicy: RoutePolicy::Auto,
             trustDays: defaultTrustDays,
@@ -173,6 +176,7 @@ impl Default for RemoteDesktopSettings {
 #[serde(rename_all = "camelCase")]
 pub struct RemoteDesktopSettingsPatch {
     pub enabled: Option<bool>,
+    pub allowVirtualDisplay: Option<bool>,
     pub publicStunEnabled: Option<bool>,
     pub routePolicy: Option<RoutePolicy>,
     pub trustDays: Option<u32>,
@@ -580,6 +584,9 @@ impl SettingsHandle {
         let mut next = guard.clone();
         if let Some(enabled) = patch.enabled {
             next.enabled = enabled;
+        }
+        if let Some(allow) = patch.allowVirtualDisplay {
+            next.allowVirtualDisplay = allow && cfg!(target_os = "macos");
         }
         if let Some(publicStunEnabled) = patch.publicStunEnabled {
             next.publicStunEnabled = publicStunEnabled;

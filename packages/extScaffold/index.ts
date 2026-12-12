@@ -27,6 +27,10 @@ const tiptapGlobals = {
   "dompurify": "codaTiptapHost.dompurify",
 };
 
+const docEditorsGlobals = {
+  "@coda/doc-editors": "codaDocEditorsHost",
+};
+
 export type ExtMetadata = Omit<ExtDefinition, "load">;
 
 export function createExtConfig(config: ExtMetadata, configUrl: string) {
@@ -128,12 +132,21 @@ export function createExtConfig(config: ExtMetadata, configUrl: string) {
         fileName: () => fileName,
       },
       rolldownOptions: {
-        external: ["vue", "@vue/runtime-core", "@vue/runtime-dom", "element-plus", "@coda/i18n/vue", ...Object.keys(tiptapGlobals)],
+        external: [
+          "vue",
+          "@vue/runtime-core",
+          "@vue/runtime-dom",
+          "element-plus",
+          "@coda/i18n/vue",
+          ...Object.keys(tiptapGlobals),
+          ...Object.keys(docEditorsGlobals),
+        ],
         output: {
           exports: "default",
           codeSplitting: false,
           globals: {
             ...tiptapGlobals,
+            ...docEditorsGlobals,
             vue: "codaExtHost.vue",
             "@vue/runtime-core": "codaExtHost.vue",
             "@vue/runtime-dom": "codaExtHost.vue",

@@ -210,43 +210,6 @@
         </div>
       </template>
 
-      <template v-if="isDesktop">
-        <div class="settingSubTitle">后台常驻</div>
-        <div class="settingRow" aria-labelledby="autoStartTitle">
-          <div class="settingRowText">
-            <div id="autoStartTitle" class="settingRowTitle">开机自动启动</div>
-            <div class="settingRowDesc">
-              {{ startup?.supported === false ? "当前运行环境不支持开机自启。" : "登录系统后自动启动本机应用，便于跨端接力随时在线。" }}
-            </div>
-          </div>
-          <div class="settingRowControl">
-            <toggleSwitch
-              :modelValue="startup?.autoStart ?? false"
-              :loading="startupSaving"
-              :disabled="!startup || !startup.supported"
-              aria-label="开机自动启动"
-              @change="value => saveStartup({ autoStart: value })"
-            />
-          </div>
-        </div>
-
-        <div class="settingRow" aria-labelledby="startHiddenTitle">
-          <div class="settingRowText">
-            <div id="startHiddenTitle" class="settingRowTitle">无窗启动（仅托盘）</div>
-            <div class="settingRowDesc">启动时不自动弹出主窗口，只保留系统托盘图标；接力照常在线，可随时从托盘打开。</div>
-          </div>
-          <div class="settingRowControl">
-            <toggleSwitch
-              :modelValue="startup?.startHidden ?? false"
-              :loading="startupSaving"
-              :disabled="!startup"
-              aria-label="无窗启动（仅托盘）"
-              @change="value => saveStartup({ startHidden: value })"
-            />
-          </div>
-        </div>
-      </template>
-
       <template v-if="isDesktop && !isStandaloneApp">
         <div class="settingSubTitle">远程控制 · 基础</div>
 
@@ -266,6 +229,23 @@
         />
         <inlineAlert v-if="rdError" class="rdAlert" :title="rdError" type="error" showIcon />
 
+        <div v-if="rdSettings?.missingPermission" class="settingRow">
+          <div class="settingRowText">
+            <div class="settingRowTitle">{{ rdSettings.missingPermission === "accessibility" ? "辅助功能" : "屏幕录制" }}</div>
+            <div class="settingRowDesc">
+              {{ rdSettings.missingPermission === "accessibility" ? "允许后，已获你授权的设备可以操作键盘和鼠标。仅查看无需此权限。" : "请在系统设置中添加并允许 Coda Bot。如系统提示，请退出并重新打开应用。" }}
+            </div>
+          </div>
+          <div class="settingRowControl">
+            <actionButton
+              variant="secondary"
+              compactTouch
+              :disabled="rdBusy"
+              @click="openPrivacyPane(rdSettings.missingPermission)"
+            >打开系统设置</actionButton>
+          </div>
+        </div>
+
         <div class="settingRow" aria-labelledby="rdEnabledTitle">
           <div class="settingRowText">
             <div id="rdEnabledTitle" class="settingRowTitle">启用远程控制</div>
@@ -277,9 +257,24 @@
             <toggleSwitch
               :modelValue="rdSettings?.enabled ?? false"
               :loading="rdSaving"
-              :disabled="!rdSettings || !rdSettings.supported || rdBusy"
+              :disabled="!rdSettings || (!rdSettings.supported && !rdSettings.enabled) || rdBusy"
               aria-label="启用远程控制"
               @change="value => saveRdSettings({ enabled: value })"
+            />
+          </div>
+        </div>
+
+        <div v-if="rdSettings?.virtualDisplayAvailable || rdSettings?.allowVirtualDisplay" class="settingRow">
+          <div class="settingRowText">
+            <div class="settingRowTitle">允许会话虚拟屏幕</div>
+            <div class="settingRowDesc">允许已获控制权的设备在 Mac 上创建一块临时扩展屏。会话结束后移除。关闭此项会断开当前远控会话。</div>
+          </div>
+          <div class="settingRowControl">
+            <toggleSwitch
+              :modelValue="!!rdSettings.allowVirtualDisplay"
+              :disabled="rdBusy || (!rdSettings.virtualDisplayAvailable && !rdSettings.allowVirtualDisplay)"
+              aria-label="允许会话虚拟屏幕"
+              @change="value => saveRdSettings({ allowVirtualDisplay: value })"
             />
           </div>
         </div>
@@ -747,7 +742,7 @@
         </template>
       </template>
 
-      <div v-if="hostCapabilities.desktopAccount || isDesktop" class="settingSubTitle">配对连接</div>
+      <div v-if="hostCapabilities.desktopAccount || (isDesktop && !isStandaloneApp)" class="settingSubTitle">配对连接</div>
 
       <div v-if="mobileConnection.pairedConnection" class="settingRow" aria-label="已保存的配对连接">
         <div class="settingRowText">
@@ -1020,7 +1015,6 @@ import {
 import { isStandaloneApp } from "@/lib/appProduct";
 import { isDesktop, isRemoteConnection } from "@/lib/platform";
 import { hostCapabilities } from "@/lib/host";
-import { patchLocalSettings } from "@/stores/settings";
 import {
   clearRemoteDesktopAudit,
   fetchRemoteDesktopSettings,
@@ -1029,6 +1023,7 @@ import {
   formatRelayBytesLabel,
   formatSessionModeLabel,
   getApiErrorMessage,
+  openRemoteDesktopPrivacy,
   revokeTrustedDevice,
   rotateHostIdentity,
   saveRemoteDesktopPin,
@@ -1116,49 +1111,6 @@ type RelayStatus = {
   clients?: { id: string; name: string; platform: string; appVersion: string; channel: "lan" | "cloud"; lastSeenAt: number }[];
 };
 const desktopHeaders = { "x-coda-desktop": "1", "x-coda-workspace": "1" };
-
-type StartupStatus = {
-  supported: boolean;
-  autoStart: boolean;
-  startHidden: boolean;
-};
-const startup = ref<StartupStatus>();
-const startupSaving = ref(false);
-
-async function loadStartup() {
-  if (!isDesktop || isRemoteConnection) return;
-  try {
-    const { data } = await axios.get<ApiResponse<StartupStatus>>("/api/desktop/startup", { headers: desktopHeaders });
-    if (data.code !== 200 || !data.data) return;
-    startup.value = data.data;
-    patchLocalSettings({
-      deviceLink: {
-        autoStart: data.data.autoStart,
-        startHidden: data.data.startHidden,
-      },
-    });
-  } catch {}
-}
-
-async function saveStartup(patch: { autoStart?: boolean; startHidden?: boolean }) {
-  if (!isDesktop || isRemoteConnection || startupSaving.value) return;
-  startupSaving.value = true;
-  try {
-    const { data } = await axios.post<ApiResponse<StartupStatus>>("/api/desktop/startup", patch, { headers: desktopHeaders });
-    if (data.code !== 200 || !data.data) throw new Error(data.message || "保存后台常驻设置失败");
-    startup.value = data.data;
-    patchLocalSettings({
-      deviceLink: {
-        autoStart: data.data.autoStart,
-        startHidden: data.data.startHidden,
-      },
-    });
-  } catch (cause) {
-    toast.error(errorMessage(cause));
-  } finally {
-    startupSaving.value = false;
-  }
-}
 
 const relay = ref<RelayStatus>();
 const relaySaving = ref(false);
@@ -1511,7 +1463,7 @@ function openCurrentRelayRemoteDesktop() {
   });
 }
 
-async function loadRemoteDesktopSettings(quiet = false) {
+async function loadRemoteDesktopSettings(quiet = false, permissionsOnly = false) {
   if (!isDesktop || isRemoteConnection || isStandaloneApp) return;
   rdController?.abort();
   const request = new AbortController();
@@ -1521,8 +1473,16 @@ async function loadRemoteDesktopSettings(quiet = false) {
     rdError.value = "";
   }
   try {
-    const view = await fetchRemoteDesktopSettings(request.signal);
+    const view = await fetchRemoteDesktopSettings(request.signal, permissionsOnly || !quiet);
     if (request.signal.aborted) return;
+    if (permissionsOnly && rdSettings.value) {
+      // 从系统设置返回时只更新能力，保留正在编辑的端口、信任天数和中转配置。
+      rdSettings.value.supported = view.supported;
+      rdSettings.value.capabilities = view.capabilities;
+      rdSettings.value.platformNote = view.platformNote;
+      rdSettings.value.missingPermission = view.missingPermission;
+      return;
+    }
     rdSettings.value = view;
     syncTurnFormFromSettings(view);
     applyHostSettingsView(view);
@@ -1532,6 +1492,21 @@ async function loadRemoteDesktopSettings(quiet = false) {
     }
   } finally {
     if (rdController === request) rdLoading.value = false;
+  }
+}
+
+async function openPrivacyPane(pane: "screenRecording" | "accessibility") {
+  if (!isDesktop || isRemoteConnection || isStandaloneApp || rdBusy.value) return;
+  try {
+    await openRemoteDesktopPrivacy(pane);
+  } catch (cause) {
+    toast.error(getApiErrorMessage(cause, "无法打开系统设置，请在「隐私与安全性」中手动授权"));
+  }
+}
+
+function refreshMacPermissions() {
+  if (props.visible && rdSettings.value?.capabilities.platform === "macos" && !rdBusy.value) {
+    void loadRemoteDesktopSettings(true, true);
   }
 }
 
@@ -1956,7 +1931,6 @@ watch(() => props.visible, visible => {
   if (!visible || isRemoteConnection) return;
   addressMode.value = "lan";
   selectedAddress.value = "";
-  void loadStartup();
   void loadRemoteDesktopSettings();
   void loadStatus();
   updatePolling();
@@ -1977,13 +1951,17 @@ function visibilityChanged() {
   if (!document.hidden) void loadStatus(false, true);
 }
 
-onMounted(() => document.addEventListener("visibilitychange", visibilityChanged));
+onMounted(() => {
+  document.addEventListener("visibilitychange", visibilityChanged);
+  window.addEventListener("focus", refreshMacPermissions);
+});
 onBeforeUnmount(() => {
   readController?.abort();
   rdController?.abort();
   pairingController?.abort();
   clearInterval(timer);
   document.removeEventListener("visibilitychange", visibilityChanged);
+  window.removeEventListener("focus", refreshMacPermissions);
 });
 </script>
 

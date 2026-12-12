@@ -105,6 +105,8 @@ export type ScienceHostComponents = {
   // 设计规范 §11.4：8 辐条加载转圈。
   spinnerIcon: Component;
   scienceMark?: Component;
+  // 多轨分流执行轨迹图（与 Harness 共用，用于单模型研讨过程分流展示）。
+  trajectoryGraph?: Component;
 };
 
 export type ScienceHost = {

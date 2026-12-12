@@ -2,6 +2,7 @@
   <main
     ref="root"
     class="botMode"
+    :class="{ withDocument: docDocked }"
     tabindex="-1"
     aria-label="Coda"
     :style="{
@@ -57,6 +58,27 @@
       <div v-else class="stageNotice" aria-busy="true" aria-label="正在准备">
         <botAvatar neutral size="var(--heroSize)" />
       </div>
+      <div v-if="previewDocFile && docMinimized" class="resumeDocument">
+        <actionButton variant="secondary" size="small" :title="previewDocFile.path" @click="docMinimized = false">
+          返回文档提问
+        </actionButton>
+        <actionButton iconOnly aria-label="关闭文档并清空引用" @click="previewDocFile = undefined">
+          <icon-x :size="14" aria-hidden="true" />
+        </actionButton>
+      </div>
+      <botDocPreviewDrawer
+        v-if="previewDocFile"
+        :key="previewOwner"
+        :file="previewDocFile"
+        :minimized="docMinimized"
+        @minimize="minimizeDocument"
+        @navigate="previewDocFile = $event"
+        :appendDraft="previewBot && !previewBot.members ? appendDocumentDraft : undefined"
+        :canDock="canDockDoc"
+        :docked="docDocked"
+        @toggleDock="toggleDocDock"
+        @applied="onDraftApplied"
+        @close="previewDocFile = undefined" />
     </section>
     <!-- Coda Cloud 只有一个会话，卡牌栏只放这一张牌，版式与桌面端一致。 -->
     <nav v-if="cloudOpen" class="cloudDock" aria-label="Coda">
@@ -115,9 +137,12 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from "vue";
-import { IconFolder, IconFolderMinus, IconFolderOff, IconFolderOpen, IconFolderPlus, IconFolderShare, IconInfoCircle, IconPencil, IconTrash } from "@tabler/icons-vue";
+import { IconFolder, IconFolderMinus, IconFolderOff, IconFolderOpen, IconFolderPlus, IconFolderShare, IconInfoCircle, IconPencil, IconTrash, IconX } from "@tabler/icons-vue";
 import { confirmDialog } from "@/components/ui/confirmDialog";
 import { toast } from "@/components/ui/toast";
+import type { ResolvedDialogFile } from "@/lib/codaFiles";
+import { canPreviewDocumentInDrawer } from "@/lib/docPreview";
+import botDocPreviewDrawer from "./botDocPreviewDrawer.vue";
 import { workspaceDisplayName } from "@/lib/codaFiles";
 import { hostCapabilities } from "@/lib/host";
 import { requireLogin, sessionUser } from "@/lib/webSession";
@@ -200,7 +225,55 @@ watch(() => appMode.value === "bot", async active => {
 // 会话在 Coda 工作区，与 Work 互不相通：不提供 canvas，也不借用 Work 打开的工作台。
 // 任意 Coda 对话里发「打印我今天的用量小票」由打印组件在页面里处理，不发给模型。
 const dailyUsageRef = ref<InstanceType<typeof dailyUsage>>();
-provide(agentScopeKey, { kind: "bot", directory: () => directory.value, command: prompt => dailyUsageRef.value?.runCommand(prompt) ?? false });
+const previewDocFile = shallowRef<ResolvedDialogFile>();
+const previewOwner = ref<string>();
+const preferDock = ref(false);
+const docMinimized = ref(false);
+const canDockDoc = computed(() => codaPane.size().width >= 1440);
+const docDocked = computed(() => Boolean(previewDocFile.value && !docMinimized.value && preferDock.value && canDockDoc.value));
+
+function toggleDocDock() {
+  preferDock.value = !docDocked.value;
+  if (preferDock.value) detailBot.value = undefined;
+}
+
+function minimizeDocument() {
+  detailBot.value = undefined;
+  docMinimized.value = true;
+}
+
+function onDraftApplied(propose: boolean) {
+  detailBot.value = undefined;
+  // 修订请求交回原生文档工具，释放只读预览对会话的占用。
+  if (propose || !canDockDoc.value) minimizeDocument();
+  else preferDock.value = true;
+}
+
+const previewBot = computed(() => previewOwner.value && previewOwner.value === current.value
+  ? findBot(previewOwner.value) : undefined);
+
+function openPreviewDocument(file: ResolvedDialogFile, botFile?: string): boolean {
+  if (!canPreviewDocumentInDrawer(file.path)) return false;
+  if (!previewDocFile.value) preferDock.value = false;
+  docMinimized.value = false;
+  previewOwner.value = botFile;
+  previewDocFile.value = file;
+  return true;
+}
+
+async function appendDocumentDraft(prompt: string) {
+  const owner = previewBot.value;
+  if (!owner || owner.members) return false;
+  return await chatRefs.get(owner.file)?.appendDocumentDraft(prompt) ?? false;
+}
+
+watch([current, directory, showCreate, codaPane.isVisible], () => { previewDocFile.value = undefined; });
+provide(agentScopeKey, {
+  kind: "bot",
+  directory: () => directory.value,
+  command: prompt => dailyUsageRef.value?.runCommand(prompt) ?? false,
+  previewDocument: openPreviewDocument,
+});
 
 // 详情：对话区居中 820px（见 botChat），右侧空白足够时竖向停靠在对话右侧；宽度不足以舒适容纳时改用宽松弹窗。
 const chatWidth = 820;
@@ -210,7 +283,7 @@ const detailGap = 16;
 const detailReserve = detailWidth + detailGap * 2;
 const stage = ref<HTMLElement>();
 const stageWidth = ref(0);
-const roomForDetail = computed(() => stageWidth.value >= minChatWidth + detailReserve + 48);
+const roomForDetail = computed(() => !docDocked.value && stageWidth.value >= minChatWidth + detailReserve + 48);
 const chatRightReserve = computed(() => {
   if (!detailTarget.value || !roomForDetail.value) return 0;
   const naturalRightBlank = Math.max(0, (stageWidth.value - chatWidth) / 2);
@@ -574,6 +647,25 @@ onBeforeUnmount(() => clearInterval(poll));
       position: absolute;
       inset: 0;
     }
+  }
+
+  .botStage > .resumeDocument {
+    inset: auto;
+    inset-block-start: calc(var(--windowInsetTop) + var(--uiSpace12));
+    inset-inline-start: 50%;
+    transform: translateX(-50%);
+    z-index: var(--uiZFloatingPanel);
+    display: flex;
+    align-items: center;
+    background: var(--uiBgElevated);
+    box-shadow: var(--uiShadowFloat);
+    border-radius: var(--uiRadiusFull);
+  }
+
+  &.withDocument {
+    --docWidth: min(54%, 1080px);
+    .botStage > .botChat { width: calc(100% - var(--docWidth)); }
+    :deep(.usagePill) { right: calc(var(--docWidth) + var(--uiSpace16)); }
   }
 
   .stageNotice {

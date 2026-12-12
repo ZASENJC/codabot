@@ -284,7 +284,7 @@ pub(crate) fn collectProtectedPaths(
                 paths.insert(v2Dir.join(format!("{name}.removed")));
                 paths.insert(v2Dir.join("packages").join(name));
             }
-            for name in ["files", "workspace", "askUser", "canvas", "pluginBuilder"] {
+            for name in ["files", "documents", "workspace", "askUser", "canvas", "pluginBuilder"] {
                 paths.insert(dataRoot.join(folder).join(format!("{name}.disabled")));
                 paths.insert(v2Dir.join(format!("{name}.disabled")));
             }
@@ -336,6 +336,7 @@ fn staticNames(kind: BuiltinKind) -> BTreeSet<String> {
     let names: &[&str] = match kind {
         BuiltinKind::Tool => &[
             "files",
+            "documents",
             "workspace",
             "askUser",
             "canvas",
@@ -359,6 +360,7 @@ fn staticNames(kind: BuiltinKind) -> BTreeSet<String> {
             "audioGenerationNode",
             "audioNode",
             "director3dNode",
+            "fileNode",
             "frameAnalysisNode",
             "imageGenerationNode",
             "imageNode",
@@ -368,10 +370,14 @@ fn staticNames(kind: BuiltinKind) -> BTreeSet<String> {
         ],
         BuiltinKind::Ext => &[
             "ext-canvasNode",
+            "ext-excel",
             "ext-image",
             "ext-md",
             "ext-media",
+            "ext-pdf",
+            "ext-ppt",
             "ext-txt",
+            "ext-word",
         ],
         BuiltinKind::Skill => &["canvas", "episodeWorkflow", "memoryImport", "workflow"],
         BuiltinKind::Agent => &["storyboardTeam"],

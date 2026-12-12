@@ -143,6 +143,7 @@ flowchart BT
 | `coda-bundler`（`crates/codaBundler`） | 2 文件，约 1.1k 行 | 编译期纯 Rust `oxc` TS 去类型转译与白名单 ESM 打包（供 `coda-runtime`、`coda-work` 的 `build.rs` 与 `packages/bot/buildPolicy.rs` 调用） |
 | `coda-contracts`（`crates/codaContracts`） | 2 文件，约 6.2k 行 | `generated.rs` 由 `packages/contracts/scripts/exportContracts.ts` 生成：`HostCall`、`KernelEvent`、`SessionEntry`、`ToolDescriptor`、`PluginManifestV*` 等约 174 个类型 |
 | `coda-core`（`crates/codaCore`） | 49 文件，约 35.4k 行 | 按 feature 拆分（见下表）；另有 bin `codaUpdate`（安装更新助手）与 `pack`（发布打包） |
+| `coda-docs`（`crates/codaDocs`） | 6 文件，约 1.4k 行 | 通用原生文档引擎基础能力层（D0a `read`/`desktopWorker`）：24 种格式分类与零解压魔数探测、隔离抽取子进程 `--coda-doc-extract-worker`、32 MiB 进程内缓存及 Science PDF 探测 / 文本层 / DOI 抽取 |
 | `coda-host`（`crates/codaHost`） | 14 文件，约 7.4k 行 | 插件宿主侧能力门禁，入口 `Invocation`；按能力分文件：`fs`（`FsMounts`）、`kv`、`lease`、`secret`、`session`、`ws`、`fetch`、`routes`、`browser`/`ffmpeg`/`asr`/`service`（Bridge trait）、`request`（C1 解码与 `Dispatcher`） |
 | `coda-kernel`（`crates/codaKernel`） | 12 文件，约 3.8k 行 | 把 codacli `Engine` 嵌入宿主并适配 C3 v2：`Kernel`、`SessionFile`、`RunFrame`；`transport/` 提供 `DesktopModelTransport`；`media.rs` 处理媒体引用块 |
 | `coda-plugin-host`（`crates/codaPluginHost`） | 9 文件，约 3.8k 行 | QuickJS（rquickjs）运行 v2 插件：`PluginHost`、`PluginSession`，上限 64 实例、8 并发、32 MiB 堆；`policy/` 的 `PolicyWorker` 运行内嵌的 `packages/bot` 策略 |
@@ -180,12 +181,11 @@ flowchart BT
 | 审查与交互 | `policy`、`approval`、`interactions` | `BotPolicy`（QuickJS 中的 `reviewToolCall`）；一次性执行许可 `TurnApproval`；授权卡、提问卡、页面调用的结算 |
 | 模型与上下文 | `model`、`context`、`memory` | `ModelAuthority` 每次复核模型授权并在 `BoundModel::complete` 写入 `dailyUsage.json`；请求前投影、估算与压缩；双库分层记忆 `MemoryStore`（`memory.db` + `ephemeral.db`、`.memory/MEMORY.md` 双向同步与睡眠整理器 `MemoryConsolidator`） |
 | 历史 | `history`、`management` | Coda、Work、临时会话共用的历史树（会话锁、SHA-256 CAS、旧格式转换）；Work 历史管理接口（含对话回退 `rewind` 与分支 `fork`） |
-| 工具 | `tools`/`tools.rs`、`builtinTools`、`registry`、`files`、`shell`、`executors` | 工具描述符装配；17 个原生内置工具组（含 `files.rs`、`workspace.rs` 与仅 `harness` feature 的 `harnessRemote*.rs`）、`PageControl`、`NativeMcpSource`（含 `coda://workspace/ops-kb-skill`）、团队与群组总线；受审查的文件工具与命令；浏览器 CDP、ffmpeg、ASR 原生执行器 |
+| 工具 | `tools`/`tools.rs`、`builtinTools`、`registry`、`files`、`shell`、`executors` | 工具描述符装配；17 个原生内置工具组（含 `files.rs` 经 `coda-docs` 异步抽取文档、`workspace.rs` 与仅 `harness` feature 的 `harnessRemote*.rs`）、`PageControl`、`NativeMcpSource`（含 `coda://workspace/ops-kb-skill`）、团队与群组总线；受审查的文件工具与命令；浏览器 CDP、ffmpeg、ASR 原生执行器 |
 | 插件 | `plugins` | `PluginRuntime`、`PluginServices`、`BackgroundPlugins`、安装器、编译器；`<data>/toolsV2` 专供用户自定义 v2 工具插件 |
 | MCP | `mcpClient`、`mcpServer`、`harnessToolkit`（仅 `harness` feature） | 外部 MCP 客户端（stdio/http/sse/DXT）；对外 `/mcp`、独立监听与 stdio（rmcp）；`harnessToolkit` 把远程 VPS 工具包经 `/mcp` 开放给 agy 会话（ACP 注入）与主人签发的对外 MCP 授权（`coda_hrt_` 令牌、作用域、外部授权卡、外传密钥扫描） |
 | 协作 | `delegation` | 子任务、团队、远端 A2A 任务 |
 | 媒体 | `media` | `MediaTaskEngine`（`.coda/tasks.json`、`dailyUsage.json` 唯一写者）、视频渠道、音乐目录 |
-| 其他 | `docExtract` | 文档抽取子进程 |
 
 ### 3.4 桌面原生路由
 

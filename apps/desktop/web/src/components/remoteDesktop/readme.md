@@ -9,6 +9,7 @@
 - [`remoteInput.ts`](remoteInput.ts)：查看端键鼠输入捕捉与归一化控制器（RD1c）。计算 `<video>` 内容区域映射并将鼠标点击、移动、滚轮归一化至 `[0, 1]` 绝对坐标（移动经 `requestAnimationFrame` 合帧走 `pointer` 通道，点击/滚轮/物理扫描码键走有序 `input` 通道）、分片发送 Unicode 文本与常用组合键，并在失焦、隐藏页签、切回仅查看或卸载时自动补发 `releaseAll` 防卡键。
 - [`pinCrypto.ts`](pinCrypto.ts)：无人值守 PIN 客户端密码学证明计算（RD1c）。基于 WebCrypto PBKDF2-SHA-256 + HMAC-SHA-256 计算绑定「随机挑战 + 查看端指纹 + 宿主机指纹」的 hex 证明并在 `finally` 中清零临时字节缓冲。
 - [`turnConnectivityTest.ts`](turnConnectivityTest.ts)：本机自建 TURN 三传输协议（UDP / TCP / TLS）5 分钟临时凭据连通性探测工具（RD2a），基于本机短暂 `RTCPeerConnection` 与 `relay` 策略区分「可用 / 密钥不对 / 缺公网映射 / 连不上」。
+- [`videoFeedback.ts`](videoFeedback.ts)：计算单个视频流的采样增量、解码耗时和卡顿信号。查看器在确认宿主机支持后上报，见[设计 §5.6](../../../../../../docs/remoteDesktopDesign.md)。
 - [`remoteDesktopStats.vue`](remoteDesktopStats.vue)：连接统计浮层，展示媒体路径（局域网 / 直连 / 自建中转 / 官方中转）、中转流量、编码器与硬/软编状态、采集后端、画面分辨率、上屏帧率、宿主机编码帧率、RTT、丢包率、实时码率、编解码耗时与 `abs-capture-time` 参考延迟估算。
 - [`hostConfirmModal.vue`](hostConfirmModal.vue)：宿主机本机桌面专用的远程连接确认弹窗。订阅宿主机管理事件流，展示 6 位核对短码、明确标注「自报」的查看端名称、查看端 DTLS 指纹、请求模式与「仅允许查看（不授予键鼠控制）」降级开关、60 秒超时倒计时，以及「拒绝 / 仅本次允许 / 允许并信任此设备」决策。
 - [`hostActiveBanner.vue`](hostActiveBanner.vue)：宿主机本机桌面顶部的活跃远程会话提示条，区分显示「正在被远程查看 / 正在被远程控制」、查看端名称与媒体路径，并在允许控制时提供一键「暂停控制 / 恢复控制」接管与一键断开按钮。
@@ -16,11 +17,17 @@
 - [`remoteDesktopApi.ts`](remoteDesktopApi.ts)：查看端与宿主机管理端 HTTP / NDJSON 接口封装（含按需中转凭据、自建 TURN 配置测试、无人值守 PIN 设置及宿主机暂停/恢复控制模式接口）。区分永久错误与可恢复瞬时网络波动，支持 45 秒无字节自动重开与指数退避重连，以及媒体路径、选路策略与指纹短格式展示函数。
 - [`remoteDesktopState.ts`](remoteDesktopState.ts)：模块级响应式状态与单流协调器。管理查看器开关与目标信息（`openRemoteDesktopViewer`、`closeRemoteDesktopViewer`、`resolveAuthoritativeHostKey`、`updateRemoteDesktopViewerHostKey`），并为 `hostConfirmModal.vue`、`hostActiveBanner.vue` 与设置页共享宿主机管理状态。
 
+## 多屏与编码
+
+查看器根据宿主机能力与本次 Offer 选择可选视频格式，在「显示器」中切屏或切回 H.264。统计面板展示实际编码、帧传递路径与输出尺寸。Wayland 需在宿主机授权，Mac 虚拟屏需先由本机主人启用。见[媒体升级设计](../../../../../../docs/remoteDesktopMediaDesign.md)。
+
 ## 运行边界与安全机制
 
 - **产品归属**：仅在 Coda Bot 桌面、Android、浏览器接力等非独立 App 形态挂载；独立桌面 App（`isStandaloneApp`）与本地配对连接不开放远程桌面。
 - **双向指纹固定与 PIN 门禁**：查看端在 `GET /api/remoteDesktop/status` 返回非空 `hostDeviceId` 时，将权威固定键锁定为 `host:<hostDeviceId>`；收到 `pinChallenge` 时强校验本会话起点已在本地固定宿主机指纹且一致，未固定或指纹不一致时立即硬阻断并不弹窗、不计算或发送任何 PIN 证明。
-- **Linux Tauri WebView 回退**：通过 `isLinuxDesktop`（仅匹配 Linux Tauri WebKitGTK 内置 WebView，不误判系统浏览器）拦截 WebKitGTK 内建 `RTCPeerConnection`，引导在系统浏览器中打开带有 `#/remoteDesktop` 的目标地址直接进入查看器。
+- **Linux Tauri WebView 回退**：通过 `isLinuxDesktop`（仅匹配 Linux Tauri WebKitGTK 内置 WebView，不误判系统浏览器）拦截 WebKitGTK 内建 `RTCPeerConnection`，通过 `openBrowserRelay()` 在系统浏览器打开线上 Web 首页，浏览器单独登录并选择接力设备。
+- **macOS 本机授权**：设备互联面板经 `openRemoteDesktopPrivacy()` 打开对应系统设置，回到应用时仅刷新权限相关字段。
+- **跨平台查看**：按宿主机的 `capabilities.platform` 显示快捷键。缺少输入权限时仅申请查看，旧版 Windows 宿主机继续使用原流程。详见[设计 §8](../../../../../../docs/remoteDesktopDesign.md)。
 - **关联入口**：接力设备列表入口位于 [`../relayDialog.vue`](../relayDialog.vue)，宿主机本机管理分区（三层设置：基础「启用远程控制 / 无人值守访问密码 / 已信任设备」、自建服务器连接串与连通性测试、高级「公共 STUN / 选路策略 / 固定 UDP 端口 / 手动 TURN / 证书指纹 / 审计记录」）位于 [`../settings/panels/deviceLink.vue`](../settings/panels/deviceLink.vue)。
 
 ## 后续分期

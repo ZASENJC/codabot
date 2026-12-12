@@ -293,8 +293,7 @@ impl HistoryDirectory {
         self.createWith(&file, None, initialHostRows, populate)
     }
 
-    /// 展示合并后的 pending 视图但不产生磁盘副作用。空 rows 表示损坏且无法投影。
-    pub fn read(&self, file: &str) -> Result<HistoryView> {
+    fn readSource(&self, file: &str) -> Result<Vec<u8>> {
         if !validFile(file) {
             return Err(KernelError("INVALID_SESSION_FILE"));
         }
@@ -312,11 +311,19 @@ impl HistoryDirectory {
             Some(journal) => pending::view(&self.workspace, &source, &journal)?,
             None => source,
         };
-        let source = match super::resend::Marker::load(&files, file)? {
-            Some(marker) => marker.view(&source, &self.workspace)?,
-            None => source,
-        };
-        let checked = legacy::inspect(&source, &self.workspace)?;
+        match super::resend::Marker::load(&files, file)? {
+            Some(marker) => marker.view(&source, &self.workspace),
+            None => Ok(source),
+        }
+    }
+
+    /// 展示合并后的 pending 视图但不产生磁盘副作用。空 rows 表示损坏且无法投影。
+    pub fn read(&self, file: &str) -> Result<HistoryView> {
+        self.view(&self.readSource(file)?)
+    }
+
+    fn view(&self, source: &[u8]) -> Result<HistoryView> {
+        let checked = legacy::inspect(source, &self.workspace)?;
         let work = match checked.tree {
             Some(tree) => WorkHistory::fromCoda(&tree)?,
             None => WorkHistory::fromHostRows(&checked.rows)?,
@@ -325,6 +332,27 @@ impl HistoryDirectory {
             work,
             readonlyReason: checked.reason,
         })
+    }
+
+    /// 普通发送及子会话父链的预检。无开始标记的 C3 只读头，含 Unicode 转义时仍完整解析。
+    pub(crate) fn requireResolved(&self, file: &str) -> Result<(Option<String>, super::RecoveryGate)> {
+        let source = self.readSource(file)?;
+        let text = std::str::from_utf8(&source).map_err(|_| super::invalid)?;
+        if !text.contains("codaToolStart") && !text.contains("\\u") {
+            let header = legacy::strictValue(text.lines().next().ok_or(super::invalid)?)?;
+            if header["type"] == "session" && header["format"] == "codaSession"
+                && header["version"] == 2 && header["workspace"] == self.workspace
+            {
+                let parent = header["parentSession"].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+                return Ok((parent, super::RecoveryGate::default()));
+            }
+        }
+        let view = self.view(&source)?;
+        if view.readonlyReason.is_some() {
+            return Err(super::readonly);
+        }
+        let gate = view.work.recoveryGate(view.work.lastLeaf())?;
+        Ok((view.work.parentSession().map(str::to_owned), gate))
     }
 
     /// 活跃会话从调用者拥有的回合内存取摘要。目录枚举不等待某个长回合持有的子文件锁。

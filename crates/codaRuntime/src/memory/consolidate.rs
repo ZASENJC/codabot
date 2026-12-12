@@ -668,6 +668,7 @@ struct EntrySnapshot {
 struct ConsolidationSnapshot {
     disableOrClearGeneration: u64,
     clearEpoch: u64,
+    previousAbstract: String,
     entriesById: std::collections::HashMap<String, EntrySnapshot>,
 }
 
@@ -737,6 +738,23 @@ impl MemoryStore {
             target.assertWriteLease()?;
         }
 
+        // 摘要涵盖整个范围，不能只复核模型显式修改的条目。旧结果连同整理标记一起放弃。
+        let liveEntries = Self::listScopeActive(&tx, &target.scope)?;
+        let liveAbstract = Self::readDigestRow(&tx, &target.digestKey)?
+            .map(|d| d.l0Abstract)
+            .unwrap_or_default();
+        if liveAbstract != snapshot.previousAbstract
+            || liveEntries.len() != snapshot.entriesById.len()
+            || liveEntries.iter().any(|entry| {
+                snapshot.entriesById.get(&entry.id).is_none_or(|old| {
+                    entry.content != old.content || entry.tier != old.tier
+                        || entry.why != old.why || entry.updatedAt != old.updatedAt
+                })
+            })
+        {
+            return Ok(false);
+        }
+        let mut changed = false;
         if let Some(out) = llmOut {
             let scopeVec = vec![target.scope.clone()];
             for op in out.operations.iter().take(15) {
@@ -771,7 +789,7 @@ impl MemoryStore {
                             .map(jsTrim)
                             .filter(|s| !s.is_empty() && jsLength(s) <= 500)
                         {
-                            let _ = store::updateWithMeta(
+                            store::updateWithMeta(
                                 &tx,
                                 id,
                                 &scopeVec,
@@ -783,7 +801,8 @@ impl MemoryStore {
                                     source: target.sourceTag.as_deref(),
                                     content,
                                 },
-                            );
+                            )?;
+                            changed = true;
                         }
                     }
                     Some("invalidate") if liveTier != "S" => {
@@ -792,23 +811,22 @@ impl MemoryStore {
                             .map(jsTrim)
                             .filter(|s| !s.is_empty() && jsLength(s) <= 200)
                             .unwrap_or("周期整理合并去重");
-                        let _ = store::invalidate(&tx, id, &scopeVec, reason);
+                        store::invalidate(&tx, id, &scopeVec, reason)?;
+                        changed = true;
                     }
                     _ => {}
                 }
             }
         }
 
-        let sql = format!(
-            "select {} from memories m where m.scope = ? and m.invalidAt is null order by case when m.tier = 'S' then 0 else 1 end, m.createdAt asc",
-            store::columns
-        );
-        let currentEntries: Vec<MemoryEntry> = {
-            let mut stmt = tx.prepare(&sql)?;
-            stmt.query_map([&target.scope], store::entry)?
-                .collect::<Result<Vec<_>, _>>()?
+        // 模型若同时更正或撤回了条目，旧输入生成的摘要也不能再作为依据。
+        let currentEntries = if changed {
+            Self::listScopeActive(&tx, &target.scope)?
+        } else {
+            liveEntries
         };
         let nextL0 = llmOut
+            .filter(|_| !changed && !currentEntries.is_empty())
             .map(|o| jsTrim(&o.l0Abstract).to_owned())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| deterministicAbstract(target, &currentEntries));
@@ -882,6 +900,7 @@ async fn consolidateSingleTarget(
         let snap = ConsolidationSnapshot {
             disableOrClearGeneration: state.settings.disableOrClearGeneration,
             clearEpoch: store::readClearEpoch(db)?,
+            previousAbstract: prev.clone(),
             entriesById,
         };
         (prev, rows, snap)

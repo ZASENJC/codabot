@@ -33,7 +33,16 @@ pub enum GoalStatus {
 
 impl GoalStatus {
     pub fn isTerminal(self) -> bool {
-        matches!(self, Self::Completed | Self::Blocked | Self::Cancelled)
+        self.terminalEvent().is_some()
+    }
+
+    pub(crate) fn terminalEvent(self) -> Option<GoalEventKind> {
+        match self {
+            Self::Completed => Some(GoalEventKind::Completed),
+            Self::Blocked => Some(GoalEventKind::Blocked),
+            Self::Cancelled => Some(GoalEventKind::Cancelled),
+            Self::Active | Self::Paused => None,
+        }
     }
 }
 
@@ -582,7 +591,17 @@ pub fn reduceGoal(branch: &[&Value], allRows: &[Value]) -> Option<GoalRecord> {
 }
 
 pub fn projectGoal(record: &GoalRecord, running: bool) -> SessionGoalSnapshot {
-    let (status, pauseReason, activeRunning) = if record.status == GoalStatus::Active && !running {
+    projectGoalWithRecovery(record, running, false)
+}
+
+pub(crate) fn projectGoalWithRecovery(
+    record: &GoalRecord,
+    running: bool,
+    pending: bool,
+) -> SessionGoalSnapshot {
+    let (status, pauseReason, activeRunning) = if (pending && !record.status.isTerminal())
+        || (record.status == GoalStatus::Active && !running)
+    {
         (GoalStatus::Paused, Some(PauseReason::Interrupted), false)
     } else {
         (

@@ -167,6 +167,8 @@ pub trait TurnHost: Send + Sync {
 
 #[async_trait]
 pub trait TurnExecution: Send + Sync {
+    /// 配对目录与附件授权通过后才读取会话历史，冲突仍能在发出流响应头前返回。
+    fn preflightHistory(&self, request: &TurnRequest) -> Result<(), TurnError>;
     /// Coda 按来源建 profile；Work 绑定工程与两座页面桥。
     async fn run(
         &self,
@@ -741,6 +743,10 @@ impl Turns {
                 let _ = head.send(Err(err));
                 return;
             }
+        }
+        if let Err(err) = prepared.execution.preflightHistory(&request) {
+            let _ = head.send(Err(err));
+            return;
         }
         let key = request
             .botThread

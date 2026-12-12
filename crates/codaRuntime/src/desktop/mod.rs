@@ -622,6 +622,16 @@ pub(crate) fn turnError(error: impl Into<anyhow::Error>) -> TurnError {
                 .map(|e| e.code)
         })
         .or_else(|| kernelFailure.map(|e| e.code.as_str()));
+    if let Some(recovery) = [
+        "TOOL_RECOVERY_REQUIRED",
+        "TOOL_RECOVERY_CONFLICT",
+        "TOOL_ALREADY_APPLIED",
+    ]
+    .into_iter()
+    .find(|value| Some(*value) == code)
+    {
+        return crate::management::historyError(KernelError(recovery));
+    }
     let status = match code {
         // 授权被拒是对主人的答复，原因随消息返回；授权环节失败则是本轮状态已变化。
         Some("TOOL_DENIED") => 403,
@@ -1186,9 +1196,6 @@ impl TurnHost for DesktopHost {
             Some(self.workspaceClient(&workspace, &request.context)),
         )
         .map_err(turnError)?;
-        if let Some(goalInput) = &request.input.goal {
-            self.preflightGoal(request, &workspace, &file, goalInput)?;
-        }
         let execution = Execution::new(self.clone(), workspace.clone(), file.clone());
         execution.setRelay(request.background.is_some());
         Ok(PreparedTurn {

@@ -17,6 +17,10 @@ pub(super) struct OutputHost {
     started: Instant,
     progress: Mutex<crate::policy::ProgressTrackerState>,
     pub(super) route: Option<Delegation>,
+    pub(super) goal: Option<Arc<crate::goal::ActiveGoalRound>>,
+    pub(super) tracksRecovery: bool,
+    pub(super) parentRecovery: Option<ParentRecovery>,
+    pub(super) inheritedReplay: Option<Arc<crate::history::RecoveryGate>>,
     pub(super) history: OnceLock<DriverHistory>,
     pub(super) original: Mutex<Option<Original>>,
     pub(super) extraction: Option<(
@@ -42,6 +46,10 @@ impl OutputHost {
             started: Instant::now(),
             progress: Default::default(),
             route: None,
+            goal: None,
+            tracksRecovery: false,
+            parentRecovery: None,
+            inheritedReplay: None,
             history: OnceLock::new(),
             original: Default::default(),
             extraction: None,
@@ -62,6 +70,43 @@ impl OutputHost {
 }
 #[async_trait]
 impl DriverHost for OutputHost {
+    fn requestLimit(&self, max: NonZeroU16) -> Result<NonZeroU16> {
+        self.goal.as_ref().map_or(Ok(max), |goal| goal.remaining())
+    }
+
+    fn tracksRecovery(&self) -> bool {
+        self.tracksRecovery
+    }
+
+    fn checkInheritedReplay(&self, name: &str, params: &Value) -> crate::history::Result<()> {
+        if let Some(gate) = &self.inheritedReplay {
+            gate.checkReplay(name, params)?;
+        }
+        // 直接恢复的子会话及其委派在每次审批、实际派发前均由 beforeAction 重读父链。
+        if let Some(guard) = &self.parentRecovery {
+            guard.checkReplay(name, params)?;
+        }
+        Ok(())
+    }
+
+    async fn beforeAction(&self, cancel: &CancellationToken) -> Result<()> {
+        ensure!(!cancel.is_cancelled(), KernelError("ABORTED"));
+        if let Some(guard) = &self.parentRecovery {
+            guard.check()?;
+        }
+        Ok(())
+    }
+
+    async fn reserveGeneration(&self) -> Result<()> {
+        if let Some(guard) = &self.parentRecovery {
+            guard.check()?;
+        }
+        if let Some(goal) = &self.goal {
+            goal.reserveGeneration().await?;
+        }
+        Ok(())
+    }
+
     async fn emit(&self, mut v: Value) -> Result<()> {
         if v["type"] == "userMessage"
             && let Some(original) = self.original.lock().take()

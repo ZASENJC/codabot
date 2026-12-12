@@ -85,7 +85,7 @@ impl DesktopModelTransport {
                 Message::Summary { text } => json!({"role":"user","content":self.scrub(text)}),
                 Message::Custom(crate::embedded::CustomMessage { content, .. })
                 | Message::User { content } => {
-                    json!({"role":"user","content":self.parts(content, &mut imageBytes)?})
+                    super::multipartMessage("user", self.parts(content, &mut imageBytes)?)
                 }
                 Message::Assistant { blocks } => {
                     input.extend(self.responsesAssistant(blocks)?);
@@ -107,23 +107,27 @@ impl DesktopModelTransport {
                     } else {
                         let text = self.scrub(&plain(&result.content)?);
                         let text = if text.trim().is_empty() {
-                            "(no tool output)"
+                            "(no tool output)".to_owned()
                         } else {
-                            &text
+                            text
                         };
-                        json!(if result.is_error {
+                        Value::String(if result.is_error {
                             format!("[tool error]\n{text}")
                         } else {
-                            text.to_owned()
+                            text
                         })
                     };
-                    json!({"type":"function_call_output","call_id":callIds(call_id).0,"output":output})
+                    let mut item =
+                        json!({"type":"function_call_output","call_id":callIds(call_id).0});
+                    item["output"] = output;
+                    item
                 }
                 Message::Aborted { .. } => bail!("中止历史须经内核投影"),
             };
             input.push(item);
         }
-        let mut body = json!({"model":self.upstream,"input":input,"store":false,"stream":true});
+        let mut body = json!({"model":self.upstream,"input":null,"store":false,"stream":true});
+        body["input"] = Value::Array(input);
         if !req.tools.is_empty() {
             body["tools"] = Value::Array(req.tools.iter().map(|t| {
                 let mut schema = Value::Object(t.parameters.clone());

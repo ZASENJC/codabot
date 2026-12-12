@@ -6,7 +6,7 @@ use crate::{
     approval::ApprovedCall,
     driver::{ApprovedExecutor, DriverFilePolicy, UpdateSink, toolResult},
     files::{FilePolicy, WorkspaceFiles},
-    interactions::{AuthorizeDirectory, PageChannel, pageCallTimeout},
+    interactions::{AuthorizeDirectory, PageChannel, PageFailure, pageCallTimeout},
     profile::Workbench,
     tools::{Registration, Source},
 };
@@ -509,6 +509,20 @@ fn jsonErrResult(approved: &ApprovedCall, err: impl std::fmt::Display) -> Result
     ))
 }
 
+fn pageResult(
+    approved: &ApprovedCall,
+    result: Result<Value, PageFailure>,
+) -> Result<KernelToolResult> {
+    match result {
+        Ok(value) => jsonOkResult(approved, value),
+        Err(PageFailure::Rejected(message)) => jsonErrResult(approved, message),
+        Err(PageFailure::Interrupted(message)) => {
+            approved.uncertain();
+            jsonErrResult(approved, message)
+        }
+    }
+}
+
 /// `runtimeInfo` 原生执行器。
 pub struct RuntimeInfoExecutor;
 
@@ -733,10 +747,12 @@ impl ApprovedExecutor for WorkbenchExecutor {
         fields.insert("directory".into(), json!(directory));
         fields.insert("name".into(), json!(operation));
         fields.insert("args".into(), args);
-        match self.channel.call(fields, Some(pageCallTimeout), &cancel).await {
-            Ok(result) => jsonOkResult(&approved, result),
-            Err(err) => jsonErrResult(&approved, err),
-        }
+        pageResult(
+            &approved,
+            self.channel
+                .call(fields, Some(pageCallTimeout), &cancel)
+                .await,
+        )
     }
 }
 
@@ -805,10 +821,10 @@ impl ApprovedExecutor for DocumentExecutor {
                 fields.insert("directory".into(), json!(directory));
                 fields.insert("name".into(), json!(name));
                 fields.insert("args".into(), args);
-                match channel.call(fields, Some(pageCallTimeout), &cancel).await {
-                    Ok(result) => jsonOkResult(&approved, result),
-                    Err(err) => jsonErrResult(&approved, err),
-                }
+                pageResult(
+                    &approved,
+                    channel.call(fields, Some(pageCallTimeout), &cancel).await,
+                )
             }
             DocumentTarget::Work {
                 pageControl,
@@ -838,8 +854,8 @@ impl ApprovedExecutor for DocumentExecutor {
                         Err(err) => return jsonErrResult(&approved, err),
                     }
                 };
-                match pageControl
-                    .callControl(
+                let result = pageControl
+                    .callPage(
                         &connId,
                         expectedInstance,
                         &name,
@@ -848,11 +864,8 @@ impl ApprovedExecutor for DocumentExecutor {
                         None,
                         &cancel,
                     )
-                    .await
-                {
-                    Ok(result) => jsonOkResult(&approved, result),
-                    Err(err) => jsonErrResult(&approved, err),
-                }
+                    .await;
+                pageResult(&approved, result)
             }
         }
     }

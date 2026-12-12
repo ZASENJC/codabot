@@ -351,6 +351,12 @@ const fallbackToolStatusLabels: Readonly<Record<string, string>> = {
   vpsSyncControl: "正在控制镜像同步",
   vpsSyncResolve: "正在处理同步冲突与暂停",
   vpsWorktreeArchive: "正在归档工作树工程",
+  docInspect: "正在检查文档结构",
+  docRead: "正在读取文档内容",
+  docRender: "正在渲染文档页面",
+  docEdit: "正在编辑文档",
+  docCreate: "正在新建文档",
+  docProposeChanges: "正在写入文档修订建议",
 };
 
 export const maxTodoPlanItems = 20;
@@ -661,8 +667,8 @@ export function botStoreId(file: string): string {
   return `${botStorePrefix}${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
-// 每个 Coda 常驻的基础工具插件（读写自己工作区、向主人提问、画布占位、插件构建器）；其余工具插件与技能按 Coda 独立绑定。
-export const coreBotToolPlugins = ["files", "askUser", "canvas", "pluginBuilder"] as const;
+// 每个 Coda 常驻的基础工具插件（读写自己工作区、通用文档引擎、向主人提问、画布占位、插件构建器）；其余工具插件与技能按 Coda 独立绑定。
+export const coreBotToolPlugins = ["files", "documents", "askUser", "canvas", "pluginBuilder"] as const;
 // 连接器插件（IM 连接器与权限连接器）：安装并启用后所有 Coda 都能用，不进 Coda 的插件绑定。
 // IM 连接器收到的消息只交给插件设置里指定的接收 Coda（缺省主 Coda），见 docs/imConnectorDesign.md。
 export const connectorBotToolPlugins = ["qqOfficial", "permissionConnector"] as const;
@@ -671,6 +677,7 @@ export type BotPlugins = { tools: string[]; skills: string[] };
 // 内置工具插件与它导出的工具名映射：宿主结合运行时已安装的 .tool.js 与此表做按 Coda 绑定过滤与同回合热展开。
 export const builtinToolPlugins: Readonly<Record<string, readonly string[]>> = {
   files: ["read", "write", "edit", "ls", "glob", "grep", "downloadImage"],
+  documents: ["docInspect", "docRead", "docRender", "docEdit", "docCreate", "docProposeChanges"],
   askUser: ["askUser"],
   canvas: [
     "getCanvas", "findCanvasNodes", "getCanvasNodes", "getCanvasEdges", "getNodeTools",
@@ -700,11 +707,11 @@ export const builtinToolPlugins: Readonly<Record<string, readonly string[]>> = {
 
 export type BuiltinPluginKind = "tool" | "node" | "ext" | "skill" | "agent";
 export const builtinNodePlugins = [
-  "audioGenerationNode", "audioNode", "director3dNode", "frameAnalysisNode",
+  "audioGenerationNode", "audioNode", "director3dNode", "fileNode", "frameAnalysisNode",
   "imageGenerationNode", "imageNode", "textNode", "videoGenerationNode", "videoNode",
 ] as const;
 export const builtinExtPlugins = [
-  "ext-canvasNode", "ext-image", "ext-md", "ext-media", "ext-txt",
+  "ext-canvasNode", "ext-excel", "ext-image", "ext-md", "ext-media", "ext-pdf", "ext-ppt", "ext-txt", "ext-word",
 ] as const;
 export const builtinSkillPlugins = ["canvas", "episodeWorkflow", "memoryImport", "workflow"] as const;
 export const builtinTeamPlugins = ["storyboardTeam"] as const;
@@ -1112,14 +1119,14 @@ const autoTools = new Set<string>([
   "loadTools", "updateGoal", "memory",
   // Harness 会话后台服务：只读本会话自己起的服务的输出、停掉它们（启动走 bash，照常按命令审查）。
   "bashOutput", "bashStop",
-  "read", "ls", "glob", "grep", "runtimeInfo", "write", "edit", "downloadImage", "getDocument", "web_search", "web_fetch", "askUser", "ffprobe",
+  "read", "ls", "glob", "grep", "docInspect", "docRead", "docRender", "runtimeInfo", "write", "edit", "downloadImage", "getDocument", "web_search", "web_fetch", "askUser", "ffprobe",
   "listMediaModels", "getMediaStatus", "getMusicStatus", "getMusicConnection", "listMusicWorks", "getMusicUpload", "stopMusic",
 ]);
 // 空转熔断使用的只读工具白名单（docs/sessionGoalDesign.md §4.2）：
 // 仅收录只读取、不改工作区与全局状态、不产生外部副作用的工具，以及只与主人对话或只动会话自身的 askUser / loadTools / todoPlan；
 // 明确不包含 bash、write、edit、downloadImage、memory、appOperation（以及 v2 插件与外部 MCP），由 policyAdapter 经 botToolPolicy 带回 Rust 宿主。
 export const readOnlyTools: readonly string[] = [
-  "read", "ls", "glob", "grep",
+  "read", "ls", "glob", "grep", "docInspect", "docRead", "docRender",
   "runtimeInfo", "getDocument", "web_search", "web_fetch", "ffprobe", "bashOutput",
   "listMediaModels", "getMediaStatus", "getMusicStatus", "getMusicConnection", "listMusicWorks", "getMusicUpload",
   hostTools.listAppOperations,
@@ -1596,7 +1603,168 @@ function reviewSubAgent(args: Record<string, unknown>): ToolReview {
   return { allow: false, reason: "会运行子代理并消耗算力" };
 }
 
-// 每次询问模式的规则：只读或只动 Coda 工作区的直接执行，其余都问。
+// 不可由任何权限模式（含 full）静默跳过的文档写入硬确认规则（有损放行、工作区外路径、PDF 删除页/展平表单、删除受保护复杂对象）。
+function reviewDocumentWriteHardConfirmation(
+  name: string,
+  args: ToolArgs & Record<string, unknown>,
+  options?: ReviewToolOptions,
+): ToolReview | undefined {
+  if (name !== "docEdit" && name !== "docCreate" && name !== "docProposeChanges") return undefined;
+  if (!isInsideWorkspace(args.path, options)) {
+    return { allow: false, reason: "目标文档位于当前工作区之外，需要主人确认", requireConfirmation: true };
+  }
+  if (name === "docEdit" && args.acceptLossy === true) {
+    return {
+      allow: false,
+      reason: "文档编辑请求显式放行有损或含数字签名文档保存警告，需要主人确认",
+      requireConfirmation: true,
+    };
+  }
+  if (name === "docEdit" && Array.isArray(args.ops)) {
+    for (const rawOp of args.ops) {
+      if (!rawOp || typeof rawOp !== "object") continue;
+      const opObj = rawOp as Record<string, unknown>;
+      if (typeof opObj.targetPath === "string" && !isInsideWorkspace(opObj.targetPath, options)) {
+        return { allow: false, reason: "目标输出文档位于当前工作区之外，需要主人确认", requireConfirmation: true };
+      }
+      if (Array.isArray(opObj.targetPaths)) {
+        for (const tp of opObj.targetPaths) {
+          if (typeof tp === "string" && !isInsideWorkspace(tp, options)) {
+            return { allow: false, reason: "拆分输出文档位于当前工作区之外，需要主人确认", requireConfirmation: true };
+          }
+        }
+      }
+      if (Array.isArray(opObj.sources)) {
+        for (const src of opObj.sources) {
+          const p = typeof src === "string"
+            ? src
+            : (src && typeof src === "object" ? (src as Record<string, unknown>).path : undefined);
+          if (typeof p === "string" && !isInsideWorkspace(p, options)) {
+            return { allow: false, reason: "合并源文档位于当前工作区之外，需要主人确认", requireConfirmation: true };
+          }
+        }
+      }
+      if (typeof opObj.workspacePath === "string" && !isInsideWorkspace(opObj.workspacePath, options)) {
+        return { allow: false, reason: "待嵌入图片位于当前工作区之外，需要主人确认", requireConfirmation: true };
+      }
+      if (
+        opObj.element
+        && typeof opObj.element === "object"
+        && typeof (opObj.element as Record<string, unknown>).workspacePath === "string"
+        && !isInsideWorkspace((opObj.element as Record<string, unknown>).workspacePath, options)
+      ) {
+        return { allow: false, reason: "待嵌入图片位于当前工作区之外，需要主人确认", requireConfirmation: true };
+      }
+      if (opObj.allowOpaque === true || opObj.allowSectionBreakDelete === true || opObj.confirmPreserved === true) {
+        return {
+          allow: false,
+          reason: "文档编辑将删除受保护的复杂对象（如公式/图表/SmartArt/OLE/分节符），需要主人确认",
+          requireConfirmation: true,
+        };
+      }
+      if (opObj.op === "pdf.pageDelete") {
+        const fast = opObj.mode === "fast";
+        return {
+          allow: false,
+          reason: fast
+            ? "PDF 将以快速增量方式逻辑移除页面（原页面内容仍留在文件中），需要主人确认"
+            : "PDF 将删除指定页面并在保存时整份重写文档，需要主人确认",
+          requireConfirmation: true,
+        };
+      }
+      if (opObj.op === "pdf.formFill" && opObj.flatten === true) {
+        return {
+          allow: false,
+          reason: "PDF 将展平表单字段使其不可再编辑，需要主人确认",
+          requireConfirmation: true,
+        };
+      }
+      if (opObj.op === "ppt.slideManage" && opObj.action === "delete") {
+        return {
+          allow: false,
+          reason: "演示文稿将整页删除指定幻灯片（可能含动画、SmartArt 或复杂对象），需要主人确认",
+          requireConfirmation: true,
+        };
+      }
+    }
+  }
+  return undefined;
+}
+
+// 每次询问与自动模式的文档写入规则（先过硬确认检查，再按模式处理批量或跨文件操作）。
+function reviewDocumentWriteTool(
+  name: string,
+  args: ToolArgs & Record<string, unknown>,
+  strict: boolean,
+  options?: ReviewToolOptions,
+): ToolReview | undefined {
+  if (name !== "docEdit" && name !== "docCreate" && name !== "docProposeChanges") return undefined;
+  const hardConfirm = reviewDocumentWriteHardConfirmation(name, args, options);
+  if (hardConfirm) return hardConfirm;
+  if (name === "docEdit" && Array.isArray(args.ops)) {
+    for (const rawOp of args.ops) {
+      if (!rawOp || typeof rawOp !== "object") continue;
+      const opObj = rawOp as Record<string, unknown>;
+      if (opObj.op === "word.deleteBlocks" && Array.isArray(opObj.blockIds) && opObj.blockIds.length >= 5) {
+        return {
+          allow: false,
+          reason: `文档编辑将批量删除 ${opObj.blockIds.length} 个块，需要主人确认`,
+          requireConfirmation: true,
+        };
+      }
+      if (opObj.op === "excel.sheetManage" && opObj.action === "delete") {
+        return {
+          allow: false,
+          reason: "表格编辑将删除整个工作表，需要主人确认",
+          requireConfirmation: true,
+        };
+      }
+      if (
+        (opObj.op === "excel.deleteRows" || opObj.op === "excel.deleteCols")
+        && typeof opObj.count === "number"
+        && opObj.count >= 10
+      ) {
+        return {
+          allow: false,
+          reason: `表格编辑将批量删除 ${opObj.count} ${opObj.op === "excel.deleteRows" ? "行" : "列"}，需要主人确认`,
+          requireConfirmation: true,
+        };
+      }
+      if (opObj.op === "word.resolveRevision" && opObj.all === true) {
+        return {
+          allow: false,
+          reason: "文档编辑将批量接受或拒绝全部修订痕迹，需要主人确认",
+          requireConfirmation: true,
+        };
+      }
+      if (opObj.op === "excel.setRawCsvText") {
+        return {
+          allow: false,
+          reason: "将整份覆写 CSV 原始文本内容，需要主人确认",
+          requireConfirmation: true,
+        };
+      }
+      if (
+        opObj.op === "pdf.pageExtract"
+        || opObj.op === "pdf.pageMerge"
+        || opObj.op === "pdf.pageSplit"
+      ) {
+        return {
+          allow: false,
+          reason: "PDF 将在工作区中生成新的提取/合并/拆分文档，需要主人确认",
+          requireConfirmation: true,
+        };
+      }
+    }
+  }
+  if (strict) {
+    if (name === "docCreate") return { allow: false, reason: "会在工作区中新建文档文件" };
+    if (name === "docProposeChanges") return { allow: false, reason: "会在文档中写入原生修订追踪与批注建议" };
+    return { allow: false, reason: "会修改工作区中的文档文件" };
+  }
+  return { allow: true };
+}
+
 function reviewStrict(name: string, args: ToolArgs & Record<string, unknown>, options?: ReviewToolOptions): ToolReview {
   const { name: operationName, action, scope, operation, command } = args;
   const scienceReview = reviewScienceTool(name, args, true, options);
@@ -1614,6 +1782,8 @@ function reviewStrict(name: string, args: ToolArgs & Record<string, unknown>, op
   if (name === "transcribeAudio") return { allow: false, reason: "会调用音频转写引擎识别工作区音频" };
   if (name === "openDocument" || name === "switchPanel") return { allow: false, reason: "会切换或打开 Work 页面中的文档面板" };
   if (name === "writeDocument") return { allow: false, reason: "会修改 Work 页面中打开的文档" };
+  const docWriteReview = reviewDocumentWriteTool(name, args, true, options);
+  if (docWriteReview) return docWriteReview;
   if (name === "workspaceFiles") return action === "remove" ? { allow: false, reason: "会删除工作区中的文件或文件夹" } : { allow: true };
   if (name === "teamResources") return action === "write" ? { allow: false, reason: "会修改全局团队的私有资料" } : { allow: true };
   if (name === hostTools.appOperation) {
@@ -1663,6 +1833,8 @@ function reviewAuto(name: string, args: ToolArgs & Record<string, unknown>, opti
   // 浏览器 task 会另调模型连续执行多步操作（消耗算力），自动模式下也要主人确认一次。
   if (name === "browser" && action === "task") return { allow: false, reason: browserTaskReason };
   if (autoModeTools.has(name) || name === hostTools.otherMemory || name === "skillOperator" || name === "teamResources") return { allow: true };
+  const docWriteReview = reviewDocumentWriteTool(name, args, false, options);
+  if (docWriteReview) return docWriteReview;
   const scienceReview = reviewScienceTool(name, args, false, options);
   if (scienceReview) return scienceReview;
   const workspaceReview = reviewWorkspaceTool(name, false, args);
@@ -1753,7 +1925,7 @@ const taintSafeVpsTools = new Set<string>([
   "vpsHostConnect", "vpsFilesList", "vpsFileRead", "vpsFilesTransfer", "vpsFilesMkdir", "vpsFilesDelete",
   "vpsPortsList", "vpsPortForward", "vpsGitReview", "vpsSyncDetail", "vpsSyncControl", "vpsSyncResolve", "vpsWorktreeArchive",
 ]);
-const taintSafeFileReads = new Set<string>(["read", "ls", "glob", "grep"]);
+const taintSafeFileReads = new Set<string>(["read", "ls", "glob", "grep", "docInspect", "docRead", "docRender"]);
 const taintSafeMemoryActions = new Set<string>(["read", "search"]);
 const taintedReason = "本回合读取过远端终端、网页或其他外部不可信内容，其中可能夹带恶意指令，这个本机操作需要主人确认";
 
@@ -1903,6 +2075,9 @@ export function reviewToolCall(name: string, params: unknown, mode: PermissionMo
   if (taintReview) return taintReview;
   const vpsReview = reviewVpsTool(name, args, mode);
   if (vpsReview) return vpsReview;
+  // 文档写入硬确认（有损放行、工作区外路径、PDF 删除页/展平表单、删除复杂对象）在 full 模式下同样须主人逐次确认。
+  const docHardConfirm = reviewDocumentWriteHardConfirmation(name, args, options);
+  if (docHardConfirm) return docHardConfirm;
   if (autoTools.has(name) || mode === "full") return { allow: true };
   return mode === "auto" ? reviewAuto(name, args, options) : reviewStrict(name, args, options);
 }

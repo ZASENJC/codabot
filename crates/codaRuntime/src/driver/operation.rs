@@ -4,11 +4,24 @@ use crate::{
         CompactEvent, KernelOutcome, PromptHost, RequestBoundary, RequestHost, RequestSnapshot,
     },
     events::EventMapper,
+    turn::TurnError,
 };
+use axum::http::StatusCode;
 use coda_contracts::{CompactSession, KernelEvent, KernelEventReason};
 use coda_kernel::RunFrame;
 use parking_lot::RwLock;
 use tokio::sync::Mutex;
+
+fn sessionWriteStatus(code: &str) -> Option<StatusCode> {
+    Some(match code {
+        "SESSION_TOO_LARGE" | "EFBIG" => StatusCode::PAYLOAD_TOO_LARGE,
+        "ESTALE" | "leaseLost" | "LEASE_LOST" => StatusCode::CONFLICT,
+        "EACCES" | "EPERM" => StatusCode::FORBIDDEN,
+        "ENOSPC" => StatusCode::INSUFFICIENT_STORAGE,
+        "SESSION_WRITE" | "EIO" | "SESSION_APPEND" => StatusCode::INTERNAL_SERVER_ERROR,
+        _ => return None,
+    })
+}
 
 #[derive(Clone, Debug)]
 struct ModelFailureSnapshot {
@@ -139,13 +152,15 @@ impl e::ModelTransport for Transport {
     ) -> e::BoxFuture<'a, Result<e::ModelReply>> {
         Box::pin(async move {
             let _guard = self.host.enterAction(&cancel).await?;
+            let op = self
+                .operation
+                .read()
+                .upgrade()
+                .ok_or_else(|| anyhow!("RUN_ENDED"))?;
+            op.handles.history.checkRecovery()?;
             if req.purpose == e::RequestPurpose::Generation {
-                let op = self
-                    .operation
-                    .read()
-                    .upgrade()
-                    .ok_or_else(|| anyhow!("RUN_ENDED"))?;
                 op.delivered().await?;
+                self.host.reserveGeneration().await?;
             }
             *self.lastModelFailure.lock() = None;
             let boundary = self.get()?;
@@ -222,14 +237,27 @@ impl Operation {
             if !boundary.observeFrame(&mut frame).await? {
                 continue;
             }
+            let mut writeStatus = None;
             if let RunFrame::Event(KernelEvent::Error { code, message }) = &mut frame {
                 lastStatus = None;
                 lastNoCharge = false;
-                if matches!(code.as_str(), "TOOL_DENIED" | "TOOL_EXECUTION")
+                writeStatus = sessionWriteStatus(code.as_str());
+                if writeStatus.is_none()
+                    && !aborted
+                    && self.handles.history.checkRecovery().is_err()
+                {
+                    writeStatus = Some(StatusCode::CONFLICT);
+                    *code = "TOOL_RECOVERY_REQUIRED"
+                        .try_into()
+                        .expect("static error code");
+                    *message = "工具执行结果待核实，请主人核实后再继续。".into();
+                } else if matches!(code.as_str(), "TOOL_DENIED" | "TOOL_EXECUTION")
                     && let Some(reason) = self.handles.callbacks.toolFailure.lock().take()
                 {
                     *message = reason;
-                } else if let Some(failure) = self.transport.lastModelFailure.lock().take() {
+                } else if writeStatus.is_none()
+                    && let Some(failure) = self.transport.lastModelFailure.lock().take()
+                {
                     if let Some(mapped) = failure.message {
                         *message = mapped;
                     }
@@ -256,8 +284,19 @@ impl Operation {
                     lastNoCharge = failure.noCharge;
                 }
             }
-            let done = match &frame {
-                RunFrame::Event(KernelEvent::Error { code, message }) => {
+            let done = match (&frame, writeStatus) {
+                (RunFrame::Event(KernelEvent::Error { code, message }), Some(status)) => {
+                    error = Some(
+                        TurnError {
+                            status,
+                            code: Some(code.to_string()),
+                            message: message.clone(),
+                        }
+                        .into(),
+                    );
+                    None
+                }
+                (RunFrame::Event(KernelEvent::Error { code, message }), None) => {
                     error = Some(match code.as_str() {
                         "MODEL_CONTEXT_LIMIT" => KernelError("MODEL_CONTEXT_LIMIT").into(),
                         "TOOL_DENIED" => ToolStopped {
@@ -281,7 +320,7 @@ impl Operation {
                     });
                     None
                 }
-                RunFrame::Event(KernelEvent::Done { reason }) => Some(*reason),
+                (RunFrame::Event(KernelEvent::Done { reason }), _) => Some(*reason),
                 _ => None,
             };
             if done.is_some()
@@ -363,7 +402,10 @@ impl RequestHost for Operation {
         self.host.projection(self.handles.history.clone())
     }
     fn beforeAction<'a>(&'a self, cancel: &'a CancellationToken) -> e::BoxFuture<'a, Result<()>> {
-        Box::pin(self.host.beforeAction(cancel))
+        Box::pin(async move {
+            self.handles.history.checkRecovery()?;
+            self.host.beforeAction(cancel).await
+        })
     }
     fn stopping(&self) -> bool {
         self.host.stopping()
@@ -410,7 +452,7 @@ impl PromptHost for Operation {
             let mut rx = self
                 .handles
                 .steering
-                .startRun(options, self.max)
+                .startRun(options, self.host.requestLimit(self.max)?)
                 .await
                 .map_err(|e| anyhow!(e.message))?;
             let mut sawInputDelivered = false;

@@ -72,11 +72,31 @@
 | --- | --- | --- |
 | `B-D12` | 跨模式常驻状态胶囊、标签页接管、Harness 侧边栏、ACP 注入与远程关闭 | ① 宿主新增 `GET /api/browser/sessions`（按启动时间列出运行中的受控浏览器、脱敏来源、当前状态、待输入标记 `attention` 与实时标签页列表 `tabs`；仅允许本机主人与同账号接力，未初始化桥接器时直接返回空列表不拉起浏览器）与 `POST /api/browser/close`（主人确认后立即关闭浏览器进程树并释放槽位）。② `/api/browser/{stream,input,handback,close}` 在保留既有 `directory` / `toolSessionId` 作用域校验的基础上，允许已核验的本机主人与同账号接力（`localOwner && !restricted`）省略作用域仅凭 `sessionId` 从全局常驻面板接入；本地配对受限设备（`RequestSource::Paired`）与非主人来源一律 `403`，非桌面目标保持 `404`。③ 会话状态增加 `attention: "sensitiveInput"`（模型 `type`/`pressKey` 命中 `SENSITIVE_INPUT` 时置位；人工按键/输入、导航、标签页切换、交还或关闭时清除，只读动作不清除）与 `tabs`（经 `#[serde(skip)]` 不污染模型 `toolResult` 上下文，仅向人工视图接口与 NDJSON `state` 帧输出）；`POST /api/browser/input` 扩充 `selectTab`、`newTab`、`closeTab` 标签页动作（均按工具栏抢占语义切至 `human`）。④ 前端新增全局常驻胶囊与接管弹窗（`browserStatusDock.vue` + `browserState.ts`），挂载于桌面全模式、Web 云端接力（`?relay=1`）与手机同账号接力：仅按需轮询 JSON 接口，绝不在后台常驻订阅画面流以免耗尽 HTTP/1.1 连接池，展开弹窗时才连接单条 `/api/browser/stream`，收起立即断流并发送 `release`；完整支持触屏轻点聚焦与拖动滚屏；当全部活跃浏览器会话已在当前视口的对话内嵌方块中可见时自动隐藏顶部悬浮胶囊，滚出视口、切会话或切模式后自动恢复。⑤ 会话内嵌固定横屏画面方块与 Harness 侧边栏联动：`messageList.vue`（`codacli`）与 `messageRows.vue`（桌面本机 `agy-acp`，兼容 `call_mcp_tool` 懒加载 MCP 调用 `coda-browser` 解包）均将重做后的 `browserPanel.vue` 原位嵌入助手消息流内部——采用圆角卡片外壳 + 左上状态点浏览器图标 + 双行实时动作/页面标题与「正在使用应用内浏览器」副标题 + `min(100%, 520px)` 固定 `16:10` 横屏网页视口（匹配 `1280×800` 画面，无遮挡角标、结束保留末帧，纯自有 UI 原语无 Element Plus 依赖）；桌面端外部 ACP 会话通过 `browserToolkit`（`coda-browser`，`coda_brt_` 随会话签发、关闭即收尾并联动污点权限卡，`harnessAcpDesign.md` `A-D14`）开箱复用同一套 `NativeBrowserBridge`；在 Coda Harness 下点击内嵌画面方块（或顶部悬浮胶囊）会在右侧检视栏动态增加并切到「浏览器」标签页（承载 `browserSidebarPane.vue`，支持多会话、标签页、导航、人机接管/交还、敏感输入提醒与关闭浏览器，标签自带 `×` 关闭）；当侧边栏正显示同一会话时，内嵌方块自动暂停独立 `/api/browser/stream` 并复用 `browserState.ts` 共享帧缓存同步画面，保持零重复 HTTP/1.1 流 |
 
+手动新建、切换或关闭标签页时，画面流可能先于操作响应发来新的 `tabId`。此时查看器清空旧画面和待发输入，释放旧标签页的键鼠，等待已发出的标签页请求结束后再开放导航。切页前请求的迟到响应不会覆盖新状态。收起面板、切换会话或卸载查看器时仍取消在途输入。
+
 ### 3.7 轻量控制模型与高层浏览器任务委派（2026-12-10 追加）
 
 | 编号 | 议题 | 决定 |
 | --- | --- | --- |
-| `B-D13` | 内置 `browser` 默认使用 `gemini-4-hydrogen` 执行多步网页操作 | ① 内置 `browser` 工具新增配置项 `controlModel`（默认 `"auto"`）：`"auto"` 只在当前会话同一来源内挑选（账号会话用账号目录，自定义模型会话只用同一自定义供应商，跨来源须显式填写模型 ID），按可用模型目录优先匹配 `gemini-4-hydrogen` → `gemini-4-hydrogen-*` → `gemini-3.8-flash` ～ `gemini-3.5-flash` → `gemini-3-flash-preview` / `gemini-flash-latest` → 其他非 lite 的 Gemini Flash，不可用时回退主对话模型；设为 `"inherit"` 沿用主对话模型；亦可填写显式模型 ID（接力受限环境仍自动跳过自定义供应商模型）。② 新增高层动作 `action: "task"`（实现于 `crates/codaRuntime/src/builtinTools/browserAgent.rs`），由主模型提交网页目标与可选起始网址后，经 `BoundModel::rebind`（保持相同账号/工程授权上下文）运行独立的浏览器原语子循环（步数由 `maxSteps` 指定，默认 16、上限 30）完成导航、快照与交互并只向主对话返回精炼摘要、当前网址与 `sessionId`——既避免把大量无障碍树快照塞进主对话上下文破坏前缀缓存，又降低重型主模型的推理延迟与成本。③ 子循环复用父回合的 `TurnGuard` 与 `BrowserContext`：`B-D1` 网页污点、`B-D3` 本机内容外传闸门（弹卡仍直达主人提问通道）、`B-D6` `SENSITIVE_INPUT` 立即停下交由主人输入、`B-D7` `CONTROL_RECLAIMED` 立即停下交还与 `B-D12` 每步 `emitUpdate` 实时画面预览全部 100% 沿用。④ 外部 `agy acp` 会话通过静态 `_meta.antigravity.systemPrompt.append` 与 `BrowserMcpSource` 说明引导重型主模型委派 `invoke_subagent(..., Model="flash")`（实测运行于 `gemini-4-hydrogen-*`）操作 `coda-browser`，并经 `BrowserActivitySink` 广播 `browserSessionId` 联动内嵌画面与右侧边栏（见 `harnessAcpDesign.md` `A-D14`） |
+| `B-D13` | 内置 `browser` 默认使用 `gemini-4-hydrogen` 执行多步网页操作 | ① 内置 `browser` 工具新增配置项 `controlModel`（默认 `"auto"`）：`"auto"` 只在当前会话同一来源内挑选（账号会话用账号目录，自定义模型会话只用同一自定义供应商，跨来源须显式填写模型 ID），按可用模型目录优先匹配 `gemini-4-hydrogen` → `gemini-4-hydrogen-*` → `gemini-3.8-flash` ～ `gemini-3.5-flash` → `gemini-3-flash-preview` / `gemini-flash-latest` → 其他非 lite 的 Gemini Flash，不可用时回退主对话模型；设为 `"inherit"` 沿用主对话模型；亦可填写显式模型 ID（接力受限环境仍自动跳过自定义供应商模型）。② 新增高层动作 `action: "task"`（实现于 `crates/codaRuntime/src/builtinTools/browserAgent.rs`），由主模型提交网页目标与可选起始网址后，经 `BoundModel::rebind`（保持相同账号/工程授权上下文）运行独立的浏览器原语子循环完成导航、快照与交互，向主对话返回摘要或停止原因、可用的当前网址与 `browserSessionId`——既避免把大量无障碍树快照塞进主对话上下文破坏前缀缓存，又降低重型主模型的推理延迟与成本。③ 子循环复用父回合的 `TurnGuard` 与 `BrowserContext`：`B-D1` 网页污点、`B-D3` 本机内容外传闸门（弹卡仍直达主人提问通道）、`B-D6` `SENSITIVE_INPUT` 立即停下交由主人输入、`B-D7` `CONTROL_RECLAIMED` 立即停下交还与 `B-D12` 每步 `emitUpdate` 实时画面预览全部 100% 沿用。④ 外部 `agy acp` 会话通过静态 `_meta.antigravity.systemPrompt.append` 与 `BrowserMcpSource` 说明引导重型主模型委派 `invoke_subagent(..., Model="flash")`（实测运行于 `gemini-4-hydrogen-*`）操作 `coda-browser`，并经 `BrowserActivitySink` 广播 `browserSessionId` 联动内嵌画面与右侧边栏（见 `harnessAcpDesign.md` `A-D14`） |
+
+`task` 的 `maxSteps` 限制浏览器动作尝试次数，默认 16，范围 1–30。每次调用 `browser` 都算一次尝试，同轮多项动作逐次计入，包括失败和交还主人。达到上限即停止，剩余动作不执行，也不向模型回放未配齐结果的批次。模型请求轮数另以同一值封顶，防止反复请求未知工具。结果 `details.stepsAttempted` 记录尝试次数，`stepsExecuted` 只计成功次数。
+
+每个 `task` 单独创建模型会话和运行标识，续轮复用同一请求对象，传输层仍逐次生成独立请求标识和幂等键。自动选择模型时，取消任务可中断目录等待。已在执行的浏览器动作仍按原有规则收尾。
+
+子循环保留任务目标、调用与回执的对应关系。单条工具文本超过 48,000 字符时取摘录并保留分页字段。工具文本按从新到旧的顺序计入软阈值，取模型半窗估算量和 48,000 个 UTF-16 单元中的较小值。超过阈值时将已看过且大于 1,200 个单元的旧长回执缩为 400 字符摘录，新一批回执、最近一页快照和错误提示不参与这次缩减。新批次截图优先保留较新的，合计最多 20 MiB，没有新截图时保留最近一张。被省略的图片替换为文字提示。实际发送仍须通过模型窗口与请求体预检。
+
+`details.status` 继续表示浏览器会话状态，`details.taskStatus` 单独描述子循环的返回结果。
+
+| taskStatus | 判定与处理 |
+| --- | --- |
+| `needsHuman` | 敏感输入或主人接管，优先于次数上限，保留接续信息，不标为工具失败。 |
+| `stepLimit` | 浏览器动作尝试次数已用尽，目标尚未确认。 |
+| `failed` | 未耗尽动作预算，但没有任何浏览器动作成功。 |
+| `partial` | 有动作成功，但最后一次工具调用失败或模型未给出结论。 |
+| `answered` | 至少一次浏览器动作成功，最后一次调用成功且收到非空摘要。该值仅说明控制模型已作答，业务目标仍需依据页面结果判断。 |
+
+`stepLimit`、`failed` 和 `partial` 均标记 `isError: true`，继续前应核实当前页面，避免重复提交。取消、拒绝和模型调用异常沿用宿主错误通道。
 
 ## 4. 落点
 

@@ -4350,6 +4350,8 @@ struct RawCodaModelExtension {
     #[serde(default)]
     group: Option<String>,
     #[serde(default)]
+    groupLabel: Option<String>,
+    #[serde(default)]
     isPrimary: Option<bool>,
     #[serde(default)]
     mediaType: Option<String>,
@@ -4491,16 +4493,27 @@ fn projectCodaPricing(
 
 fn synthesizeCodaModelSpec(
     entryId: &str,
+    upstreamModelId: Option<&str>,
     mediaType: &str,
     rawSpec: Option<&serde_json::Value>,
 ) -> serde_json::Value {
     let specObj = rawSpec.and_then(serde_json::Value::as_object);
+    let fallbackLabel = upstreamModelId
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            entryId
+                .rsplit_once('@')
+                .map(|(head, _)| head.trim())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or(entryId);
     let label = specObj
         .and_then(|o| o.get("label"))
         .and_then(serde_json::Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or(entryId);
+        .unwrap_or(fallbackLabel);
     let mut spec = serde_json::Map::new();
     spec.insert("id".to_owned(), serde_json::Value::String(entryId.to_owned()));
     spec.insert("label".to_owned(), serde_json::Value::String(label.to_owned()));
@@ -4628,25 +4641,38 @@ fn projectCodaGatewayMetadata(
         "mediaType".to_owned(),
         serde_json::Value::String(mediaType.to_owned()),
     );
-    if let Some(upstream) = coda
+    let upstream = coda
         .upstreamModelId
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+        .filter(|s| !s.is_empty());
+    if let Some(upstream) = upstream {
         meta.insert(
             "upstreamModelId".to_owned(),
             serde_json::Value::String(upstream.to_owned()),
         );
     }
-    if let Some(group) = coda
+    let group = coda
         .group
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+        .filter(|s| !s.is_empty());
+    let groupLabel = coda
+        .groupLabel
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(label) = groupLabel {
+        meta.insert(
+            "category".to_owned(),
+            serde_json::Value::String(label.to_owned()),
+        );
+    }
+    if let Some(group) = group {
         meta.insert("group".to_owned(), serde_json::Value::String(group.to_owned()));
-        meta.insert("groups".to_owned(), serde_json::json!([group]));
+    }
+    if let Some(displayGroup) = groupLabel.or(group) {
+        meta.insert("groups".to_owned(), serde_json::json!([displayGroup]));
     }
     if let Some(isPrimary) = coda.isPrimary {
         meta.insert("isPrimary".to_owned(), serde_json::Value::Bool(isPrimary));
@@ -4713,7 +4739,7 @@ fn projectCodaGatewayMetadata(
     }
     meta.insert(
         "modelSpec".to_owned(),
-        synthesizeCodaModelSpec(entryId, mediaType, coda.spec.as_ref()),
+        synthesizeCodaModelSpec(entryId, upstream, mediaType, coda.spec.as_ref()),
     );
     meta
 }

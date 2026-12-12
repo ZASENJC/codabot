@@ -2812,11 +2812,13 @@ fn appendAssistantText(messages: &mut Vec<AcpMessage>, delta: &str) {
 
 fn appendAssistantThinking(messages: &mut Vec<AcpMessage>, delta: &str) {
     let msg = ensureAssistantMessage(messages);
-    if let Some(AcpMessagePart::Thinking { text }) = msg.parts.last_mut() {
+    if let Some(AcpMessagePart::Thinking { text, .. }) = msg.parts.last_mut() {
         text.push_str(delta);
     } else {
         msg.parts.push(AcpMessagePart::Thinking {
             text: delta.to_owned(),
+            startedAt: Some(nowMs()),
+            endedAt: None,
         });
     }
 }
@@ -2841,6 +2843,9 @@ fn upsertToolCall(messages: &mut Vec<AcpMessage>, incoming: AcpToolCall) -> AcpT
                 && tool.toolCallId == incoming.toolCallId
             {
                 tool.status = incoming.status;
+                tool.startedAt = tool.startedAt.or(incoming.startedAt);
+                tool.endedAt = incoming.endedAt.or(tool.endedAt);
+                tool.lane = incoming.lane.or_else(|| tool.lane.take());
                 if !incoming.title.is_empty() {
                     tool.title = incoming.title;
                 }

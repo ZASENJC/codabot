@@ -21,6 +21,7 @@ pub(super) const staticBuiltinNodes: &[&str] = &[
     "audioGenerationNode",
     "audioNode",
     "director3dNode",
+    "fileNode",
     "frameAnalysisNode",
     "imageGenerationNode",
     "imageNode",
@@ -31,10 +32,14 @@ pub(super) const staticBuiltinNodes: &[&str] = &[
 
 pub(super) const staticBuiltinExts: &[&str] = &[
     "ext-canvasNode",
+    "ext-excel",
     "ext-image",
     "ext-md",
     "ext-media",
+    "ext-pdf",
+    "ext-ppt",
     "ext-txt",
+    "ext-word",
 ];
 
 pub(super) const retiredBundledTools: &[&str] = &["qqOnebot"];

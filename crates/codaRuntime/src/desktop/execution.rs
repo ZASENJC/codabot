@@ -3,6 +3,7 @@ mod link;
 mod goal;
 mod output;
 mod sidecar;
+use super::goal::ParentRecovery;
 use super::*;
 use crate::{
     context::{
@@ -137,6 +138,8 @@ pub(super) struct Execution {
     pub(super) mcpCanvas: Mutex<Option<McpCanvasBinding>>,
     recorded: Arc<Mutex<Option<Uuid>>>,
     inherited: OnceLock<(super::resources::Resources, Option<String>)>,
+    parentRecovery: OnceLock<ParentRecovery>,
+    replayGate: OnceLock<Arc<crate::history::RecoveryGate>>,
     own: Weak<Self>,
     handles: Mutex<Option<DriverHandles>>,
     sink: Mutex<Option<mpsc::Sender<Value>>>,
@@ -165,6 +168,8 @@ impl Execution {
             mcpCanvas: Default::default(),
             recorded: Default::default(),
             inherited: OnceLock::new(),
+            parentRecovery: OnceLock::new(),
+            replayGate: OnceLock::new(),
             own: w.clone(),
             handles: Default::default(),
             sink: Default::default(),
@@ -419,6 +424,13 @@ impl Execution {
             .map(str::to_owned)
             .unwrap_or_else(|| history.id().to_owned());
         let childExec = Self::new(self.host.clone(), self.workspace.clone(), file);
+        // 活跃委派本身尚未回执；只传递跨回合恢复时附带的祖先约束。
+        if let Some(guard) = self.parentRecovery.get() {
+            let _ = childExec.parentRecovery.set(guard.clone());
+        }
+        if let Some(gate) = self.replayGate.get() {
+            let _ = childExec.replayGate.set(gate.clone());
+        }
         *childExec.mcpCanvas.lock() = self.mcpCanvas.lock().clone();
         let inherited = self.inherited.get().context("委派缺少父权限")?.clone();
         let mut inherited = inherited;
@@ -658,8 +670,21 @@ impl Execution {
                 media: vec![],
             }
         };
-        let (sessionId, workView) =
-            slot.withRef(|history| Ok((history.id().to_owned(), history.work()?)))?;
+        // startResend 在切叶前已核实原分支，此处持锁核实本次实际运行的叶。
+        let (sessionId, workView, persisted) = slot.withRef(|history| {
+            let work = history.work()?;
+            let gate = work.recoveryGate(history.leaf())?;
+            // 同一段内主人不能更改决议。子代理只共享防重指纹，不持有决议或许可。
+            self.replayGate.get_or_init(|| Arc::new(gate));
+            Ok((history.id().to_owned(), work, history.file().is_some()))
+        })?;
+        let (directory, _) = self.directory(ctx)?;
+        if child.is_none() && let Some(parent) = workView.parentSession() {
+            let _ = self.parentRecovery.set(ParentRecovery::new(&directory, parent));
+        }
+        if let Some(guard) = self.parentRecovery.get() {
+            guard.check()?;
+        }
         let target = RunTarget {
             sessionId,
             runId: Uuid::new_v4().to_string(),
@@ -727,7 +752,6 @@ impl Execution {
             (r, f)
         };
         let pages = self.pages(ctx, &signals, &resource.profile, &target, tx.clone());
-        let (directory, _) = self.directory(ctx)?;
         let children = Arc::new(super::children::Children::new(
             self.own.upgrade().context("会话已结束")?,
             ctx.clone(),
@@ -974,6 +998,17 @@ impl Execution {
             tx.clone(),
         );
         host.route = Some(delegated);
+        host.goal = opts.goalHandle;
+        host.parentRecovery = self.parentRecovery.get().cloned();
+        if child.is_some() || isChild {
+            host.inheritedReplay = self.replayGate.get().cloned();
+        }
+        host.tracksRecovery = persisted
+            && child.is_none()
+            && !isChild
+            && !self.host.isMobile()
+            && !self.file.contains('/')
+            && !self.host.isGroupBotFile(&self.file);
         host.extraction = if isForkChild || opts.skipExtraction {
             None
         } else if let Some(qq) = resource.qqChat {
@@ -1121,6 +1156,10 @@ impl Execution {
 }
 #[async_trait]
 impl TurnExecution for Execution {
+    fn preflightHistory(&self, request: &TurnRequest) -> Result<(), TurnError> {
+        self.host.preflightHistory(request, &self.workspace, &self.file)
+    }
+
     async fn append(&self, text: &str) -> Result<(), TurnError> {
         let steering = self
             .steering()

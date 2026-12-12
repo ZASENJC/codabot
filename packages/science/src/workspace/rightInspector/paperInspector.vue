@@ -213,12 +213,22 @@
       <!-- 并排对照 / 原文 PDF / 转译 Markdown 主区 -->
       <div class="readerContent" :data-mode="viewMode">
         <div v-if="viewMode === 'split' || viewMode === 'pdf'" class="pdfPane">
-          <iframe
-            v-if="hasPdf && active !== false"
-            :key="`${slug}:${currentPage}`"
+          <component
+            :is="pdfViewerComponent"
+            v-if="hasPdf && active !== false && pdfViewerComponent && pdfSource"
+            ref="pdfViewerRef"
+            :key="`${directory}:${paper.slug}`"
             class="pdfFrame"
-            :src="pdfUrl"
-            :title="`${paper.title} PDF 原文`" />
+            :source="pdfSource"
+            :title="paper.title"
+            :initialPage="currentPage"
+            :quoteTitle="paper.title"
+            :quoteSlug="paper.slug"
+            @pageChange="onPdfPageChange"
+            @loaded="onPdfLoaded" />
+          <div v-else-if="hasPdf && active !== false" class="noPdfNotice">
+            <p class="emptyDesc">{{ pdfViewerError || "正在加载原生 PDF 阅读器…" }}</p>
+          </div>
           <div v-else class="noPdfNotice">
             <icon-file-off :size="28" class="emptyIcon" aria-hidden="true" />
             <p class="emptyTitle">无本地 PDF 副本</p>
@@ -262,7 +272,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch, type Component } from "vue";
+import { loadDocViewer, type DocSource } from "@coda/doc-editors";
 import {
   IconAlertCircle,
   IconArrowUpRight,
@@ -327,6 +338,10 @@ const viewMode = ref<ViewMode>("split");
 const currentPage = ref(1);
 let pendingPage: number | null = null;
 const markdownPaneRef = ref<HTMLElement>();
+const pdfViewerRef = ref<{ scrollToPage?: (page: number) => void } | null>(null);
+const pdfViewerComponent = shallowRef<Component | null>(null);
+const pdfViewerError = ref("");
+const pdfLoadedPages = ref(0);
 const toolsExpanded = ref(false);
 
 const visionModelId = ref("");
@@ -359,9 +374,23 @@ const canSnowball = computed(() => Boolean(paper.value?.doi || paper.value?.open
 const pageChunks = computed(() => parsePaperPages(fulltext.value));
 const totalPageCount = computed(() => {
   const maxAnchor = pageChunks.value.reduce((acc, item) => Math.max(acc, item.page), 0);
-  return Math.max(paper.value?.pageCount ?? 0, maxAnchor);
+  return Math.max(paper.value?.pageCount ?? 0, pdfLoadedPages.value, maxAnchor);
 });
-const pdfUrl = computed(() => (props.slug ? scienceApi.paperPdfUrl(props.directory, props.slug, currentPage.value) : ""));
+const pdfSource = computed<DocSource | null>(() => {
+  const activeSlug = paper.value?.slug;
+  if (!activeSlug || activeSlug !== props.slug) return null;
+  return { kind: "sciencePaper", directory: props.directory, slug: activeSlug };
+});
+
+onMounted(() => {
+  void loadDocViewer()
+    .then(mod => {
+      pdfViewerComponent.value = mod.pdfViewer;
+    })
+    .catch(err => {
+      pdfViewerError.value = err instanceof Error ? err.message : "加载 PDF 阅读器失败";
+    });
+});
 
 watch(
   visionModels,
@@ -380,6 +409,7 @@ watch(
     ocrProgressText.value = "";
     toolsExpanded.value = false;
     currentPage.value = 1;
+    pdfLoadedPages.value = 0;
     if (nextSlug) void loadPaper();
     else {
       paper.value = null;
@@ -429,14 +459,27 @@ async function loadPaper() {
   }
 }
 
+function onPdfLoaded(count: number) {
+  pdfLoadedPages.value = count;
+}
+
+function onPdfPageChange(page: number, total: number) {
+  if (total > 0) pdfLoadedPages.value = total;
+  if (page >= 1 && page !== currentPage.value) {
+    currentPage.value = page;
+  }
+}
+
 function syncPdfPage(page: number) {
   if (page < 1) return;
   currentPage.value = page;
+  pdfViewerRef.value?.scrollToPage?.(page);
 }
 
 function jumpToPage(page: number) {
   if (page < 1 || (totalPageCount.value > 0 && page > totalPageCount.value)) return;
   currentPage.value = page;
+  pdfViewerRef.value?.scrollToPage?.(page);
   void nextTick(() => {
     const target = markdownPaneRef.value?.querySelector<HTMLElement>(`[data-paper-page="${page}"]`);
     target?.scrollIntoView({ behavior: "smooth", block: "start" });

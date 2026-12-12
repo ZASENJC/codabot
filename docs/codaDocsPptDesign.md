@@ -1,6 +1,6 @@
 # Coda 原生 PPT 引擎（D5：`codaDocs::ppt`）设计
 
-> 状态（2026-12-11）：立项设计定稿（同日审核修订：阶段号改为 D5；预设形状改为按 ECMA-376 `presetShapeDefinitions.xml` 数据驱动；SmartArt 用包内已排好的 `diagrams/drawingN.xml` 渲染；`shapeId` 不唯一时回退到文档顺序；画布 `fileNode` 移到 D0b；样本回归移出仓库；移动端后续适配），尚未开始实施。前置 D1（文字与渲染底座）与 D4（PDF 写出器，用于导出 PDF）。
+> 状态（2026-12-12）：**已实现**（待 Windows / Linux 三端实机与商业样本库验收）。已完成：`codaDocs::ppt` 原生引擎（`ir`/`presetGeom` 全部 187 种 ECMA-376 数据驱动预设几何/`cascade` 四级继承/`smartArt` `drawingN.xml`/`pptxReader`/`compat` 旧版 `.ppt` 与 `.odp`/`pptxPatcher` 局部写回/`pptxRender` 2D 光栅化与 `krilla` PDF 导出/`pptxGenerator` 4 主题 × 8 版式模板生成与真实溢出缩字拆页/`PptSession` 全部 9 组 `ppt.*` 操作）、`sessionWorker` + `/api/docs/*` + Agent `documents` 工具与 Bot 审查规则、`@coda/doc-editors/{ppt,viewer/ppt}` 矢量编辑器/只读查看器/全屏激光笔放映、`packages/ext/ppt`（`ext-ppt`）、`fileNode` 首张缩略图、协作空间导出 `.pptx` 与附件预览及 Bot 对话预览抽屉。前置 D1（文字与渲染底座）与 D4（PDF 写出器）。
 > 权威边界：全局架构、依赖与许可、分期与性能预算服从 [`docs/codaDocsDesign.md`](./codaDocsDesign.md)；会话、局部写回、主题配色、字体与渲染底座服从 [`docs/codaDocsCoreDesign.md`](./codaDocsCoreDesign.md)；全仓规范服从 [`AGENTS.md`](../AGENTS.md) 与 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)。
 
 ---
@@ -158,4 +158,10 @@ pub enum SlideElement {
 ### 6.2 指标与后续优化
 
 - 首屏与保存时限以总纲 §7.3 为准；单页 1080p 渲染 ≤ 60 ms（桌面多线程）。
+- **仓库外验证已通过结论（2026-12-12，macOS arm64，release 构建）**：
+  - 全部 187 种 ECMA-376 预设形状求值与 `VelloRasterizer` 光栅化 100% 通过（0 NaN / 0 panic）；
+  - 四级继承（`Theme → SlideMaster → SlideLayout → Slide`、`clrMap`、`+mj-lt`/`+mj-ea`、`p:ph` 占位符回溯）验证通过；
+  - 4 主题（`paperInk`/`obsidian`/`businessBlue`/`scienceTeal`）× 8 版式骨架、Markdown 大纲生成与基于 `codaDocs::text` 的溢出缩字及续页拆分（`（续）`）验证通过；
+  - 局部写回验证通过：修改第 2 页标题、重复 `shapeId` 精确消歧元素、图片裁剪、第 3 页表格与文档属性并保存后，未改第 1 页与未改媒体字节级 CRC32 完全一致，`<p:timing>`、`<p:transition>`、SmartArt 与 `PreservedObject` 原样保留；未带 `confirmPreserved` 删除受保护对象返回 `409 LOSSY_ROUNDTRIP_BLOCKED`，拒绝 SVG 换图与 SVG 资源读取；`krilla` 导出 4 页 PDF 合法有效；`.odp` 与 OLE2 `.ppt` 只读大纲及升级 `.pptx` 通过；
+  - 实测耗时：局部写回保存 `0.41 ms`（预算 ≤ 100 ms），1080p（1920×1080）单页光栅化均值 `1.81 ms`（预算 ≤ 60 ms）；商业 40 份多端互操作样本回归待维护者受控样本库复验。
 - **后续优化**：图表（`c:chart`）数据只读解析与渲染；放映时还原基础进入 / 退出动画与切换；导入团队品牌母版，供 AI 按统一模板批量生成。

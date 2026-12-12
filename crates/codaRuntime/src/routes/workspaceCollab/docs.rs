@@ -102,19 +102,28 @@ pub(super) async fn handle(
         }
         Op::DocsLock => {
             let docId = reqStr(input, "docId", 128)?;
+            let force = optBool(input, "force")?.unwrap_or(false);
+            let acquiredAt = optI64(input, "acquiredAt")?;
+            if acquiredAt.is_some_and(|at| at <= 0 || force) {
+                return Err(invalidField("acquiredAt"));
+            }
             let lock = adapter
-                .acquireDocLock(&wsId, docId, "localOwner", "本地所有者", 120, cancel)
+                .acquireDocLock(&wsId, docId, "localOwner", "本地所有者", 120, force, acquiredAt, cancel)
                 .await
                 .map_err(mapWorkError)?;
             ok(json!({ "lock": lock }))
         }
         Op::DocsUnlock => {
             let docId = reqStr(input, "docId", 128)?;
-            adapter
-                .releaseDocLock(&wsId, docId, "localOwner", cancel)
+            let acquiredAt = reqI64(input, "acquiredAt")?;
+            if acquiredAt <= 0 {
+                return Err(invalidField("acquiredAt"));
+            }
+            let unlocked = adapter
+                .releaseDocLock(&wsId, docId, "localOwner", acquiredAt, cancel)
                 .await
                 .map_err(mapWorkError)?;
-            ok(json!({ "unlocked": true }))
+            ok(json!({ "unlocked": unlocked }))
         }
         Op::DocsRevisions => {
             let docId = reqStr(input, "docId", 128)?;
@@ -127,32 +136,14 @@ pub(super) async fn handle(
         Op::DocsRestore => {
             let docId = reqStr(input, "docId", 128)?;
             let expectedRevision = reqI64(input, "expectedRevision")?;
-            let targetRevision = match input.get("revisionId") {
-                Some(Value::Number(n)) => n.as_i64().ok_or_else(|| invalidField("revisionId"))?,
-                Some(Value::String(s)) => {
-                    let trimmed = s.trim();
-                    if let Ok(num) = trimmed.parse::<i64>() {
-                        num
-                    } else {
-                        let revs = adapter
-                            .listDocRevisions(&wsId, docId, cancel)
-                            .await
-                            .map_err(mapWorkError)?;
-                        revs.into_iter()
-                            .find(|r| r.id == trimmed)
-                            .map(|r| r.revision)
-                            .ok_or_else(|| {
-                                Fail::from(TurnError::new(
-                                    axum::http::StatusCode::NOT_FOUND,
-                                    "目标历史版本不存在",
-                                ))
-                            })?
-                    }
-                }
+            // 快照 ID（含数字字符串）必须原样传递。只有旧客户端的数值参数按版本号查找。
+            let target = match input.get("revisionId") {
+                Some(value @ Value::String(id)) if !id.trim().is_empty() && id.encode_utf16().count() <= 100 => value,
+                Some(value @ Value::Number(n)) if n.as_i64().is_some_and(|v| v > 0) => value,
                 _ => return Err(invalidField("revisionId")),
             };
             let doc = adapter
-                .restoreDocRevision(&wsId, docId, targetRevision, expectedRevision, cancel)
+                .restoreDocRevision(&wsId, docId, target, expectedRevision, cancel)
                 .await
                 .map_err(mapWorkError)?;
             ok(json!({ "doc": doc }))

@@ -136,3 +136,16 @@ impl From<url::ParseError> for ScienceError {
         Self::bad(format!("URL 格式无效：{err}"))
     }
 }
+
+impl From<coda_docs::error::DocError> for ScienceError {
+    fn from(err: coda_docs::error::DocError) -> Self {
+        match err.code.as_str() {
+            "TOO_LARGE" => Self::tooLarge(err.message),
+            "CANCELLED" => Self::cancelled(),
+            _ if err.status == 403 => Self::forbidden(err.message),
+            _ if err.status == 503 => Self::unavailable(err.message),
+            _ if err.status >= 500 => Self::internal(err.message),
+            _ => Self::bad(err.message),
+        }
+    }
+}

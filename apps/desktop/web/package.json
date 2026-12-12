@@ -15,6 +15,7 @@
   },
   "dependencies": {
     "@coda/contracts": "workspace:*",
+    "@coda/doc-editors": "workspace:*",
     "@coda/bot": "workspace:*",
     "@coda/harness": "workspace:*",
     "@coda/news": "workspace:*",

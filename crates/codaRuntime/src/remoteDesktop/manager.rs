@@ -22,7 +22,7 @@ use crate::{
         },
         workerClient::{
             HostToWorker, ProbeResult, WorkerEvent, WorkerSession, WorkerToHost,
-            fallbackProbeResult, isHostPlatformSupported, runProbe,
+            runProbe,
         },
     },
     routes::Shell,
@@ -216,6 +216,8 @@ pub struct CreateSessionRequest {
     #[serde(default)]
     pub displayId: Option<String>,
     #[serde(default)]
+    pub videoCodecs: Vec<super::VideoCodec>,
+    #[serde(default)]
     pub viewerName: Option<String>,
     #[serde(default)]
     pub deviceName: Option<String>,
@@ -295,6 +297,9 @@ pub struct HostSettingsView {
     pub supported: bool,
     pub hostFingerprint: Option<String>,
     pub hostIdentityError: Option<String>,
+    pub missingPermission: Option<String>,
+    pub virtualDisplayAvailable: bool,
+    pub allowVirtualDisplay: bool,
     pub capabilities: HostCapabilities,
     pub platformNote: Option<String>,
     pub pending: Option<PendingSessionSummary>,
@@ -376,6 +381,7 @@ struct SessionRecord {
     pinVerified: bool,
     pinChallengeActive: Option<String>,
     displayId: Option<String>,
+    videoCodecs: Vec<String>,
     viewportWidth: u32,
     viewportHeight: u32,
     offerSdp: Option<String>,
@@ -537,7 +543,7 @@ impl ManagerState {
 }
 
 struct ProbeCache {
-    result: Option<ProbeResult>,
+    result: Option<(Instant, ProbeResult)>,
 }
 
 struct OnDrop<F: FnOnce()>(Option<F>);
@@ -635,12 +641,13 @@ impl RemoteDesktopManager {
 
     async fn getProbe(&self, forceRefresh: bool) -> ProbeResult {
         if !forceRefresh
-            && let Some(cached) = self.probeCache.lock().result.clone()
+            && let Some((at, cached)) = &self.probeCache.lock().result
+            && (cfg!(windows) || at.elapsed() < Duration::from_secs(15))
         {
-            return cached;
+            return cached.clone();
         }
         let fresh = runProbe().await;
-        self.probeCache.lock().result = Some(fresh.clone());
+        self.probeCache.lock().result = Some((Instant::now(), fresh.clone()));
         fresh
     }
 
@@ -662,12 +669,8 @@ impl RemoteDesktopManager {
     pub async fn status(&self, refreshProbe: bool) -> RemoteDesktopStatus {
         self.expirePendingIfNeeded();
         let settings = self.settings.get();
-        let supported = isHostPlatformSupported();
-        let probe = if supported {
-            self.getProbe(refreshProbe).await
-        } else {
-            fallbackProbeResult()
-        };
+        let probe = self.getProbe(refreshProbe).await;
+        let supported = probe.supported;
 
         let mut hostFingerprint = None;
         let mut identityNote = None;
@@ -720,11 +723,6 @@ impl RemoteDesktopManager {
         if !settings.enabled {
             return Err(ManagerError::forbidden("宿主机未开启远程控制"));
         }
-        if !isHostPlatformSupported() {
-            return Err(ManagerError::unavailable(
-                "当前阶段仅支持 Windows 宿主机桌面远程控制",
-            ));
-        }
 
         let offerSdp = request.offerSdp;
         if offerSdp.trim().is_empty() || offerSdp.len() > maxOfferSdpBytes {
@@ -758,6 +756,28 @@ impl RemoteDesktopManager {
             {
                 return Err(ManagerError::conflict(
                     "宿主机正等待另一台设备确认，请稍后再试",
+                ));
+            }
+        }
+
+        // 在限频之后复核可变的系统权限，不让过期的探测结果放行新会话。
+        if request.videoCodecs.len() > 4 || displayId.as_deref() == Some("virtual") {
+            return Err(ManagerError::bad("会话媒体参数无效"));
+        }
+        let mut videoCodecs = Vec::new();
+        if !cfg!(windows) || !request.videoCodecs.is_empty() || displayId.is_some() {
+            let probe = self.getProbe(!cfg!(windows) || displayId.is_some()).await;
+            if displayId.as_ref().is_some_and(|id| !probe.displays.iter().any(|d| d.id == *id)) {
+                return Err(ManagerError::bad("所选显示器已不可用"));
+            }
+            for (codec, name) in [(super::VideoCodec::Av1, "av1"), (super::VideoCodec::Hevc, "hevc")] {
+                if request.videoCodecs.contains(&codec) && probe.videoCodecs.contains(&codec) {
+                    videoCodecs.push(name.to_owned());
+                }
+            }
+            if !probe.supported || (request.mode == SessionMode::Control && !probe.controlSupported) {
+                return Err(ManagerError::unavailable(
+                    probe.platformNote.unwrap_or_else(|| "当前桌面不支持请求的远控模式".into()),
                 ));
             }
         }
@@ -911,6 +931,7 @@ impl RemoteDesktopManager {
                     pinVerified: !pinRequired,
                     pinChallengeActive,
                     displayId: displayId.clone(),
+                    videoCodecs: videoCodecs.clone(),
                     viewportWidth,
                     viewportHeight,
                     offerSdp: None,
@@ -985,6 +1006,7 @@ impl RemoteDesktopManager {
                     pinVerified: true,
                     pinChallengeActive: None,
                     displayId: displayId.clone(),
+                    videoCodecs: videoCodecs.clone(),
                     viewportWidth,
                     viewportHeight,
                     offerSdp: Some(offerSdp.clone()),
@@ -2302,12 +2324,8 @@ impl RemoteDesktopManager {
         self.expirePendingIfNeeded();
 
         let settings = self.settings.get();
-        let supported = isHostPlatformSupported();
-        let probe = if supported {
-            self.getProbe(refreshProbe).await
-        } else {
-            fallbackProbeResult()
-        };
+        let probe = self.getProbe(refreshProbe).await;
+        let supported = probe.supported;
 
         let (hostFingerprint, hostIdentityError) = if settings.enabled {
             match self.loadHostFingerprint().await {
@@ -2362,6 +2380,9 @@ impl RemoteDesktopManager {
             hostFingerprint,
             hostIdentityError,
             capabilities: probe.toCapabilities(),
+            virtualDisplayAvailable: probe.virtualDisplay,
+            allowVirtualDisplay: settings.allowVirtualDisplay,
+            missingPermission: probe.missingPermission,
             platformNote,
             pending,
             activeSession,
@@ -2377,6 +2398,7 @@ impl RemoteDesktopManager {
         &self,
         patch: RemoteDesktopSettingsPatch,
     ) -> Result<HostSettingsView, ManagerError> {
+        let revokeVirtual = patch.allowVirtualDisplay == Some(false) && self.settings.get().allowVirtualDisplay;
         let updated = self.settings.update(patch).map_err(|err| {
             if err.contains("有效期") || err.contains("端口") {
                 ManagerError::bad(err)
@@ -2387,6 +2409,8 @@ impl RemoteDesktopManager {
 
         if !updated.enabled {
             let _ = self.disconnectAll("host_disabled").await;
+        } else if revokeVirtual {
+            let _ = self.disconnectAll("virtual_display_revoked").await;
         }
 
         self.broadcastHostEvent(&self.buildHostSnapshotJson());
@@ -2693,7 +2717,15 @@ impl RemoteDesktopManager {
         } = hostMaterial;
 
         let currentSettings = self.settings.get();
+        let videoCodecs = {
+            let state = self.state.lock();
+            let Some(session) = state.sessions.get(&sessionId) else { return };
+            if session.isClosed() { return; }
+            session.videoCodecs.clone()
+        };
         let initCmd = HostToWorker::Init {
+            videoCodecs,
+            allowVirtualDisplay: currentSettings.allowVirtualDisplay && cfg!(target_os = "macos"),
             sessionId: sessionId.clone(),
             hostCertDerBase64: certDerBase64,
             hostKeyDerBase64: keyDerBase64,
@@ -3418,6 +3450,7 @@ impl RemoteDesktopManager {
             }
             WorkerToHost::ModeChanged {
                 mode,
+                controlAllowed,
                 hostPausedControl,
             } => {
                 let summaryOpt = {
@@ -3428,6 +3461,7 @@ impl RemoteDesktopManager {
                     if session.isClosed() || session.workerGeneration != generation {
                         return true;
                     }
+                    session.controlAllowed &= controlAllowed;
                     session.mode = mode;
                     if session.pinVerified {
                         session.desiredMode = mode;

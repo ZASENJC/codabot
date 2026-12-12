@@ -388,14 +388,15 @@ fn previousRevision(bytes: &[u8], source: &[u8], record: &Journal<'_>) -> Result
 }
 
 pub(super) fn save(
-    files: &ScopedFiles,
-    file: &str,
+    disk: &super::storage::Disk,
     id: &str,
     leaf: Option<&str>,
     source: &[u8],
     rows: &[Value],
     previous: Option<&[u8]>,
+    nativeRevision: Option<&str>,
 ) -> Result<Vec<u8>> {
+    let (files, file) = (&disk.files, disk.file.as_str());
     if source.len() > limit || !rows.iter().all(|v| fitsDepth(v, 254)) {
         return Err(tooLarge);
     }
@@ -415,6 +416,9 @@ pub(super) fn save(
         .transpose()?;
     // 原生内核可能已在 source 快照后追加合法行；同一锁内据实际字节校验前缀、分支和可回放性。
     let fresh = files.read(file, limit)?;
+    if nativeRevision.is_some_and(|expected| hex(sha(&fresh)) != expected) {
+        return Err(conflict);
+    }
     mergedTree(None, &fresh, &record, true)?;
     let mode = if expected.is_some() {
         WriteMode::Atomic

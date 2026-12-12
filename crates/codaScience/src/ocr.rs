@@ -3,13 +3,12 @@ use crate::{
     error::{ScienceError, ScienceResult},
     outbound::ScienceOutbound,
     paperIndex::syncWorkspaceIndex,
-    process::{applySanitizedBaseEnv, maxProcessOutputBytes, runSupervisedProcess},
     prompts::visionOcrSystemPrompt,
     sources::{
         PaperCandidate,
         biorxiv::lookupEuropePmcByDoi,
         normalizeDoi,
-        openalex::{extractDoiFromPdfBytes, lookupByDoi},
+        openalex::{extractDoiFromPdfBytesAsync, lookupByDoi},
         pubmed::fetchEuropePmcFullTextMarkdown,
         sanitizeHttpsUrl,
     },
@@ -23,7 +22,6 @@ use crate::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD as base64Standard};
 use coda_core::storage::WriteMode;
-use image::{GenericImageView, ImageFormat, imageops::FilterType};
 use serde::{Deserialize, Serialize};
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use std::{
@@ -31,12 +29,10 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     pin::Pin,
-    process::Command,
     sync::{
         Arc,
         atomic::{AtomicU32, Ordering},
     },
-    time::Duration,
 };
 use tempfile::TempDir;
 use tokio::sync::Semaphore;
@@ -48,7 +44,7 @@ pub const maxPdfFileBytes: usize = 150 * 1024 * 1024;
 pub const maxRasterEdgePx: u32 = 2048;
 pub const defaultOcrConcurrency: usize = 3;
 const rasterBatchPages: u32 = 8;
-const rasterBatchTimeout: Duration = Duration::from_secs(90);
+const ocrRasterDpi: f32 = 180.0;
 
 pub struct VisionPageRequest<'a> {
     pub modelId: &'a str,
@@ -200,319 +196,81 @@ pub struct PaperImportServices<'a> {
     pub progress: Option<OcrProgressCallback>,
 }
 
-pub fn inspectPdfBytes(pdfBytes: &[u8]) -> ScienceResult<PdfInspection> {
-    if pdfBytes.is_empty() || pdfBytes.len() > maxPdfFileBytes {
-        return Err(ScienceError::tooLarge("PDF 文件大小无效或超过 150 MiB 上限"));
-    }
-    if !pdfBytes.windows(5).take(1024).any(|w| w == b"%PDF-") {
-        return Err(ScienceError::bad("输入文件不是有效的 PDF 文档"));
-    }
-    let pdfSha256 = sha256Hex(pdfBytes);
-
-    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-    {
-        let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> ScienceResult<PdfInspection> {
-            let doc = lopdf::Document::load_mem(pdfBytes)
-                .map_err(|err| ScienceError::bad(format!("无法读取 PDF 结构：{err}")))?;
-            let pageCount = u32::try_from(doc.get_pages().len()).unwrap_or(0);
-            if pageCount == 0 {
-                return Err(ScienceError::bad("PDF 文档页数为 0"));
-            }
-            let bookmarks = doc
-                .get_toc()
-                .map(|toc| {
-                    toc.toc
-                        .into_iter()
-                        .map(|t| PdfBookmark {
-                            level: t.level,
-                            title: t.title,
-                            page: t.page,
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-
-            let (isScanned, pagesNeedingOcr) = match pdf_inspector::classify_pdf_mem(pdfBytes) {
-                Ok(cls) => {
-                    let scanned = !cls.pages_needing_ocr.is_empty()
-                        && cls.pages_needing_ocr.len() * 2 >= cls.page_count as usize;
-                    let pages = cls.pages_needing_ocr.into_iter().map(|p| p + 1).collect();
-                    (scanned, pages)
-                }
-                Err(_) => (false, Vec::new()),
-            };
-
-            Ok(PdfInspection {
-                pageCount,
-                pdfSha256,
-                isScanned,
-                pagesNeedingOcr,
-                bookmarks,
+fn convertPdfInspection(raw: coda_docs::extract::PdfInspection) -> PdfInspection {
+    PdfInspection {
+        pageCount: raw.pageCount,
+        pdfSha256: raw.pdfSha256,
+        isScanned: raw.isScanned,
+        pagesNeedingOcr: raw.pagesNeedingOcr,
+        bookmarks: raw
+            .bookmarks
+            .into_iter()
+            .map(|b| PdfBookmark {
+                level: b.level,
+                title: b.title,
+                page: b.page,
             })
-        }));
-        match attempt {
-            Ok(res) => res,
-            Err(_) => Err(ScienceError::bad("PDF 解析过程遇到损坏对象")),
-        }
+            .collect(),
     }
+}
 
-    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
-    {
-        let _ = pdfSha256;
-        Err(ScienceError::forbidden("当前平台不支持原生 PDF 解析"))
-    }
+pub fn inspectPdfBytes(pdfBytes: &[u8]) -> ScienceResult<PdfInspection> {
+    let raw = coda_docs::extract::inspectPdfBlocking(pdfBytes.to_vec())?;
+    Ok(convertPdfInspection(raw))
+}
+
+async fn inspectPdfBytesAsync(
+    pdfBytes: &[u8],
+    cancel: &CancellationToken,
+) -> ScienceResult<PdfInspection> {
+    let raw = coda_docs::extract::inspectPdf(pdfBytes.to_vec(), Some(cancel)).await?;
+    Ok(convertPdfInspection(raw))
 }
 
 pub fn extractPdfTextLayerMarkdown(pdfBytes: &[u8], titleHint: Option<&str>) -> ScienceResult<String> {
-    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-    {
-        let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            if let Ok(pagesRes) = pdf_inspector::extract_pages_markdown_mem(pdfBytes, None)
-                && !pagesRes.pages.is_empty()
-            {
-                let mut out = String::new();
-                if let Some(title) = titleHint.map(str::trim).filter(|s| !s.is_empty()) {
-                    out.push_str("# ");
-                    out.push_str(title);
-                    out.push_str("\n\n");
-                }
-                let mut anyText = false;
-                for page in pagesRes.pages {
-                    let pageNum = page.page + 1;
-                    let body = page.markdown.trim();
-                    if !body.is_empty() {
-                        anyText = true;
-                    }
-                    out.push_str(&format!("<!-- page: {pageNum} -->\n\n"));
-                    if !body.is_empty() {
-                        out.push_str(body);
-                        out.push_str("\n\n");
-                    } else {
-                        out.push_str("_(本页无内嵌可选中文本，建议触发多模态视觉 OCR 转写)_\n\n");
-                    }
-                }
-                if anyText {
-                    return Ok(out);
-                }
-            }
-            let md = anydoc::to_markdown_bytes(pdfBytes, anydoc::Format::Pdf)
-                .map_err(|err| ScienceError::bad(format!("PDF 文本层抽取失败：{err}")))?;
-            let mut out = String::new();
-            if let Some(title) = titleHint.map(str::trim).filter(|s| !s.is_empty()) {
-                out.push_str("# ");
-                out.push_str(title);
-                out.push_str("\n\n");
-            }
-            out.push_str("<!-- page: 1 -->\n\n");
-            out.push_str(md.trim());
-            out.push('\n');
-            Ok(out)
-        }));
-        match attempt {
-            Ok(res) => res,
-            Err(_) => Err(ScienceError::bad("PDF 文本层解析遇到异常对象")),
-        }
-    }
-
-    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
-    {
-        let _ = (pdfBytes, titleHint);
-        Err(ScienceError::forbidden("当前平台不支持原生 PDF 文本抽取"))
-    }
+    Ok(coda_docs::extract::extractPdfTextLayerBlocking(
+        pdfBytes.to_vec(),
+        titleHint,
+    )?)
 }
 
-fn clampPngToMaxEdge(pngBytes: &[u8]) -> ScienceResult<Vec<u8>> {
-    let img = image::load_from_memory(pngBytes)
-        .map_err(|err| ScienceError::internal(format!("解码渲染页 PNG 失败：{err}")))?;
-    let (w, h) = img.dimensions();
-    if w <= maxRasterEdgePx && h <= maxRasterEdgePx {
-        return Ok(pngBytes.to_vec());
-    }
-    let resized = img.resize(maxRasterEdgePx, maxRasterEdgePx, FilterType::Lanczos3);
-    let mut out = io::Cursor::new(Vec::new());
-    resized
-        .write_to(&mut out, ImageFormat::Png)
-        .map_err(|err| ScienceError::internal(format!("重编码 PNG 失败：{err}")))?;
-    Ok(out.into_inner())
+async fn extractPdfTextLayerMarkdownAsync(
+    pdfBytes: &[u8],
+    titleHint: Option<&str>,
+    cancel: &CancellationToken,
+) -> ScienceResult<String> {
+    Ok(coda_docs::extract::extractPdfTextLayer(
+        pdfBytes.to_vec(),
+        titleHint,
+        Some(cancel),
+    )
+    .await?)
 }
 
-fn findBinaryInPath(name: &str) -> Option<PathBuf> {
-    let pathEnv = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&pathEnv) {
-        let candidate = dir.join(name);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-        #[cfg(windows)]
-        {
-            let exe = dir.join(format!("{name}.exe"));
-            if exe.is_file() {
-                return Some(exe);
-            }
-        }
-    }
-    None
-}
-
+/// 使用 `coda-docs` 内置原生 PDF 渲染器在受限隔离抽取子进程中完成 OCR 批栅格化，
+/// 彻底摆脱 `pdftoppm` / `mutool` / `magick` 与 macOS PDFKit 外部工具依赖。
 async fn rasterizePdfBatch(
-    pdfPath: &Path,
+    pdfBytes: &[u8],
     startPage: u32,
     endPage: u32,
-    outDir: &Path,
     cancel: &CancellationToken,
 ) -> ScienceResult<Vec<(u32, Vec<u8>)>> {
-    if let Some(pdftoppm) = findBinaryInPath("pdftoppm") {
-        let prefix = outDir.join("page");
-        let mut cmd = Command::new(pdftoppm);
-        applySanitizedBaseEnv(&mut cmd);
-        cmd.arg("-png")
-            .arg("-r")
-            .arg("180")
-            .arg("-f")
-            .arg(startPage.to_string())
-            .arg("-l")
-            .arg(endPage.to_string())
-            .arg(pdfPath)
-            .arg(&prefix);
-        let output =
-            runSupervisedProcess(cmd, rasterBatchTimeout, maxProcessOutputBytes, cancel).await?;
-        if output.status.success() {
-            return collectRenderedPngs(outDir, startPage, endPage, false);
-        }
-    }
-
-    if let Some(mutool) = findBinaryInPath("mutool") {
-        let pattern = outDir.join("page-%04d.png");
-        let mut cmd = Command::new(mutool);
-        applySanitizedBaseEnv(&mut cmd);
-        cmd.arg("draw")
-            .arg("-F")
-            .arg("png")
-            .arg("-r")
-            .arg("180")
-            .arg("-o")
-            .arg(&pattern)
-            .arg(pdfPath)
-            .arg(format!("{startPage}-{endPage}"));
-        let output =
-            runSupervisedProcess(cmd, rasterBatchTimeout, maxProcessOutputBytes, cancel).await?;
-        if output.status.success() {
-            return collectRenderedPngs(outDir, startPage, endPage, true);
-        }
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        let swiftBin = Path::new("/usr/bin/swift");
-        if swiftBin.is_file() {
-            let scriptPath = outDir.join("renderPdf.swift");
-            let swiftScript = r#"import Foundation
-import PDFKit
-import AppKit
-
-let args = CommandLine.arguments
-guard args.count >= 5,
-      let doc = PDFDocument(url: URL(fileURLWithPath: args[1])),
-      let start = Int(args[2]),
-      let end = Int(args[3]) else {
-    exit(2)
-}
-let outDir = URL(fileURLWithPath: args[4])
-for p in start...end {
-    let idx = p - 1
-    guard idx >= 0, idx < doc.pageCount, let page = doc.page(at: idx) else { continue }
-    let bounds = page.bounds(for: .mediaBox)
-    let maxSide = max(bounds.width, bounds.height)
-    let scale = maxSide > 0 ? min(2.5, 2048.0 / maxSide) : 2.0
-    let w = max(1, Int(ceil(bounds.width * scale)))
-    let h = max(1, Int(ceil(bounds.height * scale)))
-    let thumb = page.thumbnail(of: NSSize(width: w, height: h), for: .mediaBox)
-    guard let tiff = thumb.tiffRepresentation,
-          let rep = NSBitmapImageRep(data: tiff),
-          let png = rep.representation(using: .png, properties: [:]) else {
-        exit(3)
-    }
-    let fileName = String(format: "page-%04d.png", p)
-    try png.write(to: outDir.appendingPathComponent(fileName))
-}
-"#;
-            fs::write(&scriptPath, swiftScript)?;
-            let mut cmd = Command::new(swiftBin);
-            applySanitizedBaseEnv(&mut cmd);
-            cmd.arg(&scriptPath)
-                .arg(pdfPath)
-                .arg(startPage.to_string())
-                .arg(endPage.to_string())
-                .arg(outDir);
-            let output =
-                runSupervisedProcess(cmd, rasterBatchTimeout, maxProcessOutputBytes, cancel).await?;
-            let _ = fs::remove_file(&scriptPath);
-            if output.status.success() {
-                return collectRenderedPngs(outDir, startPage, endPage, false);
-            }
-        }
-    }
-
-    if let Some(magick) = findBinaryInPath("magick") {
-        let rangeSpec = format!("{}[{}-{}]", pdfPath.display(), startPage - 1, endPage - 1);
-        let pattern = outDir.join("page-%04d.png");
-        let mut cmd = Command::new(magick);
-        applySanitizedBaseEnv(&mut cmd);
-        cmd.arg("-density")
-            .arg("180")
-            .arg(&rangeSpec)
-            .arg("-resize")
-            .arg("2048x2048>")
-            .arg(&pattern);
-        let output =
-            runSupervisedProcess(cmd, rasterBatchTimeout, maxProcessOutputBytes, cancel).await?;
-        if output.status.success() {
-            return collectRenderedPngs(outDir, startPage, endPage, true);
-        }
-    }
-
-    Err(ScienceError::unavailable(
-        "未找到可用的 PDF 页面栅格化工具（请安装 poppler `pdftoppm` 或 `mutool` / `magick`）",
-    ))
-}
-
-fn collectRenderedPngs(
-    outDir: &Path,
-    startPage: u32,
-    endPage: u32,
-    sequentialFromOne: bool,
-) -> ScienceResult<Vec<(u32, Vec<u8>)>> {
-    let mut files: Vec<(u32, PathBuf)> = Vec::new();
-    for entry in fs::read_dir(outDir)? {
-        let entry = entry?;
-        let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("png") {
-            continue;
-        }
-        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        if let Some(numStr) = stem.strip_prefix("page-")
-            && let Ok(num) = numStr.parse::<u32>()
-        {
-            files.push((num, path));
-        }
-    }
-    files.sort_by_key(|(num, _)| *num);
-
-    let mut pages = Vec::with_capacity(files.len());
-    for (idx, (num, path)) in files.into_iter().enumerate() {
-        let pageNum = if sequentialFromOne {
-            startPage + idx as u32
-        } else {
-            num
-        };
-        if pageNum >= startPage && pageNum <= endPage {
-            let raw = fs::read(&path)?;
-            let clamped = clampPngToMaxEdge(&raw)?;
-            pages.push((pageNum, clamped));
-        }
-    }
+    let rendered = coda_docs::extract::rasterizePdfPages(
+        pdfBytes.to_vec(),
+        coda_docs::extract::PdfRasterizeOptions {
+            startPage,
+            endPage,
+            dpi: ocrRasterDpi,
+            maxEdgePx: maxRasterEdgePx,
+            password: String::new(),
+        },
+        Some(cancel),
+    )
+    .await?;
+    let pages: Vec<(u32, Vec<u8>)> = rendered
+        .into_iter()
+        .map(|p| (p.page, p.pngBytes))
+        .collect();
     if pages.is_empty() {
         return Err(ScienceError::internal("PDF 页面栅格化未生成有效 PNG 图像"));
     }
@@ -723,10 +481,10 @@ pub async fn importPaperIntoWorkspace(
                 return Err(ScienceError::tooLarge("本地 PDF 超过 150 MiB 上限"));
             }
             let bytes = fs::read(&pdfPath)?;
-            let detectedDoi = doi
-                .as_deref()
-                .and_then(normalizeDoi)
-                .or_else(|| extractDoiFromPdfBytes(&bytes));
+            let detectedDoi = match doi.as_deref().and_then(normalizeDoi) {
+                Some(d) => Some(d),
+                None => extractDoiFromPdfBytesAsync(&bytes, cancel).await,
+            };
 
             let mut cand = if let (Some(d), Some(ob)) = (detectedDoi.as_deref(), outbound)
                 && let Ok(enriched) = lookupByDoi(ob, d, cancel).await
@@ -896,7 +654,7 @@ pub async fn importPaperIntoWorkspace(
     let mut fulltextRelPath: Option<String> = None;
 
     if let Some(bytes) = pdfBytes.as_deref() {
-        let inspection = inspectPdfBytes(bytes)?;
+        let inspection = inspectPdfBytesAsync(bytes, cancel).await?;
         meta.pdfSha256 = Some(inspection.pdfSha256.clone());
         meta.pageCount = Some(inspection.pageCount);
 
@@ -907,7 +665,7 @@ pub async fn importPaperIntoWorkspace(
                 }
             }
             OcrMode::TextLayer => {
-                let md = extractPdfTextLayerMarkdown(bytes, Some(&meta.title))?;
+                let md = extractPdfTextLayerMarkdownAsync(bytes, Some(&meta.title), cancel).await?;
                 let rel = format!("literature/{}/fulltext.md", meta.paperSlug);
                 writeWorkspaceText(&root, clientId, &rel, &md, WriteMode::Atomic, None)?;
                 meta.ocrMode = "textLayer".to_owned();
@@ -1030,10 +788,6 @@ pub async fn importPaperIntoWorkspace(
                 }
 
                 if !pendingPages.is_empty() {
-                    let tempDir = TempDir::new()?;
-                    let tempPdf = tempDir.path().join("source.pdf");
-                    fs::write(&tempPdf, bytes)?;
-
                     let completedCounter = Arc::new(AtomicU32::new(cachedPagesReused));
                     let visionLoop: ScienceResult<()> = async {
                         let chunks: Vec<&[u32]> =
@@ -1044,12 +798,8 @@ pub async fn importPaperIntoWorkspace(
                             }
                             let batchMin = *batch.first().unwrap_or(&startPage);
                             let batchMax = *batch.last().unwrap_or(&endPage);
-                            let batchDir =
-                                tempDir.path().join(format!("batch-{batchMin}-{batchMax}"));
-                            fs::create_dir_all(&batchDir)?;
                             let rendered =
-                                rasterizePdfBatch(&tempPdf, batchMin, batchMax, &batchDir, cancel)
-                                    .await?;
+                                rasterizePdfBatch(bytes, batchMin, batchMax, cancel).await?;
                             let batchSet: HashSet<u32> = batch.iter().copied().collect();
                             let targets: Vec<(u32, Vec<u8>)> = rendered
                                 .into_iter()

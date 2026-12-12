@@ -217,7 +217,43 @@ const seedItems: readonly SeedItemSpec[] = [
   },
 ];
 
-// 示例条目与首期早报是编造的演示内容，只在本地开发显式开启 `NEWS_DEV_SEED=1` 时写入；线上只写初始信源。
+// 官方信源目录以 sources.ts 的 initialSources 为准：目录有变化时按 id 写入或更新（地址变了清空条件请求缓存与失败退避、立即重抓），
+// 目录里已没有的旧源一律停用。目录摘要记在 meta，未变化时只读一次 meta。
+export async function syncSourceCatalog(db: D1Database, now: number): Promise<void> {
+  const catalogKey = await sha256Hex(JSON.stringify(initialSources));
+  if ((await getMeta(db, "sourceCatalog")) === catalogKey) return;
+
+  const statements: D1PreparedStatement[] = initialSources.map(src =>
+    db
+      .prepare(
+        `INSERT INTO sources (id, channelId, name, url, kind, enabled, pollIntervalMs, nextFetchAt, updatedAt)
+         VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, 0, ?7)
+         ON CONFLICT (id) DO UPDATE SET
+           channelId = excluded.channelId,
+           name = excluded.name,
+           kind = excluded.kind,
+           enabled = 1,
+           pollIntervalMs = excluded.pollIntervalMs,
+           etag = CASE WHEN sources.url = excluded.url THEN sources.etag END,
+           lastModified = CASE WHEN sources.url = excluded.url THEN sources.lastModified END,
+           failCount = CASE WHEN sources.url = excluded.url THEN sources.failCount ELSE 0 END,
+           lastError = CASE WHEN sources.url = excluded.url THEN sources.lastError END,
+           nextFetchAt = CASE WHEN sources.url = excluded.url THEN sources.nextFetchAt ELSE 0 END,
+           url = excluded.url,
+           updatedAt = excluded.updatedAt`,
+      )
+      .bind(src.id, src.channelId, src.name, src.url, src.kind, src.pollIntervalMs, now),
+  );
+  statements.push(
+    db
+      .prepare("UPDATE sources SET enabled = 0, updatedAt = ?1 WHERE enabled = 1 AND id NOT IN (SELECT value FROM json_each(?2))")
+      .bind(now, JSON.stringify(initialSources.map(src => src.id))),
+  );
+  await db.batch(statements);
+  await setMeta(db, "sourceCatalog", catalogKey, now);
+}
+
+// 示例条目与首期早报是编造的演示内容，只在本地开发显式开启 `NEWS_DEV_SEED=1` 时写入；线上只写官方信源目录。
 export async function ensureSeeded(env: Pick<Env, "DB" | "NEWS_DEV_SEED">): Promise<boolean> {
   const db = env.DB;
   const devSamples = env.NEWS_DEV_SEED === "1";
@@ -225,20 +261,9 @@ export async function ensureSeeded(env: Pick<Env, "DB" | "NEWS_DEV_SEED">): Prom
   if (already) return false;
 
   const now = Date.now();
-  const srcCount = await db.prepare("SELECT count(*) AS c FROM sources").first<{ c: number }>();
-  if ((srcCount?.c ?? 0) === 0) {
-    const statements: D1PreparedStatement[] = initialSources.map(src =>
-      db
-        .prepare(
-          `INSERT OR IGNORE INTO sources
-           (id, channelId, name, url, kind, enabled, pollIntervalMs, nextFetchAt, updatedAt)
-           VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, 0, ?7)`,
-        )
-        .bind(src.id, src.channelId, src.name, src.url, src.kind, src.pollIntervalMs, now),
-    );
-    await db.batch(statements);
-  }
+  await syncSourceCatalog(db, now);
 
+  let seededSamples = false;
   const itemCount = devSamples ? await db.prepare("SELECT count(*) AS c FROM items").first<{ c: number }>() : null;
   if (devSamples && (itemCount?.c ?? 0) === 0) {
     const clusterGroups = new Map<string, Array<{ id: string; spec: SeedItemSpec; publishedAt: number }>>();
@@ -349,11 +374,13 @@ export async function ensureSeeded(env: Pick<Env, "DB" | "NEWS_DEV_SEED">): Prom
     }
 
     await db.batch(statements);
+    seededSamples = true;
   }
 
   const edCount = devSamples ? await db.prepare("SELECT count(*) AS c FROM editions").first<{ c: number }>() : null;
   if (devSamples && (edCount?.c ?? 0) === 0) {
     await composeAndSaveEdition(db, "am", now, true, true);
+    seededSamples = true;
   }
 
   await setMeta(db, "seededAt", String(now), now);
@@ -361,5 +388,5 @@ export async function ensureSeeded(env: Pick<Env, "DB" | "NEWS_DEV_SEED">): Prom
   if (!existingCacheVer) {
     await setMeta(db, "cacheVersion", String(now), now);
   }
-  return true;
+  return seededSamples;
 }

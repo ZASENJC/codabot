@@ -2,6 +2,8 @@
 
 Coda Harness 专属 Rust 后端模块 crate，隶属于客户端 workspace 成员（详见 [`docs/productFamily.md`](../../docs/productFamily.md) 第 3.2、4.4、5、7.6 节及 [`docs/developerWhitepaper.md`](../../docs/developerWhitepaper.md)）。由 `crates/codaRuntime` 的 `harness` Cargo feature 按构建档可选链接：Coda Bot 与独立 `Coda Harness` App 链接本 crate，不包含 Harness 的独立桌面 App（如 `Coda for Work`、`Coda for Science`）通过 `--no-default-features` 不链接本 crate。
 
+Codex 工具调用沿用 ACP 轨迹分类，合并同一调用的开始和结束时间。回放只读取原始时间戳，缺失时不推算耗时。
+
 ## 公开模块与职责
 
 - `src/lib.rs`：

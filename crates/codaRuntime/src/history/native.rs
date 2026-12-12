@@ -45,6 +45,7 @@ pub struct NativeTurn<'a> {
     kernel: Kernel,
     pending: Vec<Value>,
     journal: Option<Vec<u8>>,
+    decisionBytes: usize,
     finished: bool,
 }
 
@@ -85,6 +86,7 @@ impl History {
             kernel,
             pending: Vec::new(),
             journal: None,
+            decisionBytes: 0,
             finished: false,
         })
     }
@@ -115,6 +117,19 @@ impl NativeTurn<'_> {
     }
 
     pub fn appendHost(&mut self, body: Value) -> Result<String> {
+        self.appendChecked(body, None)
+    }
+
+    /// 串行派发尚未开始，内核不会再推进主件。核对本轮原生意图所在的完整磁盘版本。
+    pub(crate) fn appendToolStart(&mut self, body: Value) -> Result<()> {
+        let revision = self.kernel.diskRevision(&self.doc.id)?.ok_or(readonly)?;
+        self.appendChecked(body, Some(&revision))?;
+        // 此时日志已经发布；失租仍保留标记，不能把已写入的 pending 弹出。
+        self.doc.disk.as_ref().ok_or(readonly)?.lease.renew()?;
+        Ok(())
+    }
+
+    fn appendChecked(&mut self, body: Value, revision: Option<&str>) -> Result<String> {
         let leaf = self
             .pending
             .last()
@@ -125,24 +140,36 @@ impl NativeTurn<'_> {
         if !SessionFile::isEntry(&row) {
             return Err(KernelError("INVALID_ENTRY"));
         }
+        // 串行派发须先持久化上一项的权威回执，下一开始行才可复用同一个决议预留。
+        let decisionBytes = if revision.is_some() {
+            let data = &row["data"]["value"];
+            self.doc.finalDecisionSize(
+                data["intentId"].as_str().ok_or(invalid)?,
+                data["callId"].as_str().ok_or(invalid)?,
+                &id,
+            )?
+        } else {
+            self.decisionBytes
+        };
         self.pending.push(row);
         let saved = (|| {
             // 先在内核记录锁下占位，再写日志。ACT: 日志写失败时不回退预留，多占的位置只收紧内核额度，下次追加按实际行数重算。
             let reserve = self
                 .doc
                 .reserved()
+                .saturating_add(decisionBytes)
                 .saturating_add(mergedSize(&self.pending));
             self.kernel.reserveHistory(&self.doc.id, reserve)?;
             if let Some(disk) = &self.doc.disk {
                 disk.lease.renew()?;
                 self.journal = Some(pending::save(
-                    &disk.files,
-                    &disk.file,
+                    disk,
                     &self.doc.id,
                     self.doc.leaf(),
                     &self.doc.bytes,
                     &self.pending,
                     self.journal.as_deref(),
+                    revision,
                 )?);
             } else {
                 self.view()?;
@@ -153,6 +180,7 @@ impl NativeTurn<'_> {
             self.pending.pop();
             return Err(e);
         }
+        self.decisionBytes = decisionBytes;
         Ok(id)
     }
 
