@@ -3,21 +3,26 @@
 //! 严格对齐 `packages/science/src/api.ts` 中 `RoundtableStreamEvent` 与 `ScienceChatMessage.roundtable` 结构。
 #![allow(non_snake_case, non_upper_case_globals)]
 
+mod events;
+
 use super::{
-    deriveSessionTitle, isDesktopLocalOwner, mapScienceError, ndjsonResponse, parseAttachedQuotes,
-    parsePinnedRefs, parseThinkingLevelOpt, relayIdentityFor, requireAuthorizedWriteLease,
-    requireDirectoryField, requireModelAuthority, resolveAuthorizedDir,
+    chat::SessionTurn,
+    isDesktopLocalOwner, mapScienceError, ndjsonResponse, parseAttachedQuotes, parsePinnedRefs,
+    parseThinkingLevelOpt, relayIdentityFor, requireAuthorizedWriteLease, requireDirectoryField,
+    requireModelAuthority, resolveAuthorizedDir,
     roundtableLookup::{RoundtableChatClient, RoundtableLookupEnv},
     sendNdjsonEvent,
     sessions::{loadOrCreateStoredSession, saveStoredSession, validateSessionId},
 };
 use crate::{
-    routes::{Caller, Control, Fail, Out, invalidField, trimmed, unavailable},
+    routes::{Caller, Control, Fail, Out, invalidField, trimmed},
+    science::ScienceRunRegistry,
     turn::TurnError,
 };
 use axum::http::StatusCode;
 use coda_contracts::RunOptionsThinkingLevel;
 use coda_science::{
+    error::ScienceResult,
     roundtable::{
         ModeratorConfig, PeerVoteItem, RoundtableCoordinator, RoundtableEvent,
         RoundtableOpeningMode, RoundtableRoundRecord, RoundtableRunRequest, RoundtableSeatConfig,
@@ -26,8 +31,9 @@ use coda_science::{
     },
     workspace::nowIsoUtc,
 };
+use events::PartialTurnTrack;
 use serde_json::{Map, Value, json};
-use std::{collections::HashMap, path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -555,235 +561,6 @@ pub(super) fn roundRecordToMessage(
     })
 }
 
-struct PartialSeatTrack {
-    seatId: String,
-    roleName: String,
-    modelId: String,
-    thinkingLevel: RunOptionsThinkingLevel,
-    status: String,
-    thinking: String,
-    content: String,
-    error: Option<String>,
-    reviewTargetLabel: Option<String>,
-    reviewThinking: Option<String>,
-    reviewContent: Option<String>,
-    vote: Option<String>,
-    voteReason: Option<String>,
-    votes: Vec<PeerVoteItem>,
-}
-
-struct PartialIterationTrack {
-    iteration: u8,
-    consensusReached: bool,
-    seats: Vec<PartialSeatTrack>,
-}
-
-impl PartialIterationTrack {
-    fn new(iteration: u8, seats: &[RoundtableSeatConfig]) -> Self {
-        Self {
-            iteration,
-            consensusReached: false,
-            seats: seats
-                .iter()
-                .map(|s| PartialSeatTrack {
-                    seatId: s.seatId.clone(),
-                    roleName: s.label.clone(),
-                    modelId: s.modelId.clone(),
-                    thinkingLevel: s.thinkingLevel.unwrap_or(RunOptionsThinkingLevel::Off),
-                    status: "pending".to_owned(),
-                    thinking: String::new(),
-                    content: String::new(),
-                    error: None,
-                    reviewTargetLabel: None,
-                    reviewThinking: None,
-                    reviewContent: None,
-                    vote: None,
-                    voteReason: None,
-                    votes: Vec::new(),
-                })
-                .collect(),
-        }
-    }
-
-    fn seatsToJson(&self, finalStatus: &str) -> Vec<Value> {
-        self.seats
-            .iter()
-            .map(|s| {
-                let st = if matches!(s.status.as_str(), "pending" | "thinking" | "streaming") {
-                    finalStatus
-                } else {
-                    s.status.as_str()
-                };
-                json!({
-                    "seatId": s.seatId,
-                    "roleName": s.roleName,
-                    "modelId": s.modelId,
-                    "thinkingLevel": s.thinkingLevel,
-                    "status": st,
-                    "thinking": s.thinking,
-                    "thinkingCollapsed": true,
-                    "content": s.content,
-                    "error": s.error,
-                    "reviewTargetLabel": s.reviewTargetLabel,
-                    "reviewThinking": s.reviewThinking,
-                    "reviewContent": s.reviewContent,
-                    "vote": s.vote,
-                    "voteReason": s.voteReason,
-                    "votes": s.votes,
-                })
-            })
-            .collect()
-    }
-}
-
-struct PartialTurnTrack {
-    roundId: String,
-    entryId: Option<String>,
-    stage: String,
-    openingMode: RoundtableOpeningMode,
-    enablePeerReview: bool,
-    enableSynthesis: bool,
-    maxIterations: u8,
-    stopOnConsensus: bool,
-    workflowInstructions: Option<String>,
-    completedIterations: u8,
-    converged: bool,
-    seatTemplates: Vec<RoundtableSeatConfig>,
-    iterations: Vec<PartialIterationTrack>,
-    modModelId: String,
-    modThinkingLevel: RunOptionsThinkingLevel,
-    modThinking: String,
-    modContent: String,
-    steers: Vec<Value>,
-}
-
-impl PartialTurnTrack {
-    #[allow(clippy::too_many_arguments)]
-    fn new(
-        seats: &[RoundtableSeatConfig],
-        moderator: &ModeratorConfig,
-        openingMode: RoundtableOpeningMode,
-        enablePeerReview: bool,
-        enableSynthesis: bool,
-        maxIterations: u8,
-        stopOnConsensus: bool,
-        workflowInstructions: Option<String>,
-    ) -> Self {
-        Self {
-            roundId: format!("round-{}", Uuid::new_v4()),
-            entryId: None,
-            stage: "blind".to_owned(),
-            openingMode,
-            enablePeerReview,
-            enableSynthesis,
-            maxIterations,
-            stopOnConsensus,
-            workflowInstructions,
-            completedIterations: 0,
-            converged: false,
-            seatTemplates: seats.to_vec(),
-            iterations: vec![PartialIterationTrack::new(1, seats)],
-            modModelId: moderator.modelId.clone(),
-            modThinkingLevel: moderator.thinkingLevel.unwrap_or(RunOptionsThinkingLevel::Off),
-            modThinking: String::new(),
-            modContent: String::new(),
-            steers: Vec::new(),
-        }
-    }
-
-    fn ensureIterationMut(&mut self, iteration: u8) -> &mut PartialIterationTrack {
-        let iterNum = iteration.max(1);
-        if let Some(pos) = self.iterations.iter().position(|it| it.iteration == iterNum) {
-            return &mut self.iterations[pos];
-        }
-        self.iterations
-            .push(PartialIterationTrack::new(iterNum, &self.seatTemplates));
-        let last = self.iterations.len() - 1;
-        &mut self.iterations[last]
-    }
-
-    fn toFailedMessage(
-        &self,
-        finalStatus: &str,
-        errMessage: Option<&str>,
-        attachedQuotes: &[Value],
-    ) -> Value {
-        let iterationsJson: Vec<Value> = self
-            .iterations
-            .iter()
-            .map(|it| {
-                json!({
-                    "iteration": it.iteration,
-                    "consensusReached": it.consensusReached,
-                    "seats": it.seatsToJson(finalStatus),
-                })
-            })
-            .collect();
-        let finalSeats = self
-            .iterations
-            .last()
-            .map(|it| it.seatsToJson(finalStatus))
-            .unwrap_or_default();
-        let sec = if self.enableSynthesis && !self.modContent.is_empty() {
-            parseModeratorSections(&self.modContent)
-        } else {
-            ModeratorSections {
-                consensus: None,
-                divergences: None,
-                openQuestions: None,
-            }
-        };
-        let modStatus = if self.enableSynthesis {
-            finalStatus
-        } else {
-            "skipped"
-        };
-        let modError = if self.enableSynthesis {
-            errMessage
-        } else {
-            None
-        };
-        json!({
-            "id": format!("rt-{}", self.roundId),
-            "entryId": self.entryId,
-            "role": "roundtable",
-            "content": self.modContent,
-            "quotes": (!attachedQuotes.is_empty()).then_some(attachedQuotes),
-            "roundtable": {
-                "roundId": self.roundId,
-                "entryId": self.entryId,
-                "status": finalStatus,
-                "openingMode": self.openingMode,
-                "enablePeerReview": self.enablePeerReview,
-                "enableSynthesis": self.enableSynthesis,
-                "maxIterations": self.maxIterations,
-                "stopOnConsensus": self.stopOnConsensus,
-                "workflowInstructions": self.workflowInstructions,
-                "completedIterations": self.completedIterations,
-                "converged": self.converged,
-                "iterations": iterationsJson,
-                "seats": finalSeats,
-                "moderator": {
-                    "modelId": self.modModelId,
-                    "thinkingLevel": self.modThinkingLevel,
-                    "status": modStatus,
-                    "thinking": self.modThinking,
-                    "thinkingCollapsed": true,
-                    "content": self.modContent,
-                    "consensus": sec.consensus,
-                    "divergences": sec.divergences,
-                    "openQuestions": sec.openQuestions,
-                    "error": modError,
-                },
-                "steers": self.steers,
-                "followUps": [],
-                "error": errMessage,
-            },
-            "createdAt": nowIsoUtc(),
-        })
-    }
-}
-
 /// 圆桌席位只读查阅工作区所需的审查与工具环境（盲答、互评与 `@席位` 续答共用）。
 fn roundtableLookupEnv(
     control: &Control,
@@ -817,16 +594,12 @@ fn roundtableLookupEnv(
     }
 }
 
-pub(super) async fn start(
-    control: &Control,
-    caller: &Caller,
-    lease: Option<&str>,
+fn roundRequest(
     input: &Map<String, Value>,
-) -> Result<Out, Fail> {
-    let rawDir = requireDirectoryField(input, "directory")?;
-    let sessionIdRaw = trimmed(input, "sessionId", 1, 96)?;
-    let sessionId = validateSessionId(sessionIdRaw)?;
-    let prompt = trimmed(input, "prompt", 1, 128_000)?.to_owned();
+    caller: &Caller,
+    sessionId: &str,
+    prompt: &str,
+) -> Result<(RoundtableRunRequest, Vec<Value>, Vec<Value>), Fail> {
     let seats = parseSeatsConfig(input.get("seats"))?;
     let openingMode = parseOpeningMode(input.get("openingMode"))?;
     let enablePeerReview = parseBoolOpt(input.get("enablePeerReview"), true, "enablePeerReview")?;
@@ -857,494 +630,11 @@ pub(super) async fn start(
     {
         return Err(TurnError::forbidden("接力或配对连接不可使用本机离线自定义供应商").into());
     }
-
-    let dir = resolveAuthorizedDir(control, caller, rawDir)?;
-    let leaseOwned = requireAuthorizedWriteLease(&dir, lease)?;
-
-    let authority = requireModelAuthority(control)?.clone();
-    let relayId = relayIdentityFor(caller);
-    let isOwner = isLocal || relayId.is_some();
-    let hostForSciMem = control.desktopHost.clone();
-    let lookupEnv =
-        roundtableLookupEnv(control, caller, &authority, &dir, &leaseOwned, &sessionId, &prompt);
-
-    let existingStored = tokio::task::spawn_blocking({
-        let dir = dir.clone();
-        let sessionId = sessionId.clone();
-        let promptTitle: String = prompt.chars().take(48).collect();
-        move || loadOrCreateStoredSession(&dir, &sessionId, &promptTitle, "roundtable")
-    })
-    .await
-    .map_err(|_| unavailable())?
-    .map_err(mapScienceError)?;
-
-    let chatClient = Arc::new(RoundtableChatClient::new(lookupEnv));
-    let coordinator = RoundtableCoordinator::new(&dir, leaseOwned.clone(), chatClient)
-        .map_err(mapScienceError)?;
-    let (eventTx, mut eventRx) = mpsc::unbounded_channel();
-    let activeHandle = coordinator
-        .prepareActiveHandle(&seats, &moderator, enableSynthesis, eventTx)
-        .map_err(mapScienceError)?;
-
-    let cancel = CancellationToken::new();
-    let runUuid = control.scienceRuns.registerRoundtable(
-        &dir,
-        &sessionId,
-        activeHandle.clone(),
-        cancel.clone(),
-    );
-    let (tx, rx) = mpsc::unbounded_channel();
-    let runs = control.scienceRuns.clone();
-    let taskCancel = cancel.clone();
-
-    tokio::spawn(async move {
-        struct RoundtableCleanup {
-            runs: Arc<crate::science::ScienceRunRegistry>,
-            dir: PathBuf,
-            sessionId: String,
-            runUuid: Uuid,
-        }
-        impl Drop for RoundtableCleanup {
-            fn drop(&mut self) {
-                self.runs
-                    .clearRoundtable(&self.dir, &self.sessionId, self.runUuid);
-            }
-        }
-        let _cleanup = RoundtableCleanup {
-            runs: runs.clone(),
-            dir: dir.clone(),
-            sessionId: sessionId.clone(),
-            runUuid,
-        };
-
-        let userCreatedAt = nowIsoUtc();
-        sendNdjsonEvent(&tx, &json!({ "type": "session", "sessionId": sessionId }));
-
-        let seatNames: HashMap<String, String> = seats
-            .iter()
-            .map(|s| (s.seatId.clone(), s.label.clone()))
-            .collect();
-        let runSeats = seats.clone();
-        let runMod = moderator.clone();
-        let trackWorkflowInstructions = workflowInstructions.clone();
-
-        let txEvents = tx.clone();
-        let runsEvents = runs.clone();
-        let dirEvents = dir.clone();
-        let sessEvents = sessionId.clone();
-        let forwardTask = tokio::spawn(async move {
-            let mut partial = PartialTurnTrack::new(
-                &runSeats,
-                &runMod,
-                openingMode,
-                enablePeerReview,
-                enableSynthesis,
-                maxIterations,
-                stopOnConsensus,
-                trackWorkflowInstructions,
-            );
-            let mut seatStreamStarted: HashMap<(u8, String, String), bool> = HashMap::new();
-
-            while let Some(ev) = eventRx.recv().await {
-                match ev {
-                    RoundtableEvent::RoundStarted {
-                        roundId,
-                        openingMode,
-                        enablePeerReview,
-                        enableSynthesis,
-                        maxIterations,
-                        stopOnConsensus,
-                        ..
-                    } => {
-                        partial.roundId = roundId.clone();
-                        runsEvents.setRoundtableId(&dirEvents, &sessEvents, runUuid, &roundId);
-                        sendNdjsonEvent(
-                            &txEvents,
-                            &json!({
-                                "type": "roundStarted",
-                                "roundId": roundId,
-                                "openingMode": openingMode,
-                                "enablePeerReview": enablePeerReview,
-                                "enableSynthesis": enableSynthesis,
-                                "maxIterations": maxIterations,
-                                "stopOnConsensus": stopOnConsensus,
-                            }),
-                        );
-                    }
-                    RoundtableEvent::PhaseChanged {
-                        phase,
-                        iteration,
-                        maxIterations,
-                    } => {
-                        let stage = phaseToStage(&phase);
-                        partial.stage = stage.to_owned();
-                        partial.maxIterations = maxIterations;
-                        if stage != "synthesis" {
-                            let _ = partial.ensureIterationMut(iteration);
-                        }
-                        sendNdjsonEvent(
-                            &txEvents,
-                            &json!({
-                                "type": "stageChanged",
-                                "stage": stage,
-                                "iteration": iteration,
-                                "maxIterations": maxIterations,
-                            }),
-                        );
-                    }
-                    RoundtableEvent::SeatStarted {
-                        phase,
-                        iteration,
-                        seatId,
-                        ..
-                    } => {
-                        if seatId != "moderator" && isSeatStagePhase(&phase) {
-                            let stage = phaseToStage(&phase);
-                            if let Some(s) = partial
-                                .ensureIterationMut(iteration)
-                                .seats
-                                .iter_mut()
-                                .find(|s| s.seatId == seatId)
-                            {
-                                s.status = "thinking".to_owned();
-                            }
-                            sendNdjsonEvent(
-                                &txEvents,
-                                &json!({
-                                    "type": "seatStatus",
-                                    "seatId": seatId,
-                                    "status": "thinking",
-                                    "stage": stage,
-                                    "iteration": iteration,
-                                }),
-                            );
-                        }
-                    }
-                    RoundtableEvent::SeatDelta {
-                        phase,
-                        iteration,
-                        seatId,
-                        kind,
-                        delta,
-                    } => {
-                        if seatId == "moderator" || phase == "synthesis" {
-                            if kind == "thinking" {
-                                partial.modThinking.push_str(&delta);
-                                sendNdjsonEvent(
-                                    &txEvents,
-                                    &json!({ "type": "moderatorThinking", "delta": delta }),
-                                );
-                            } else {
-                                partial.modContent.push_str(&delta);
-                                sendNdjsonEvent(
-                                    &txEvents,
-                                    &json!({ "type": "moderatorText", "delta": delta }),
-                                );
-                            }
-                        } else if isSeatStagePhase(&phase) {
-                            let stage = phaseToStage(&phase);
-                            if kind == "thinking" {
-                                if let Some(s) = partial
-                                    .ensureIterationMut(iteration)
-                                    .seats
-                                    .iter_mut()
-                                    .find(|s| s.seatId == seatId)
-                                {
-                                    if stage == "review" {
-                                        s.reviewThinking
-                                            .get_or_insert_with(String::new)
-                                            .push_str(&delta);
-                                    } else {
-                                        s.status = "thinking".to_owned();
-                                        s.thinking.push_str(&delta);
-                                    }
-                                }
-                                sendNdjsonEvent(
-                                    &txEvents,
-                                    &json!({
-                                        "type": "seatThinking",
-                                        "seatId": seatId,
-                                        "delta": delta,
-                                        "stage": stage,
-                                        "iteration": iteration,
-                                    }),
-                                );
-                            } else {
-                                let key = (iteration, stage.to_owned(), seatId.clone());
-                                if !seatStreamStarted.contains_key(&key)
-                                    && matches!(stage, "blind" | "revise")
-                                {
-                                    seatStreamStarted.insert(key, true);
-                                    sendNdjsonEvent(
-                                        &txEvents,
-                                        &json!({
-                                            "type": "seatStatus",
-                                            "seatId": seatId,
-                                            "status": "streaming",
-                                            "stage": stage,
-                                            "iteration": iteration,
-                                        }),
-                                    );
-                                }
-                                if let Some(s) = partial
-                                    .ensureIterationMut(iteration)
-                                    .seats
-                                    .iter_mut()
-                                    .find(|s| s.seatId == seatId)
-                                {
-                                    if stage == "review" {
-                                        s.reviewContent
-                                            .get_or_insert_with(String::new)
-                                            .push_str(&delta);
-                                    } else {
-                                        s.status = "streaming".to_owned();
-                                        s.content.push_str(&delta);
-                                    }
-                                }
-                                sendNdjsonEvent(
-                                    &txEvents,
-                                    &json!({
-                                        "type": "seatText",
-                                        "seatId": seatId,
-                                        "delta": delta,
-                                        "stage": stage,
-                                        "iteration": iteration,
-                                    }),
-                                );
-                            }
-                        }
-                    }
-                    RoundtableEvent::SeatCompleted {
-                        phase,
-                        iteration,
-                        seatId,
-                        content,
-                        thinking,
-                        votes,
-                        ..
-                    } => {
-                        if isSeatStagePhase(&phase) {
-                            let stage = phaseToStage(&phase);
-                            let (voteStr, targets, reason) = if stage == "review" {
-                                summarizeVote(&votes)
-                            } else {
-                                (None, None, None)
-                            };
-                            if let Some(s) = partial
-                                .ensureIterationMut(iteration)
-                                .seats
-                                .iter_mut()
-                                .find(|s| s.seatId == seatId)
-                            {
-                                s.status = "done".to_owned();
-                                if stage == "review" {
-                                    s.reviewThinking = thinking.clone();
-                                    s.reviewContent = Some(content.clone());
-                                    s.reviewTargetLabel = targets.clone();
-                                    s.vote = voteStr.map(str::to_owned);
-                                    s.voteReason = reason.clone();
-                                    s.votes = votes.clone();
-                                } else {
-                                    s.thinking = thinking.clone().unwrap_or_default();
-                                    s.content = content.clone();
-                                }
-                            }
-                            if let Some(t) = thinking.as_deref().filter(|s| !s.is_empty()) {
-                                sendNdjsonEvent(
-                                    &txEvents,
-                                    &json!({
-                                        "type": "seatThinking",
-                                        "seatId": seatId,
-                                        "content": t,
-                                        "stage": stage,
-                                        "iteration": iteration,
-                                        "done": true,
-                                    }),
-                                );
-                            }
-                            sendNdjsonEvent(
-                                &txEvents,
-                                &json!({
-                                    "type": "seatText",
-                                    "seatId": seatId,
-                                    "content": content,
-                                    "stage": stage,
-                                    "iteration": iteration,
-                                    "targetLabel": targets,
-                                    "done": true,
-                                }),
-                            );
-                            if let Some(v) = voteStr {
-                                sendNdjsonEvent(
-                                    &txEvents,
-                                    &json!({
-                                        "type": "seatVote",
-                                        "seatId": seatId,
-                                        "vote": v,
-                                        "reason": reason,
-                                        "iteration": iteration,
-                                        "votes": votes,
-                                    }),
-                                );
-                            }
-                            sendNdjsonEvent(
-                                &txEvents,
-                                &json!({
-                                    "type": "seatStatus",
-                                    "seatId": seatId,
-                                    "status": "done",
-                                    "stage": stage,
-                                    "iteration": iteration,
-                                }),
-                            );
-                        }
-                    }
-                    RoundtableEvent::SeatFailed {
-                        phase,
-                        iteration,
-                        seatId,
-                        message,
-                    } => {
-                        if seatId != "moderator" {
-                            let stage = phaseToStage(&phase);
-                            if let Some(s) = partial
-                                .ensureIterationMut(iteration)
-                                .seats
-                                .iter_mut()
-                                .find(|s| s.seatId == seatId)
-                            {
-                                s.status = "error".to_owned();
-                                s.error = Some(message.clone());
-                            }
-                            sendNdjsonEvent(
-                                &txEvents,
-                                &json!({
-                                    "type": "seatStatus",
-                                    "seatId": seatId,
-                                    "status": "error",
-                                    "stage": stage,
-                                    "iteration": iteration,
-                                    "error": message,
-                                }),
-                            );
-                        }
-                    }
-                    RoundtableEvent::IterationCompleted {
-                        iteration,
-                        maxIterations,
-                        consensusReached,
-                        willContinue,
-                    } => {
-                        partial.completedIterations = iteration;
-                        partial.maxIterations = maxIterations;
-                        partial.ensureIterationMut(iteration).consensusReached = consensusReached;
-                        if consensusReached && (partial.stopOnConsensus || !willContinue) {
-                            partial.converged = true;
-                        }
-                        sendNdjsonEvent(
-                            &txEvents,
-                            &json!({
-                                "type": "iterationCompleted",
-                                "iteration": iteration,
-                                "maxIterations": maxIterations,
-                                "consensusReached": consensusReached,
-                                "willContinue": willContinue,
-                            }),
-                        );
-                    }
-                    RoundtableEvent::SteeringInjected {
-                        id,
-                        targetSeatId,
-                        content,
-                        createdAt,
-                    } => {
-                        let targetName = targetSeatId
-                            .as_deref()
-                            .and_then(|sid| seatNames.get(sid).cloned());
-                        let steerJson = json!({
-                            "type": "steerAccepted",
-                            "id": id,
-                            "content": content,
-                            "targetSeatId": targetSeatId,
-                            "targetSeatName": targetName,
-                            "createdAt": createdAt,
-                        });
-                        partial.steers.push(json!({
-                            "id": id,
-                            "content": content,
-                            "targetSeatId": targetSeatId,
-                            "targetSeatName": targetName,
-                            "createdAt": createdAt,
-                        }));
-                        sendNdjsonEvent(&txEvents, &steerJson);
-                    }
-                    RoundtableEvent::SynthesisCompleted {
-                        entryId,
-                        content,
-                        thinking,
-                    } => {
-                        partial.entryId = Some(entryId);
-                        partial.modThinking = thinking.clone().unwrap_or_default();
-                        partial.modContent = content.clone();
-                        if let Some(t) = thinking.as_deref().filter(|s| !s.is_empty()) {
-                            sendNdjsonEvent(
-                                &txEvents,
-                                &json!({ "type": "moderatorThinking", "content": t, "done": true }),
-                            );
-                        }
-                        sendNdjsonEvent(
-                            &txEvents,
-                            &json!({ "type": "moderatorText", "content": content, "done": true }),
-                        );
-                        let sec = parseModeratorSections(&content);
-                        sendNdjsonEvent(
-                            &txEvents,
-                            &json!({
-                                "type": "moderatorStructured",
-                                "consensus": sec.consensus,
-                                "divergences": sec.divergences,
-                                "openQuestions": sec.openQuestions,
-                            }),
-                        );
-                    }
-                    RoundtableEvent::Heartbeat { .. }
-                    | RoundtableEvent::FollowUpCompleted { .. }
-                    | RoundtableEvent::RoundFinished { .. }
-                    | RoundtableEvent::RoundFailed { .. } => {}
-                }
-            }
-            partial
-        });
-
-        let memBlock = if isOwner {
-            let dirForMem = dir.clone();
-            let hostClone = hostForSciMem.clone();
-            let leaseForMem = leaseOwned.clone();
-            tokio::task::spawn_blocking(move || {
-                match super::chat::prepareScienceWorkspaceMemorySync(
-                    &hostClone,
-                    &dirForMem,
-                    leaseForMem.as_deref(),
-                ) {
-                    Ok(prepared) => prepared.map(|(_, _, b)| b).unwrap_or_default(),
-                    Err(reason) => super::chat::scienceMemoryUnavailableNotice(&reason),
-                }
-            })
-            .await
-            .unwrap_or_default()
-        } else {
-            String::new()
-        };
-        let promptForRoundtable = if memBlock.is_empty() {
-            prompt.clone()
-        } else {
-            format!("{memBlock}\n\n{prompt}")
-        };
-
-        let req = RoundtableRunRequest {
-            sessionId: Some(sessionId.clone()),
-            prompt: promptForRoundtable,
-            seats: seats.clone(),
+    Ok((
+        RoundtableRunRequest {
+            sessionId: Some(sessionId.to_owned()),
+            prompt: prompt.to_owned(),
+            seats,
             moderator,
             openingMode,
             enablePeerReview,
@@ -1353,96 +643,166 @@ pub(super) async fn start(
             stopOnConsensus,
             workflowInstructions,
             pinnedReferences: pinnedCore,
-        };
-        let runOutcome = coordinator.runRound(req, &activeHandle, &taskCancel).await;
-        runs.clearRoundtable(&dir, &sessionId, runUuid);
-        drop(activeHandle);
-        let partial = forwardTask.await.ok();
+        },
+        pinnedUi,
+        attachedQuotes,
+    ))
+}
 
-        let mut stored = existingStored;
-        if stored.messages.is_empty()
-            && matches!(
-                stored.session.title.as_str(),
-                "新科研研讨" | "新圆桌研讨" | "科研研讨"
+async fn roundMemory(
+    host: Arc<crate::desktop::DesktopHost>,
+    dir: PathBuf,
+    lease: Option<String>,
+) -> String {
+    tokio::task::spawn_blocking(move || {
+        match super::chat::prepareScienceWorkspaceMemorySync(&host, &dir, lease.as_deref()) {
+            Ok(prepared) => prepared.map(|(_, _, block)| block).unwrap_or_default(),
+            Err(reason) => super::chat::scienceMemoryUnavailableNotice(&reason),
+        }
+    })
+    .await
+    .unwrap_or_default()
+}
+
+/// 成功用协调器的最终记录，取消或失败时只保存转发器实际收集到的部分。
+fn roundOutcome(
+    result: ScienceResult<RoundtableRoundRecord>,
+    partial: Option<PartialTurnTrack>,
+    seats: &[RoundtableSeatConfig],
+    quotes: &[Value],
+    maxIterations: u8,
+    cancel: &CancellationToken,
+) -> (Option<Value>, Value) {
+    match result {
+        Ok(record) => {
+            let message = roundRecordToMessage(&record, seats, quotes);
+            let done = json!({
+                "type":"done",
+                "cancelled":false,
+                "entryId":record.synthesisEntryId,
+                "completedIterations":record.completedIterations,
+                "maxIterations":record.maxIterations,
+                "converged":record.converged,
+            });
+            (Some(message), done)
+        }
+        Err(err) if err.code == "CANCELLED" || cancel.is_cancelled() => {
+            let (completedIterations, converged) = partial
+                .as_ref()
+                .map(|p| (p.completedIterations, p.converged))
+                .unwrap_or_default();
+            let message = partial.map(|p| p.toFailedMessage("cancelled", None, quotes));
+            let done = json!({
+                "type":"done","cancelled":true,"completedIterations":completedIterations,
+                "maxIterations":maxIterations,"converged":converged,
+            });
+            (message, done)
+        }
+        Err(err) => {
+            let message = partial.map(|p| p.toFailedMessage("error", Some(&err.message), quotes));
+            (
+                message,
+                json!({"type":"error","message":err.message,"code":err.code}),
             )
-        {
-            stored.session.title = deriveSessionTitle(&prompt, &attachedQuotes);
         }
-        stored.messages.push(json!({
-            "id": format!("u-{}", Uuid::new_v4()),
-            "role": "user",
-            "content": prompt,
-            "pinnedRefs": (!pinnedUi.is_empty()).then_some(pinnedUi),
-            "quotes": (!attachedQuotes.is_empty()).then_some(&attachedQuotes),
-            "createdAt": userCreatedAt,
-        }));
+    }
+}
 
-        match runOutcome {
-            Ok(record) => {
-                let entryId = record.synthesisEntryId.clone();
-                let completedIterations = record.completedIterations;
-                let maxIter = record.maxIterations;
-                let converged = record.converged;
-                stored
-                    .messages
-                    .push(roundRecordToMessage(&record, &seats, &attachedQuotes));
-                let _ = tokio::task::spawn_blocking(move || {
-                    saveStoredSession(&dir, leaseOwned.as_deref(), &mut stored)
-                })
-                .await;
-                sendNdjsonEvent(
-                    &tx,
-                    &json!({
-                        "type": "done",
-                        "cancelled": false,
-                        "entryId": entryId,
-                        "completedIterations": completedIterations,
-                        "maxIterations": maxIter,
-                        "converged": converged,
-                    }),
-                );
-            }
-            Err(err) if err.code == "CANCELLED" || taskCancel.is_cancelled() => {
-                let (completedIterations, converged) = partial
-                    .as_ref()
-                    .map(|p| (p.completedIterations, p.converged))
-                    .unwrap_or((0, false));
-                if let Some(p) = partial {
-                    stored
-                        .messages
-                        .push(p.toFailedMessage("cancelled", None, &attachedQuotes));
-                    let _ = tokio::task::spawn_blocking(move || {
-                        saveStoredSession(&dir, leaseOwned.as_deref(), &mut stored)
-                    })
-                    .await;
-                }
-                sendNdjsonEvent(
-                    &tx,
-                    &json!({
-                        "type": "done",
-                        "cancelled": true,
-                        "completedIterations": completedIterations,
-                        "maxIterations": maxIterations,
-                        "converged": converged,
-                    }),
-                );
-            }
-            Err(err) => {
-                if let Some(p) = partial {
-                    stored
-                        .messages
-                        .push(p.toFailedMessage("error", Some(&err.message), &attachedQuotes));
-                    let _ = tokio::task::spawn_blocking(move || {
-                        saveStoredSession(&dir, leaseOwned.as_deref(), &mut stored)
-                    })
-                    .await;
-                }
-                sendNdjsonEvent(
-                    &tx,
-                    &json!({ "type": "error", "message": err.message, "code": err.code }),
-                );
+pub(super) async fn start(
+    control: &Control,
+    caller: &Caller,
+    lease: Option<&str>,
+    input: &Map<String, Value>,
+) -> Result<Out, Fail> {
+    let rawDir = requireDirectoryField(input, "directory")?;
+    let sessionIdRaw = trimmed(input, "sessionId", 1, 96)?;
+    let sessionId = validateSessionId(sessionIdRaw)?;
+    let prompt = trimmed(input, "prompt", 1, 128_000)?.to_owned();
+    let (mut request, pinnedUi, quotes) = roundRequest(input, caller, &sessionId, &prompt)?;
+    let dir = resolveAuthorizedDir(control, caller, rawDir)?;
+    let lease = requireAuthorizedWriteLease(&dir, lease)?;
+    let authority = requireModelAuthority(control)?;
+    let lookup = roundtableLookupEnv(
+        control, caller, authority, &dir, &lease, &sessionId, &prompt,
+    );
+    let isOwner = lookup.isLocal || lookup.relayIdentity.is_some();
+    let memoryHost = control.desktopHost.clone();
+    let session = SessionTurn::load(
+        dir,
+        sessionId,
+        lease.clone(),
+        prompt,
+        pinnedUi,
+        quotes,
+        "roundtable",
+    )
+    .await?;
+    let client = Arc::new(RoundtableChatClient::new(lookup));
+    let coordinator =
+        RoundtableCoordinator::new(&session.dir, lease.clone(), client).map_err(mapScienceError)?;
+    let (eventTx, eventRx) = mpsc::unbounded_channel();
+    let handle = coordinator
+        .prepareActiveHandle(
+            &request.seats,
+            &request.moderator,
+            request.enableSynthesis,
+            eventTx,
+        )
+        .map_err(mapScienceError)?;
+    let cancel = CancellationToken::new();
+    let runs = control.scienceRuns.clone();
+    let runUuid = runs.registerRoundtable(
+        &session.dir,
+        &session.sessionId,
+        handle.clone(),
+        cancel.clone(),
+    );
+    let registration =
+        session.registration(runs.clone(), runUuid, ScienceRunRegistry::clearRoundtable);
+    let (tx, rx) = mpsc::unbounded_channel();
+    let taskCancel = cancel.clone();
+
+    tokio::spawn(async move {
+        let userCreatedAt = nowIsoUtc();
+        sendNdjsonEvent(
+            &tx,
+            &json!({"type":"session","sessionId":session.sessionId}),
+        );
+        let maxIterations = request.maxIterations;
+        let seats: Arc<[RoundtableSeatConfig]> = request.seats.clone().into();
+        let track = PartialTurnTrack::new(&request, seats.clone());
+        let forward = tokio::spawn(track.forward(
+            eventRx,
+            tx.clone(),
+            runs,
+            session.dir.clone(),
+            session.sessionId.clone(),
+            runUuid,
+        ));
+
+        if isOwner {
+            let block = roundMemory(memoryHost, session.dir.clone(), lease).await;
+            if !block.is_empty() {
+                request.prompt = format!("{block}\n\n{}", session.prompt);
             }
         }
+        let outcome = coordinator.runRound(request, &handle, &taskCancel).await;
+        // 运行表与当前任务各持一个事件发送端，先释放再等待转发器读完尾部。
+        drop(registration);
+        drop(handle);
+        let partial = forward.await.ok();
+        let (reply, terminal) = roundOutcome(
+            outcome,
+            partial,
+            &seats,
+            &session.quotes,
+            maxIterations,
+            &taskCancel,
+        );
+        if let Some(reply) = reply {
+            session.save(userCreatedAt, reply).await;
+        }
+        sendNdjsonEvent(&tx, &terminal);
     });
 
     Ok(Out::Raw(ndjsonResponse(rx, cancel)))
@@ -1487,7 +847,9 @@ pub(super) async fn steer(
         content.to_owned()
     };
 
-    let receipt = handle.steerWithReceipt(&rawInput).map_err(mapScienceError)?;
+    let receipt = handle
+        .steerWithReceipt(&rawInput)
+        .map_err(mapScienceError)?;
     Ok(json!({
         "accepted": true,
         "id": receipt.id,
@@ -1621,7 +983,8 @@ pub(super) async fn followUp(
                     "createdAt": record.createdAt,
                 });
                 let _ = tokio::task::spawn_blocking(move || {
-                    let mut stored = loadOrCreateStoredSession(&dir, &sessionId, "圆桌研讨", "roundtable")?;
+                    let mut stored =
+                        loadOrCreateStoredSession(&dir, &sessionId, "圆桌研讨", "roundtable")?;
                     for msg in stored.messages.iter_mut().rev() {
                         if let Some(rt) = msg.get_mut("roundtable").and_then(Value::as_object_mut)
                             && rt.get("roundId").and_then(Value::as_str) == Some(&roundId)

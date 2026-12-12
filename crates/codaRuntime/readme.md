@@ -94,6 +94,8 @@ Bot 专属目录的生成与校验共用 `botIdentity.rs`，保留旧文件名�
 
 ### 回合错误与提问
 
+[科研单模型入口](./src/routes/science/chat.rs) 和[圆桌入口](./src/routes/science/roundtable.rs) 共用会话载入、用户消息和运行登记。单模型的模型请求、审批与工具结果见 [toolCalls](./src/routes/science/chat/toolCalls.rs)。圆桌的事件顺序及中断快照见 [events](./src/routes/science/roundtable/events.rs)。
+
 `turnError.rs` 集中定义执行错误和网关、存储、内核错误的映射。`turn::TurnError`、`driver::KernelFailure`、`driver::ToolStopped` 保留原公开路径。HTTP 和事件封装仍归入口层。`interactions` 共同定义提问接口与单次回答凭据，审批只消费通过来源核对的回答。
 
 ## 工具和插件
