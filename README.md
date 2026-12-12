@@ -286,7 +286,7 @@ bun run dev           # 启动单 Rust 宿主 (cargo run) + Vite 前端热更新
 | **阅读导航** | [文档地图](./docs/docMap.md) · [文档目录](./docs/readme.md) | 按任务类型确定必读清单；全仓目录总索引 |
 | **Rust 与插件白皮书** | [开发者规则与架构白皮书](./docs/developerWhitepaper.md) | 客户端 Rust 边界、C1–C4 跨语言契约与全类型插件规范 |
 | **产品与视觉规范** | [产品系列与模块架构](./docs/productFamily.md) · [Coda 设计规范 v3.0](./docs/designSystem.md) | 产品归属与独立 App 规则；前端视觉与零 Emoji 规范 |
-| **开发、全景与协作** | [开发与扩展指南](./docs/development.md) · [项目地图](./docs/projectMap.md) · [贡献指南](./CONTRIBUTING.md) | 源码运行、发布链路、全仓快照与 PR 规范 |
+| **开发、全景与协作** | [开发与扩展指南](./docs/development.md) · [项目地图](./docs/projectMap.md) · [贡献指南](./CONTRIBUTING.md) | 源码运行、发布链路、架构全景与 PR 规范 |
 
 ---
 

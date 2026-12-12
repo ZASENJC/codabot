@@ -8,7 +8,7 @@
 
 ## 核心规范白皮书（唯一规则源）
 
-- [开发规范总纲](../AGENTS.md)：文档先行与唯一性、小驼峰命名、模块边界、权限审查、桌面落地与代码审查轮次。
+- [开发规范总纲](../AGENTS.md)与[按任务加载的强制细则](./rules/)共同生效。按总纲中的触发条件选读，规则只在所属章节修改。
 - [开发者规则与架构白皮书](./developerWhitepaper.md)：客户端 Rust 宿主模块（`apps/desktop/shell` + `crates/*`）、C1–C4 跨语言契约、全类型插件体系（原生内置工具 + 自定义 v2 `toolsV2` QuickJS + 节点/扩展/团队/技能）与宿主登记唯一规范。
 - [产品系列与模块架构](./productFamily.md)：Coda Bot、Coda Harness（含 CLI）、Coda for Work、Coda for Science 与 Coda News 的定位、代码归属规则（第 1–6 节现行）与后续路线（第 7–9 节规划）。
 - [Coda 设计规范 v3.0「辉光」](./designSystem.md)：全产品家族（Coda Bot / Work / Harness / Science）、独立桌面 App、Android 与官网共用的唯一前端视觉与交互规范。
@@ -16,8 +16,8 @@
 ## 使用、运维与架构现状
 
 - [文档地图](./docMap.md)：按任务类型决定先读哪些文档、查不到时按什么顺序补信息；各立项的当前状态也以它为索引。
-- [功能架构地图](./featureMap.md) · [查询命令](./featureMap.ts) — 用 `bun run map 文档保存` 从功能名、API 或路径定位代码，按需列出本地依赖、包和工具。
-- [项目地图](./projectMap.md)：按源码整理的仓库全景（目录职责、crate 依赖、前端登记原生路由、插件生态、云端关系与构建期跨语言内嵌点）。
+- [功能架构地图](./featureMap.md) · [查询命令](./featureMap.ts) — 用 `bun run map 文档保存` 从功能名、API 或路径定位代码，按需列出本地依赖、包和工具。用 `bun run map --section docs/developerWhitepaper.md 2.4` 定位具体章节。
+- [项目地图](./projectMap.md)：执行设备、宿主与回合、产品状态、插件和构建边界。详细清单按当前检出版本查询。
 - [使用教程](https://qcn7xdsqgc4z.feishu.cn/docx/RXFqdgR2Xo0dXZxGfd0cZCGgnwf)：日常操作与创作流程。
 - [开发与扩展指南](./development.md)：源码运行、插件扩展、桌面打包和更新发布。
 - [贡献指南](../CONTRIBUTING.md)：开发环境准备、代码定位与验证命令。
