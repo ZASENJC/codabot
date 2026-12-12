@@ -217,7 +217,7 @@ impl WorkHistory {
             .collect();
         let goal = crate::goalState::reduceGoal(&branch, &self.rows)
             .map(|record| crate::goalState::projectGoal(&record, running && goalRunning));
-        let mut result = json!({"file":file, "name":self.name().unwrap_or(if fallback.is_empty() {"新对话"} else {&fallback}), "historyId":self.rows[0]["id"], "messages":messages, "leafId":leaf, "branches":branches, "requestReceipts":receipts, "stats":stats(&branch), "subAgents":children(&branch,running,activeChildren), "running":running, "archived":self.archived(), "goal":goal});
+        let mut result = json!({"file":file, "name":self.name().unwrap_or(if fallback.is_empty() {"新对话"} else {&fallback}), "historyId":self.rows[0]["id"], "messages":messages, "leafId":leaf, "branches":branches, "requestReceipts":receipts, "stats":branchStats(&branch), "subAgents":children(&branch,running,activeChildren), "running":running, "archived":self.archived(), "goal":goal});
         if let Some(parent) = self
             .parentSession()
             .filter(|_| self.subAgentInfo().is_some())
@@ -333,13 +333,27 @@ pub fn renameRow(id: &str, parentId: Option<&str>, timestamp: &str, name: &str) 
     Ok(json!({"id":id,"parentId":parentId,"timestamp":timestamp,"type":"sessionInfo","name":normalized}).to_string())
 }
 
+/// 显式模型变更优先。没有变更记录时，页面和回合都取最后一条助理消息。
+pub(crate) fn modelSelection<'a>(
+    branch: &[&'a Value],
+) -> (Option<&'a Value>, Option<&'a Value>) {
+    if let Some(row) = branch.iter().rev().find(|r| r["type"] == "model_change") {
+        (row.get("provider"), row.get("modelId"))
+    } else if let Some(row) = branch.iter().rev().find(|r| isMessage(r, "assistant")) {
+        let message = &row["message"];
+        (message.get("provider"), message.get("model"))
+    } else {
+        (None, None)
+    }
+}
+
 fn setSelection(branch: &[&Value], result: &mut Value) {
-    if let Some(r) = branch.iter().rev().find(|r| r["type"] == "model_change") {
-        copyField(result, "providerId", r, "provider");
-        copyField(result, "modelId", r, "modelId");
-    } else if let Some(r) = branch.iter().rev().find(|r| isMessage(r, "assistant")) {
-        copyField(result, "providerId", &r["message"], "provider");
-        copyField(result, "modelId", &r["message"], "model");
+    let (provider, model) = modelSelection(branch);
+    if let Some(provider) = provider {
+        result["providerId"] = provider.clone();
+    }
+    if let Some(model) = model {
+        result["modelId"] = model.clone();
     }
     let reasoning = branch
         .iter()
@@ -398,7 +412,8 @@ fn children(branch: &[&Value], running: bool, active: &HashSet<String>) -> Vec<V
     children
 }
 
-fn stats(branch: &[&Value]) -> Value {
+/// 只汇总已选分支的用量和生成速率，不生成页面消息和分支列表。
+pub fn branchStats(branch: &[&Value]) -> Value {
     let mut counts = [0.; 4];
     let keys = ["input", "output", "cacheRead", "cacheWrite"];
     let (mut output, mut ms) = (0., 0.);
