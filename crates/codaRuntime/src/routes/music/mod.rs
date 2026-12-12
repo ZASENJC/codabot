@@ -2,28 +2,25 @@
 //! 在线云端请求只经 `coda_core::desktopAccount` 的受信代发；工作区路径、配对来源内部文件保护与写队列锁复用 N4-B。
 pub(crate) mod manifest;
 mod netease;
+mod service;
 pub(crate) mod upload;
 pub(crate) mod works;
 
 pub(crate) use netease::NeteaseCache;
 
 use super::{
-    Caller, Control, Fail,
+    Caller, Control, Fail, Out,
     files::{fsPath, pairedGuard, sendFile},
     invalidField, text,
 };
-use crate::{dispatch::RequestSource, turn::TurnError};
+use crate::{media::service::MusicRequest, request::RequestSource, turnError::TurnError};
 use axum::{
     body::Body,
     http::{HeaderMap, HeaderValue, Method, StatusCode, header, request::Parts},
-    response::Response,
 };
-use coda_core::{desktopAccount::WorkbenchCloudAction, oidc::Tenant};
-use manifest::{
-    ProjectOrigin, accountFail, authority, conflict, isValidUuid, parseTenant, publicMusicConfig,
-    readProject, safeInt,
-};
-use serde_json::{Map, Value, json};
+use coda_core::oidc::Tenant;
+use manifest::{isValidUuid, parseTenant, publicMusicConfig, readProject, safeInt};
+use serde_json::{Map, Value};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Op {
@@ -77,11 +74,6 @@ impl Op {
     pub(super) fn noStore(self) -> bool {
         self != Self::LyricsAsset
     }
-}
-
-pub(super) enum Out {
-    Data(Value),
-    Raw(Response),
 }
 
 fn percentDecode(raw: &str) -> Option<String> {
@@ -204,111 +196,53 @@ pub(super) async fn handle(
             });
             publicMusicConfig(sourceUpload)
         }
-        Op::ConnectionStatus => {
+        Op::ConnectionStatus
+        | Op::ConnectionDisconnect
+        | Op::Works
+        | Op::BilibiliResolve
+        | Op::BilibiliExtract => {
             let directory = text(&input, "directory", 1, 4096)?;
             let siteId = optionalTenant(&input)?;
+            let request = match op {
+                Op::Works => MusicRequest::Works,
+                Op::BilibiliResolve => {
+                    MusicRequest::BilibiliResolve(text(&input, "input", 1, 4096)?.to_owned())
+                }
+                Op::BilibiliExtract => MusicRequest::BilibiliExtract {
+                    requestId: requireUuid(&input, "requestId")?.to_owned(),
+                    id: text(&input, "id", 1, 256)?.to_owned(),
+                    page: input
+                        .get("page")
+                        .and_then(safeInt)
+                        .filter(|&n| n >= 1)
+                        .ok_or_else(|| invalidField("page"))?,
+                },
+                Op::ConnectionStatus | Op::ConnectionDisconnect => MusicRequest::ConnectionStatus,
+                _ => return Err(super::unavailable()),
+            };
             let dir = resolveCanonicalWorkspace(control, caller, directory).await?;
-            let _ = readProject(&dir, siteId, control.account.as_ref()).await?;
-            json!({ "configured": false, "connected": false })
+            service::execute(dir, siteId, control.account.as_ref(), None, request).await?
         }
         Op::ConnectionStart => {
             let directory = text(&input, "directory", 1, 4096)?;
             let siteId = optionalTenant(&input)?;
             let dir = resolveCanonicalWorkspace(control, caller, directory).await?;
             let _ = readProject(&dir, siteId, control.account.as_ref()).await?;
-            return Err(TurnError::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "音乐伙伴连接暂未开放",
-            )
-            .into());
+            return Err(
+                TurnError::new(StatusCode::SERVICE_UNAVAILABLE, "音乐伙伴连接暂未开放").into(),
+            );
         }
-        Op::ConnectionDisconnect => {
-            let directory = text(&input, "directory", 1, 4096)?;
-            let siteId = optionalTenant(&input)?;
-            let dir = resolveCanonicalWorkspace(control, caller, directory).await?;
-            let _ = readProject(&dir, siteId, control.account.as_ref()).await?;
-            json!({ "configured": false, "connected": false })
-        }
-        Op::Works => {
-            let directory = text(&input, "directory", 1, 4096)?;
-            let siteId = optionalTenant(&input)?;
-            let dir = resolveCanonicalWorkspace(control, caller, directory).await?;
-            let (manifest, effectiveSite) =
-                readProject(&dir, siteId, control.account.as_ref()).await?;
-            if manifest.origin == ProjectOrigin::Cloud && manifest.siteId.is_none() {
-                return Err(conflict("工程尚未绑定，请先联网准备工程"));
-            }
-            let _ = authority(control)?.me().await.map_err(accountFail)?;
-            let projectId = manifest.projectId;
-            tokio::task::spawn_blocking(move || works::list(&dir, &projectId, effectiveSite))
-                .await
-                .map_err(|_| super::unavailable())??
-        }
-        Op::BilibiliResolve => {
-            let directory = text(&input, "directory", 1, 4096)?;
-            let siteId = optionalTenant(&input)?;
-            let link = text(&input, "input", 1, 4096)?.to_owned();
-            let dir = resolveCanonicalWorkspace(control, caller, directory).await?;
-            let (manifest, effectiveSite) =
-                readProject(&dir, siteId, control.account.as_ref()).await?;
-            if manifest.origin == ProjectOrigin::Cloud && manifest.siteId.is_none() {
-                return Err(conflict("工程尚未绑定，请先联网准备工程"));
-            }
-            authority(control)?
-                .workbenchCloudJson(
-                    effectiveSite,
-                    WorkbenchCloudAction::MusicBilibiliResolve,
-                    json!({
-                        "input": link,
-                        "projectId": manifest.projectId,
-                    }),
-                )
-                .await
-                .map_err(accountFail)?
-        }
-        Op::BilibiliExtract => {
-            let directory = text(&input, "directory", 1, 4096)?;
-            let siteId = optionalTenant(&input)?;
-            let requestId = requireUuid(&input, "requestId")?.to_owned();
-            let id = text(&input, "id", 1, 256)?.to_owned();
-            let page = input
-                .get("page")
-                .and_then(safeInt)
-                .filter(|&n| n >= 1)
-                .ok_or_else(|| invalidField("page"))?;
-            let dir = resolveCanonicalWorkspace(control, caller, directory).await?;
-            let (manifest, effectiveSite) =
-                readProject(&dir, siteId, control.account.as_ref()).await?;
-            if manifest.origin == ProjectOrigin::Cloud && manifest.siteId.is_none() {
-                return Err(conflict("工程尚未绑定，请先联网准备工程"));
-            }
-            authority(control)?
-                .workbenchCloudJson(
-                    effectiveSite,
-                    WorkbenchCloudAction::MusicBilibiliExtract,
-                    json!({
-                        "requestId": requestId,
-                        "id": id,
-                        "page": page,
-                        "projectId": manifest.projectId,
-                    }),
-                )
-                .await
-                .map_err(accountFail)?
-        }
-        Op::UploadContent | Op::UploadStatus => {
+        Op::UploadContent | Op::UploadStatus | Op::UploadRemove => {
             let directory = text(&input, "directory", 1, 4096)?;
             let siteId = optionalTenant(&input)?;
             let requestId = requireUuid(&input, "requestId")?.to_owned();
             let dir = fsPath::workspaceRoot(&control.data, &control.bots, caller, directory)?;
-            upload::statusInDirectory(dir, requestId, siteId, control.account.as_ref()).await?
-        }
-        Op::UploadRemove => {
-            let directory = text(&input, "directory", 1, 4096)?;
-            let siteId = optionalTenant(&input)?;
-            let requestId = requireUuid(&input, "requestId")?.to_owned();
-            let dir = fsPath::workspaceRoot(&control.data, &control.bots, caller, directory)?;
-            upload::removeInDirectory(dir, requestId, siteId, control.account.as_ref()).await?
+            let request = if op == Op::UploadRemove {
+                MusicRequest::UploadRemove(requestId)
+            } else {
+                MusicRequest::UploadStatus(requestId)
+            };
+            service::execute(dir, siteId, control.account.as_ref(), None, request).await?
         }
         Op::LyricsAsset => return Err(super::unavailable()),
     };

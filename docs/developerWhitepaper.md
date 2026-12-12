@@ -81,7 +81,8 @@
 | 源位置 | Rust 消费位置与构建方式 | 维护约束 |
 | --- | --- | --- |
 | `packages/bot`（`policyAdapter.js` + 7 个白名单 `src/*.ts`） | `crates/codaPluginHost`（`buildPolicy.rs` → `coda-bundler` 内存打包 `botPolicy.js`） | 纯函数、零外部依赖，QuickJS 内运行 `reviewToolCall`、`linkReview` 等策略 |
-| `packages/bot/data/botCards.json`（同步自 `packages/bot/src/index.ts`） | `crates/codaRuntime/build.rs` → `OUT_DIR/botCards.json` | 预设角色卡、开场白与内置工具插件映射 |
+| `packages/bot/data/botCards.json`（同步自 `packages/bot/src/index.ts`） | `crates/codaRuntime/build.rs` → `OUT_DIR/botCards.json` | 预设角色卡、开场白与连接器标识 |
+| `packages/bot/data/builtinNames.json` | `crates/codaRuntime/build.rs` → `OUT_DIR/builtinNames.json` | 源为 `packages/bot/src/index.ts` 的 `reservedPluginNames`。更新名称后，从根目录显式运行 `node packages/bot/exportBuiltinNames.ts` 并提交结果。包括退役保留名，仅用于保护名称，不能推导执行能力 |
 | `crates/codaRuntime/data/canvasOperations.json`（与 `@coda/contracts/canvas` 对齐） | `crates/codaRuntime/build.rs` → `OUT_DIR/canvasOperations.json` | 工作台画布工具 Schema 与操作定义 |
 | `crates/codaRuntime/data/mediaSchemas.json`（供原生 `mediaGeneration` 消费） | `crates/codaRuntime/build.rs` → `OUT_DIR/mediaSchemas.json` | 媒体与音乐工具参数 Schema |
 | `packages/contracts/data/models.json`（`modelData.ts` 共读）、`packages/bot/data/workPrompt.json`（`workPrompt.ts` 共读） | `crates/codaRuntime/build.rs` → `OUT_DIR/{models,workPrompt}.json` | 内置模型元数据与 Work 系统提示词 |
@@ -89,7 +90,7 @@
 | `apps/desktop/web/src/lib/browserCapabilities.ts` | `crates/codaRuntime/build.rs`（`coda-bundler` 提取 `browserProbe.js`） | 移动端系统 WebView 浏览器能力预检脚本 |
 | `packages/contracts/src/{projectManifest,nodeMenu}.ts` | `crates/codaRuntime/build.rs`（`coda-bundler` 转译 `manifest.js`、`nodeMenu.js`） | 工程清单与节点菜单内嵌校验脚本 |
 | `packages/contracts`（Zod Schemas） | `exportContracts` + `cargo-typify` → `crates/codaContracts/src/generated.rs` | 改契约必须重跑导出命令并一并提交 TS、JSON Schema 与 Rust |
-| `packages/i18n` 语言词条 | `crates/codaRuntime/src/desktop/locale.rs`（`include_str!`） | 遵循 `AGENTS.md` 多语言规则 |
+| `packages/i18n` 语言词条 | `crates/codaRuntime/src/request/locale.rs`（`include_str!`） | 遵循 `AGENTS.md` 多语言规则 |
 | `crates/codaRuntime/assets/petSprites.json` | `crates/codaRuntime/src/plugins/services/companion.rs`（`include_str!`） | 巨型单行资源，勿在终端直接整文件输出 |
 | `packages/contracts/src/hostApi.ts`、`packages/ffmpeg` 白名单 | `crates/codaHost/src/{service,ffmpeg}.rs`（**手工镜像**） | **改一侧必须手工同步另一侧**，未列名动作一律拒绝 |
 
@@ -223,6 +224,7 @@ bun run typecheck
 
 1. **新增或修改客户端内置工具（强制原生 Rust + 前端按需懒加载）**：
    - **严禁在 `packages/tools/*` 新建任何 TS 工具子包**（路线见 [`nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md)）。
+   - **注册与状态**　[插件宿主](../crates/codaRuntime/src/plugins/builtin.rs) 定义调用契约，产品在 [builtinTools/mod.rs](../crates/codaRuntime/src/builtinTools/mod.rs) 注册并按 feature 裁剪。装配时显式传入 `PluginRuntimeConfig.builtins`。安装、管理、后台和回合执行共用这一份目录。发行名、保留名与用户启停标记各有用途，保留名不能作为已安装或已授权的证明。
    - **后端实现**：在 `crates/codaRuntime/src/builtinTools/<name>.rs`（单文件用小写单词、多词用小驼峰）实现 `BuiltinToolPlugin`（元数据 `id`/`displayName`/`description`/`version`、`prompt`、`configRules`、`validateConfig`、工具描述符与 `ApprovedExecutor` 执行器、可选设置面板 `handleAction`），遵守第 3.2 节全部安全与锁原语约束。
    - **前端组件（可选）**：若工具带专属对话卡片或设置配置面板，在 `apps/desktop/web/src/components/builtinTools/<name>/` 下创建小驼峰 `.vue` 组件（区块顺序 `<template>` → `<script>` → `<style>`），并在 `builtinTools/registry.ts` 以动态 `import()` 注册按需懒加载。对话组件接收 `{ tool: ToolCall, directory?: string }`（须兼容仅有 `args/result` 的历史回放消息）；配置组件接收 `modelValue`、`disabled`、`callAction(action, input?)`（调用 `/api/tools/action` 按工具名互斥串行执行）。
 2. **自定义 / 第三方 v2 工具插件（`pluginBuilder` 生成或外部安装）**：
@@ -262,7 +264,7 @@ bun run typecheck
 | `apps/desktop/web/src/components/builtinTools/registry.ts` | 按需（带对话卡片或设置配置面板时） | 以动态 `import()` 登记 `.vue` 组件按需懒加载映射 |
 | `crates/codaHost/src/service.rs`、`packages/contracts/src/hostApi.ts` 与 `crates/codaRuntime/src/plugins/services/` | 按需（仅当需向自定义第三方 v2 插件开放新 C1 `service` 能力时） | 双边镜像登记服务动作 Schema 并实现受信处理器，未登记动作一律拒绝 |
 | `packages/bot/src/index.ts` 的 `botToolGroups` / `modelChoiceTools` / `coreBotToolPlugins` / `botPresets` / `connectorBotToolPlugins` | 按需 | 低频工具折叠组（如 `"science"`）、媒体模型选择卡、常驻基础工具、预设推荐（可声明 `requiresModule`）、对所有 Coda 开放且不进插件绑定的连接器插件（后台连接器另接 `codaRuntime/src/plugins/background/`，收到的消息交给插件设置里的接收 Coda） |
-| `crates/codaRuntime/src/plugins/installer.rs`（或 `builtinTools` 默认态表） | 按需 | 首次安装默认禁用（`disabledOnFirstInstall`）或默认不启用项 |
+| `crates/codaRuntime/src/plugins/builtinState.rs` 和各工具的 `disabledOnFirstInstall` | 按需 | 启动对账只在首次安装时写入默认禁用状态，保留已有用户选择 |
 | `crates/codaRuntime/readme.md` | **必须** | 同步更新原生内置工具目录与边界说明 |
 
 ### 6.2 新增内置节点、扩展、团队与技能登记表

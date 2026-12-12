@@ -935,7 +935,7 @@ async fn handleItemRemember(
     })?;
 
     if let Some(ref model) = control.model {
-        model.spawnIndexMemories(control.memory.clone(), caller.allowLocalCustom());
+        control.memory.spawnIndexMemories(model, caller.allowLocalCustom(), None);
     }
 
     Ok(Out::Data(

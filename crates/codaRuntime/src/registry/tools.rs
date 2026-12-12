@@ -1,12 +1,13 @@
 //! 一份原生宿主工具注册与执行器，同时供 Coda/Work 原生回合与对外 `/mcp` 复用。
 //! 含 `runtimeInfo`、`workspaceFiles`、文档四件套、应用操作、`listProjects`、`openInHarness`、`workbench`、
 //! `getAppState`、`openProject`、`getSettings`、`updateSettings` 与 `runAgent`。
-use super::control::PageControl;
+pub use crate::request::ResolveDirectory;
 use crate::{
     approval::ApprovedCall,
-    driver::{ApprovedExecutor, DriverFilePolicy, UpdateSink, toolResult},
-    files::{FilePolicy, WorkspaceFiles},
+    driver::{ApprovedExecutor, UpdateSink, toolResult},
+    files::{FilePolicyProvider, WorkspaceFiles, WorkspaceMode},
     interactions::{AuthorizeDirectory, PageChannel, pageCallTimeout},
+    pageControl::PageControl,
     profile::Workbench,
     tools::{Registration, Source},
 };
@@ -16,7 +17,7 @@ use chrono::{DateTime, Local, SecondsFormat, Utc};
 use coda_contracts::KernelToolResult;
 use coda_core::lease::Leases;
 use coda_kernel::embedded::CancellationToken;
-use serde::Deserialize;
+use crate::builtinTools::canvasOperations;
 use serde_json::{Map, Value, json};
 use std::{
     collections::HashMap,
@@ -25,20 +26,29 @@ use std::{
 };
 use uuid::Uuid;
 
-#[derive(Clone, Deserialize)]
-pub(crate) struct CanvasOperationSpec {
-    pub name: String,
-    pub label: String,
-    pub description: String,
-    pub parameters: Value,
-}
-
-pub(crate) fn canvasOperations() -> &'static [CanvasOperationSpec] {
-    static ops: LazyLock<Vec<CanvasOperationSpec>> = LazyLock::new(|| {
-        serde_json::from_str(include_str!(concat!(env!("OUT_DIR"), "/canvasOperations.json")))
-            .expect("内置工作台操作声明无效")
-    });
-    &ops
+/// 桌面目录与 MCP 共享文件插件的身份、启停与只读判定。
+pub(crate) fn resolveWorkspaceMode(
+    data: &Path,
+    bundleTools: Option<&Path>,
+    conf: &Value,
+) -> Result<WorkspaceMode> {
+    let Some((_, true)) = crate::plugins::installedTool(crate::builtinTools::catalog, data, bundleTools, "files")? else {
+        return Ok(WorkspaceMode::Unavailable);
+    };
+    let cfg = conf.pointer("/toolConfigs/files");
+    if let Some(value) = cfg {
+        anyhow::ensure!(value.is_object(), "工作区配置无效");
+    }
+    let ro = cfg
+        .and_then(|v| v.get("readOnly"))
+        .map(|v| v.as_bool().context("工作区只读配置无效"))
+        .transpose()?
+        .unwrap_or(false);
+    Ok(if ro {
+        WorkspaceMode::ReadOnly
+    } else {
+        WorkspaceMode::ReadWrite
+    })
 }
 
 fn canvasValidators() -> &'static HashMap<String, jsonschema::Validator> {
@@ -529,7 +539,7 @@ impl ApprovedExecutor for RuntimeInfoExecutor {
 /// `workspaceFiles` 原生执行器（与 `FileExecutor` 共用同一份 `WorkspaceFiles` 与动态策略）。
 pub struct WorkspaceFilesExecutor {
     pub files: Arc<WorkspaceFiles>,
-    pub policy: Arc<dyn Fn() -> Result<DriverFilePolicy> + Send + Sync>,
+    pub policy: FilePolicyProvider,
 }
 
 #[async_trait]
@@ -548,12 +558,7 @@ impl ApprovedExecutor for WorkspaceFilesExecutor {
             ensure!(approved.name() == "workspaceFiles", "TOOL_NOT_ACTIVE");
             let outcome = files.executeWorkspaceFiles(
                 approved.params(),
-                &FilePolicy {
-                    mode: current.mode,
-                    protectedPaths: &current.protectedPaths,
-                    openDocuments: &current.openDocuments,
-                    builtinSkills: &current.builtinSkills,
-                },
+                &current.asPolicy(),
                 &cancel,
             );
             match outcome {
@@ -564,9 +569,6 @@ impl ApprovedExecutor for WorkspaceFilesExecutor {
         .await?
     }
 }
-
-/// 按当前请求的工作区授权规则解析并规范化目录。
-pub type ResolveDirectory = Arc<dyn Fn(&str) -> Result<PathBuf, String> + Send + Sync>;
 
 /// Coda 的 `listProjects` 与 `openInHarness` 原生执行器。
 pub struct HarnessExecutor {
@@ -588,7 +590,7 @@ impl ApprovedExecutor for HarnessExecutor {
             return jsonErrResult(&approved, "操作已取消");
         }
         let workbench = (self.checkWorkbench)()?;
-        let conf = crate::desktop::readJson(&self.data, "settings.json")?;
+        let conf = crate::settings::readJson(&self.data, "settings.json")?;
         let known: Vec<&Value> = conf["knownProjects"]
             .as_array()
             .into_iter()
@@ -885,8 +887,7 @@ pub async fn broadcastResourceRefresh(
 
 /// 包装对外 MCP 参数：将原工具 schema 放入 `{ target?, args }` 并把根 `$ref` 重写到 `#/properties/args`。
 pub fn wrapMcpSchema(raw: &Value) -> Value {
-    let rewritten = rewriteRootRefs(raw);
-    json!({
+    let mut schema = json!({
         "type": "object",
         "properties": {
             "target": {
@@ -908,12 +909,14 @@ pub fn wrapMcpSchema(raw: &Value) -> Value {
                     }
                 },
                 "additionalProperties": false
-            },
-            "args": rewritten
+            }
         },
         "required": ["args"],
         "additionalProperties": false
-    })
+    });
+    // 直接移入已改写的结构，避免 json! 再序列化一次。
+    schema["properties"]["args"] = rewriteRootRefs(raw);
+    schema
 }
 
 fn rewriteRootRefs(value: &Value) -> Value {

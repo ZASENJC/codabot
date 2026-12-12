@@ -160,6 +160,8 @@ export type HarnessAgentScope = {
   kind: "project";
   surface?: "harness" | "work";
   directory(): string | undefined;
+  beginHistoryRead?(directory: string): (listed: HarnessAgentHistory[]) => HarnessAgentHistory[] | undefined;
+  beginRename?(directory: string, file: string): (name: string) => boolean;
   slashActions?(): readonly SlashActionItem[];
   openBrowserInSidebar?(sessionId?: string): boolean;
 };

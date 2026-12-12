@@ -4,52 +4,71 @@ use crate::desktop::model;
 use crate::desktop::{DesktopHost, canonicalDirectory, optional, turnError};
 use crate::{
     approval::redactSecrets,
-    dispatch::{RequestContext, RequestSource},
+    dispatch::{DispatchHost, NativeDispatch, ReadRoute},
+    groupRoom::GroupRoomHub,
+    request::{RequestContext, RequestSource},
     turn::TurnError,
 };
 use axum::{
     Json,
-    http::{Method, StatusCode, Uri},
+    http::{StatusCode, Uri},
     response::{IntoResponse, Response},
 };
 use coda_core::storage::{ScopedFiles, WriteMode};
 use coda_core::oidc::Tenant;
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 use uuid::Uuid;
 #[cfg_attr(not(feature = "bot"), allow(dead_code))]
 mod bots;
+mod models;
 mod settings;
-pub(crate) use bots::{listBotSummaries, readBotSummary, storeId};
+pub(crate) use bots::{listBotSummaries, readBotSummary};
+pub(crate) use crate::botIdentity::storeId;
 pub(super) use bots::summary;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Route {
-    #[cfg(feature = "bot")]
-    State,
-    #[cfg(feature = "bot")]
-    List,
-    Settings,
-    Models,
+pub(super) type RoomSlot = parking_lot::Mutex<Option<Arc<GroupRoomHub>>>;
+
+pub(super) struct DesktopEndpoints {
+    pub(super) host: Arc<DesktopHost>,
+    pub(super) rooms: Option<Arc<RoomSlot>>,
 }
-impl Route {
-    pub(crate) fn lookup(method: &Method, path: &str) -> Option<Self> {
-        if method != Method::GET {
-            return None;
-        }
-        let path = path.strip_suffix('/').unwrap_or(path);
-        [
-            #[cfg(feature = "bot")]
-            ("/api/bot/state", Self::State),
-            #[cfg(feature = "bot")]
-            ("/api/bot/list", Self::List),
-            ("/api/settings/get", Self::Settings),
-            ("/api/ai/models", Self::Models),
-        ]
-        .into_iter()
-        .find_map(|(p, r)| p.eq_ignore_ascii_case(path).then_some(r))
+
+impl NativeDispatch {
+    /// 只给另一个分派器接入读接口，不能取得原宿主的房间关闭权。
+    pub fn withReads(self, host: Arc<DesktopHost>) -> Self {
+        self.withHost(DesktopEndpoints { host, rooms: None })
     }
-    pub(crate) async fn handle(
+}
+
+#[async_trait::async_trait]
+impl DispatchHost for DesktopEndpoints {
+    async fn read(
+        &self,
+        action: ReadRoute,
+        context: &RequestContext,
+        uri: &Uri,
+    ) -> Result<Response, TurnError> {
+        action.handle(&self.host, context, uri).await
+    }
+
+    async fn stopRooms(&self) -> Result<(), TurnError> {
+        let existing = self.rooms.as_ref().and_then(|rooms| rooms.lock().clone());
+        match existing {
+            Some(hub) => hub.shutdown().await,
+            None => Ok(()),
+        }
+    }
+
+    fn releaseRooms(&self) {
+        if let Some(rooms) = &self.rooms {
+            rooms.lock().take();
+        }
+    }
+}
+
+impl ReadRoute {
+    async fn handle(
         self,
         host: &DesktopHost,
         context: &RequestContext,

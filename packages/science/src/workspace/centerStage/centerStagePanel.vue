@@ -1080,13 +1080,15 @@ async function deleteArchivedSession(target: ScienceSessionSummary) {
   }
 }
 
+function markSessionActive(session: ScienceSessionSummary | undefined) {
+  if (!session?.archived) return;
+  session.archived = false;
+  session.archivedAt = undefined;
+}
+
 async function ensureActiveSession(mode: "single" | "roundtable"): Promise<string> {
   if (activeSessionId.value) {
-    const current = sessions.value.find(item => item.sessionId === activeSessionId.value);
-    if (current?.archived) {
-      current.archived = false;
-      current.archivedAt = undefined;
-    }
+    markSessionActive(activeSession.value);
     return activeSessionId.value;
   }
   const created = await scienceApi.createSession({ directory: props.directory, mode });
@@ -1656,6 +1658,7 @@ async function handleSteer(payload: { content: string; quotes?: ScienceQuote[]; 
 async function handleFollowUp(payload: { prompt: string; quotes?: ScienceQuote[]; targetSeatId: string; targetSeatName: string }) {
   const turn = lastRoundtableRound.value;
   if (!turn || !activeSessionId.value || streaming.value) return;
+  const session = activeSession.value;
   const seat = turn.seats.find(s => s.seatId === payload.targetSeatId) ?? turn.seats[0];
   if (!seat) return;
 
@@ -1703,6 +1706,7 @@ async function handleFollowUp(payload: { prompt: string; quotes?: ScienceQuote[]
         scrollToBottom();
       } else if (event.type === "done") {
         fu.status = event.cancelled ? "cancelled" : "done";
+        if (!event.cancelled) markSessionActive(session);
       }
     }
     if (fu.status === "streaming") fu.status = "done";

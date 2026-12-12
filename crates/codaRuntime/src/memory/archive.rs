@@ -103,7 +103,7 @@ impl ArchiveTarget {
     }
 
     pub fn botSession(botHome: &Path, botFile: &str, botName: &str) -> Self {
-        let sid = crate::desktop::reads::storeId(botFile);
+        let sid = crate::botIdentity::storeId(botFile);
         Self {
             scope: format!("agent:{botFile}"),
             digestKey: botFile.to_owned(),
@@ -1536,7 +1536,7 @@ impl MemoryStore {
                     if let Ok(meta) = entry.metadata()
                         && meta.is_dir()
                         && let Ok(name) = entry.file_name().into_string()
-                        && crate::routes::bot::registry::isBotStoreId(&name)
+                        && crate::botIdentity::isBotStoreId(&name)
                     {
                         let rel = format!("{name}/.memory/MEMORY.md");
                         let fullPath = home.join(&rel);

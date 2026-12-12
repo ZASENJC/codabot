@@ -15,9 +15,9 @@ pub(super) struct NativeGate {
 }
 pub(super) struct Live {
     probe: discovery::Discovery,
+    target: RunTarget,
     run: Mutex<Option<RunTools>>,
-    catalog: ToolCatalog,
-    executors: Executors,
+    registered: RegisteredTools,
     claims: Claims,
     file: Option<String>,
     cwd: PathBuf,
@@ -27,7 +27,6 @@ pub(super) struct Live {
     native: Option<NativeGate>,
     delegation: Option<Arc<Delegation>>,
     allowed: Option<Vec<String>>,
-    metadata: BTreeMap<String, Value>,
     checkWorkbench: Option<Arc<dyn Fn() -> Result<Workbench> + Send + Sync>>,
     #[cfg_attr(not(feature = "science"), allow(dead_code))]
     checkScience: Option<Arc<dyn Fn() -> Result<ScienceState> + Send + Sync>>,
@@ -40,50 +39,77 @@ pub(super) struct Live {
     settingsEditable: bool,
 }
 impl Live {
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
+    pub(super) async fn open(
+        input: CatalogInput,
+        workspace: Workspace,
         probe: discovery::Discovery,
-        run: Option<RunTools>,
-        catalog: ToolCatalog,
-        executors: Executors,
-        claims: Claims,
-        file: Option<String>,
-        cwd: PathBuf,
-        home: PathBuf,
-        model: Arc<BoundModel>,
-        policy: Arc<BotPolicy>,
-        native: Option<NativeGate>,
-        delegation: Option<Arc<Delegation>>,
-        allowed: Option<Vec<String>>,
-        metadata: BTreeMap<String, Value>,
-        checkWorkbench: Option<Arc<dyn Fn() -> Result<Workbench> + Send + Sync>>,
-        checkScience: Option<Arc<dyn Fn() -> Result<ScienceState> + Send + Sync>>,
-        settingsEditable: bool,
-    ) -> Self {
-        Self {
+        tools: RegisteredTools,
+        selected: selection::SelectedTools,
+        gates: BTreeMap<String, (String, u64)>,
+    ) -> Result<OpenedCatalog> {
+        // 只保留运行时重查所需的回调和句柄，初次装配的完整上下文到此为止。
+        let live = Arc::new(Self {
             probe,
-            run: Mutex::new(run),
-            catalog,
-            executors,
-            claims,
-            file,
-            cwd,
-            home,
-            model,
-            policy,
-            native,
-            delegation,
-            allowed,
-            metadata,
-            checkWorkbench,
-            checkScience,
+            target: input.target.clone(),
+            run: Mutex::new(selected.run),
+            registered: tools,
+            claims: workspace.claims,
+            cwd: workspace.cwd,
+            home: workspace.home,
+            file: input.file,
+            model: input.model,
+            policy: input.policy.clone(),
+            native: input.scope.plugins.map(|runtime| NativeGate {
+                runtime,
+                plugins: gates,
+            }),
+            delegation: input.delegation,
+            allowed: input.allowedTools,
+            checkWorkbench: input
+                .scope
+                .access
+                .as_ref()
+                .map(|access| access.checkWorkbench.clone()),
+            checkScience: input
+                .scope
+                .access
+                .as_ref()
+                .map(|access| access.checkScience.clone()),
+            settingsEditable: input.profile.editsSettings(),
             active: RwLock::new(None),
             approval: OnceLock::new(),
             syncGate: OnceLock::new(),
             handles: OnceLock::new(),
-            settingsEditable,
+        });
+        let (tools, active) = live.bind(&selected.snapshot).await?;
+        *live.active.write() = Some(active);
+        let approval = Arc::new(TurnApproval::new(ApprovalOptions {
+            target: input.target,
+            host: live.clone(),
+            policy: input.policy,
+            question: selected.asker,
+            standing: input.standing,
+            ownerWords: input.ownerWords,
+            profile: input.profile,
+            initialGuard: input.initialGuard,
+        }));
+        live.approval.set(Arc::downgrade(&approval)).ok();
+        #[cfg(feature = "harness")]
+        if let Some(access) = input.scope.access {
+            live.syncGate
+                .set(crate::desktop::syncGate::syncGateFor(
+                    access.host.as_ref().clone(),
+                ))
+                .ok();
         }
+        Ok(OpenedCatalog {
+            tools,
+            approval,
+            live,
+            goal: input.goal,
+        })
     }
+
     pub async fn bind(
         self: &Arc<Self>,
         snapshot: &ToolSnapshot,
@@ -101,6 +127,7 @@ impl Live {
             )
         });
         for reg in &snapshot.tools {
+            let binding = self.registered.bindings.get(reg.name());
             let exec: Arc<dyn ApprovedExecutor> = if reg.source == Source::LoadTools {
                 Arc::new(GroupExecutor(Arc::downgrade(self)))
             } else if let Some((_, d)) = delegated.as_ref().filter(|(names, _)| {
@@ -109,17 +136,15 @@ impl Live {
             }) {
                 d.clone()
             } else {
-                self.executors
-                    .get(reg.name())
-                    .cloned()
-                    .context("该工具没有原生执行器")?
+                binding.context("该工具没有原生执行器")?.executor.clone()
             };
             let mut descriptor = serde_json::to_value(&reg.descriptor)?;
-            if let Some(raw) = self.metadata.get(reg.name()) {
-                for key in ["label", "executionMode"] {
-                    if let Some(v) = raw.get(key) {
-                        descriptor[key] = v.clone();
-                    }
+            if let Some(binding) = binding {
+                if let Some(label) = &binding.label {
+                    descriptor["label"] = label.clone();
+                }
+                if let Some(mode) = &binding.executionMode {
+                    descriptor["executionMode"] = mode.clone();
                 }
             }
             tools.insert(descriptor, exec)?;
@@ -131,8 +156,33 @@ impl Live {
             },
         ))
     }
+    fn verifyPlugin(&self, id: &str) -> Result<()> {
+        let roots = &self.probe.roots;
+        if crate::builtinTools::BuiltinToolRegistry::contains(id) {
+            ensure!(
+                crate::builtinTools::isEnabled(&roots.data, id),
+                "插件已停用"
+            );
+        } else if let Some(gate) = &self.native
+            && let Some((instance, generation)) = gate.plugins.get(id)
+        {
+            gate.runtime
+                .verify(instance, *generation)
+                .map_err(anyhow::Error::msg)?;
+        } else {
+            let (_, builtin) = roots.plugin(id)?.context("插件已停用")?;
+            if matches!(
+                self.registered.catalog.plugins.get(id),
+                Some(PluginState::Ready { builtin: true, .. })
+            ) {
+                ensure!(builtin, "内置工具发行身份已变更");
+            }
+        }
+        Ok(())
+    }
+
     fn revision(&self, target: &RunTarget, name: &str) -> Result<u64> {
-        ensure!(*target == self.probe.target, "工具不属于当前运行");
+        ensure!(*target == self.target, "工具不属于当前运行");
         ensure!(
             self.claims == self.probe.roots.claims(self.file.as_deref())?,
             "Bot 绑定已变更"
@@ -148,45 +198,12 @@ impl Live {
                 .context("工具未激活")?;
             (active.snapshot.revision, item.source.clone())
         };
-        if let Source::Plugin(ref id) = source
-            && crate::builtinTools::BuiltinToolRegistry::contains(id)
-        {
-            ensure!(
-                crate::builtinTools::isEnabled(&self.probe.roots.data, id),
-                "插件已停用"
-            );
+        if let Source::Plugin(id) = &source {
+            self.verifyPlugin(id)?;
             if id == "files" && matches!(name, "write" | "edit" | "downloadImage") {
+                let roots = &self.probe.roots;
                 ensure!(
-                    self.probe.roots.mode(&self.probe.roots.conf()?)? == WorkspaceMode::ReadWrite,
-                    "工作区已只读"
-                );
-            }
-        } else if let Source::Plugin(ref id) = source
-            && let Some((gate, (instance, generation))) = self
-                .native
-                .as_ref()
-                .and_then(|gate| gate.plugins.get(id).map(|entry| (gate, entry)))
-        {
-            gate.runtime
-                .verify(instance, *generation)
-                .map_err(anyhow::Error::msg)?;
-            if id == "files" && matches!(name, "write" | "edit" | "downloadImage") {
-                ensure!(
-                    self.probe.roots.mode(&self.probe.roots.conf()?)? == WorkspaceMode::ReadWrite,
-                    "工作区已只读"
-                );
-            }
-        } else if let Source::Plugin(ref id) = source {
-            let (_, builtin) = self.probe.roots.plugin(id)?.context("插件已停用")?;
-            if matches!(
-                self.catalog.plugins.get(id),
-                Some(PluginState::Ready { builtin: true, .. })
-            ) {
-                ensure!(builtin, "内置工具发行身份已变更");
-            }
-            if id == "files" && matches!(name, "write" | "edit" | "downloadImage") {
-                ensure!(
-                    self.probe.roots.mode(&self.probe.roots.conf()?)? == WorkspaceMode::ReadWrite,
+                    roots.mode(&roots.conf()?)? == WorkspaceMode::ReadWrite,
                     "工作区已只读"
                 );
             }
@@ -196,7 +213,10 @@ impl Live {
         {
             let wb = check()?;
             if name == "openInWorkspace" {
-                ensure!(wb == Workbench::Enabled, "Coda for Work 界面已关闭或尚未下载");
+                ensure!(
+                    wb == Workbench::Enabled,
+                    "Coda for Work 界面已关闭或尚未下载"
+                );
             } else {
                 ensure!(wb != Workbench::Missing, "Coda for Work 尚未下载或已删除");
             }
@@ -208,7 +228,7 @@ impl Live {
             );
         }
         if let Some(check) = &self.checkWorkbench
-            && !self.executors.contains_key(name)
+            && !self.registered.bindings.contains_key(name)
         {
             if name == "openInHarness" {
                 ensure!(check()? == Workbench::Enabled, "工作台已关闭或尚未下载");
@@ -257,8 +277,8 @@ impl Live {
         let mut persist = false;
         let before = run.current()?.revision;
         run.setTools(
-            &self.probe.target,
-            &self.catalog,
+            &self.target,
+            &self.registered.catalog,
             ToolChange::Expand(names),
             &self.policy,
             Cancellation::new(),
@@ -274,7 +294,9 @@ impl Live {
         }
         // setTools 已推进 C 的状态；后续发现或落盘失败时必须撤回旧许可。
         *self.active.write() = None;
-        let discovered = self.probe.get(cancel).await?;
+        let conf = self.probe.roots.conf()?;
+        let mode = self.probe.roots.mode(&conf)?;
+        let discovered = self.probe.get(&conf, mode).await;
         ensure!(
             self.native
                 .as_ref()
@@ -282,7 +304,20 @@ impl Live {
             "已安装的工具在展开期间变更"
         );
         let (tools, active) = self.bind(&next).await?;
-        handles.replaceToolsWith(&self.probe.target.runId,tools,||{ensure!(!cancel.is_cancelled(),"已取消");if persist{handles.history.append(json!({"type":"custom","customType":"codaToolGroups","data":{"groups":next.loaded}}))?;}*self.active.write()=Some(active);Ok(())}).await?;
+        handles
+            .replaceToolsWith(&self.target.runId, tools, || {
+                ensure!(!cancel.is_cancelled(), "已取消");
+                if persist {
+                    handles.history.append(json!({
+                        "type": "custom",
+                        "customType": "codaToolGroups",
+                        "data": { "groups": next.loaded }
+                    }))?;
+                }
+                *self.active.write() = Some(active);
+                Ok(())
+            })
+            .await?;
         Ok(next.loaded)
     }
 }
@@ -292,10 +327,16 @@ impl ApprovalHost for Live {
         self.revision(target, name).ok()
     }
     async fn reviewContext(&self) -> Result<TrustedReviewContext> {
-        let mut context = self
-            .probe
-            .roots
-            .review(&self.home, &self.cwd, self.file.is_some(), self.settingsEditable)?;
+        let roots = &self.probe.roots;
+        let mut context = roots
+            .review(
+                &roots.conf()?,
+                &self.home,
+                &self.cwd,
+                self.file.is_some(),
+                self.settingsEditable,
+            )?
+            .intoContext();
         if let Some((team, _)) = self.delegation.as_ref().and_then(|d| d.teamMember()) {
             context.isBuiltinTeamContext = context
                 .builtinNames
@@ -335,11 +376,13 @@ impl ApprovalHost for Live {
             params: json!({}),
         };
         approval.review(&call, cancel).await?;
-        let executor = self
-            .executors
+        let binding = self
+            .registered
+            .bindings
             .get("listMediaModels")
             .context("缺少媒体目录原生执行器")?;
-        let result = executor
+        let result = binding
+            .executor
             .execute(approval.take(&call)?, cancel.clone(), Arc::new(|_| {}))
             .await?;
         ensure!(result.is_error != Some(true), "媒体模型目录读取失败");
@@ -358,7 +401,7 @@ impl ApprovalHost for Live {
             .map(|(p, _)| p.to_owned());
         boundIntentText(
             &self.model,
-            &self.probe.target,
+            &self.target,
             &Model { id, provider },
             system,
             prompt,

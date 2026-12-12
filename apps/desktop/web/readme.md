@@ -21,6 +21,8 @@
 
 ## 模块边界
 
+[内置会话组件](./src/components/agent/index.vue) 在发出历史列表和改名请求前读取 [AgentScope](./src/components/agent/scope.ts) 中的可选回调。Harness 借此协调宿主与左栏回执，未提供回调的页面保留本地处理。
+
 - **Harness 会话指令**：内置会话输入框经 `AgentScope.slashActions` 取用当前页面操作，输入 `/` 可检索操作及工程技能。选择操作立即在页面执行，选择技能把 `/skill:<名称> ` 插入草稿。操作列表见 [Harness 模块说明](../../../packages/harness/readme.md)。
 
 - **调用与托管方**：默认构建产物（`build/web`）由 [apps/desktop/shell](../shell/readme.md) 与 [apps/desktop/mobile](../mobile/readme.md) 通过 Rust 宿主网关托管；`--mode web` 构建产物（`build/webWorkbench`）作为线上 Web 前端运行（仅保留 Coda Cloud 与接力入口，不打包 `@coda/workbench`、`@coda/harness`、`@coda/science` 与 `@coda/news`）；子路径 `@coda/web/browserCapabilities` 导出给移动端宿主及 `codaRuntime` 构建期内嵌做内核预检。

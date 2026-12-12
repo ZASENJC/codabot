@@ -5,6 +5,9 @@
 //! 令牌明文只在签发时出现一次（ACP 授权直接经 agy 子进程环境变量交给 stdio 桥），不落盘、不进日志。
 #![allow(non_snake_case, non_upper_case_globals)]
 
+mod secrets;
+pub(crate) use secrets::secretHits;
+
 use base64::Engine;
 use parking_lot::Mutex;
 use ring::rand::{SecureRandom, SystemRandom};
@@ -175,7 +178,7 @@ fn nowMs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
-fn hashToken(token: &str) -> String {
+pub(crate) fn hashToken(token: &str) -> String {
     let digest = Sha256::digest(token.as_bytes());
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -255,7 +258,7 @@ impl GrantBook {
             .collect();
         grants.sort_by_key(|g| g.createdAt);
         let bytes = serde_json::to_vec_pretty(&StoreFile { version: 1, grants }).map_err(std::io::Error::other)?;
-        crate::plugins::installer::writeAtomicFile(&self.storePath(), &bytes)
+        crate::privateFile::writeAtomicFile(&self.storePath(), &bytes)
     }
 
     fn insert(&self, kind: GrantKind, name: String, subsets: Vec<Subset>, hosts: Option<Vec<String>>, localRoot: PathBuf) -> Option<(Arc<Grant>, Zeroizing<String>)> {

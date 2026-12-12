@@ -310,6 +310,7 @@ async function readConversation(directory: string, file: string) {
 async function loadHistory(openLatest = false) {
   const directory = scope.directory();
   if (!directory || loading.value || historyLoading.value) return;
+  const accept = scope.beginHistoryRead?.(directory);
   const currentRequest = ++requestId;
   historyLoading.value = true;
   loading.value = openLatest;
@@ -319,7 +320,9 @@ async function loadHistory(openLatest = false) {
     });
     if (data.code !== 200) throw new Error(data.message || "读取历史对话失败");
     if (currentRequest !== requestId) return;
-    history.value = data.data;
+    const rows = accept ? accept(data.data) : data.data;
+    if (!rows) return;
+    history.value = rows;
     // 首条回复结束前会话可能尚未落盘，仍允许从历史菜单切回。
     for (const item of conversations.value) if (item.file) setSessionFile(item, item.file);
     if (openLatest) {
@@ -386,6 +389,7 @@ async function renameConversation(file: string, value: string) {
   if (!directory || loading.value || historyLoading.value || (!item && file !== sessionFile.value)) return;
   if (!nextName || nextName.length > 80) return toast.warning("请输入 1–80 个字符的对话名称");
   if (nextName === (file === sessionFile.value ? name.value : item?.name)) return;
+  const commit = scope.beginRename?.(directory, file);
   const currentRequest = ++requestId;
   loading.value = true;
   try {
@@ -393,6 +397,7 @@ async function renameConversation(file: string, value: string) {
       directory, sessionFile: file, name: nextName,
     }, { headers: { "x-coda-workspace": "1", "x-coda-lease": clientId() } });
     if (data.code !== 200) throw new Error(data.message || "重命名对话失败");
+    if (commit && !commit(data.data.name)) return;
     if (currentRequest !== requestId) return;
     if (item) item.name = data.data.name;
     const opened = conversations.value.find(item => item.file === file);

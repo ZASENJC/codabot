@@ -31,6 +31,11 @@ fn main() {
             JsonShape::String,
         ),
         (
+            "packages/bot/data/builtinNames.json",
+            "builtinNames.json",
+            JsonShape::Object,
+        ),
+        (
             "packages/bot/data/botCards.json",
             "botCards.json",
             JsonShape::Object,

@@ -60,7 +60,7 @@ impl DesktopHost {
             request.background.is_some(),
             false,
         )?;
-        if self.active(workspace, file).is_some() {
+        if self.runs.get(workspace, file).is_some() {
             return Err(goalRunningError("对话正在进行中，请先停止当前回复"));
         }
         if let GoalTurnInput::Start { maxGoalRounds } = goalInput {

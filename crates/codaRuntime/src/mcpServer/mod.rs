@@ -2,6 +2,7 @@
 //! 桌面缺省经 [`ToolSource`] 对接原生工具注册与原生页面控制。
 #![allow(non_snake_case, non_upper_case_globals)]
 pub(crate) mod access;
+pub(crate) mod control;
 mod handler;
 mod http;
 mod listener;
@@ -9,15 +10,17 @@ mod session;
 mod source;
 #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 mod stdio;
+pub(crate) use source::toMcpCallToolResult;
 pub use source::{CallContext, SourceFuture, ToolSource};
 #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 pub use stdio::{stdioWorkerArg, tryRunStdioWorker};
 
 use crate::{
-    dispatch::LocaleService,
-    registry::control::{PageControl, handleControlRoute, isControlPath},
+    pageControl::PageControl,
+    request::{Language, LocaleService},
 };
 use access::Access;
+use control::{handleControlRoute, isControlPath};
 use axum::{
     extract::Request,
     http::{HeaderMap, Method, header},
@@ -107,7 +110,7 @@ impl McpHost {
             source,
             pageControl: Some(pageControl),
             stdioEntry,
-            locale: Arc::new(crate::desktop::Language),
+            locale: Arc::new(Language),
             local: Box::new(local),
             sessions: Default::default(),
             listening: Default::default(),

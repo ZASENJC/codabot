@@ -110,7 +110,7 @@ pub(super) fn publicErrorMessage(code: &str, message: &str) -> String {
         }
         "REQUEST_LIMIT" => format!(
             "本轮已连续请求模型 {} 次仍未做完，先停在这里；发送「继续」可接着做",
-            crate::goal::maxRequestsPerRound
+            crate::goalState::maxRequestsPerRound
         ),
         "MODEL_COMPLETE" => "模型生成过程中断，请稍后重试或切换模型".into(),
         _ if message.is_empty() => code.into(),

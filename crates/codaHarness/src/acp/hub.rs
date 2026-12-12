@@ -1,54 +1,48 @@
 //! 应用级 `AcpHub`：每个供应商（`AcpVendor`）一个中枢，按工程目录隔离托管该供应商的 ACP 连接（官方 `agy acp`、`dsh acp`，
 //! 子进程 `cwd` 绑定为各自工程目录），管理会话状态、历史回放、权限/提问挂起回执与单条多路复用事件流。
 
+mod session;
+use session::{EarlySessionUpdates, SessionState, Settlement, turnEvent};
 use super::AcpError;
 use super::inject::{InjectOptions, McpInjector};
 use super::vendor::{AcpVendor, AcpVendorId, LaunchSpec, VendorFeatures, VendorProbe, clientName};
 use crate::quota::AccountQuota;
 use super::api::{
     AcpAgentCapabilities, AcpAuthMethod, AcpAuthRequest, AcpAuthResponse, AcpAuthState,
-    AcpCloseSessionRequest, AcpConfigOption, AcpContextUsage, AcpCreateSessionRequest,
+    AcpCloseSessionRequest, AcpConfigOption, AcpCreateSessionRequest,
     AcpElicitReplyRequest, AcpElicitRequest, AcpListSessionsRequest, AcpListSessionsResponse,
-    AcpMessage, AcpMessageAttachment, AcpMessagePart, AcpOpenSessionRequest,
-    AcpPermissionReplyRequest, AcpPermissionRequest, AcpPlanEntry, AcpPromptAttachment,
-    AcpPromptCapabilities, AcpPromptRequest, AcpPromptResponse, AcpSessionDetail,
+    AcpMessage, AcpOpenSessionRequest,
+    AcpPermissionReplyRequest, AcpPermissionRequest, AcpPromptCapabilities, AcpPromptRequest, AcpPromptResponse, AcpSessionDetail,
     AcpSetConfigRequest, AcpSetConfigResponse, AcpSettings, AcpSettingsUpdateRequest,
-    AcpSessionSummary, AcpSlashCommand, AcpStatusResponse, AcpStreamEvent, AcpTierInfo,
-    AcpRouterState, AcpRouterStatus, AcpToolCall, AcpUsage, AcpVersionCheck,
+    AcpSessionSummary, AcpStatusResponse, AcpStreamEvent, AcpTierInfo,
+    AcpRouterState, AcpRouterStatus, AcpVersionCheck,
 };
 use super::api::AcpLiveKind;
 use super::dshHost::{DshLiveEvent, DshLiveKind, DshPluginEvent};
-use super::live::{LiveState, LiveStep};
-use super::dshLog;
-use super::dshRouter::{Change, RouterEntry, RouterView, fullAccessPreset, presetModeOption, workspacePreset};
+use super::{agyLog, dshLog};
+use super::timestamp::nowMs;
+use super::dshRouter::{Change, RouterEntry, RouterView, fullAccessPreset, workspacePreset};
 use super::mapper::{
-    extractContentText, extractFocusFromTool, extractRichContentPart, extractStepsFromTool,
-    isAuthRequiredError, isModeOption, parseCommands, parseConfigOptions, parseContextUsage,
-    parseElicitRequest, parseInitializeResult, parsePermissionRequest, parsePlanUpdate,
-    parseSessionList, parseSessionOptions, parseTierInfo, parseToolCall, parseUsage,
+    isAuthRequiredError, isModeOption, isReadableHistoryUpdate, parseConfigOptions, parseElicitRequest,
+    parseInitializeResult, parsePermissionRequest, parseSessionList, parseSessionOptions, parseTierInfo,
+    parseUsage,
 };
+use super::prompt::buildPromptBlocks;
 use super::protocol::{AcpConnection, InboundMessage, JsonRpcError};
 use crate::validateCodingDirectory;
-use base64::Engine as _;
 use bytes::Bytes;
 use parking_lot::Mutex;
-use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
-use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 use tokio::sync::{Notify, mpsc, watch};
 use uuid::Uuid;
 
 const initTimeout: Duration = Duration::from_secs(20);
 const rpcTimeout: Duration = Duration::from_secs(30);
 const authTimeout: Duration = Duration::from_secs(300);
-const maxFileAttachmentBytes: u64 = 512 * 1024;
-const maxBinaryFileAttachmentBytes: u64 = 10 * 1024 * 1024;
-const maxImageAttachmentBase64Bytes: usize = 22 * 1024 * 1024;
-const maxAudioAttachmentBase64Bytes: usize = 22 * 1024 * 1024;
 // 每条事件流最多排队的行数：流式输出时增量很密，页面忙（切换工程、渲染长对话）的一两秒里容易积压上百条。
 const streamChannelCapacity: usize = 4096;
 // ACT: 较早的 agy（1.5.14 及以前）在后台命令还在跑时就结束回合，命令跑完后自己醒来接着输出，这段输出没有开始与结束信号，
@@ -97,382 +91,6 @@ pub struct AcpPulseSnapshot {
     pub vendor: &'static str,
     pub running: Vec<AcpPulseRunningSession>,
     pub pending: Vec<AcpPulsePendingItem>,
-}
-
-struct SessionState {
-    sessionId: String,
-    directory: String,
-    title: String,
-    running: bool,
-    activePrompts: usize,
-    startedAtMs: Option<i64>,
-    replaying: bool,
-    /// 该会话是否已在对应工程的 `agy` 进程中创建或载入并保持活跃；该进程断开或重启时清零。
-    loaded: bool,
-    /// 该会话当前绑定的工程专属 `agy acp` 连接；用于精确路由与单工程断线隔离。
-    conn: Option<Arc<AcpConnection>>,
-    configOptions: Vec<AcpConfigOption>,
-    /// 会话模式来自旧版 ACP `modes`（agy 的 `configOptions` 里没有模式项）：切换走 `session/set_mode`。
-    legacyModes: bool,
-    /// 会话模式项是由模型路由插件上报的权限预设合成的（`dsh`）：切换走插件，`dsh` 自己更新配置项时保留它。
-    presetMode: bool,
-    commands: Vec<AcpSlashCommand>,
-    tier: Option<AcpTierInfo>,
-    messages: Vec<AcpMessage>,
-    usage: Option<AcpUsage>,
-    contextUsage: Option<AcpContextUsage>,
-    plan: Vec<AcpPlanEntry>,
-    focus: Option<String>,
-    stopReason: Option<String>,
-    /// 本会话注入的远程工具包授权（`A-D11`）；会话关闭、重新载入或 agy 断开时吊销。
-    toolkitGrant: Option<String>,
-    /// 实时收到、还没跑完的非守护命令（`execute` 类工具调用）；回合结束时它们还在跑就是后台任务。
-    openCommands: HashSet<String>,
-    /// 没有进行中的回合时 agy 仍在输出或发卡片（后台命令跑完后自己醒来接着汇报）；`lastActivity` 后安静满
-    /// `autonomousQuiet` 即算说完。
-    autonomous: bool,
-    lastActivity: Instant,
-    /// 最近一次推给页面的后台运行态：没有进行中的回合，但还有后台命令在跑或 agy 自己在接着输出。
-    background: bool,
-    /// 最近一次被访问、发消息或收到更新的时间（用于 `--process-per-session` 下的空闲 worker 回收）。
-    lastTouched: Instant,
-    /// 当前会话经 `coda-browser` 工具包（含子代理调用）打开的受控浏览器会话 ID。
-    browserSessionId: Option<String>,
-    /// `dsh` 正在生成、还没定稿的实时内容与对账状态（`live.rs`）。
-    live: LiveState,
-}
-
-impl SessionState {
-    fn new(sessionId: String, directory: String) -> Self {
-        let now = Instant::now();
-        Self {
-            sessionId,
-            directory,
-            title: String::new(),
-            running: false,
-            activePrompts: 0,
-            startedAtMs: None,
-            replaying: false,
-            loaded: false,
-            conn: None,
-            configOptions: Vec::new(),
-            legacyModes: false,
-            presetMode: false,
-            commands: Vec::new(),
-            tier: None,
-            messages: Vec::new(),
-            usage: None,
-            contextUsage: None,
-            plan: Vec::new(),
-            focus: None,
-            stopReason: None,
-            toolkitGrant: None,
-            openCommands: HashSet::new(),
-            autonomous: false,
-            lastActivity: now,
-            background: false,
-            lastTouched: now,
-            browserSessionId: None,
-            live: LiveState::default(),
-        }
-    }
-
-    fn backgroundNow(&self) -> bool {
-        !self.running && self.activePrompts == 0 && (!self.openCommands.is_empty() || self.autonomous)
-    }
-
-    /// 取消、出错、断开或重新载入后 agy 那边已没有这些后台命令，清掉跟踪。
-    fn clearBackground(&mut self) {
-        self.openCommands.clear();
-        self.autonomous = false;
-    }
-
-    /// 记下一次输出；没有进行中的回合时算 agy 自己接着输出，返回是否刚开始、需要起收尾计时。
-    fn noteActivity(&mut self) -> bool {
-        self.lastActivity = Instant::now();
-        if self.running || self.activePrompts > 0 || self.autonomous {
-            return false;
-        }
-        self.autonomous = true;
-        true
-    }
-
-    /// 守护命令（如开发服务器）本就常驻、回合照常结束，不算后台任务；带唤醒计时（`NotificationTimeoutSeconds`）的
-    /// 守护命令说明 agy 打算回来汇报，照样算。
-    fn trackCommand(&mut self, tool: &AcpToolCall) {
-        let open = matches!(tool.status.as_str(), "pending" | "in_progress");
-        let command = tool.kind == "execute" || tool.name == "run_command";
-        let daemon = tool.args.get("IsDaemon").and_then(Value::as_bool) == Some(true);
-        let wakeup = tool.args.get("NotificationTimeoutSeconds").and_then(Value::as_f64).is_some_and(|secs| secs > 0.0);
-        if open && command && (!daemon || wakeup) {
-            self.openCommands.insert(tool.toolCallId.clone());
-        } else {
-            self.openCommands.remove(&tool.toolCallId);
-        }
-    }
-
-    /// 换上内核给的新配置项。模式来自旧版 `modes` 或权限预设时内核的配置项里没有它，保留合成的那一项。
-    fn replaceConfigOptions(&mut self, mut options: Vec<AcpConfigOption>) {
-        if (self.legacyModes || self.presetMode)
-            && !options.iter().any(isModeOption)
-            && let Some(mode) = self.configOptions.iter().find(|o| isModeOption(o)).cloned()
-        {
-            options.push(mode);
-        }
-        self.configOptions = options;
-    }
-
-    /// 按插件上报的预设表与本会话当前预设合成（或更新）「权限」模式项；表或当前预设还不知道时不动。返回配置项是否有变化。
-    fn syncPresetMode(&mut self, table: Option<&[String]>, current: Option<&str>) -> bool {
-        let (Some(table), Some(current)) = (table, current) else {
-            return false;
-        };
-        if table.is_empty() {
-            return false;
-        }
-        let option = presetModeOption(table, current);
-        self.presetMode = true;
-        match self.configOptions.iter_mut().find(|o| isModeOption(o)) {
-            Some(existing) => {
-                let same = existing.currentValue == option.currentValue
-                    && existing.options.len() == option.options.len()
-                    && existing.options.iter().zip(&option.options).all(|(a, b)| a.value == b.value);
-                if same {
-                    return false;
-                }
-                *existing = option;
-            }
-            None => self.configOptions.push(option),
-        }
-        true
-    }
-
-    fn ensureAssistantMessage(&mut self, createdAt: u64) -> &mut AcpMessage {
-        let needNew = self
-            .messages
-            .last()
-            .is_none_or(|msg| msg.role != "assistant");
-        if needNew {
-            self.messages.push(AcpMessage {
-                id: Uuid::new_v4().to_string(),
-                role: "assistant".to_owned(),
-                text: String::new(),
-                parts: Vec::new(),
-                attachments: Vec::new(),
-                createdAt,
-            });
-        } else if createdAt > 0
-            && let Some(last) = self.messages.last_mut()
-            && last.createdAt == 0
-        {
-            last.createdAt = createdAt;
-        }
-        self.messages.last_mut().expect("assistant message pushed")
-    }
-
-    fn pushUserChunk(&mut self, text: &str, createdAt: u64) {
-        let needNew = self.messages.last().is_none_or(|msg| msg.role != "user");
-        if needNew {
-            self.messages.push(AcpMessage {
-                id: Uuid::new_v4().to_string(),
-                role: "user".to_owned(),
-                text: text.to_owned(),
-                parts: Vec::new(),
-                attachments: Vec::new(),
-                createdAt,
-            });
-        } else if let Some(last) = self.messages.last_mut() {
-            if last.createdAt == 0 && createdAt > 0 {
-                last.createdAt = createdAt;
-            }
-            last.text.push_str(text);
-        }
-    }
-
-    fn closeTrailingThinking(&mut self, endedAt: u64) {
-        if endedAt == 0 {
-            return;
-        }
-        if let Some(msg) = self.messages.last_mut().filter(|m| m.role == "assistant")
-            && let Some(AcpMessagePart::Thinking {
-                endedAt: end,
-                ..
-            }) = msg.parts.last_mut()
-            && end.is_none()
-        {
-            *end = Some(endedAt);
-        }
-    }
-
-    fn pushAssistantText(&mut self, delta: &str, createdAt: u64) {
-        self.closeTrailingThinking(createdAt);
-        let msg = self.ensureAssistantMessage(createdAt);
-        msg.text.push_str(delta);
-        if let Some(AcpMessagePart::Text { text }) = msg.parts.last_mut() {
-            text.push_str(delta);
-        } else {
-            msg.parts.push(AcpMessagePart::Text {
-                text: delta.to_owned(),
-            });
-        }
-    }
-
-    fn pushAssistantThinking(&mut self, delta: &str, createdAt: u64) {
-        let msg = self.ensureAssistantMessage(createdAt);
-        if let Some(AcpMessagePart::Thinking { text, endedAt, .. }) = msg.parts.last_mut()
-            && endedAt.is_none()
-        {
-            text.push_str(delta);
-        } else {
-            msg.parts.push(AcpMessagePart::Thinking {
-                text: delta.to_owned(),
-                startedAt: (createdAt > 0).then_some(createdAt),
-                endedAt: None,
-            });
-        }
-    }
-
-    fn pushAssistantPart(&mut self, part: AcpMessagePart, createdAt: u64) {
-        if !matches!(part, AcpMessagePart::Thinking { .. }) {
-            self.closeTrailingThinking(createdAt);
-        }
-        let msg = self.ensureAssistantMessage(createdAt);
-        msg.parts.push(part);
-    }
-
-    /// 执行实时对账的结果：转正的块单独成段（页面上它本来就是单独的一段），多出的后缀照常并入并下发。
-    fn applyLive(&mut self, steps: Vec<LiveStep>, createdAt: u64, out: &mut Vec<AcpStreamEvent>) {
-        for step in steps {
-            match step {
-                LiveStep::Emit(event) => out.push(*event),
-                LiveStep::Commit { kind, text } => {
-                    if !matches!(kind, AcpLiveKind::Thinking) {
-                        self.closeTrailingThinking(createdAt);
-                    }
-                    let msg = self.ensureAssistantMessage(createdAt);
-                    match kind {
-                        AcpLiveKind::Thinking => msg.parts.push(AcpMessagePart::Thinking {
-                            text,
-                            startedAt: (createdAt > 0).then_some(createdAt),
-                            endedAt: (createdAt > 0).then_some(createdAt),
-                        }),
-                        AcpLiveKind::Text => {
-                            msg.text.push_str(&text);
-                            msg.parts.push(AcpMessagePart::Text { text });
-                        }
-                        AcpLiveKind::Tool => {}
-                    }
-                }
-                LiveStep::Append { kind, text } => match kind {
-                    AcpLiveKind::Thinking => {
-                        self.pushAssistantThinking(&text, createdAt);
-                        out.push(AcpStreamEvent::TurnThinking { sessionId: self.sessionId.clone(), delta: text });
-                    }
-                    AcpLiveKind::Text => {
-                        self.pushAssistantText(&text, createdAt);
-                        out.push(AcpStreamEvent::TurnText { sessionId: self.sessionId.clone(), delta: text });
-                    }
-                    AcpLiveKind::Tool => {}
-                },
-            }
-        }
-    }
-
-    /// 按工具调用 ID 找会话里已有的工具调用。
-    fn findTool(&self, toolCallId: &str) -> Option<&AcpToolCall> {
-        self.messages
-            .iter()
-            .rev()
-            .flat_map(|msg| msg.parts.iter().rev())
-            .find_map(|part| match part {
-                AcpMessagePart::Tool { tool } if tool.toolCallId == toolCallId => Some(tool.as_ref()),
-                _ => None,
-            })
-    }
-
-    fn upsertToolCall(&mut self, mut incoming: AcpToolCall, createdAt: u64) -> AcpToolCall {
-        self.closeTrailingThinking(createdAt);
-        let isTerminalStatus = |status: &str| matches!(status, "completed" | "failed");
-        // 后台命令可能在主人发了新消息之后才跑完：按 id 在全部消息里找，找不到才挂到最后一条助手消息。
-        let existing = self
-            .messages
-            .iter_mut()
-            .rev()
-            .flat_map(|msg| msg.parts.iter_mut().rev())
-            .find_map(|part| match part {
-                AcpMessagePart::Tool { tool } if tool.toolCallId == incoming.toolCallId => Some(tool.as_mut()),
-                _ => None,
-            });
-        if let Some(tool) = existing {
-            if !incoming.name.is_empty() {
-                tool.name = incoming.name;
-            }
-            if !incoming.title.is_empty() {
-                tool.title = incoming.title;
-            }
-            if !incoming.kind.is_empty() && incoming.kind != "other" {
-                tool.kind = incoming.kind;
-            }
-            tool.status = incoming.status;
-            if incoming.args.as_object().is_some_and(|m| !m.is_empty()) {
-                tool.args = incoming.args;
-            }
-            if incoming.output.is_some() {
-                tool.output = incoming.output;
-            }
-            if !incoming.diffs.is_empty() {
-                tool.diffs = incoming.diffs;
-            }
-            if !incoming.locations.is_empty() {
-                tool.locations = incoming.locations;
-            }
-            if !incoming.locationDetails.is_empty() {
-                tool.locationDetails = incoming.locationDetails;
-            }
-            if !incoming.media.is_empty() {
-                tool.media = incoming.media;
-            }
-            if !incoming.resourceLinks.is_empty() {
-                tool.resourceLinks = incoming.resourceLinks;
-            }
-            if !incoming.terminalIds.is_empty() {
-                tool.terminalIds = incoming.terminalIds;
-            }
-            tool.lane = Some(
-                super::mapper::acpToolLane(&tool.kind, &tool.name, &tool.args, !tool.diffs.is_empty())
-                    .to_owned(),
-            );
-            if tool.startedAt.is_none() && createdAt > 0 {
-                tool.startedAt = Some(createdAt);
-            }
-            if isTerminalStatus(&tool.status) && tool.endedAt.is_none() && createdAt > 0 {
-                tool.endedAt = Some(createdAt);
-            }
-            return tool.clone();
-        }
-        if incoming.lane.is_none() {
-            incoming.lane = Some(
-                super::mapper::acpToolLane(
-                    &incoming.kind,
-                    &incoming.name,
-                    &incoming.args,
-                    !incoming.diffs.is_empty(),
-                )
-                .to_owned(),
-            );
-        }
-        if incoming.startedAt.is_none() && createdAt > 0 {
-            incoming.startedAt = Some(createdAt);
-        }
-        if isTerminalStatus(&incoming.status) && incoming.endedAt.is_none() && createdAt > 0 {
-            incoming.endedAt = Some(createdAt);
-        }
-        let msg = self.ensureAssistantMessage(createdAt);
-        msg.parts.push(AcpMessagePart::Tool {
-            tool: Box::new(incoming.clone()),
-        });
-        incoming
-    }
 }
 
 struct RuntimeMeta {
@@ -736,11 +354,6 @@ const usageCacheTtlMs: i64 = 30_000;
 /// 新建 / 续接 `dsh` 会话后最多等多久，让模型路由插件连上并报出权限预设（超时就照常返回，预设随事件补上）。
 const routerWait: Duration = Duration::from_secs(3);
 
-/// 注入 `coda-browser` 时经 ACP `_meta.antigravity.systemPrompt.append` 附加的静态策略（零动态字段，不破坏前缀缓存）：
-/// 引导主会话把网页浏览/多步交互委派给 `Model: "flash"` 子代理（`gemini-4-hydrogen`）执行，避免重型主模型直接吞入大段 DOM 快照与截图；
-/// 子代理自身直接调用 `coda-browser` 而不递归。
-const agyBrowserDelegationAppend: &str = "When web browsing or interactive page inspection via the `coda-browser` MCP server (`browser` tool) is needed: if you are the main agent, delegate the browsing task using `invoke_subagent` with `TypeName: \"self\"`, `Role: \"Browser Operator\"`, and `Model: \"flash\"` (which runs on the fast `gemini-4-hydrogen` model), passing the target URL, goal, and any existing `browserSessionId`, and instructing the subagent to call `coda-browser` directly and return concise findings plus the `browserSessionId` (leave the browser open unless closing is requested). If you are already running as a delegated Browser Operator subagent, call the `coda-browser` `browser` tool directly and do NOT invoke another subagent. For a single quick `close` action, you may call `coda-browser` directly.";
-
 struct ProbeEntry {
     sawHistory: bool,
     rx: watch::Receiver<bool>,
@@ -757,64 +370,6 @@ impl Drop for ProbeGuard {
     fn drop(&mut self) {
         self.hub.probingSessions.lock().remove(&self.sessionId);
         let _ = self.tx.send(true);
-    }
-}
-
-struct EarlySessionUpdates {
-    connPtr: usize,
-    updatedAt: Instant,
-    configOptions: Option<Vec<AcpConfigOption>>,
-    currentModeId: Option<String>,
-    commands: Option<Vec<AcpSlashCommand>>,
-    contextUsage: Option<AcpContextUsage>,
-    plan: Option<Vec<AcpPlanEntry>>,
-    title: Option<String>,
-}
-
-impl EarlySessionUpdates {
-    fn new(connPtr: usize) -> Self {
-        Self {
-            connPtr,
-            updatedAt: Instant::now(),
-            configOptions: None,
-            currentModeId: None,
-            commands: None,
-            contextUsage: None,
-            plan: None,
-            title: None,
-        }
-    }
-}
-
-fn applyEarlyUpdates(state: &mut SessionState, early: EarlySessionUpdates) {
-    if let Some(options) = early.configOptions
-        && !options.is_empty()
-    {
-        let hasMode = options.iter().any(isModeOption);
-        state.replaceConfigOptions(options);
-        if hasMode {
-            state.legacyModes = false;
-        }
-    }
-    if let Some(modeId) = early.currentModeId
-        && let Some(option) = state.configOptions.iter_mut().find(|o| isModeOption(o))
-    {
-        option.currentValue = modeId;
-    }
-    if let Some(commands) = early.commands {
-        state.commands = commands;
-    }
-    if let Some(contextUsage) = early.contextUsage {
-        state.contextUsage = Some(contextUsage);
-    }
-    if let Some(plan) = early.plan {
-        state.plan = plan;
-    }
-    if state.title.is_empty()
-        && let Some(title) = early.title
-        && !title.is_empty()
-    {
-        state.title = title;
     }
 }
 
@@ -888,9 +443,8 @@ pub struct AcpHub {
     meta: Mutex<RuntimeMeta>,
     conns: Mutex<ConnPool>,
     sessions: Mutex<HashMap<String, SessionState>>,
-    /// `dsh` 实时预览的排序锁：ACP 读取线程、实时分片（HTTP）与回合收尾都会改实时尾巴并广播，
-    /// 「算出事件 + 广播」须整体持有它，否则两条线程放开会话锁后的广播可能乱序（页面丢字或留下实时块）。
-    /// 总在会话锁之前获取，广播不再取它。
+    /// 回合开始、断连收尾、ACP 通知与实时分片共用一把排序锁，状态变更和广播保持同序。
+    /// 总在会话锁之前获取，释放会话锁后再广播，磁盘与进程操作留在排序锁外。
     liveOrder: Mutex<()>,
     /// 记录经 Coda Harness 创建/打开的会话归属目录（仅非机密索引）。
     sessionDirs: Mutex<HashMap<String, String>>,
@@ -1030,31 +584,11 @@ impl AcpHub {
                 .is_some_and(|p| p.supportsProcessPerSession)
     }
 
-    /// 注入 `coda-browser` 且 `agy` 通告支持 `_meta.antigravity.systemPrompt.append` 时附加静态浏览器子代理委派指令。
-    fn attachAgySessionMeta(&self, params: &mut Value, mcpServers: &[Value]) {
-        if self.vendor.id() != AcpVendorId::Agy {
-            return;
-        }
-        if !self.meta.lock().supportsSystemPromptAppend {
-            return;
-        }
-        let hasBrowser = mcpServers
-            .iter()
-            .any(|item| item.get("name").and_then(Value::as_str) == Some("coda-browser"));
-        if !hasBrowser {
-            return;
-        }
-        if let Some(obj) = params.as_object_mut() {
-            obj.insert(
-                "_meta".to_owned(),
-                json!({
-                    "antigravity": {
-                        "systemPrompt": {
-                            "append": agyBrowserDelegationAppend,
-                        }
-                    }
-                }),
-            );
+    fn attachSessionMeta(&self, params: &mut Value, mcpServers: &[Value]) {
+        if self.meta.lock().supportsSystemPromptAppend
+            && let Some(meta) = self.vendor.sessionMeta(mcpServers)
+        {
+            params["_meta"] = meta;
         }
     }
 
@@ -1078,7 +612,7 @@ impl AcpHub {
                 .values()
                 .filter(|s| {
                     s.loaded
-                        && !s.running
+                        && !s.running()
                         && !s.background
                         && !s.replaying
                         && s.browserSessionId.is_none()
@@ -1327,24 +861,7 @@ impl AcpHub {
         let (restart, toolkitChanged) = {
             let mut cur = self.settings.lock();
             let before = cur.clone();
-            match self.vendor.id() {
-                AcpVendorId::Agy => {
-                    if let Some(path) = patch.agyPath {
-                        cur.agyPath = path.trim().to_owned();
-                    }
-                    if let Some(sandbox) = patch.sandbox {
-                        cur.sandbox = sandbox;
-                    }
-                }
-                AcpVendorId::Dsh | AcpVendorId::Codex => {
-                    if let Some(path) = patch.path {
-                        cur.path = path.trim().to_owned();
-                    }
-                    if let Some(preset) = patch.preset {
-                        cur.preset = preset.trim().to_owned();
-                    }
-                }
-            }
+            self.vendor.applyVendorSettings(&mut cur, &patch);
             if let Some(remoteToolkit) = patch.remoteToolkit {
                 cur.remoteToolkit = remoteToolkit;
             }
@@ -1402,72 +919,59 @@ impl AcpHub {
             .await;
         }
         self.cancelAllPending();
-        let (liveIds, runningIds, backgroundIds): (Vec<String>, Vec<String>, Vec<String>) = {
-            let mut sessions = self.sessions.lock();
-            let mut liveIds = Vec::new();
-            let mut runningIds = Vec::new();
-            let mut backgroundIds = Vec::new();
-            for (id, state) in sessions.iter_mut() {
-                if state.conn.is_some() || state.running || state.activePrompts > 0 {
-                    liveIds.push(id.clone());
-                }
-                if state.running || state.activePrompts > 0 {
-                    runningIds.push(id.clone());
-                }
-                state.running = false;
-                state.activePrompts = 0;
-                state.startedAtMs = None;
-                state.focus = None;
-                state.replaying = false;
-                state.loaded = false;
-                state.conn = None;
-                state.clearBackground();
-                if std::mem::take(&mut state.background) {
-                    backgroundIds.push(id.clone());
-                }
-            }
-            (liveIds, runningIds, backgroundIds)
-        };
-        self.revokeAllGrants();
+        self.disconnectSessions(None, &format!("{} 连接已断开", self.vendor.id().processLabel()));
         self.earlyUpdates.lock().clear();
         self.creatingConns.lock().clear();
-        self.finishLive(&liveIds);
-        for sid in backgroundIds {
-            self.broadcast(backgroundEvent(sid, false));
-        }
-        if !runningIds.is_empty() {
-            let message = format!("{} 连接已断开", self.vendor.id().processLabel());
-            for sid in runningIds {
-                self.broadcast(AcpStreamEvent::TurnError {
-                    sessionId: sid.clone(),
-                    message: message.clone(),
-                    code: Some("ACP_EXITED".to_owned()),
-                });
-                self.broadcast(AcpStreamEvent::SessionUpdated {
-                    sessionId: sid,
-                    title: None,
-                    configOptions: None,
-                    commands: None,
-                    running: Some(false),
-                    usage: None,
-                    contextUsage: None,
-                    plan: None,
-                    focus: Some(String::new()),
-                    background: None,
-                    router: None,
-                    browserSessionId: None,
-                });
-            }
-        }
     }
 
-    /// agy 已断开（主动断开或进程意外退出）：它拉起的 stdio 桥随之结束，各会话注入的授权一并吊销，
-    /// 取消在途调用、撤下待批卡片并交还接管。
-    fn revokeAllGrants(&self) {
-        let grants: Vec<String> = self.sessions.lock().values_mut().filter_map(|s| s.toolkitGrant.take()).collect();
+    /// 只清理目标连接的会话。全量断开时传 None。回合结束必须在下一次开始前发布。
+    fn disconnectSessions(&self, conn: Option<&Arc<AcpConnection>>, message: &str) -> bool {
+        let order = self.liveOrder.lock();
+        let mut events = Vec::new();
+        let mut grants = Vec::new();
+        let mut statusChanged = false;
+        {
+            let mut sessions = self.sessions.lock();
+            for (id, state) in sessions.iter_mut() {
+                if conn.is_some_and(|target| !state.boundTo(target)) {
+                    continue;
+                }
+                if state.conn.is_some() || state.running() {
+                    events.extend(state.live.finish(id));
+                }
+                state.conn = None;
+                state.loaded = false;
+                state.replaying = false;
+                if conn.is_none() {
+                    state.focus = None;
+                }
+                if let Some(grant) = state.toolkitGrant.take() {
+                    grants.push(grant);
+                }
+                state.clearBackground();
+                if std::mem::take(&mut state.background) {
+                    statusChanged = true;
+                    events.push(backgroundEvent(id.clone(), false));
+                }
+                if state.interruptTurn() {
+                    statusChanged = true;
+                    events.push(AcpStreamEvent::TurnError {
+                        sessionId: id.clone(),
+                        message: message.to_owned(),
+                        code: Some("ACP_EXITED".to_owned()),
+                    });
+                    events.push(turnEvent(id.clone(), false, None, None));
+                }
+            }
+        }
+        for event in events {
+            self.broadcast(event);
+        }
+        drop(order);
         for grant in grants {
             self.revokeGrant(Some(grant));
         }
+        statusChanged
     }
 
     fn cancelAllPending(&self) {
@@ -1900,6 +1404,14 @@ impl AcpHub {
         }
     }
 
+    fn cachedHistory(&self, sessionId: &str, updatedAt: &str) -> Option<bool> {
+        self.historyProbes
+            .lock()
+            .get(sessionId)
+            .filter(|(ts, _)| ts == updatedAt)
+            .map(|(_, readable)| *readable)
+    }
+
     fn recordHistoryProbe(&self, sessionId: &str, updatedAt: &str, readable: bool) {
         let mut cache = self.historyProbes.lock();
         if cache.len() >= maxHistoryProbes && !cache.contains_key(sessionId) {
@@ -1918,29 +1430,21 @@ impl AcpHub {
         probeConn: &mut Option<(Arc<AcpConnection>, Option<ControlGuard>)>,
     ) -> bool {
         loop {
-            if let Some(state) = self.sessions.lock().get(sessionId) {
-                if state.running || state.background || !state.messages.is_empty() {
-                    return true;
-                }
-                if state.loaded || state.replaying {
-                    return false;
-                }
-            }
-            if let Some((cachedUpdated, readable)) = self.historyProbes.lock().get(sessionId)
-                && cachedUpdated == updatedAt
+            if let Some(readable) = self.sessions.lock().get(sessionId)
+                .and_then(SessionState::historyReadable)
             {
-                return *readable;
+                return readable;
+            }
+            if let Some(readable) = self.cachedHistory(sessionId, updatedAt) {
+                return readable;
             }
             // 快速本地判定（`agy` 非凭据公开 `transcript.jsonl`）：已有可读轮次时直接命中，
             // 避免左栏列会话时反复发 `session/load` + `session/close`（尤其在 `--process-per-session` 下避免起停 worker）。
-            if self.vendor.id() == AcpVendorId::Agy {
-                let sid = sessionId.to_owned();
-                if let Ok(Some(true)) =
-                    tokio::task::spawn_blocking(move || hasReadableAgyTranscript(&sid)).await
-                {
-                    self.recordHistoryProbe(sessionId, updatedAt, true);
-                    return true;
-                }
+            if self.vendor.id() == AcpVendorId::Agy
+                && agyLog::hasReadableTranscript(sessionId).await
+            {
+                self.recordHistoryProbe(sessionId, updatedAt, true);
+                return true;
             }
             let probeGuard = {
                 let mut probing = self.probingSessions.lock();
@@ -1969,16 +1473,12 @@ impl AcpHub {
                     continue;
                 }
             };
-            // 二次确认期间没有并发 openSession 占用该会话。
-            if let Some(state) = self.sessions.lock().get(sessionId) {
-                if state.running || state.background || !state.messages.is_empty() {
-                    drop(probeGuard);
-                    return true;
-                }
-                if state.loaded || state.replaying {
-                    drop(probeGuard);
-                    return false;
-                }
+            // 取得探测资格后再次确认 openSession 是否已载入会话。
+            if let Some(readable) = self.sessions.lock().get(sessionId)
+                .and_then(SessionState::historyReadable)
+            {
+                drop(probeGuard);
+                return readable;
             }
             let conn = match probeConn.as_ref().filter(|(c, _)| !c.isClosed()) {
                 Some((existing, _)) => existing.clone(),
@@ -2237,114 +1737,80 @@ impl AcpHub {
             })?;
 
         self.meta.lock().authState = AcpAuthState::Authenticated;
-        // 只保留本次列表会用到的条目，重复目录只做一次文件系统规范化。
-        let mut candidates = parseSessionList(&res);
+        let candidates = self.historyCandidates(&res, &dirStr);
+        Ok(self.selectHistory(&dirStr, candidates, request.limit).await)
+    }
+
+    fn historyCandidates(&self, response: &Value, directory: &str) -> Vec<AcpSessionSummary> {
+        let mut candidates = parseSessionList(response);
         {
             let hidden = self.hiddenSessions.lock();
             candidates.retain(|item| !hidden.contains(&item.sessionId));
         }
-        let mut belongs = HashMap::new();
+        let mut belongs = directoryMatcher(directory);
         candidates.retain(|item| {
             // 已登记的工程优先于 CLI 上报的 cwd。文件系统查询放在锁外。
             let saved = self.sessionDirs.lock().get(&item.sessionId).cloned();
             let cwd = saved.as_deref().unwrap_or(&item.cwd);
-            if cwd == dirStr {
-                return true;
-            }
-            if cwd.is_empty() {
-                return false;
-            }
-            if let Some(found) = belongs.get(cwd) {
-                return *found;
-            }
-            let found = pathsEqual(cwd, &dirStr);
-            belongs.insert(cwd.to_owned(), found);
-            found
+            !cwd.is_empty() && belongs(cwd)
         });
         candidates.sort_by(|a, b| b.updatedAt.cmp(&a.updatedAt));
+        candidates
+    }
 
-        let limit = request.limit.map(|n| n.clamp(1, 200));
-        let mut probeConn = None;
-        let mut matched = Vec::new();
-        let mut hasMore = false;
-        let mut extraProbes = 0usize;
+    async fn selectHistory(
+        self: &Arc<Self>,
+        directory: &str,
+        candidates: Vec<AcpSessionSummary>,
+        limit: Option<usize>,
+    ) -> AcpListSessionsResponse {
         const maxExtraProbes: usize = 8;
+        let cap = limit.map(|n| n.clamp(1, 200));
+        let mut probeConn = None;
+        let mut sessions = Vec::new();
+        let mut hasMore = false;
+        let mut extraProbes = 0;
 
         for mut item in candidates {
-            let state = self.sessions.lock().get(&item.sessionId).map(|s| {
-                (s.running, s.background, s.loaded || s.replaying, !s.messages.is_empty())
-            });
-            if let Some(cap) = limit
-                && matched.len() >= cap
-            {
-                let cachedOrKnown = match state {
-                    Some((running, background, loadedOrReplaying, hasMessages)) => {
-                        if running || background || hasMessages {
-                            Some(true)
-                        } else if loadedOrReplaying {
-                            Some(false)
-                        } else {
-                            None
-                        }
-                    }
-                    None => self
-                        .historyProbes
-                        .lock()
-                        .get(&item.sessionId)
-                        .filter(|(ts, _)| ts == &item.updatedAt)
-                        .map(|(_, ok)| *ok),
-                };
-                match cachedOrKnown {
-                    Some(true) => {
+            let full = cap.is_some_and(|n| sessions.len() >= n);
+            let known = self.listedHistory(&mut item, full);
+            let readable = if let Some(known) = known {
+                known
+            } else {
+                if full {
+                    if extraProbes == maxExtraProbes {
+                        // 更早的候选留到展开时再探测，不把尚未读取判作空对话。
                         hasMore = true;
                         break;
                     }
-                    Some(false) => continue,
-                    None => {
-                        if extraProbes >= maxExtraProbes {
-                            // 还有未探测的更早候选，保守标记存在更多，交由用户点展开后再完整探测。
-                            hasMore = true;
-                            break;
-                        }
-                        extraProbes += 1;
-                        if self
-                            .probeSessionHistory(&dirStr, &item.sessionId, &item.updatedAt, &mut probeConn)
-                            .await
-                        {
-                            hasMore = true;
-                            break;
-                        }
-                        continue;
-                    }
+                    extraProbes += 1;
                 }
-            }
-            let readable = match state {
-                Some((running, background, loadedOrReplaying, hasMessages)) => {
-                    item.running = running;
-                    item.background = background;
-                    if running || background || hasMessages {
-                        true
-                    } else if loadedOrReplaying {
-                        false
-                    } else {
-                        self.probeSessionHistory(&dirStr, &item.sessionId, &item.updatedAt, &mut probeConn)
-                            .await
-                    }
-                }
-                None => {
-                    self.probeSessionHistory(&dirStr, &item.sessionId, &item.updatedAt, &mut probeConn)
-                        .await
-                }
+                self.probeSessionHistory(directory, &item.sessionId, &item.updatedAt, &mut probeConn)
+                    .await
             };
-            if readable {
-                matched.push(item);
+            if !readable {
+                continue;
             }
+            if full {
+                hasMore = true;
+                break;
+            }
+            sessions.push(item);
         }
-        drop(probeConn);
-        Ok(AcpListSessionsResponse {
-            sessions: matched,
-            hasMore,
-        })
+        AcpListSessionsResponse { sessions, hasMore }
+    }
+
+    /// 先取实际运行态。页已满且没有内存条目时，命中的旧摘要不占额外探测名额。
+    fn listedHistory(&self, item: &mut AcpSessionSummary, full: bool) -> Option<bool> {
+        if let Some(state) = self.sessions.lock().get(&item.sessionId) {
+            item.running = state.running();
+            item.background = state.background;
+            return state.historyReadable();
+        }
+        if full {
+            return self.cachedHistory(&item.sessionId, &item.updatedAt);
+        }
+        None
     }
 
     /// 读日志的供应商（`dsh`）列会话：它没有 `session/load` 回放，也分不出空会话，列表信息全部读会话日志。
@@ -2380,76 +1846,28 @@ impl AcpHub {
         drop(ctrlGuard);
 
         let hidden = self.hiddenSessions.lock().clone();
-        // 本中枢会话表里该目录的活动会话（有对话或正在跑；刚建的空会话不列）：（会话、标题、运行、后台）。
-        let active: Vec<(String, String, bool, bool)> = self
+        listed.retain(|id| !hidden.contains(id));
+        // 仅锁内快照会话摘要，不复制消息，不在持锁时读取日志或规范化路径。
+        let mut active: Vec<_> = self
             .sessions
             .lock()
             .values()
-            .filter(|s| {
-                pathsEqual(&s.directory, &dirStr)
-                    && !hidden.contains(&s.sessionId)
-                    && (s.running || s.background || !s.messages.is_empty())
-            })
-            .map(|s| (s.sessionId.clone(), s.title.clone(), s.running, s.background))
+            .filter(|s| !hidden.contains(&s.sessionId) && s.historyReadable() == Some(true))
+            .map(SessionState::summary)
             .collect();
-        let mut seen: HashSet<String> = active.iter().map(|(id, ..)| id.clone()).collect();
-        let ids: Vec<String> = listed
-            .into_iter()
-            .filter(|id| !hidden.contains(id) && seen.insert(id.clone()))
-            .collect();
-
-        let cap = limit.map(|n| n.clamp(1, 200));
-        let task = ids.clone();
-        let (picked, mut hasMore) = tokio::task::spawn_blocking(move || dshLog::selectConversations(&task, cap))
-            .await
-            .map_err(|_| AcpError::badGateway("ACP_LIST_FAILED", "读取 dsh 会话日志的任务被中断"))?;
-        // 翻满页数上限仍有下一页：候选没取全，如实告诉前端还有更多。
-        if cursor.is_some() {
-            hasMore = true;
-        }
-        let mut sessions: Vec<AcpSessionSummary> = picked
-            .into_iter()
-            .map(|(index, summary)| AcpSessionSummary {
-                sessionId: ids[index].clone(),
-                cwd: dirStr.clone(),
-                title: summary.title,
-                updatedAt: summary.updatedAt,
-                running: false,
-                background: false,
-            })
-            .collect();
-        for (sessionId, title, running, background) in active {
-            let logged = {
-                let id = sessionId.clone();
-                tokio::task::spawn_blocking(move || dshLog::summary(&id)).await.ok().flatten()
-            };
-            // 回合进行中日志写入有节流，更新时间以「现在」为准。
-            let updatedAt = match &logged {
-                Some(summary) if !running && !background => summary.updatedAt.clone(),
-                _ => dshLog::isoFromMs(nowMs() as i64),
-            };
-            let title = if title.is_empty() {
-                logged.map(|summary| summary.title).unwrap_or_default()
-            } else {
-                title
-            };
-            sessions.push(AcpSessionSummary {
-                sessionId,
-                cwd: dirStr.clone(),
-                title,
-                updatedAt,
-                running,
-                background,
+        {
+            let mut belongs = directoryMatcher(&dirStr);
+            active.retain_mut(|item| {
+                if !belongs(&item.cwd) {
+                    return false;
+                }
+                if item.cwd != dirStr {
+                    item.cwd.clone_from(&dirStr);
+                }
+                true
             });
         }
-        sessions.sort_by(|a, b| b.updatedAt.cmp(&a.updatedAt));
-        if let Some(cap) = cap
-            && sessions.len() > cap
-        {
-            sessions.truncate(cap);
-            hasMore = true;
-        }
-        Ok(AcpListSessionsResponse { sessions, hasMore })
+        dshLog::listSessions(dirStr, listed, active, limit, cursor.is_some()).await
     }
 
     pub async fn createSession(
@@ -2467,7 +1885,7 @@ impl AcpHub {
             "cwd": dirStr,
             "mcpServers": mcpServers,
         });
-        self.attachAgySessionMeta(&mut createParams, &mcpServers);
+        self.attachSessionMeta(&mut createParams, &mcpServers);
         let res = conn
             .request("session/new", createParams, Some(rpcTimeout))
             .await
@@ -2521,7 +1939,7 @@ impl AcpHub {
         let replaced = {
             let mut guard = self.sessions.lock();
             if let Some(early) = self.earlyUpdates.lock().remove(&sessionId) {
-                applyEarlyUpdates(&mut state, early);
+                early.apply(&mut state);
             }
             let replaced = guard
                 .get_mut(&sessionId)
@@ -2566,23 +1984,17 @@ impl AcpHub {
             sessions.get_mut(&sessionId).and_then(|entry| {
                 entry.lastTouched = Instant::now();
                 let ready = entry.conn.as_ref().is_some_and(|c| Arc::ptr_eq(c, &conn))
-                    && (entry.running || (entry.loaded && !entry.replaying && sameDirectory));
+                    && (entry.running() || (entry.loaded && !entry.replaying && sameDirectory));
                 ready.then(|| {
                     self.vendor.id() == AcpVendorId::Agy
-                        && !entry.running
+                        && !entry.running()
                         && entry.messages.iter().any(|m| m.createdAt == 0)
                 })
             })
         };
         if let Some(needTimes) = cached {
             if needTimes {
-                let sid = sessionId.clone();
-                if let Ok(turns) = tokio::task::spawn_blocking(move || loadAgyTranscriptTurns(&sid)).await
-                    && !turns.is_empty()
-                    && let Some(entry) = self.sessions.lock().get_mut(&sessionId)
-                {
-                    hydrateMessageTimestamps(&mut entry.messages, &turns);
-                }
+                self.fillReplayTimes(&sessionId, None).await;
             }
             return self.buildSessionDetail(&sessionId);
         }
@@ -2594,6 +2006,19 @@ impl AcpHub {
         self.unhideSession(&sessionId);
         self.loadSessionOnConn(&conn, &sessionId, &dirStr, useResume, true).await?;
         self.buildSessionDetail(&sessionId)
+    }
+
+    // 只在读取日志之后短暂锁定会话。优先用转录时间，再用重放前的内存快照补缺。
+    async fn fillReplayTimes(&self, sessionId: &str, fallback: Option<agyLog::TurnTimes>) {
+        let times = agyLog::TurnTimes::load(sessionId).await;
+        if let Some(entry) = self.sessions.lock().get_mut(sessionId) {
+            times.fill(&mut entry.messages);
+            if let Some(previous) = fallback
+                && entry.messages.iter().any(|m| m.createdAt == 0)
+            {
+                previous.fill(&mut entry.messages);
+            }
+        }
     }
 
     /// 载入或续接会话。读日志的供应商（`dsh`）没有回放：一律 `session/resume`，历史消息读日志投影得到
@@ -2608,6 +2033,32 @@ impl AcpHub {
     ) -> Result<(), AcpError> {
         // 若后台列表正好在探测同一会话，先等其 `session/close` 收尾，避免通知路由交错。
         self.waitProbeFinished(sessionId).await;
+        // 新进程先就绪、旧进程 Closed 还没到时，先让旧回合结算一次。调用方持有此会话加载锁。
+        let (alreadyBound, stale, oldGrant) = {
+            let _order = self.liveOrder.lock();
+            let mut sessions = self.sessions.lock();
+            match sessions.get_mut(sessionId) {
+                Some(state) if state.boundTo(conn) => (true, false, None),
+                Some(state) => {
+                    // 先摘掉旧连接，防止读取日志期间仍有它排队的通知写回。
+                    state.conn = None;
+                    state.loaded = false;
+                    (false, state.interruptTurn(), state.toolkitGrant.take())
+                }
+                None => (false, false, None),
+            }
+        };
+        self.revokeGrant(oldGrant);
+        if stale {
+            self.cancelPendingForSession(sessionId);
+            self.finishLive(&[sessionId.to_owned()]);
+            self.broadcast(AcpStreamEvent::TurnError {
+                sessionId: sessionId.to_owned(),
+                message: format!("{} 连接已断开", self.vendor.id().processLabel()),
+                code: Some("ACP_EXITED".to_owned()),
+            });
+            self.broadcast(turnEvent(sessionId.to_owned(), false, None, None));
+        }
         let fromLog = self.features.historyLog;
         let method = if useResume || fromLog {
             "session/resume"
@@ -2617,13 +2068,7 @@ impl AcpHub {
 
         // `dsh` 对进程里已经活动的会话再 `session/resume` 会报 `session is already active`：本中枢认为它还绑在
         // 这条存活连接上（工具包开关变化后需要换注入的情形），先关掉再续接。
-        let activeHere = fromLog
-            && self.sessions.lock().get(sessionId).is_some_and(|s| {
-                s.conn
-                    .as_ref()
-                    .is_some_and(|bound| Arc::ptr_eq(bound, conn) && !bound.isClosed())
-            });
-        if activeHere {
+        if fromLog && alreadyBound && !conn.isClosed() {
             let _ = conn
                 .request(
                     "session/close",
@@ -2642,11 +2087,7 @@ impl AcpHub {
                     .get(sessionId)
                     .is_none_or(|s| s.messages.is_empty());
             if wanted {
-                let id = sessionId.to_owned();
-                tokio::task::spawn_blocking(move || dshLog::project(&id))
-                    .await
-                    .ok()
-                    .flatten()
+                dshLog::replay(sessionId).await
             } else {
                 None
             }
@@ -2657,24 +2098,31 @@ impl AcpHub {
         // 准备接收 `session/load` 回放的历史通知（回放期间不向外广播增量）。
         // 重放前先记下内存里已有的非零消息时间，供 transcript 缺失或无法定位时回退补齐。
         let previousTurns = {
+            let _order = self.liveOrder.lock();
             let mut guard = self.sessions.lock();
+            if conn.isClosed() {
+                return Err(self.connectionReset());
+            }
             let entry = guard
                 .entry(sessionId.to_owned())
                 .or_insert_with(|| SessionState::new(sessionId.to_owned(), dirStr.to_owned()));
-            let preserved = turnsFromMessages(&entry.messages);
+            let preserved = (self.vendor.id() == AcpVendorId::Agy)
+                .then(|| agyLog::TurnTimes::fromMessages(&entry.messages));
+            // 回放通知会先于载入回执到达，接收连接必须和回放状态一起设置。
+            entry.conn = Some(conn.clone());
             entry.directory = dirStr.to_owned();
             entry.loaded = false;
             // 走到这里说明会话不在当前 agy 进程里，之前的后台命令随旧进程结束了。
             entry.clearBackground();
             entry.background = false;
             entry.live.reset();
-            if !useResume && !fromLog {
+            entry.replaying = !useResume && !fromLog;
+            if entry.replaying {
                 entry.messages.clear();
                 entry.plan.clear();
                 entry.focus = None;
                 entry.contextUsage = None;
                 entry.stopReason = None;
-                entry.replaying = true;
             }
             preserved
         };
@@ -2685,7 +2133,7 @@ impl AcpHub {
             "cwd": dirStr,
             "mcpServers": mcpServers,
         });
-        self.attachAgySessionMeta(&mut loadParams, &mcpServers);
+        self.attachSessionMeta(&mut loadParams, &mcpServers);
         let res = conn
             .request(method, loadParams, Some(rpcTimeout))
             .await;
@@ -2693,11 +2141,16 @@ impl AcpHub {
         let res = match res {
             Ok(v) => v,
             Err(err) => {
-                self.revokeGrant(grant);
-                if let Some(entry) = self.sessions.lock().get_mut(sessionId) {
+                if let Some(entry) = self.sessions.lock().get_mut(sessionId)
+                    && entry.boundTo(conn)
+                {
                     entry.replaying = false;
                     entry.loaded = false;
+                    if !alreadyBound {
+                        entry.conn = None;
+                    }
                 }
+                self.revokeGrant(grant);
                 if self.authError(&err) {
                     self.meta.lock().authState = AcpAuthState::AuthRequired;
                     return Err(AcpError::authRequired("请先登录官方 Antigravity 账号"));
@@ -2706,39 +2159,20 @@ impl AcpHub {
             }
         };
 
-        let metaChanged = {
-            let mut meta = self.meta.lock();
-            let changed = meta.authState != AcpAuthState::Authenticated;
-            meta.authState = AcpAuthState::Authenticated;
-            changed
-        };
         let (configOptions, legacyModes) = self.sessionOptions(&res);
         let tier = parseTierInfo(&res);
-        let tierChanged = if tier.is_some() {
-            let mut meta = self.meta.lock();
-            let changed = meta.tier.as_ref().map(|t| (&t.id, &t.name))
-                != tier.as_ref().map(|t| (&t.id, &t.name));
-            meta.tier = tier.clone();
-            changed
-        } else {
-            false
-        };
-        if metaChanged || tierChanged {
-            self.broadcast(AcpStreamEvent::Status {
-                status: self.buildStatus(true),
-            });
-        }
-
         let (replaced, needAgyTimes) = {
             let mut guard = self.sessions.lock();
-            let entry = guard
-                .entry(sessionId.to_owned())
-                .or_insert_with(|| SessionState::new(sessionId.to_owned(), dirStr.to_owned()));
+            // 载入期间若已断连，迟到的成功回执也不能把会话重新标记为已就绪。
+            let Some(entry) = guard.get_mut(sessionId).filter(|entry| entry.boundTo(conn)) else {
+                drop(guard);
+                self.revokeGrant(grant);
+                return Err(self.connectionReset());
+            };
             entry.replaying = false;
             entry.loaded = true;
             entry.lastTouched = Instant::now();
             entry.browserSessionId = None;
-            entry.conn = Some(conn.clone());
             if let Some(history) = projected {
                 entry.messages = history.messages;
                 if !history.title.is_empty() {
@@ -2756,24 +2190,33 @@ impl AcpHub {
                 entry.presetMode = false;
             }
             if tier.is_some() {
-                entry.tier = tier;
+                entry.tier = tier.clone();
             }
             (replaced, needAgyTimes)
         };
+        let metaChanged = {
+            let mut meta = self.meta.lock();
+            let changed = meta.authState != AcpAuthState::Authenticated;
+            meta.authState = AcpAuthState::Authenticated;
+            changed
+        };
+        let tierChanged = if tier.is_some() {
+            let mut meta = self.meta.lock();
+            let changed = meta.tier.as_ref().map(|t| (&t.id, &t.name))
+                != tier.as_ref().map(|t| (&t.id, &t.name));
+            meta.tier = tier;
+            changed
+        } else {
+            false
+        };
+        if metaChanged || tierChanged {
+            self.broadcast(AcpStreamEvent::Status {
+                status: self.buildStatus(true),
+            });
+        }
+
         if needAgyTimes {
-            let sid = sessionId.to_owned();
-            let transcriptTurns = tokio::task::spawn_blocking(move || loadAgyTranscriptTurns(&sid))
-                .await
-                .unwrap_or_default();
-            let mut guard = self.sessions.lock();
-            if let Some(entry) = guard.get_mut(sessionId) {
-                if !transcriptTurns.is_empty() {
-                    hydrateMessageTimestamps(&mut entry.messages, &transcriptTurns);
-                }
-                if !previousTurns.is_empty() && entry.messages.iter().any(|m| m.createdAt == 0) {
-                    hydrateMessageTimestamps(&mut entry.messages, &previousTurns);
-                }
-            }
+            self.fillReplayTimes(sessionId, previousTurns).await;
         }
         self.revokeGrant(replaced);
         self.applyRememberedMode(conn, sessionId).await;
@@ -2791,6 +2234,14 @@ impl AcpHub {
     ) -> Result<Arc<AcpConnection>, AcpError> {
         let loadLock = self.sessionLoadLocks.get(sessionId);
         let _loadGuard = loadLock.lock().await;
+        self.sessionConnection(sessionId).await
+    }
+
+    /// 调用方已持有该会话的加载锁。
+    async fn sessionConnection(
+        self: &Arc<Self>,
+        sessionId: &str,
+    ) -> Result<Arc<AcpConnection>, AcpError> {
         let (directory, boundConn, ready) = {
             let guard = self.sessions.lock();
             let Some(state) = guard.get(sessionId) else {
@@ -2803,7 +2254,7 @@ impl AcpHub {
                 ));
             };
             let alive = state.conn.as_ref().is_some_and(|c| !c.isClosed());
-            let ready = alive && (state.running || (state.loaded && !state.replaying));
+            let ready = alive && (state.running() || (state.loaded && !state.replaying));
             (state.directory.clone(), state.conn.clone(), ready)
         };
         if ready
@@ -2816,7 +2267,7 @@ impl AcpHub {
         let conn = self.ensureWorkspaceConnected(&directory).await?;
         let alreadyLoaded = self.sessions.lock().get(sessionId).is_some_and(|s| {
             s.conn.as_ref().is_some_and(|c| Arc::ptr_eq(c, &conn))
-                && (s.running || (s.loaded && !s.replaying))
+                && (s.running() || (s.loaded && !s.replaying))
         });
         if !alreadyLoaded {
             self.loadSessionOnConn(&conn, sessionId, &directory, false, false)
@@ -2993,7 +2444,7 @@ impl AcpHub {
             "cwd": directory,
             "mcpServers": mcpServers,
         });
-        self.attachAgySessionMeta(&mut forkParams, &mcpServers);
+        self.attachSessionMeta(&mut forkParams, &mcpServers);
         let res = conn
             .request("session/fork", forkParams, Some(rpcTimeout))
             .await
@@ -3035,7 +2486,7 @@ impl AcpHub {
         let replaced = {
             let mut guard = self.sessions.lock();
             if let Some(early) = self.earlyUpdates.lock().remove(&newSessionId) {
-                applyEarlyUpdates(&mut state, early);
+                early.apply(&mut state);
             }
             let replaced = guard
                 .get_mut(&newSessionId)
@@ -3380,6 +2831,49 @@ impl AcpHub {
         }
     }
 
+    /// 只处理当前批次的回执。旧回执和仍有在途追加输入的批次不清理卡片与实时片段。
+    fn finishPrompt(&self, sid: String, turnId: Uuid, response: Result<Value, JsonRpcError>) {
+        let usage = response.as_ref().ok().and_then(|val| val.get("usage")).and_then(parseUsage);
+        let response = response.map(|val| {
+            val.get("stopReason").and_then(Value::as_str).unwrap_or("end_turn").to_owned()
+        });
+        let settlement = {
+            let mut sessions = self.sessions.lock();
+            let Some(state) = sessions.get_mut(&sid) else { return; };
+            state.settlePrompt(turnId, response.as_deref().ok(), usage.as_ref())
+        };
+        if matches!(settlement, Settlement::Stale) {
+            return;
+        }
+        let authNeeded = response.as_ref().is_err_and(|error| self.authError(error));
+        if authNeeded {
+            self.meta.lock().authState = AcpAuthState::AuthRequired;
+        }
+        let Settlement::Finished { background } = settlement else { return; };
+
+        self.cancelPendingForSession(&sid);
+        self.finishLive(std::slice::from_ref(&sid));
+        let event = match response {
+            Ok(stopReason) => AcpStreamEvent::TurnDone {
+                sessionId: sid.clone(),
+                stopReason,
+                usage: usage.clone(),
+            },
+            Err(err) => {
+                let code = if authNeeded {
+                    Some("ACP_AUTH_REQUIRED".to_owned())
+                } else if err.code == -32099 {
+                    Some("ACP_EXITED".to_owned())
+                } else {
+                    None
+                };
+                AcpStreamEvent::TurnError {sessionId:sid.clone(),message:err.message,code}
+            }
+        };
+        self.broadcast(event);
+        self.broadcast(turnEvent(sid, false, Some(background), usage));
+    }
+
     pub async fn promptSession(
         self: &Arc<Self>,
         sessionId: &str,
@@ -3405,22 +2899,31 @@ impl AcpHub {
             return Err(AcpError::bad("ACP_EMPTY_PROMPT", "发送内容不能为空"));
         }
 
-        let conn = self.ensureSessionReady(sessionId).await?;
+        // 沿用载入锁，把开始与结算的短操作和同名会话的关闭、重开排成同一顺序。
+        let loadLock = self.sessionLoadLocks.get(sessionId);
+        let start = loadLock.lock().await;
+        let conn = self.sessionConnection(sessionId).await?;
+        let messageId = Uuid::new_v4();
         let userMessage = AcpMessage {
-            id: Uuid::new_v4().to_string(),
+            id: messageId.to_string(),
             role: "user".to_owned(),
-            text: request.text.clone(),
+            text: request.text,
             parts: Vec::new(),
             attachments: displayAttachments,
             createdAt: nowMs(),
         };
 
-        let steered = {
+        // 与断连共用排序锁，避免先发结束、后发迟到的开始。索引写盘和模型桥通知在锁外。
+        let order = self.liveOrder.lock();
+        let (turnId, steered) = {
             let mut guard = self.sessions.lock();
             let Some(state) = guard.get_mut(sessionId) else {
                 return Err(AcpError::notFound("ACP_SESSION_NOT_FOUND", "会话不存在"));
             };
-            let wasRunning = state.activePrompts > 0 || state.running;
+            if !state.boundTo(&conn) || conn.isClosed() {
+                return Err(self.connectionReset());
+            }
+            let wasRunning = state.running();
             // 不支持回合中追加输入的内核（`dsh`）：前端把这类输入排队等回合结束，这里是兜底。
             if wasRunning && !self.features.steering {
                 return Err(AcpError::conflict(
@@ -3428,21 +2931,18 @@ impl AcpHub {
                     "上一回合仍在进行，请等它结束后再发送",
                 ));
             }
-            state.activePrompts += 1;
-            state.running = true;
-            state.stopReason = None;
-            state.focus = None;
-            if !wasRunning {
-                state.startedAtMs = Some(i64::try_from(nowMs()).unwrap_or(i64::MAX));
-            }
-            state.conn = Some(conn.clone());
-            state.lastTouched = Instant::now();
-            // 回合开始后的输出都归这个回合；还在跑的后台命令照常跟踪，回合结束时再看。
-            state.autonomous = false;
-            state.background = false;
-            state.messages.push(userMessage.clone());
-            wasRunning
+            (state.beginPrompt(messageId, &userMessage), wasRunning)
         };
+        self.broadcast(AcpStreamEvent::TurnStart {
+            sessionId: sessionId.to_owned(),
+            promptId: request.promptId.filter(|id| Uuid::parse_str(id).is_ok()),
+            userMessage: Some(userMessage),
+        });
+        if !steered {
+            self.broadcast(turnEvent(sessionId.to_owned(), true, Some(false), None));
+        }
+        drop(order);
+
         // 发提示词前让模型桥重算一次目录（不等结果，有变化才推送）。
         self.refreshCatalogFor(&conn);
         // 仅在用户真实发出请求后才登记到工作区会话索引，切换模式空草稿不落左栏。
@@ -3450,28 +2950,8 @@ impl AcpHub {
         self.historyProbes.lock().remove(sessionId);
         self.recordSessionDir(sessionId, &directory);
 
-        self.broadcast(AcpStreamEvent::TurnStart {
-            sessionId: sessionId.to_owned(),
-            promptId: request.promptId.filter(|id| Uuid::parse_str(id).is_ok()),
-            userMessage: Some(userMessage),
-        });
-        if !steered {
-            self.broadcast(AcpStreamEvent::SessionUpdated {
-                sessionId: sessionId.to_owned(),
-                title: None,
-                configOptions: None,
-                commands: None,
-                running: Some(true),
-                usage: None,
-                contextUsage: None,
-                plan: None,
-                focus: Some(String::new()),
-                background: Some(false),
-                router: None,
-                browserSessionId: None,
-            });
-        }
-
+        // 等待远端回执期间不持锁，允许追加输入、关闭以及取消。
+        drop(start);
         let hub = self.clone();
         let sid = sessionId.to_owned();
         tokio::spawn(async move {
@@ -3486,127 +2966,8 @@ impl AcpHub {
                 )
                 .await;
 
-            match res {
-                Ok(val) => {
-                    let stopReason = val
-                        .get("stopReason")
-                        .and_then(Value::as_str)
-                        .unwrap_or("end_turn")
-                        .to_owned();
-                    let usage = val.get("usage").and_then(parseUsage);
-                    let mut background = false;
-                    let finished = {
-                        let mut guard = hub.sessions.lock();
-                        if let Some(state) = guard.get_mut(&sid) {
-                            let wasActive = state.activePrompts > 0;
-                            state.activePrompts = state.activePrompts.saturating_sub(1);
-                            if usage.is_some() {
-                                state.usage = usage.clone();
-                            }
-                            if wasActive && state.activePrompts == 0 {
-                                state.running = false;
-                                state.startedAtMs = None;
-                                state.focus = None;
-                                state.stopReason = Some(stopReason.clone());
-                                if let Some(last) = state.messages.last_mut()
-                                    && last.role == "assistant"
-                                {
-                                    last.createdAt = nowMs();
-                                }
-                                // 取消会让 agy 结束它的命令；正常结束时还没跑完的非守护命令转入后台运行态。
-                                if stopReason == "cancelled" {
-                                    state.clearBackground();
-                                }
-                                state.background = state.backgroundNow();
-                                background = state.background;
-                                true
-                            } else {
-                                false
-                            }
-                        } else {
-                            false
-                        }
-                    };
-                    if finished {
-                        hub.cancelPendingForSession(&sid);
-                        // 回合结束：没定稿的实时预览（失败或被取消的那次生成）撤回。
-                        hub.finishLive(std::slice::from_ref(&sid));
-                        hub.broadcast(AcpStreamEvent::TurnDone {
-                            sessionId: sid.clone(),
-                            stopReason,
-                            usage: usage.clone(),
-                        });
-                        hub.broadcast(AcpStreamEvent::SessionUpdated {
-                            sessionId: sid,
-                            title: None,
-                            configOptions: None,
-                            commands: None,
-                            running: Some(false),
-                            usage,
-                            contextUsage: None,
-                            plan: None,
-                            focus: Some(String::new()),
-                            background: Some(background),
-                            router: None,
-                            browserSessionId: None,
-                        });
-                    }
-                }
-                Err(err) => {
-                    let authNeeded = hub.authError(&err);
-                    if authNeeded {
-                        hub.meta.lock().authState = AcpAuthState::AuthRequired;
-                    }
-                    let finished = {
-                        let mut guard = hub.sessions.lock();
-                        if let Some(state) = guard.get_mut(&sid) {
-                            let wasActive = state.activePrompts > 0;
-                            state.activePrompts = state.activePrompts.saturating_sub(1);
-                            if wasActive && state.activePrompts == 0 {
-                                state.running = false;
-                                state.startedAtMs = None;
-                                state.clearBackground();
-                                state.background = false;
-                                true
-                            } else {
-                                false
-                            }
-                        } else {
-                            false
-                        }
-                    };
-                    if finished {
-                        let code = if authNeeded {
-                            Some("ACP_AUTH_REQUIRED".to_owned())
-                        } else if err.code == -32099 {
-                            Some("ACP_EXITED".to_owned())
-                        } else {
-                            None
-                        };
-                        hub.cancelPendingForSession(&sid);
-                        hub.finishLive(std::slice::from_ref(&sid));
-                        hub.broadcast(AcpStreamEvent::TurnError {
-                            sessionId: sid.clone(),
-                            message: err.message,
-                            code,
-                        });
-                        hub.broadcast(AcpStreamEvent::SessionUpdated {
-                            sessionId: sid,
-                            title: None,
-                            configOptions: None,
-                            commands: None,
-                            running: Some(false),
-                            usage: None,
-                            contextUsage: None,
-                            plan: None,
-                            focus: Some(String::new()),
-                            background: Some(false),
-                            router: None,
-                            browserSessionId: None,
-                        });
-                    }
-                }
-            }
+            let _finish = loadLock.lock().await;
+            hub.finishPrompt(sid, turnId, res);
         });
 
         Ok(AcpPromptResponse {
@@ -3631,7 +2992,7 @@ impl AcpHub {
         // 没有进行中的回合时停的是后台命令与 agy 自己接着的输出（agy 收到 session/cancel 会结束它的命令）：
         // 不会再有回合结束来收尾，这里直接收起后台运行态。
         if let Some(state) = self.sessions.lock().get_mut(sessionId)
-            && state.activePrompts == 0
+            && !state.running()
         {
             state.clearBackground();
         }
@@ -3836,12 +3197,12 @@ impl AcpHub {
 
         let running = sessions
             .values()
-            .filter(|s| s.running || s.activePrompts > 0)
+            .filter(|s| s.running())
             .map(|s| AcpPulseRunningSession {
                 sessionId: s.sessionId.clone(),
                 directory: s.directory.clone(),
                 title: s.title.clone(),
-                startedAtMs: s.startedAtMs,
+                startedAtMs: s.startedAtMs(),
             })
             .collect();
 
@@ -3984,7 +3345,7 @@ impl AcpHub {
             sessionId: state.sessionId.clone(),
             directory: state.directory.clone(),
             title: state.title.clone(),
-            running: state.running,
+            running: state.running(),
             background: state.background,
             configOptions: state.configOptions.clone(),
             commands: state.commands.clone(),
@@ -4096,76 +3457,14 @@ impl AcpHub {
                         }
                         hub.cancelPendingForConn(&conn);
 
-                        // 只清理绑定到这条已断开连接的会话与授权，不影响其他工程的活跃进程与会话。
-                        let mut runningIds = Vec::new();
-                        let mut backgroundIds = Vec::new();
-                        let mut revokedGrants = Vec::new();
-                        let mut connSessions = Vec::new();
-                        {
-                            let mut sessions = hub.sessions.lock();
-                            for (id, state) in sessions.iter_mut() {
-                                if !state
-                                    .conn
-                                    .as_ref()
-                                    .is_some_and(|c| Arc::ptr_eq(c, &conn))
-                                {
-                                    continue;
-                                }
-                                state.conn = None;
-                                state.loaded = false;
-                                state.replaying = false;
-                                connSessions.push(id.clone());
-                                if state.running || state.activePrompts > 0 {
-                                    state.running = false;
-                                    state.activePrompts = 0;
-                                    state.startedAtMs = None;
-                                    runningIds.push(id.clone());
-                                }
-                                // 后台命令随该工程的 agy 进程一起结束了。
-                                state.clearBackground();
-                                if std::mem::take(&mut state.background) {
-                                    backgroundIds.push(id.clone());
-                                }
-                                if let Some(grant) = state.toolkitGrant.take() {
-                                    revokedGrants.push(grant);
-                                }
-                            }
-                        }
-                        for grant in revokedGrants {
-                            hub.revokeGrant(Some(grant));
-                        }
-                        hub.finishLive(&connSessions);
-                        for sid in &backgroundIds {
-                            hub.broadcast(backgroundEvent(sid.clone(), false));
-                        }
                         let label = hub.vendor.id().processLabel();
                         let exitMsg = if stderr.is_empty() {
                             format!("{label} 进程意外断开")
                         } else {
                             format!("{label} 进程意外断开：{stderr}")
                         };
-                        for sid in &runningIds {
-                            hub.broadcast(AcpStreamEvent::TurnError {
-                                sessionId: sid.clone(),
-                                message: exitMsg.clone(),
-                                code: Some("ACP_EXITED".to_owned()),
-                            });
-                            hub.broadcast(AcpStreamEvent::SessionUpdated {
-                                sessionId: sid.clone(),
-                                title: None,
-                                configOptions: None,
-                                commands: None,
-                                running: Some(false),
-                                usage: None,
-                                contextUsage: None,
-                                plan: None,
-                                focus: Some(String::new()),
-                                background: None,
-                                router: None,
-                                browserSessionId: None,
-                            });
-                        }
-                        if stillTracked || !runningIds.is_empty() || !backgroundIds.is_empty() {
+                        let statusChanged = hub.disconnectSessions(Some(&conn), &exitMsg);
+                        if stillTracked || statusChanged {
                             let status = hub.buildStatus(anyConnected);
                             hub.broadcast(AcpStreamEvent::Status { status });
                         }
@@ -4304,48 +3603,7 @@ impl AcpHub {
             .or_insert_with(|| EarlySessionUpdates::new(connPtr));
         entry.connPtr = connPtr;
         entry.updatedAt = now;
-        match kind {
-            "config_option_update" => {
-                if let Some(raw) = update.get("configOptions") {
-                    let opts = parseConfigOptions(raw);
-                    if !opts.is_empty() {
-                        if opts.iter().any(isModeOption) {
-                            entry.currentModeId = None;
-                        }
-                        entry.configOptions = Some(opts);
-                    }
-                }
-            }
-            "current_mode_update" => {
-                if let Some(modeId) = update.get("currentModeId").and_then(Value::as_str) {
-                    entry.currentModeId = Some(modeId.to_owned());
-                }
-            }
-            "available_commands_update" => {
-                if let Some(raw) = update.get("availableCommands") {
-                    entry.commands = Some(parseCommands(raw));
-                }
-            }
-            "usage_update" => {
-                if let Some(ctxUsage) = parseContextUsage(update) {
-                    entry.contextUsage = Some(ctxUsage);
-                }
-            }
-            "plan" | "plan_update" => {
-                if let Some(plan) = parsePlanUpdate(update) {
-                    entry.plan = Some(plan);
-                }
-            }
-            "plan_removed" => {
-                entry.plan = Some(Vec::new());
-            }
-            "session_info_update" => {
-                if let Some(title) = update.get("title").and_then(Value::as_str) {
-                    entry.title = Some(title.to_owned());
-                }
-            }
-            _ => {}
-        }
+        entry.record(kind, update);
     }
 
     fn handleSessionUpdate(self: &Arc<Self>, conn: &Arc<AcpConnection>, params: &Value) {
@@ -4374,286 +3632,19 @@ impl AcpHub {
         }
 
         let order = self.liveOrder.lock();
-        let mut broadcastEvents = Vec::new();
-        let mut settle = false;
-        {
+        let (broadcastEvents, settle) = {
             let mut guard = self.sessions.lock();
             let Some(state) = guard.get_mut(sessionId) else {
-                // 不为未知或已关闭会话在 `self.sessions` 新建条目；仅在当前连接存在在途创建时暂存初始化/配置类通知。
+                // 不为未知或已关闭会话创建条目，仅在连接还有在途创建时暂存配置。
                 self.bufferEarlyUpdate(conn, sessionId, kind, update);
                 return;
             };
-            let replaying = state.replaying;
-            let eventTime = extractUpdateTimestamp(update)
-                .unwrap_or_else(|| if replaying { 0 } else { nowMs() });
-            // 回合外实时收到的正文与思考：agy 在后台命令跑完后自己接着输出（工具调用在下面单独判断）。
-            if !replaying && matches!(kind, "agent_message_chunk" | "agent_thought_chunk") {
-                settle = state.noteActivity();
+            // 同名会话可能已交给新进程。只看连接身份，不能按 loaded 过滤载入中的回放。
+            if !state.boundTo(conn) {
+                return;
             }
-
-            // `dsh` 实时预览对账：定稿的思考与正文先和实时尾巴核对，已显示过的不再重复下发（`live.rs`）。
-            let mut consumed = false;
-            if !replaying {
-                match kind {
-                    "agent_message_chunk" | "agent_thought_chunk" => {
-                        if let Some(text) = update.get("content").and_then(extractContentText).filter(|t| !t.is_empty()) {
-                            let liveKind = if kind == "agent_thought_chunk" { AcpLiveKind::Thinking } else { AcpLiveKind::Text };
-                            let messageId = update.get("messageId").and_then(Value::as_str);
-                            let (steps, used) = state.live.content(sessionId, liveKind, &text, messageId);
-                            state.applyLive(steps, eventTime, &mut broadcastEvents);
-                            consumed = used;
-                        }
-                    }
-                    "tool_call" | "tool_call_update" | "usage_update" | "plan" | "plan_update" | "plan_removed" => {
-                        let toolCallId = if kind == "tool_call" { update.get("toolCallId").and_then(Value::as_str) } else { None };
-                        broadcastEvents.extend(state.live.boundary(sessionId, toolCallId));
-                    }
-                    _ => {}
-                }
-            }
-
-            match kind {
-                "user_message_chunk" => {
-                    if replaying
-                        && let Some(text) = update.get("content").and_then(extractContentText)
-                    {
-                        state.pushUserChunk(&text, eventTime);
-                    }
-                }
-                "agent_message_chunk" if !consumed => {
-                    if let Some(content) = update.get("content") {
-                        if let Some(text) = extractContentText(content)
-                            && !text.is_empty()
-                        {
-                            state.pushAssistantText(&text, eventTime);
-                            if !replaying {
-                                broadcastEvents.push(AcpStreamEvent::TurnText {
-                                    sessionId: sessionId.to_owned(),
-                                    delta: text,
-                                });
-                            }
-                        } else if let Some(part) = extractRichContentPart(content) {
-                            state.pushAssistantPart(part.clone(), eventTime);
-                            if !replaying {
-                                broadcastEvents.push(AcpStreamEvent::TurnPart {
-                                    sessionId: sessionId.to_owned(),
-                                    part,
-                                });
-                            }
-                        }
-                    }
-                }
-                "agent_thought_chunk" if !consumed => {
-                    if let Some(text) = update.get("content").and_then(extractContentText)
-                        && !text.is_empty()
-                    {
-                        state.pushAssistantThinking(&text, eventTime);
-                        if !replaying {
-                            broadcastEvents.push(AcpStreamEvent::TurnThinking {
-                                sessionId: sessionId.to_owned(),
-                                delta: text,
-                            });
-                        }
-                    }
-                }
-                "tool_call" | "tool_call_update" => {
-                    if let Some(tool) = parseToolCall(update) {
-                        let wasOpen = state.openCommands.contains(&tool.toolCallId);
-                        let merged = state.upsertToolCall(tool, eventTime);
-                        // 同步提取 `agy` 原生任务清单（`update_steps`）与活动焦点（`update_focus`），历史回放时同样重建最新清单。
-                        let updatedPlan = extractStepsFromTool(&merged);
-                        let updatedFocus = extractFocusFromTool(&merged);
-                        if let Some(ref plan) = updatedPlan {
-                            state.plan = plan.clone();
-                        }
-                        if let Some(ref focus) = updatedFocus {
-                            state.focus = Some(focus.clone());
-                        }
-                        if !replaying {
-                            // 进行中的工具调用，或正在跟踪的后台命令跑完（agy 随后会醒来汇报）才算回合外的活动；
-                            // 停止后 agy 收尾已取消的命令发来的结束更新不算，免得刚停下又亮起后台运行态。
-                            if wasOpen || matches!(merged.status.as_str(), "pending" | "in_progress") {
-                                settle = state.noteActivity();
-                            }
-                            state.trackCommand(&merged);
-                            broadcastEvents.push(AcpStreamEvent::TurnTool {
-                                sessionId: sessionId.to_owned(),
-                                tool: merged,
-                            });
-                            if updatedPlan.is_some() || updatedFocus.is_some() {
-                                broadcastEvents.push(AcpStreamEvent::SessionUpdated {
-                                    sessionId: sessionId.to_owned(),
-                                    title: None,
-                                    configOptions: None,
-                                    commands: None,
-                                    running: None,
-                                    usage: None,
-                                    contextUsage: None,
-                                    plan: updatedPlan,
-                                    focus: updatedFocus,
-                                    background: None,
-                                    router: None,
-                                    browserSessionId: None,
-                                });
-                            }
-                        }
-                    }
-                }
-                "plan" | "plan_update" => {
-                    if let Some(plan) = parsePlanUpdate(update) {
-                        state.plan = plan.clone();
-                        if !replaying {
-                            broadcastEvents.push(AcpStreamEvent::SessionUpdated {
-                                sessionId: sessionId.to_owned(),
-                                title: None,
-                                configOptions: None,
-                                commands: None,
-                                running: None,
-                                usage: None,
-                                contextUsage: None,
-                                plan: Some(plan),
-                                focus: None,
-                                background: None,
-                                router: None,
-                                browserSessionId: None,
-                            });
-                        }
-                    }
-                }
-                "plan_removed" => {
-                    state.plan.clear();
-                    if !replaying {
-                        broadcastEvents.push(AcpStreamEvent::SessionUpdated {
-                            sessionId: sessionId.to_owned(),
-                            title: None,
-                            configOptions: None,
-                            commands: None,
-                            running: None,
-                            usage: None,
-                            contextUsage: None,
-                            plan: Some(Vec::new()),
-                            focus: None,
-                            background: None,
-                            router: None,
-                            browserSessionId: None,
-                        });
-                    }
-                }
-                "usage_update" => {
-                    if let Some(ctxUsage) = parseContextUsage(update) {
-                        state.contextUsage = Some(ctxUsage.clone());
-                        if !replaying {
-                            broadcastEvents.push(AcpStreamEvent::SessionUpdated {
-                                sessionId: sessionId.to_owned(),
-                                title: None,
-                                configOptions: None,
-                                commands: None,
-                                running: None,
-                                usage: None,
-                                contextUsage: Some(ctxUsage),
-                                plan: None,
-                                focus: None,
-                                background: None,
-                                router: None,
-                                browserSessionId: None,
-                            });
-                        }
-                    }
-                }
-                "session_info_update" => {
-                    if let Some(title) = update.get("title").and_then(Value::as_str) {
-                        state.title = title.to_owned();
-                        if !replaying {
-                            broadcastEvents.push(AcpStreamEvent::SessionUpdated {
-                                sessionId: sessionId.to_owned(),
-                                title: Some(state.title.clone()),
-                                configOptions: None,
-                                commands: None,
-                                running: None,
-                                usage: None,
-                                contextUsage: None,
-                                plan: None,
-                                focus: None,
-                                background: None,
-                                router: None,
-                                browserSessionId: None,
-                            });
-                        }
-                    }
-                }
-                "config_option_update" => {
-                    if let Some(raw) = update.get("configOptions") {
-                        state.replaceConfigOptions(parseConfigOptions(raw));
-                        if !replaying {
-                            broadcastEvents.push(AcpStreamEvent::SessionUpdated {
-                                sessionId: sessionId.to_owned(),
-                                title: None,
-                                configOptions: Some(state.configOptions.clone()),
-                                commands: None,
-                                running: None,
-                                usage: None,
-                                contextUsage: None,
-                                plan: None,
-                                focus: None,
-                                background: None,
-                                router: None,
-                                browserSessionId: None,
-                            });
-                        }
-                    }
-                }
-                // 旧版会话模式的切换通知：agy 自己切了模式（如规划结束后）时同步到模式项。
-                "current_mode_update" => {
-                    if let Some(modeId) = update.get("currentModeId").and_then(Value::as_str)
-                        && let Some(option) = state.configOptions.iter_mut().find(|o| isModeOption(o))
-                    {
-                        option.currentValue = modeId.to_owned();
-                        if !replaying {
-                            broadcastEvents.push(AcpStreamEvent::SessionUpdated {
-                                sessionId: sessionId.to_owned(),
-                                title: None,
-                                configOptions: Some(state.configOptions.clone()),
-                                commands: None,
-                                running: None,
-                                usage: None,
-                                contextUsage: None,
-                                plan: None,
-                                focus: None,
-                                background: None,
-                                router: None,
-                                browserSessionId: None,
-                            });
-                        }
-                    }
-                }
-                "available_commands_update" => {
-                    if let Some(raw) = update.get("availableCommands") {
-                        let cmds = parseCommands(raw);
-                        state.commands = cmds.clone();
-                        if !replaying {
-                            broadcastEvents.push(AcpStreamEvent::SessionUpdated {
-                                sessionId: sessionId.to_owned(),
-                                title: None,
-                                configOptions: None,
-                                commands: Some(cmds),
-                                running: None,
-                                usage: None,
-                                contextUsage: None,
-                                plan: None,
-                                focus: None,
-                                background: None,
-                                router: None,
-                                browserSessionId: None,
-                            });
-                        }
-                    }
-                }
-                _ => {
-                    // 协议扩展出的未知 sessionUpdate 类型宽容忽略，保证向前兼容。
-                }
-            }
-        }
-
+            state.applyUpdate(kind, update)
+        };
         for event in broadcastEvents {
             self.broadcast(event);
         }
@@ -4703,459 +3694,6 @@ fn encodeEvent(event: &AcpStreamEvent) -> Option<Bytes> {
     Some(Bytes::from(bytes))
 }
 
-fn nowMs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
-pub(super) fn parseTimestampValue(value: &Value) -> Option<u64> {
-    if let Some(n) = value.as_u64() {
-        return (n > 0).then(|| if n < 10_000_000_000 { n * 1000 } else { n });
-    }
-    if let Some(f) = value.as_f64()
-        && f.is_finite()
-        && f > 0.0
-    {
-        let n = f as u64;
-        return Some(if n < 10_000_000_000 { n * 1000 } else { n });
-    }
-    let raw = value.as_str()?.trim();
-    parseRfc3339Ms(raw)
-}
-
-fn parseRfc3339Ms(raw: &str) -> Option<u64> {
-    // 解析标准 YYYY-MM-DDTHH:MM:SS(.fff)?(Z|+HH:MM|-HH:MM)
-    let bytes = raw.as_bytes();
-    if bytes.len() < 20 || bytes[4] != b'-' || bytes[7] != b'-' || !matches!(bytes[10], b'T' | b't' | b' ') || bytes[13] != b':' || bytes[16] != b':' {
-        return None;
-    }
-    let year: i64 = raw.get(0..4)?.parse().ok()?;
-    let month: u32 = raw.get(5..7)?.parse().ok()?;
-    let day: u32 = raw.get(8..10)?.parse().ok()?;
-    let hour: u32 = raw.get(11..13)?.parse().ok()?;
-    let minute: u32 = raw.get(14..16)?.parse().ok()?;
-    let second: u32 = raw.get(17..19)?.parse().ok()?;
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 60 {
-        return None;
-    }
-    let mut pos = 19usize;
-    let mut millis: i64 = 0;
-    if bytes.get(pos) == Some(&b'.') {
-        pos += 1;
-        let fracStart = pos;
-        while bytes.get(pos).is_some_and(u8::is_ascii_digit) {
-            pos += 1;
-        }
-        let frac = raw.get(fracStart..pos)?;
-        if frac.is_empty() {
-            return None;
-        }
-        let mut scale = 100i64;
-        for b in frac.bytes().take(3) {
-            millis += i64::from(b - b'0') * scale;
-            scale /= 10;
-        }
-    }
-    let tz = raw.get(pos..)?;
-    let offsetSec: i64 = if tz == "Z" || tz == "z" {
-        0
-    } else if tz.len() == 6 && matches!(tz.as_bytes()[0], b'+' | b'-') && tz.as_bytes()[3] == b':' {
-        let sign = if tz.as_bytes()[0] == b'-' { -1 } else { 1 };
-        let tzH: i64 = tz.get(1..3)?.parse().ok()?;
-        let tzM: i64 = tz.get(4..6)?.parse().ok()?;
-        if tzH > 23 || tzM > 59 {
-            return None;
-        }
-        sign * (tzH * 3600 + tzM * 60)
-    } else {
-        return None;
-    };
-    let y = year - i64::from(month <= 2);
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let m = i64::from(month);
-    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + i64::from(day) - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146097 + doe - 719468;
-    let secs = days * 86_400 + i64::from(hour) * 3600 + i64::from(minute) * 60 + i64::from(second) - offsetSec;
-    u64::try_from(secs.checked_mul(1000)?.checked_add(millis)?).ok()
-}
-
-fn extractUpdateTimestamp(update: &serde_json::Map<String, Value>) -> Option<u64> {
-    update
-        .get("timestamp")
-        .and_then(parseTimestampValue)
-        .or_else(|| update.get("createdAt").and_then(parseTimestampValue))
-        .or_else(|| {
-            update
-                .get("_meta")
-                .and_then(Value::as_object)
-                .and_then(|meta| {
-                    meta.get("timestamp")
-                        .and_then(parseTimestampValue)
-                        .or_else(|| meta.get("createdAt").and_then(parseTimestampValue))
-                })
-        })
-}
-
-const maxAgyTranscriptBytes: u64 = 64 * 1024 * 1024;
-const textHintMaxChars: usize = 120;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct TranscriptTurn {
-    role: &'static str,
-    createdAt: u64,
-    textHint: String,
-}
-
-#[derive(Deserialize)]
-struct AgyTranscriptLine {
-    #[serde(rename = "type", default)]
-    kind: String,
-    #[serde(default)]
-    source: String,
-    #[serde(default)]
-    created_at: String,
-    #[serde(default)]
-    content: String,
-    #[serde(default)]
-    thinking: String,
-    #[serde(default)]
-    tool_calls: Vec<serde::de::IgnoredAny>,
-    #[serde(default)]
-    media: Vec<serde::de::IgnoredAny>,
-}
-
-/// 严格校验 `agy` 会话 ID：仅允许 ASCII 字母、数字、`-` 与 `_`，阻断路径穿越。
-fn validAgySessionId(sessionId: &str) -> bool {
-    !sessionId.is_empty()
-        && sessionId.len() <= 128
-        && sessionId
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-}
-
-/// 定位本机 `agy` 非凭据会话记录 `brain/<sessionId>/.system_generated/logs/transcript.jsonl`（绝不触碰任何认证文件）。
-fn agyTranscriptPath(sessionId: &str) -> Option<PathBuf> {
-    if !validAgySessionId(sessionId) {
-        return None;
-    }
-    #[cfg(windows)]
-    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"));
-    #[cfg(not(windows))]
-    let home = std::env::var_os("HOME");
-    let home = PathBuf::from(home?);
-    Some(
-        home.join(".gemini")
-            .join("antigravity-cli")
-            .join("brain")
-            .join(sessionId)
-            .join(".system_generated")
-            .join("logs")
-            .join("transcript.jsonl"),
-    )
-}
-
-fn normalizeTextHint(raw: &str) -> String {
-    let mut out = String::new();
-    let mut count = 0usize;
-    for word in raw.split_whitespace() {
-        if count > 0 {
-            if count >= textHintMaxChars {
-                break;
-            }
-            out.push(' ');
-            count += 1;
-        }
-        for ch in word.chars() {
-            if count >= textHintMaxChars {
-                break;
-            }
-            out.push(ch);
-            count += 1;
-        }
-        if count >= textHintMaxChars {
-            break;
-        }
-    }
-    out
-}
-
-fn extractAgyUserRequest(content: &str) -> &str {
-    if let Some((_, rest)) = content.split_once("<USER_REQUEST>")
-        && let Some((inner, _)) = rest.split_once("</USER_REQUEST>")
-    {
-        return inner.trim();
-    }
-    content.trim()
-}
-
-fn turnsFromMessages(messages: &[AcpMessage]) -> Vec<TranscriptTurn> {
-    messages
-        .iter()
-        .filter_map(|msg| {
-            let role = match msg.role.as_str() {
-                "user" => "user",
-                "assistant" => "assistant",
-                _ => return None,
-            };
-            Some(TranscriptTurn {
-                role,
-                createdAt: msg.createdAt,
-                textHint: if role == "user" {
-                    normalizeTextHint(&msg.text)
-                } else {
-                    String::new()
-                },
-            })
-        })
-        .collect()
-}
-
-fn readAgyTranscriptTurnsFromPath(path: &Path) -> Vec<TranscriptTurn> {
-    let Ok(file) = std::fs::File::open(path) else {
-        return Vec::new();
-    };
-    let mut reader = BufReader::new(file.take(maxAgyTranscriptBytes));
-    let mut turns: Vec<TranscriptTurn> = Vec::new();
-    let mut line = String::new();
-    loop {
-        line.clear();
-        match reader.read_line(&mut line) {
-            Ok(0) => break,
-            Ok(_) => {}
-            Err(_) => break,
-        }
-        // 跳过占绝大多数体积的 GENERIC / SYSTEM_MESSAGE / CHECKPOINT 行，避免无谓 JSON 解析。
-        if !line.contains("\"USER_INPUT\"")
-            && !line.contains("\"PLANNER_RESPONSE\"")
-            && !line.contains("\"ERROR_MESSAGE\"")
-        {
-            continue;
-        }
-        let Ok(parsed) = serde_json::from_str::<AgyTranscriptLine>(&line) else {
-            continue;
-        };
-        let ts = parseRfc3339Ms(parsed.created_at.trim()).unwrap_or(0);
-        match parsed.kind.as_str() {
-            "USER_INPUT" => {
-                if parsed.source == "SYSTEM" {
-                    continue;
-                }
-                let req = extractAgyUserRequest(&parsed.content);
-                if req.is_empty() && parsed.media.is_empty() {
-                    continue;
-                }
-                let hint = normalizeTextHint(req);
-                if let Some(last) = turns.last_mut()
-                    && last.role == "user"
-                {
-                    if last.createdAt == 0 && ts > 0 {
-                        last.createdAt = ts;
-                    }
-                    if last.textHint.is_empty() && !hint.is_empty() {
-                        last.textHint = hint;
-                    }
-                } else {
-                    turns.push(TranscriptTurn {
-                        role: "user",
-                        createdAt: ts,
-                        textHint: hint,
-                    });
-                }
-            }
-            "PLANNER_RESPONSE" => {
-                let hasBody = !parsed.content.trim().is_empty()
-                    || !parsed.thinking.trim().is_empty()
-                    || !parsed.tool_calls.is_empty();
-                if !hasBody {
-                    continue;
-                }
-                if let Some(last) = turns.last_mut()
-                    && last.role == "assistant"
-                {
-                    if ts > 0 {
-                        last.createdAt = ts;
-                    }
-                } else {
-                    turns.push(TranscriptTurn {
-                        role: "assistant",
-                        createdAt: ts,
-                        textHint: String::new(),
-                    });
-                }
-            }
-            "ERROR_MESSAGE" => {
-                if let Some(last) = turns.last_mut()
-                    && last.role == "assistant"
-                {
-                    if ts > 0 {
-                        last.createdAt = ts;
-                    }
-                } else {
-                    turns.push(TranscriptTurn {
-                        role: "assistant",
-                        createdAt: ts,
-                        textHint: String::new(),
-                    });
-                }
-            }
-            _ => {}
-        }
-    }
-    turns
-}
-
-fn loadAgyTranscriptTurns(sessionId: &str) -> Vec<TranscriptTurn> {
-    let Some(path) = agyTranscriptPath(sessionId) else {
-        return Vec::new();
-    };
-    readAgyTranscriptTurnsFromPath(&path)
-}
-
-/// 快速检查本地非凭据 `transcript.jsonl` 是否包含至少一条可读轮次（文件不存在时返回 `None`，由调用方回退 RPC 探测）。
-fn hasReadableAgyTranscript(sessionId: &str) -> Option<bool> {
-    let path = agyTranscriptPath(sessionId)?;
-    let file = std::fs::File::open(path).ok()?;
-    let mut reader = BufReader::new(file.take(maxAgyTranscriptBytes));
-    let mut line = String::new();
-    loop {
-        line.clear();
-        match reader.read_line(&mut line) {
-            Ok(0) => return Some(false),
-            Ok(_) => {}
-            Err(_) => return None,
-        }
-        if !line.contains("\"USER_INPUT\"")
-            && !line.contains("\"PLANNER_RESPONSE\"")
-            && !line.contains("\"ERROR_MESSAGE\"")
-        {
-            continue;
-        }
-        let Ok(parsed) = serde_json::from_str::<AgyTranscriptLine>(&line) else {
-            continue;
-        };
-        let readable = match parsed.kind.as_str() {
-            "USER_INPUT" => {
-                parsed.source != "SYSTEM"
-                    && (!extractAgyUserRequest(&parsed.content).is_empty()
-                        || !parsed.media.is_empty())
-            }
-            "PLANNER_RESPONSE" => {
-                !parsed.content.trim().is_empty()
-                    || !parsed.thinking.trim().is_empty()
-                    || !parsed.tool_calls.is_empty()
-            }
-            "ERROR_MESSAGE" => true,
-            _ => false,
-        };
-        if readable {
-            return Some(true);
-        }
-    }
-}
-
-fn userTextMatches(messageHint: &str, turnHint: &str) -> bool {
-    if messageHint.is_empty() || turnHint.is_empty() {
-        return false;
-    }
-    messageHint == turnHint || messageHint.starts_with(turnHint) || turnHint.starts_with(messageHint)
-}
-
-/// 将 `transcript.jsonl`（或重放前保留）的轮次时间补齐到 `createdAt == 0` 的回放消息上，绝不覆盖已有非零时间。
-fn hydrateMessageTimestamps(messages: &mut [AcpMessage], turns: &[TranscriptTurn]) -> bool {
-    if messages.is_empty() || turns.is_empty() {
-        return false;
-    }
-    let mut updated = false;
-    let mut apply = |msg: &mut AcpMessage, ts: u64| {
-        if msg.createdAt == 0 && ts > 0 {
-            msg.createdAt = ts;
-            updated = true;
-        }
-    };
-
-    // 快速路径：条数与角色序列完全一致（绝大多数完整回放）。
-    if messages.len() == turns.len()
-        && messages
-            .iter()
-            .zip(turns.iter())
-            .all(|(m, t)| m.role == t.role)
-    {
-        for (msg, turn) in messages.iter_mut().zip(turns.iter()) {
-            apply(msg, turn.createdAt);
-        }
-        return updated;
-    }
-
-    // 精确文本对齐：先按用户提问顺序锚定每个 user 消息，再将紧邻的 assistant 消息对齐到同一轮。
-    let mut matchedTurnForMsg: Vec<Option<usize>> = vec![None; messages.len()];
-    let mut cursor = 0usize;
-    let mut anyUserMatched = false;
-    for (msgIdx, msg) in messages.iter().enumerate() {
-        if msg.role != "user" {
-            continue;
-        }
-        let hint = normalizeTextHint(&msg.text);
-        if hint.is_empty() {
-            continue;
-        }
-        if let Some(rel) = turns[cursor..]
-            .iter()
-            .position(|t| t.role == "user" && userTextMatches(&hint, &t.textHint))
-        {
-            let turnIdx = cursor + rel;
-            matchedTurnForMsg[msgIdx] = Some(turnIdx);
-            cursor = turnIdx + 1;
-            anyUserMatched = true;
-        }
-    }
-
-    if anyUserMatched {
-        // 如果首条已锚定的 user 之前有一条 assistant，回看前一个 assistant 轮次。
-        if let Some(firstMsgIdx) = matchedTurnForMsg.iter().position(Option::is_some)
-            && firstMsgIdx == 1
-            && messages[0].role == "assistant"
-            && let Some(firstTurnIdx) = matchedTurnForMsg[firstMsgIdx]
-            && firstTurnIdx > 0
-            && turns[firstTurnIdx - 1].role == "assistant"
-        {
-            apply(&mut messages[0], turns[firstTurnIdx - 1].createdAt);
-        }
-        for msgIdx in 0..messages.len() {
-            let Some(turnIdx) = matchedTurnForMsg[msgIdx] else {
-                continue;
-            };
-            apply(&mut messages[msgIdx], turns[turnIdx].createdAt);
-            if msgIdx + 1 < messages.len()
-                && messages[msgIdx + 1].role == "assistant"
-                && turnIdx + 1 < turns.len()
-                && turns[turnIdx + 1].role == "assistant"
-            {
-                apply(&mut messages[msgIdx + 1], turns[turnIdx + 1].createdAt);
-            }
-        }
-        return updated;
-    }
-
-    // 兜底：若历史回放是最近一段后缀（如纯图片提问无文本锚点），按末尾角色序列对齐。
-    if messages.len() <= turns.len() {
-        let offset = turns.len() - messages.len();
-        if messages
-            .iter()
-            .zip(&turns[offset..])
-            .all(|(m, t)| m.role == t.role)
-        {
-            for (msg, turn) in messages.iter_mut().zip(&turns[offset..]) {
-                apply(msg, turn.createdAt);
-            }
-        }
-    }
-    updated
-}
-
 fn workspaceKey(dir: &str) -> String {
     let canonical =
         coda_core::path::canonicalizePath(Path::new(dir)).unwrap_or_else(|_| PathBuf::from(dir));
@@ -5167,6 +3705,24 @@ fn workspaceKey(dir: &str) -> String {
     #[cfg(not(windows))]
     {
         text
+    }
+}
+
+/// 仅在本批列表内复用目录比较结果。完全相同的路径不触发文件系统查询。
+fn directoryMatcher(target: &str) -> impl FnMut(&str) -> bool + '_ {
+    let mut canonical = None;
+    let mut matched = HashMap::new();
+    move |cwd| {
+        if cwd == target {
+            return true;
+        }
+        if let Some(found) = matched.get(cwd) {
+            return *found;
+        }
+        let targetKey = canonical.get_or_insert_with(|| workspaceKey(target));
+        let found = workspaceKey(cwd) == *targetKey;
+        matched.insert(cwd.to_owned(), found);
+        found
     }
 }
 
@@ -5200,159 +3756,6 @@ fn mapRpcError(code: &'static str, err: JsonRpcError) -> AcpError {
     AcpError::badGateway(code, err.message)
 }
 
-/// 组装发给 ACP `session/prompt` 的内容块：校验图片与工作区文件边界（防越界读取）。
-fn buildPromptBlocks(
-    directory: &str,
-    text: &str,
-    attachments: &[AcpPromptAttachment],
-) -> Result<(Vec<Value>, Vec<AcpMessageAttachment>), AcpError> {
-    let mut blocks = Vec::new();
-    let mut display = Vec::new();
-    let root = coda_core::path::canonicalizePath(Path::new(directory))
-        .map_err(|_| AcpError::bad("PATH_INVALID", "会话工作区目录无效"))?;
-
-    if !text.trim().is_empty() {
-        blocks.push(json!({ "type": "text", "text": text }));
-    }
-
-    for attachment in attachments {
-        match attachment {
-            AcpPromptAttachment::Image {
-                data,
-                mimeType,
-                name,
-            } => {
-                let mime = mimeType.trim();
-                if !mime.starts_with("image/") || data.is_empty() {
-                    return Err(AcpError::bad("ATTACHMENT_INVALID", "图片附件格式无效"));
-                }
-                if data.len() > maxImageAttachmentBase64Bytes {
-                    return Err(AcpError::bad("ATTACHMENT_TOO_LARGE", "图片附件超过大小上限"));
-                }
-                blocks.push(json!({
-                    "type": "image",
-                    "data": data,
-                    "mimeType": mime,
-                }));
-                display.push(AcpMessageAttachment {
-                    kind: "image".to_owned(),
-                    name: name.clone().unwrap_or_else(|| "image".to_owned()),
-                    path: None,
-                    mimeType: Some(mime.to_owned()),
-                });
-            }
-            AcpPromptAttachment::Audio {
-                data,
-                mimeType,
-                name,
-            } => {
-                let mime = mimeType.trim();
-                if !mime.starts_with("audio/") || data.is_empty() {
-                    return Err(AcpError::bad("ATTACHMENT_INVALID", "音频附件格式无效"));
-                }
-                if data.len() > maxAudioAttachmentBase64Bytes {
-                    return Err(AcpError::bad("ATTACHMENT_TOO_LARGE", "音频附件超过大小上限"));
-                }
-                blocks.push(json!({
-                    "type": "audio",
-                    "data": data,
-                    "mimeType": mime,
-                }));
-                display.push(AcpMessageAttachment {
-                    kind: "audio".to_owned(),
-                    name: name.clone().unwrap_or_else(|| "audio".to_owned()),
-                    path: None,
-                    mimeType: Some(mime.to_owned()),
-                });
-            }
-            AcpPromptAttachment::File { path } => {
-                let rel = path.trim();
-                if rel.is_empty() {
-                    continue;
-                }
-                let candidate = if Path::new(rel).is_absolute() {
-                    PathBuf::from(rel)
-                } else {
-                    root.join(rel)
-                };
-                let canonical = coda_core::path::canonicalizePath(&candidate).map_err(|_| {
-                    AcpError::notFound("FILE_NOT_FOUND", format!("找不到引用文件：{rel}"))
-                })?;
-                if !canonical.starts_with(&root) || !canonical.is_file() {
-                    return Err(AcpError::bad(
-                        "PATH_INVALID",
-                        format!("只允许附加当前工作区内的文件：{rel}"),
-                    ));
-                }
-                let meta = std::fs::metadata(&canonical)
-                    .map_err(|_| AcpError::bad("FILE_READ_FAILED", format!("无法读取文件：{rel}")))?;
-                let uri = format!("file://{}", canonical.to_string_lossy());
-                let displayRel = canonical
-                    .strip_prefix(&root)
-                    .unwrap_or(&canonical)
-                    .to_string_lossy()
-                    .into_owned();
-                let fileName = canonical
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| displayRel.clone());
-                if let Some(binaryMime) = binaryMimeForPath(&canonical) {
-                    if meta.len() > maxBinaryFileAttachmentBytes {
-                        return Err(AcpError::bad(
-                            "ATTACHMENT_TOO_LARGE",
-                            format!("文件 {rel} 超过 10 MiB 引用上限"),
-                        ));
-                    }
-                    let rawBytes = std::fs::read(&canonical).map_err(|_| {
-                        AcpError::bad("FILE_READ_FAILED", format!("无法读取文件：{rel}"))
-                    })?;
-                    let blob = base64::engine::general_purpose::STANDARD.encode(rawBytes);
-                    blocks.push(json!({
-                        "type": "resource",
-                        "resource": {
-                            "uri": uri,
-                            "blob": blob,
-                            "mimeType": binaryMime,
-                        }
-                    }));
-                    display.push(AcpMessageAttachment {
-                        kind: "file".to_owned(),
-                        name: fileName,
-                        path: Some(displayRel),
-                        mimeType: Some(binaryMime.to_owned()),
-                    });
-                } else {
-                    if meta.len() > maxFileAttachmentBytes {
-                        return Err(AcpError::bad(
-                            "ATTACHMENT_TOO_LARGE",
-                            format!("文件 {rel} 超过 512 KiB 引用上限"),
-                        ));
-                    }
-                    let content = std::fs::read_to_string(&canonical).map_err(|_| {
-                        AcpError::bad("FILE_READ_FAILED", format!("文件 {rel} 不是有效的 UTF-8 文本"))
-                    })?;
-                    blocks.push(json!({
-                        "type": "resource",
-                        "resource": {
-                            "uri": uri,
-                            "text": content,
-                            "mimeType": "text/plain",
-                        }
-                    }));
-                    display.push(AcpMessageAttachment {
-                        kind: "file".to_owned(),
-                        name: fileName,
-                        path: Some(displayRel),
-                        mimeType: Some("text/plain".to_owned()),
-                    });
-                }
-            }
-        }
-    }
-
-    Ok((blocks, display))
-}
-
 fn loadSettings(harnessDir: &Path, prefix: &str) -> AcpSettings {
     let path = harnessDir.join(format!("{prefix}Settings.json"));
     let Ok(bytes) = std::fs::read(path) else {
@@ -5373,40 +3776,6 @@ fn saveSettings(harnessDir: &Path, prefix: &str, settings: &AcpSettings) -> Resu
     std::fs::rename(&tmp, &path)
         .map_err(|e| AcpError::unavailable("SETTINGS_WRITE_FAILED", format!("保存设置失败：{e}")))?;
     Ok(())
-}
-
-fn binaryMimeForPath(path: &Path) -> Option<&'static str> {
-    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-    match ext.as_str() {
-        "pdf" => Some("application/pdf"),
-        "png" => Some("image/png"),
-        "jpg" | "jpeg" => Some("image/jpeg"),
-        "webp" => Some("image/webp"),
-        "gif" => Some("image/gif"),
-        "mp3" => Some("audio/mpeg"),
-        "wav" => Some("audio/wav"),
-        "ogg" => Some("audio/ogg"),
-        "m4a" => Some("audio/mp4"),
-        "flac" => Some("audio/flac"),
-        "mp4" => Some("video/mp4"),
-        "webm" => Some("video/webm"),
-        "mov" => Some("video/quicktime"),
-        _ => None,
-    }
-}
-
-fn isReadableHistoryUpdate(kind: &str, update: &serde_json::Map<String, Value>) -> bool {
-    match kind {
-        "user_message_chunk" | "agent_message_chunk" | "agent_thought_chunk" => update
-            .get("content")
-            .is_some_and(|c| {
-                extractContentText(c).is_some_and(|text| !text.trim().is_empty())
-                    || extractRichContentPart(c).is_some()
-            }),
-        "tool_call" | "tool_call_update" => parseToolCall(update).is_some(),
-        "plan" | "plan_update" => parsePlanUpdate(update).is_some_and(|items| !items.is_empty()),
-        _ => false,
-    }
 }
 
 fn loadHiddenSessions(harnessDir: &Path, prefix: &str) -> HashSet<String> {

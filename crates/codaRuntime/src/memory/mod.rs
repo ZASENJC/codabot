@@ -5,6 +5,7 @@ mod archive;
 pub mod consolidate;
 mod context;
 mod document;
+mod embedding;
 mod ephemeral;
 mod extraction;
 mod qqChat;
@@ -21,10 +22,7 @@ pub use archive::{
     listSessionSkillsFromDisk, listTargetSkillsFromDisk, migrateSessionSkillsToGlobal,
     migrateTargetSkillsToGlobal, rewriteSkillFrontmatterName, workspaceMemoryIdentity,
 };
-pub use consolidate::{
-    ConsolidatorStatus, isConsolidating, readConsolidatorStatus, runConsolidation,
-    runTargetConsolidation, tickIfDue,
-};
+pub use consolidate::{ConsolidatorStatus, isConsolidating, readConsolidatorStatus};
 pub use context::{BotMemoryBinding, MemoryContext, MemoryScope, qqChatDigestKey, qqChatScope};
 pub use ephemeral::{EphemeralEntry, retentionAt};
 pub use qqChat::QqChatOverview;

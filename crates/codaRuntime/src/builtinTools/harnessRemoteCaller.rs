@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{
     approval::{Asker, TurnGuard},
-    harnessToolkit::{Grant, secretHits},
+    harnessAccess::{Grant, secretHits},
 };
 use coda_contracts::{HostFailure, HostId};
 use coda_harness::remote::{RemoteError, RemoteHub, toolkit::ApprovalAsk};
@@ -66,20 +66,11 @@ impl RemoteCaller {
         let Some(host) = ctx.host else {
             return Err(hostFailure(503, "SERVICE_UNAVAILABLE", "当前运行环境未装配 Harness 宿主服务"));
         };
-        if !crate::routes::workbench::isHarnessEnabled(&ctx.runtime.config().dataRoot) {
+        if !crate::productState::isHarnessEnabled(&ctx.runtime.config().dataRoot) {
             return Err(hostFailure(409, "CONFLICT", "Harness 模块已在设置中关闭，请在「设置 → 模块」开启后使用"));
         }
-        let Some(router) = host.operationRouter() else {
-            return Err(hostFailure(503, "SERVICE_UNAVAILABLE", "Harness 中枢尚未就绪"));
-        };
-        let asker: Option<Arc<dyn Asker>> = ctx.pages.and_then(|pages| {
-            pages
-                .singleQuestion
-                .clone()
-                .or_else(|| pages.question.clone().map(|channel| channel as Arc<dyn Asker>))
-        });
-        let hub = router.control().control().harnessHub();
-        let linkHost = hub.linkRunHost(ctx.runId);
+        let (hub, linkHost) = host.remoteSession(ctx.runId)?;
+        let asker = super::exfilCard::pageAsker(ctx);
         Ok(Self {
             hub,
             linkHost,

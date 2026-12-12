@@ -8,11 +8,15 @@
 //! 每轮最多请求模型 `maxChatRequests` 次，完整回合历史落盘至 `sci-<sessionId>.json`，续聊时为历史回复附带执行附注（工具调用摘要与中途停下的原因）。
 #![allow(non_snake_case, non_upper_case_globals)]
 
+mod toolCalls;
+mod trajectory;
 use super::{
     deriveSessionTitle, isDesktopLocalOwner, mapScienceError, ndjsonResponse, parseAttachedQuotes,
     parsePinnedRefs, parseThinkingLevelOpt, relayIdentityFor, requireAuthorizedWriteLease,
     requireDirectoryField, requireModelAuthority, resolveAuthorizedDir, sendNdjsonEvent,
-    sessions::{loadOrCreateStoredSession, saveStoredSession, validateSessionId},
+    sessions::{
+        StoredScienceSession, appendTurn, loadOrCreateStoredSession, persist, validateSessionId,
+    },
 };
 use crate::{
     approval::{ApprovalHost, ApprovalOptions, Asker, ToolCall, TurnApproval, redactSecrets},
@@ -27,9 +31,11 @@ use crate::{
         BotChannel, BotSeat, Device, Entry as ProfileEntry, PageBridges, Platform, Profile,
         Workbench,
     },
-    routes::{Caller, Control, Fail, Out, invalidField, settings::SettingsStore, trimmed, unavailable},
+    routes::{
+        Caller, Control, Fail, Out, invalidField, settings::SettingsStore, trimmed, unavailable,
+    },
     science::{
-        PendingApprovalsMap,
+        PendingApprovalsMap, ScienceRunRegistry,
         modelBridge::{AuthorityScienceChatClient, StreamChatRequest, extractReplyTextAndThinking},
         toolBridge::{
             ScienceContextParams, buildScienceToolContext, validateLocalOwnerScienceTool,
@@ -38,24 +44,25 @@ use crate::{
     tools::RunTarget,
     turn::TurnError,
 };
-use anyhow::{Context as _, bail};
+use anyhow::bail;
 use async_trait::async_trait;
 use axum::http::StatusCode;
 use bytes::Bytes;
-use coda_contracts::{KernelContent, KernelToolResult};
+use coda_contracts::{KernelContent, KernelToolResult, RunOptionsThinkingLevel};
 use coda_host::{BrowserBridge, BrowserContext};
-use coda_kernel::embedded::{Block, Content, Message, ToolDefinition, ToolResult};
+use coda_kernel::embedded::{Block, Content, Message, ModelReply, ToolDefinition, ToolResult};
 use coda_science::{
     prompts::scienceSystemPromptText,
-    roundtable::{ChatStreamCallback, ChatStreamDelta, buildPinnedContext},
+    roundtable::{ChatStreamCallback, ChatStreamDelta, PinnedReference, buildPinnedContext},
     tools::{ToolCatalogMode, executeScienceTool, scienceToolDescriptorsForMode},
     workspace::nowIsoUtc,
 };
-use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 use std::{collections::HashSet, path::PathBuf, sync::Arc};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
+use toolCalls::{ChatTurn, Completion, ToolCalls, buildWorkspaceScienceTools};
+use trajectory::{Answer, ModelStep};
 use uuid::Uuid;
 
 /// 单轮研讨最多请求模型的次数，与 Coda 单聊每回合的上限一致；用完仍要调工具时以 `REQUEST_LIMIT` 暂停。
@@ -70,10 +77,7 @@ const scienceBrowserNote: &str = "本机受控浏览器 `browser` 可用：需�
 pub(super) struct ScienceChatApprovalHost {
     pub(super) toolNames: HashSet<String>,
     pub(super) isOwner: bool,
-    pub(super) dataRoot: PathBuf,
-    pub(super) botsRoot: PathBuf,
-    pub(super) bundleTools: Option<PathBuf>,
-    pub(super) protectedRoots: Vec<PathBuf>,
+    pub(super) roots: crate::desktop::catalog::Roots,
     pub(super) settings: Arc<SettingsStore>,
     pub(super) workspace: PathBuf,
     pub(super) chatClient: AuthorityScienceChatClient,
@@ -119,22 +123,11 @@ impl ApprovalHost for ScienceChatApprovalHost {
 
     async fn reviewContext(&self) -> anyhow::Result<TrustedReviewContext> {
         let isOwner = self.isOwner;
-        let data = self.dataRoot.clone();
-        let bots = self.botsRoot.clone();
-        let bundle = self.bundleTools.clone();
-        let protected = self.protectedRoots.clone();
+        let roots = self.roots.clone();
         let workspace = self.workspace.clone();
         let settings = self.settings.clone();
         tokio::task::spawn_blocking(move || {
-            let home = std::env::home_dir().context("缺少用户主目录")?;
-            let mut ctx = crate::desktop::catalog::reviewContext(
-                &data,
-                &bots,
-                bundle.as_deref(),
-                &protected,
-                &home,
-                &workspace,
-            )?;
+            let mut ctx = roots.workspaceReview(&workspace)?;
             ctx.mode = if isOwner {
                 let root = settings.read().map_err(|e| anyhow::anyhow!(e.message))?;
                 root.get("settings")
@@ -251,86 +244,6 @@ fn scienceBrowser(control: &Control, isLocal: bool) -> Option<Arc<dyn BrowserBri
 }
 
 /// 科研工具与记忆的执行结果统一成工具结果，交给 `ApprovedCall::finish` 记回合护栏并脱敏（只在那里做一次）。
-fn textToolResult(outcome: Result<Value, String>) -> anyhow::Result<KernelToolResult> {
-    let wire = match outcome {
-        Ok(value) => {
-            let text = serde_json::to_string(&value)?;
-            json!({ "content": [{ "type": "text", "text": text }], "details": value })
-        }
-        Err(message) => json!({ "content": [{ "type": "text", "text": message }], "isError": true }),
-    };
-    toolResult(wire)
-}
-
-fn toolResultText(result: &KernelToolResult) -> String {
-    result
-        .content
-        .iter()
-        .filter_map(|part| match part {
-            KernelContent::Text { text } => Some(text.as_str()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-/// 交给模型的工具结果：文字原样；浏览器截图只给支持视觉的模型，否则换成一句说明，不把 base64 当文字塞进上下文。
-fn modelToolContent(result: &KernelToolResult, vision: bool) -> Vec<Content> {
-    result
-        .content
-        .iter()
-        .filter_map(|part| match part {
-            KernelContent::Text { text } => Some(Content::Text { text: text.clone() }),
-            KernelContent::Image { .. } if vision => coda_kernel::media::content(part.clone()).ok(),
-            KernelContent::Image { .. } => Some(Content::Text {
-                text: "（截图已省略：所选模型不支持图片输入）".to_owned(),
-            }),
-            _ => None,
-        })
-        .collect()
-}
-
-fn buildWorkspaceScienceTools(
-    isLocal: bool,
-    scienceMemoryCtx: Option<&crate::memory::MemoryContext>,
-    withBrowser: bool,
-) -> Vec<ToolDefinition> {
-    let mut tools = Vec::new();
-    for desc in scienceToolDescriptorsForMode(ToolCatalogMode::ScienceWorkspace) {
-        if !isLocal && desc.name.as_str() == "zoteroLibrary" {
-            continue;
-        }
-        if let Ok(Value::Object(params)) = serde_json::to_value(&desc.parameters) {
-            tools.push(ToolDefinition {
-                name: desc.name.to_string(),
-                description: desc.description,
-                parameters: params,
-            });
-        }
-    }
-    if let Some(memCtx) = scienceMemoryCtx {
-        let desc = memCtx.descriptor();
-        if let (Some(description), Some(params)) = (
-            desc.get("description").and_then(Value::as_str),
-            desc.get("parameters").and_then(Value::as_object),
-        ) {
-            tools.push(ToolDefinition {
-                name: "memory".to_owned(),
-                description: description.to_owned(),
-                parameters: params.clone(),
-            });
-        }
-    }
-    if withBrowser && let Value::Object(params) = browserParameters() {
-        tools.push(ToolDefinition {
-            name: "browser".to_owned(),
-            description: browserToolDescription.to_owned(),
-            parameters: params,
-        });
-    }
-    tools
-}
-
 pub(super) type ScienceWorkspaceMemory = (
     Arc<crate::memory::MemoryStore>,
     crate::memory::MemoryContext,
@@ -354,11 +267,12 @@ pub(super) fn prepareScienceWorkspaceMemorySync(
     let target =
         crate::memory::ArchiveTarget::scienceWorkspace(dir, &wsName).withLease(leaseOwned.clone());
     let _ = store.reconcileTargetIfPresent(&target);
-    let ctx =
-        crate::memory::MemoryContext::forScienceWorkspace(&wsName, dir).withLease(leaseOwned);
+    let ctx = crate::memory::MemoryContext::forScienceWorkspace(&wsName, dir).withLease(leaseOwned);
 
     let l0 = store.digestAbstract("__science__").ok().flatten();
-    let sItems = store.pinnedMemories("science:workspace").unwrap_or_default();
+    let sItems = store
+        .pinnedMemories("science:workspace")
+        .unwrap_or_default();
     let mut block = String::new();
     if l0.is_some() || !sItems.is_empty() {
         let mut lines = Vec::new();
@@ -404,9 +318,16 @@ pub(super) fn clipChars(text: &str, max: usize) -> String {
 fn assistantHistoryNote(item: &Value) -> String {
     let clipSafe = |text: &str| {
         let redacted = redactSecrets(&Value::String(text.to_owned()));
-        clipChars(redacted.as_str().unwrap_or_default(), historyToolDigestArgChars)
+        clipChars(
+            redacted.as_str().unwrap_or_default(),
+            historyToolDigestArgChars,
+        )
     };
-    let tools = item.get("tools").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    let tools = item
+        .get("tools")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
     let skipped = tools.len().saturating_sub(historyToolDigestItems);
     let mut lines: Vec<String> = tools[skipped..]
         .iter()
@@ -439,7 +360,11 @@ fn assistantHistoryNote(item: &Value) -> String {
     if !lines.is_empty() {
         lines.insert(0, "这条回复调用过的工具：".to_owned());
     }
-    if let Some(err) = item.get("error").and_then(Value::as_str).filter(|e| !e.trim().is_empty()) {
+    if let Some(err) = item
+        .get("error")
+        .and_then(Value::as_str)
+        .filter(|e| !e.trim().is_empty())
+    {
         lines.push(format!("这条回复中途停下：{}", clipSafe(err)));
     }
     if lines.is_empty() {
@@ -516,6 +441,429 @@ fn buildHistoryMessages(storedMessages: &[Value], currentPrompt: &str) -> Vec<Me
     out
 }
 
+/// 单模型与圆桌共用会话文件和用户消息格式。持久化时仍使用开轮拿到的租约。
+pub(super) struct SessionTurn {
+    pub(super) dir: PathBuf,
+    pub(super) sessionId: String,
+    pub(super) prompt: String,
+    pub(super) quotes: Vec<Value>,
+    lease: Option<String>,
+    pinnedUi: Vec<Value>,
+    stored: StoredScienceSession,
+}
+
+impl SessionTurn {
+    pub(super) async fn load(
+        dir: PathBuf,
+        sessionId: String,
+        lease: Option<String>,
+        prompt: String,
+        pinnedUi: Vec<Value>,
+        quotes: Vec<Value>,
+        mode: &'static str,
+    ) -> Result<Self, Fail> {
+        let title: String = prompt.chars().take(48).collect();
+        let (dir, sessionId, stored) = tokio::task::spawn_blocking(move || {
+            let stored = loadOrCreateStoredSession(&dir, &sessionId, &title, mode);
+            (dir, sessionId, stored)
+        })
+        .await
+        .map_err(|_| unavailable())?;
+        Ok(Self {
+            dir,
+            sessionId,
+            lease,
+            prompt,
+            pinnedUi,
+            quotes,
+            stored: stored.map_err(mapScienceError)?,
+        })
+    }
+
+    pub(super) async fn save(self, createdAt: String, reply: Value) -> Result<(), Value> {
+        let Self {
+            dir,
+            lease,
+            prompt,
+            quotes,
+            pinnedUi,
+            mut stored,
+            ..
+        } = self;
+        if stored.messages.is_empty()
+            && matches!(
+                stored.session.title.as_str(),
+                "新科研研讨" | "新圆桌研讨" | "科研研讨"
+            )
+        {
+            stored.session.title = deriveSessionTitle(&prompt, &quotes);
+        }
+        let user = json!({
+            "id": format!("u-{}", Uuid::new_v4()),
+            "role": "user",
+            "content": prompt,
+            "pinnedRefs": (!pinnedUi.is_empty()).then_some(pinnedUi),
+            "quotes": (!quotes.is_empty()).then_some(quotes),
+            "createdAt": createdAt,
+        });
+        persist(move || appendTurn(&dir, lease.as_deref(), stored, [user, reply])).await
+    }
+
+    pub(super) fn registration(
+        &self,
+        runs: Arc<ScienceRunRegistry>,
+        id: Uuid,
+        clear: fn(&ScienceRunRegistry, &std::path::Path, &str, Uuid),
+    ) -> Registration {
+        Registration {
+            runs,
+            id,
+            dir: self.dir.clone(),
+            sessionId: self.sessionId.clone(),
+            clear,
+        }
+    }
+}
+
+/// 只回收本次登记。圆桌必须在等待事件通道排空前撤销登记，释放注册表持有的发送端。
+pub(super) struct Registration {
+    runs: Arc<ScienceRunRegistry>,
+    id: Uuid,
+    dir: PathBuf,
+    sessionId: String,
+    clear: fn(&ScienceRunRegistry, &std::path::Path, &str, Uuid),
+}
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        (self.clear)(&self.runs, &self.dir, &self.sessionId, self.id);
+    }
+}
+
+struct SingleChat {
+    session: SessionTurn,
+    modelId: String,
+    thinkingLevel: Option<RunOptionsThinkingLevel>,
+    pinned: Vec<PinnedReference>,
+    tx: mpsc::UnboundedSender<Bytes>,
+    cancel: CancellationToken,
+    registration: Registration,
+    pending: PendingApprovalsMap,
+}
+
+impl SingleChat {
+    async fn bind(&self, host: &ChatHost) -> Option<(AuthorityScienceChatClient, Arc<BoundModel>)> {
+        let client = AuthorityScienceChatClient::new(
+            host.authority.clone(),
+            self.session.dir.clone(),
+            host.local,
+            host.relay.clone(),
+        );
+        let bound = match client
+            .bindForRequest(&self.modelId, None, &self.cancel)
+            .await
+        {
+            Ok(bound) => Arc::new(bound),
+            Err(err) => {
+                if self.cancel.is_cancelled() || err.code == "CANCELLED" {
+                    sendNdjsonEvent(&self.tx, &json!({"type":"done","cancelled":true}));
+                } else {
+                    sendNdjsonEvent(
+                        &self.tx,
+                        &json!({"type":"error","message":err.message,"code":err.code}),
+                    );
+                }
+                return None;
+            }
+        };
+        Some((client, bound))
+    }
+
+    fn messages(&self) -> Vec<Message> {
+        let session = &self.session;
+        let pinned = buildPinnedContext(&session.dir, &self.pinned);
+        let composed;
+        let prompt = if pinned.is_empty() {
+            session.prompt.as_str()
+        } else {
+            composed = format!("{pinned}\n\n### 当前研究提问\n\n{}", session.prompt);
+            &composed
+        };
+        buildHistoryMessages(&session.stored.messages, prompt)
+    }
+
+    fn approval(
+        &self,
+        model: Arc<ScienceChatApprovalHost>,
+        policy: Arc<crate::policy::BotPolicy>,
+        science: crate::profile::ScienceState,
+        local: bool,
+        memoryEnabled: bool,
+    ) -> (TurnApproval, Option<Arc<dyn Asker>>) {
+        let owner = model.isOwner;
+        // 审查授权卡和浏览器的主人卡共用本会话的内联通道。
+        let asker = owner.then(|| {
+            Arc::new(ScienceChatAsker {
+                tx: self.tx.clone(),
+                pendingApprovals: self.pending.clone(),
+                taskCancel: self.cancel.clone(),
+            }) as Arc<dyn Asker>
+        });
+        let approval = TurnApproval::new(ApprovalOptions {
+            target: RunTarget {
+                sessionId: self.session.sessionId.clone(),
+                runId: self.registration.id.to_string(),
+            },
+            host: model,
+            policy,
+            standing: None,
+            question: asker.clone(),
+            ownerWords: if owner {
+                vec![self.session.prompt.clone()]
+            } else {
+                Vec::new()
+            },
+            profile: Profile::new(
+                Platform::Desktop,
+                scienceProfileEntry(owner, local, true),
+                Workbench::Missing,
+                memoryEnabled,
+            )
+            .withScience(science),
+            initialGuard: Default::default(),
+        });
+        (approval, asker)
+    }
+
+    async fn run(self, host: ChatHost) {
+        let entryId = Uuid::new_v4().to_string();
+        let createdAt = nowIsoUtc();
+        sendNdjsonEvent(
+            &self.tx,
+            &json!({"type":"session","sessionId":self.session.sessionId}),
+        );
+        sendNdjsonEvent(
+            &self.tx,
+            &json!({"type":"entry","entryId":entryId,"role":"assistant"}),
+        );
+        let Some((client, bound)) = self.bind(&host).await else {
+            return;
+        };
+        let memory = host.workspaceMemory(&self.session).await;
+        let messages = self.messages();
+        let canCall = bound.description().toolCalls;
+        let withBrowser = canCall && host.browser.is_some();
+        let system = systemPrompt(&memory, withBrowser);
+        let memory = memory.ok().flatten();
+        let tools = if canCall {
+            buildWorkspaceScienceTools(
+                host.local,
+                memory.as_ref().map(|(_, context, _)| context),
+                withBrowser,
+            )
+        } else {
+            Vec::new()
+        };
+        let context = if tools.is_empty() {
+            None
+        } else {
+            host.toolContext(
+                &self.session,
+                bound.description().vision.then(|| self.modelId.clone()),
+            )
+            .await
+        };
+        let owner = host.local || host.relay.is_some();
+        let model = Arc::new(ScienceChatApprovalHost {
+            toolNames: tools.iter().map(|t| t.name.clone()).collect(),
+            isOwner: owner,
+            roots: host.roots,
+            settings: host.settings,
+            workspace: self.session.dir.clone(),
+            chatClient: client,
+            bound,
+        });
+        let (approval, asker) = self.approval(
+            model.clone(),
+            host.policy,
+            host.science,
+            host.local,
+            memory.is_some(),
+        );
+        let calls = context.map(|context| ToolCalls {
+            session: &self.session,
+            context,
+            authority: &host.authority,
+            local: host.local,
+            memory,
+            browser: host.browser,
+            asker,
+        });
+        let mut turn = ChatTurn {
+            tx: &self.tx,
+            cancel: &self.cancel,
+            model: &model,
+            approval: &approval,
+            answer: Answer::default(),
+        };
+        let completion = turn
+            .run(messages, self.thinkingLevel, &system, &tools, calls.as_ref())
+            .await;
+        approval.close();
+        let answer = turn.answer;
+        self.finish(entryId, createdAt, answer, completion).await;
+    }
+
+    async fn finish(
+        self,
+        entryId: String,
+        userCreatedAt: String,
+        answer: Answer,
+        completion: Completion,
+    ) {
+        let Self {
+            session,
+            modelId,
+            thinkingLevel,
+            tx,
+            cancel,
+            registration: _registration,
+            ..
+        } = self;
+        let cancelled = match &completion {
+            Completion::Done => false,
+            Completion::Cancelled => true,
+            Completion::Failed(..) => cancel.is_cancelled(),
+        };
+        let error = match &completion {
+            Completion::Failed(message, _) => Some(message),
+            _ => None,
+        };
+        let mut reply = json!({
+            "id":format!("a-{entryId}"),"entryId":entryId,"role":"assistant",
+            "thinkingCollapsed":true,"modelId":modelId,"thinkingLevel":thinkingLevel,
+            "quotes":(!session.quotes.is_empty()).then_some(&session.quotes),
+            "cancelled":cancelled.then_some(true),"error":error,"createdAt":nowIsoUtc(),
+        });
+        reply["content"] = Value::String(answer.text);
+        reply["thinking"] = Value::from((!answer.thinking.is_empty()).then_some(answer.thinking));
+        reply["tools"] = Value::from((!answer.tools.is_empty()).then_some(answer.tools));
+        reply["partLayout"] = Value::from((!answer.layout.is_empty()).then_some(answer.layout));
+        if let Err(event) = session.save(userCreatedAt, reply).await {
+            sendNdjsonEvent(&tx, &event);
+            return;
+        }
+        if let Completion::Failed(message, code) = completion {
+            sendNdjsonEvent(&tx, &json!({"type":"error","message":message,"code":code}));
+            return;
+        }
+        sendNdjsonEvent(
+            &tx,
+            &json!({"type":"done","cancelled":cancelled,"entryId":entryId}),
+        );
+    }
+}
+
+fn systemPrompt(
+    memory: &Result<Option<ScienceWorkspaceMemory>, String>,
+    withBrowser: bool,
+) -> String {
+    let mut prompt = format!(
+        "{}\n\n你处于科研工作区单模型研讨模式：严格以工作区文献、知识卡与搜索结果为准作答；可按需调用工作区工具检索公开论文/订阅动态、查询或保存知识卡、导入文献、浏览与读取工作区内文件、读取文稿并通过 `scienceManuscript(proposeEdit)` 提交待审阅修改建议（不直接覆盖原文），以及运行和查看科研绘图快照。研究者交代的多步任务在本轮连续做完，不要每完成一步就停下来问是否继续；只有缺少必要信息或需要研究者拍板时才停下提问。",
+        scienceSystemPromptText(),
+    );
+    match memory {
+        Ok(Some((_, _, block))) => {
+            prompt.push_str("\n\n你可使用 `memory` 工具检索或记录本论文工作区的重要研究假设、口径规范、关键文献结论与阶段进展（记忆仅垂直保存在当前论文工作区，不跨工作区共享）。");
+            if !block.is_empty() {
+                prompt.push_str("\n\n");
+                prompt.push_str(block);
+            }
+        }
+        Ok(None) => {}
+        Err(reason) => {
+            prompt.push_str("\n\n");
+            prompt.push_str(&scienceMemoryUnavailableNotice(reason));
+        }
+    }
+    if withBrowser {
+        prompt.push_str(&format!("\n\n{scienceBrowserNote}\n{browserPrompt}"));
+    }
+    prompt
+}
+
+// 这里只捕获本轮用到的宿主快照，流式任务不持有 Control。
+struct ChatHost {
+    authority: crate::model::ModelAuthority,
+    policy: Arc<crate::policy::BotPolicy>,
+    roots: crate::desktop::catalog::Roots,
+    settings: Arc<SettingsStore>,
+    science: crate::profile::ScienceState,
+    memory: Arc<crate::memory::MemoryStore>,
+    desktop: Arc<crate::desktop::DesktopHost>,
+    outbound: Arc<coda_science::outbound::ScienceOutbound>,
+    browser: Option<Arc<dyn BrowserBridge>>,
+    local: bool,
+    relay: Option<(coda_core::oidc::Tenant, String)>,
+}
+
+impl ChatHost {
+    fn capture(control: &Control, caller: &Caller, local: bool) -> Result<Self, Fail> {
+        Ok(Self {
+            authority: requireModelAuthority(control)?.clone(),
+            policy: control.botPolicy()?,
+            local,
+            relay: relayIdentityFor(caller),
+            roots: control.reviewRoots(),
+            settings: control.settings().clone(),
+            science: control.scienceState(),
+            memory: control.memory.clone(),
+            desktop: control.desktopHost.clone(),
+            outbound: control.scienceOutbound()?,
+            browser: scienceBrowser(control, local),
+        })
+    }
+
+    async fn toolContext(
+        &self,
+        session: &SessionTurn,
+        visionModelId: Option<String>,
+    ) -> Option<coda_science::tools::ScienceToolContext> {
+        buildScienceToolContext(ScienceContextParams {
+            dataRoot: self.roots.data.clone(),
+            workspace: Some(session.dir.clone()),
+            clientId: session.lease.clone(),
+            outbound: Some(self.outbound.clone()),
+            model: Some(&self.authority),
+            memory: Some(&self.memory),
+            localOwner: self.local,
+            relayIdentity: self.relay.clone(),
+            visionModelId,
+            resolveDirectory: None,
+            openWorkspaceHandler: None,
+        })
+        .await
+        .ok()
+    }
+
+    async fn workspaceMemory(
+        &self,
+        session: &SessionTurn,
+    ) -> Result<Option<ScienceWorkspaceMemory>, String> {
+        if !self.local && self.relay.is_none() {
+            return Ok(None);
+        }
+        let dir = session.dir.clone();
+        let parent = self.desktop.clone();
+        let lease = session.lease.clone();
+        tokio::task::spawn_blocking(move || {
+            prepareScienceWorkspaceMemorySync(&parent, &dir, lease.as_deref())
+        })
+        .await
+        .unwrap_or_else(|_| Err("打开记忆库的任务异常中断".to_owned()))
+    }
+}
+
 pub(super) async fn stream(
     control: &Control,
     caller: &Caller,
@@ -539,755 +887,39 @@ pub(super) async fn stream(
     let dir = resolveAuthorizedDir(control, caller, rawDir)?;
     let leaseOwned = requireAuthorizedWriteLease(&dir, lease)?;
 
-    let authority = requireModelAuthority(control)?.clone();
-    let policy = control.botPolicy()?;
-    let relayId = relayIdentityFor(caller);
-    let isOwner = isLocal || relayId.is_some();
-    let dataRoot = control.data.clone();
-    let botsRoot = control.bots.clone();
-    let bundleTools = control.bundleTools().map(std::path::Path::to_path_buf);
-    let protectedRoots = control.protectedRoots().to_vec();
-    let settingsStore = control.settings().clone();
-    let scienceState = control.scienceState();
-    let memoryStore = control.memory.clone();
-    let hostForSciMem = control.desktopHost.clone();
-    let outbound = control.scienceOutbound()?;
-    let browser = scienceBrowser(control, isLocal);
-
-    let existingStored = tokio::task::spawn_blocking({
-        let dir = dir.clone();
-        let sessionId = sessionId.clone();
-        let promptTitle: String = prompt.chars().take(48).collect();
-        move || loadOrCreateStoredSession(&dir, &sessionId, &promptTitle, "single")
-    })
-    .await
-    .map_err(|_| unavailable())?
-    .map_err(mapScienceError)?;
-
+    let host = ChatHost::capture(control, caller, isLocal)?;
+    let session = SessionTurn::load(
+        dir,
+        sessionId,
+        leaseOwned,
+        prompt,
+        pinnedUi,
+        attachedQuotes,
+        "single",
+    )
+    .await?;
     let cancel = CancellationToken::new();
-    let (runUuid, pendingApprovals) =
-        control.scienceRuns.registerChat(&dir, &sessionId, cancel.clone());
+    let (runUuid, pending) =
+        control
+            .scienceRuns
+            .registerChat(&session.dir, &session.sessionId, cancel.clone());
+    let registration = session.registration(
+        control.scienceRuns.clone(),
+        runUuid,
+        ScienceRunRegistry::clearChat,
+    );
     let (tx, rx) = mpsc::unbounded_channel();
-    let runs = control.scienceRuns.clone();
-    let taskCancel = cancel.clone();
-
-    tokio::spawn(async move {
-        struct ChatCleanup {
-            runs: Arc<crate::science::ScienceRunRegistry>,
-            dir: PathBuf,
-            sessionId: String,
-            runUuid: Uuid,
-        }
-        impl Drop for ChatCleanup {
-            fn drop(&mut self) {
-                self.runs.clearChat(&self.dir, &self.sessionId, self.runUuid);
-            }
-        }
-        let _cleanup = ChatCleanup {
-            runs: runs.clone(),
-            dir: dir.clone(),
-            sessionId: sessionId.clone(),
-            runUuid,
-        };
-
-        let assistantEntryId = Uuid::new_v4().to_string();
-        let userCreatedAt = nowIsoUtc();
-        sendNdjsonEvent(&tx, &json!({ "type": "session", "sessionId": sessionId }));
-        sendNdjsonEvent(
-            &tx,
-            &json!({ "type": "entry", "entryId": assistantEntryId, "role": "assistant" }),
-        );
-
-        let chatClient = AuthorityScienceChatClient::new(
-            authority.clone(),
-            dir.clone(),
-            isLocal,
-            relayId.clone(),
-        );
-        let bound = Arc::new(match chatClient.bindForRequest(&modelId, None, &taskCancel).await {
-            Ok(b) => b,
-            Err(err) => {
-                if taskCancel.is_cancelled() || err.code == "CANCELLED" {
-                    sendNdjsonEvent(&tx, &json!({ "type": "done", "cancelled": true }));
-                } else {
-                    sendNdjsonEvent(
-                        &tx,
-                        &json!({ "type": "error", "message": err.message, "code": err.code }),
-                    );
-                }
-                return;
-            }
-        });
-
-        let sciWorkspaceMemory = if isOwner {
-            let dirForMem = dir.clone();
-            let hostClone = hostForSciMem.clone();
-            let leaseForMem = leaseOwned.clone();
-            tokio::task::spawn_blocking(move || {
-                prepareScienceWorkspaceMemorySync(&hostClone, &dirForMem, leaseForMem.as_deref())
-            })
-            .await
-            .unwrap_or_else(|_| Err("打开记忆库的任务异常中断".to_owned()))
-        } else {
-            Ok(None)
-        };
-        let memoryUnavailable = sciWorkspaceMemory.as_ref().err().cloned();
-        let sciWorkspaceMemory = sciWorkspaceMemory.ok().flatten();
-        let memoryEnabled = sciWorkspaceMemory.is_some();
-
-        let pinnedContext = buildPinnedContext(&dir, &pinnedCore);
-        let composedPrompt = if pinnedContext.is_empty() {
-            prompt.clone()
-        } else {
-            format!("{pinnedContext}\n\n### 当前研究提问\n\n{prompt}")
-        };
-        let memSystemAddon = sciWorkspaceMemory
-            .as_ref()
-            .map(|(_, _, block)| {
-                if block.is_empty() {
-                    "\n\n你可使用 `memory` 工具检索或记录本论文工作区的重要研究假设、口径规范、关键文献结论与阶段进展（记忆仅垂直保存在当前论文工作区，不跨工作区共享）。".to_owned()
-                } else {
-                    format!(
-                        "\n\n你可使用 `memory` 工具检索或记录本论文工作区的重要研究假设、口径规范、关键文献结论与阶段进展（记忆仅垂直保存在当前论文工作区，不跨工作区共享）。\n\n{block}"
-                    )
-                }
-            })
-            .or_else(|| {
-                memoryUnavailable
-                    .as_deref()
-                    .map(|reason| format!("\n\n{}", scienceMemoryUnavailableNotice(reason)))
-            })
-            .unwrap_or_default();
-        let browser = browser.filter(|_| bound.description().toolCalls);
-        let browserSystemAddon = if browser.is_some() {
-            format!("\n\n{scienceBrowserNote}\n{browserPrompt}")
-        } else {
-            String::new()
-        };
-        let systemPrompt = format!(
-            "{}\n\n你处于科研工作区单模型研讨模式：严格以工作区文献、知识卡与搜索结果为准作答；可按需调用工作区工具检索公开论文/订阅动态、查询或保存知识卡、导入文献、浏览与读取工作区内文件、读取文稿并通过 `scienceManuscript(proposeEdit)` 提交待审阅修改建议（不直接覆盖原文），以及运行和查看科研绘图快照。研究者交代的多步任务在本轮连续做完，不要每完成一步就停下来问是否继续；只有缺少必要信息或需要研究者拍板时才停下提问。{}{}",
-            scienceSystemPromptText(),
-            memSystemAddon,
-            browserSystemAddon
-        );
-        let mut kernelMessages = buildHistoryMessages(&existingStored.messages, &composedPrompt);
-
-        let tools = if bound.description().toolCalls {
-            buildWorkspaceScienceTools(
-                isLocal,
-                sciWorkspaceMemory.as_ref().map(|(_, ctx, _)| ctx),
-                browser.is_some(),
-            )
-        } else {
-            Vec::new()
-        };
-        let modelVision = bound.description().vision;
-        let defaultVisionModelId = modelVision.then(|| modelId.clone());
-
-        let mut toolCtx = if !tools.is_empty() {
-            buildScienceToolContext(ScienceContextParams {
-                dataRoot: dataRoot.clone(),
-                workspace: Some(dir.clone()),
-                clientId: leaseOwned.clone(),
-                outbound: Some(outbound.clone()),
-                model: Some(&authority),
-                memory: Some(&memoryStore),
-                localOwner: isLocal,
-                relayIdentity: relayId.clone(),
-                visionModelId: defaultVisionModelId,
-                resolveDirectory: None,
-                openWorkspaceHandler: None,
-            })
-            .await
-            .ok()
-        } else {
-            None
-        };
-
-        let toolNames: HashSet<String> = tools.iter().map(|t| t.name.clone()).collect();
-        let approvalHost = Arc::new(ScienceChatApprovalHost {
-            toolNames,
-            isOwner,
-            dataRoot: dataRoot.clone(),
-            botsRoot,
-            bundleTools,
-            protectedRoots,
-            settings: settingsStore,
-            workspace: dir.clone(),
-            chatClient: chatClient.clone(),
-            bound: bound.clone(),
-        });
-        let profileEntry = scienceProfileEntry(isOwner, isLocal, true);
-        // 审查授权卡与浏览器外传闸门的主人卡共用本会话的内联授权卡通道。
-        let asker: Option<Arc<dyn Asker>> = isOwner.then(|| {
-            Arc::new(ScienceChatAsker {
-                tx: tx.clone(),
-                pendingApprovals: pendingApprovals.clone(),
-                taskCancel: taskCancel.clone(),
-            }) as Arc<dyn Asker>
-        });
-        let approval = TurnApproval::new(ApprovalOptions {
-            target: RunTarget {
-                sessionId: sessionId.clone(),
-                runId: runUuid.to_string(),
-            },
-            host: approvalHost,
-            policy,
-            standing: None,
-            question: asker.clone(),
-            ownerWords: if isOwner {
-                vec![prompt.clone()]
-            } else {
-                Vec::new()
-            },
-            profile: Profile::new(
-                Platform::Desktop,
-                profileEntry,
-                Workbench::Missing,
-                memoryEnabled,
-            )
-            .withScience(scienceState),
-            initialGuard: Default::default(),
-        });
-
-        struct TurnAccum {
-            thinking: String,
-            thinkingStartedAt: Option<u64>,
-            thinkingEndedAt: Option<u64>,
-            text: String,
-        }
-        let mut partLayout: Vec<Value> = Vec::new();
-        let mut allThinking: Vec<String> = Vec::new();
-        let mut allText: Vec<String> = Vec::new();
-        let mut recordedTools: Vec<Value> = Vec::new();
-        let mut finalError: Option<(String, String)> = None;
-        let mut completed = false;
-
-        'turns: for turnIdx in 0..maxChatRequests {
-            if taskCancel.is_cancelled() {
-                break;
-            }
-            let thinkingBlockId = format!("t:{turnIdx}:thinking");
-            let textBlockId = format!("t:{turnIdx}:text");
-            let turnAccum = Arc::new(Mutex::new(TurnAccum {
-                thinking: String::new(),
-                thinkingStartedAt: None,
-                thinkingEndedAt: None,
-                text: String::new(),
-            }));
-
-            let txDelta = tx.clone();
-            let accumDelta = Arc::clone(&turnAccum);
-            let thinkingIdForCb = thinkingBlockId.clone();
-            let textIdForCb = textBlockId.clone();
-            let cb: ChatStreamCallback = Arc::new(move |delta| match delta {
-                ChatStreamDelta::Thinking(d) => {
-                    let startedAt = {
-                        let mut g = accumDelta.lock();
-                        let ts = *g
-                            .thinkingStartedAt
-                            .get_or_insert_with(crate::events::nowEpochMs);
-                        g.thinking.push_str(&d);
-                        ts
-                    };
-                    sendNdjsonEvent(
-                        &txDelta,
-                        &json!({
-                            "type": "thinking",
-                            "blockId": thinkingIdForCb,
-                            "delta": d,
-                            "startedAt": startedAt,
-                        }),
-                    );
-                }
-                ChatStreamDelta::Text(d) => {
-                    {
-                        let mut g = accumDelta.lock();
-                        if g.thinkingStartedAt.is_some() && g.thinkingEndedAt.is_none() {
-                            g.thinkingEndedAt = Some(crate::events::nowEpochMs());
-                        }
-                        g.text.push_str(&d);
-                    }
-                    sendNdjsonEvent(
-                        &txDelta,
-                        &json!({
-                            "type": "text",
-                            "blockId": textIdForCb,
-                            "delta": d,
-                        }),
-                    );
-                }
-            });
-
-            let replyRes = chatClient
-                .completeStreamWithTools(
-                    &bound,
-                    StreamChatRequest {
-                        thinkingLevel,
-                        systemPrompt: &systemPrompt,
-                        messages: kernelMessages.clone(),
-                        tools: if toolCtx.is_some() {
-                            tools.clone()
-                        } else {
-                            Vec::new()
-                        },
-                        onDelta: cb,
-                        cancel: &taskCancel,
-                    },
-                )
-                .await;
-
-            let reply = match replyRes {
-                Ok(r) => r,
-                Err(err) => {
-                    let (partialThinking, startedAt, endedAt, partialText) = {
-                        let g = turnAccum.lock();
-                        (
-                            g.thinking.clone(),
-                            g.thinkingStartedAt,
-                            g.thinkingEndedAt,
-                            g.text.clone(),
-                        )
-                    };
-                    if !partialThinking.trim().is_empty() {
-                        let endTs = endedAt.unwrap_or_else(crate::events::nowEpochMs);
-                        let startTs = startedAt.unwrap_or(endTs);
-                        let durMs = endTs.saturating_sub(startTs);
-                        partLayout.push(json!({
-                            "id": thinkingBlockId,
-                            "type": "thinking",
-                            "byteLength": partialThinking.len(),
-                            "startedAt": startTs,
-                            "durationMs": durMs,
-                            "collapsed": true,
-                        }));
-                        allThinking.push(partialThinking);
-                    }
-                    if !partialText.trim().is_empty() {
-                        partLayout.push(json!({
-                            "id": textBlockId,
-                            "type": "text",
-                            "byteLength": partialText.len(),
-                        }));
-                        allText.push(partialText);
-                    }
-                    if !taskCancel.is_cancelled() && err.code != "CANCELLED" {
-                        finalError = Some((err.message, err.code.to_owned()));
-                    }
-                    break;
-                }
-            };
-
-            let (stepText, stepThinking) = extractReplyTextAndThinking(&reply);
-            let (turnThinking, thinkingStartedAt, thinkingEndedAt, turnText) = {
-                let mut g = turnAccum.lock();
-                if let Some(t) = stepThinking
-                    && g.thinking.trim().is_empty()
-                {
-                    let ts = *g
-                        .thinkingStartedAt
-                        .get_or_insert_with(crate::events::nowEpochMs);
-                    g.thinking = t.clone();
-                    sendNdjsonEvent(
-                        &tx,
-                        &json!({
-                            "type": "thinking",
-                            "blockId": thinkingBlockId,
-                            "delta": t,
-                            "startedAt": ts,
-                        }),
-                    );
-                }
-                if !stepText.is_empty() && g.text.trim().is_empty() {
-                    g.text = stepText.clone();
-                    sendNdjsonEvent(
-                        &tx,
-                        &json!({
-                            "type": "text",
-                            "blockId": textBlockId,
-                            "delta": stepText,
-                        }),
-                    );
-                }
-                (
-                    g.thinking.clone(),
-                    g.thinkingStartedAt,
-                    g.thinkingEndedAt,
-                    g.text.clone(),
-                )
-            };
-
-            if !turnThinking.trim().is_empty() {
-                let endTs = thinkingEndedAt.unwrap_or_else(crate::events::nowEpochMs);
-                let startTs = thinkingStartedAt.unwrap_or(endTs);
-                let durMs = endTs.saturating_sub(startTs);
-                sendNdjsonEvent(
-                    &tx,
-                    &json!({
-                        "type": "thinking",
-                        "blockId": thinkingBlockId,
-                        "content": turnThinking,
-                        "startedAt": startTs,
-                        "durationMs": durMs,
-                        "done": true,
-                    }),
-                );
-                partLayout.push(json!({
-                    "id": thinkingBlockId,
-                    "type": "thinking",
-                    "byteLength": turnThinking.len(),
-                    "startedAt": startTs,
-                    "durationMs": durMs,
-                    "collapsed": true,
-                }));
-                allThinking.push(turnThinking);
-            }
-            if !turnText.trim().is_empty() {
-                sendNdjsonEvent(
-                    &tx,
-                    &json!({
-                        "type": "text",
-                        "blockId": textBlockId,
-                        "content": turnText,
-                        "done": true,
-                    }),
-                );
-                partLayout.push(json!({
-                    "id": textBlockId,
-                    "type": "text",
-                    "byteLength": turnText.len(),
-                }));
-                allText.push(turnText);
-            }
-
-            let toolCalls: Vec<_> = reply
-                .blocks
-                .iter()
-                .filter_map(|b| match b {
-                    Block::ToolCall { call } => Some(call.clone()),
-                    _ => None,
-                })
-                .collect();
-
-            if toolCalls.is_empty() {
-                completed = true;
-                break;
-            }
-
-            kernelMessages.push(Message::Assistant {
-                blocks: reply.blocks.clone(),
-            });
-
-            let Some(ctx) = toolCtx.as_mut() else {
-                completed = true;
-                break;
-            };
-
-            for tc in toolCalls {
-                if taskCancel.is_cancelled() {
-                    break 'turns;
-                }
-                let argsVal = Value::Object(tc.args.clone());
-                let uiArgs = redactSecrets(&argsVal);
-                let toolBlockId = format!("t:{turnIdx}:tool:{}", tc.id);
-                let toolStartedAt = crate::events::nowEpochMs();
-                let lane = crate::events::toolTrajectoryLane(&tc.name, &argsVal);
-                sendNdjsonEvent(
-                    &tx,
-                    &json!({
-                        "type": "tool",
-                        "blockId": toolBlockId,
-                        "tool": {
-                            "id": tc.id,
-                            "name": tc.name,
-                            "status": "running",
-                            "args": uiArgs,
-                            "lane": lane,
-                            "startedAt": toolStartedAt,
-                        }
-                    }),
-                );
-
-                let outcome: Result<KernelToolResult, String> = if let Err(msg) =
-                    validateLocalOwnerScienceTool(isLocal, &tc.name, &argsVal)
-                {
-                    Err(msg.to_owned())
-                } else {
-                    let call = ToolCall {
-                        toolCallId: tc.id.clone(),
-                        name: tc.name.clone(),
-                        label: None,
-                        params: argsVal.clone(),
-                        revision: 1,
-                    };
-                    let approvedRes = match approval.review(&call, &taskCancel).await {
-                        Ok(()) => approval.take(&call),
-                        Err(denied) => Err(denied),
-                    };
-                    match approvedRes {
-                        Ok(approved) => {
-                            if let Err(denied) = approved.checkActive() {
-                                let msg = denied.to_string();
-                                let statusStr = if taskCancel.is_cancelled() {
-                                    "interrupted"
-                                } else {
-                                    finalError = Some((msg.clone(), "TOOL_APPROVAL_FAILED".to_owned()));
-                                    "error"
-                                };
-                                let durationMs = crate::events::nowEpochMs().saturating_sub(toolStartedAt);
-                                let toolEntry = json!({
-                                    "id": tc.id,
-                                    "name": tc.name,
-                                    "status": statusStr,
-                                    "args": uiArgs,
-                                    "result": json!({ "error": msg }),
-                                    "lane": lane,
-                                    "startedAt": toolStartedAt,
-                                    "durationMs": durationMs,
-                                });
-                                sendNdjsonEvent(&tx, &json!({ "type": "tool", "blockId": toolBlockId, "tool": toolEntry }));
-                                partLayout.push(json!({
-                                    "id": toolBlockId,
-                                    "type": "tool",
-                                    "startedAt": toolStartedAt,
-                                    "durationMs": durationMs,
-                                }));
-                                recordedTools.push(toolEntry);
-                                break 'turns;
-                            }
-                            let raw = match tc.name.as_str() {
-                                "memory" => textToolResult(
-                                    if let Some((ref sciStore, ref sciMemCtx, _)) = sciWorkspaceMemory {
-                                        let memEmbedder = bound.embedding(sciStore).await.ok().flatten();
-                                        let res = sciStore
-                                            .execute(sciMemCtx, approved.params().clone(), memEmbedder)
-                                            .await
-                                            .map(|mut val| {
-                                                val.get_mut("details").map(Value::take).unwrap_or_default()
-                                            })
-                                            .map_err(|e| e.message);
-                                        if res.is_ok() {
-                                            let sciLease = sciMemCtx.leaseClient().map(str::to_owned);
-                                            authority.spawnIndexMemoriesWithLease(
-                                                sciStore.clone(),
-                                                isLocal,
-                                                sciLease,
-                                            );
-                                        }
-                                        res
-                                    } else {
-                                        Err("当前论文工作区记忆未启用".into())
-                                    },
-                                ),
-                                "browser" => match &browser {
-                                    // 归属与 Coda 会话一致：按论文工作区与本研讨会话隔离，跨回合复用，
-                                    // 动作执行中停止或页面断开即丢弃调用并关闭该浏览器会话。
-                                    Some(bridge) => {
-                                        let context = BrowserContext {
-                                            instanceId: "browser".to_owned(),
-                                            pluginId: "browser".to_owned(),
-                                            callId: tc.id.clone(),
-                                            workspaceId: Some(dir.to_string_lossy().into_owned()),
-                                            ownerSessionId: format!("science:{sessionId}"),
-                                            isOwner: true,
-                                            restricted: false,
-                                            mobile: false,
-                                        };
-                                        let turnGuard = approved.turnGuard();
-                                        let args = approved.params().as_object().cloned().unwrap_or_default();
-                                        let call = callBrowser(
-                                            BrowserTurnCall {
-                                                bridge: bridge.as_ref(),
-                                                context: &context,
-                                                turnGuard: Some(&turnGuard),
-                                                asker: asker.as_ref(),
-                                                cancel: &taskCancel,
-                                            },
-                                            args,
-                                        );
-                                        tokio::select! {
-                                            biased;
-                                            _ = taskCancel.cancelled() => textToolResult(Err("浏览器操作已取消".to_owned())),
-                                            res = call => match res {
-                                                Ok(output) => Ok(output.result),
-                                                Err(failure) => hostFailureToResult(&failure),
-                                            },
-                                        }
-                                    }
-                                    None => textToolResult(Err("受控浏览器当前不可用".to_owned())),
-                                },
-                                _ => textToolResult(
-                                    executeScienceTool(
-                                        ctx,
-                                        ToolCatalogMode::ScienceWorkspace,
-                                        &tc.name,
-                                        approved.params(),
-                                        &taskCancel,
-                                    )
-                                    .await
-                                    .map_err(|e| e.message),
-                                ),
-                            };
-                            // 回合护栏记账（网页置污点、本机来源记内容指纹）与结果脱敏只在这里做一次。
-                            raw.map(|result| approved.finish(result, false))
-                                .map_err(|e| e.to_string())
-                        }
-                        Err(denied) if denied.isToolError() => Err(denied.to_string()),
-                        Err(denied) => {
-                            let msg = denied.to_string();
-                            let statusStr = if taskCancel.is_cancelled() {
-                                "interrupted"
-                            } else {
-                                finalError = Some((msg.clone(), "TOOL_APPROVAL_FAILED".to_owned()));
-                                "error"
-                            };
-                            let durationMs = crate::events::nowEpochMs().saturating_sub(toolStartedAt);
-                            let toolEntry = json!({
-                                "id": tc.id,
-                                "name": tc.name,
-                                "status": statusStr,
-                                "args": uiArgs,
-                                "result": json!({ "error": msg }),
-                                "lane": lane,
-                                "startedAt": toolStartedAt,
-                                "durationMs": durationMs,
-                            });
-                            sendNdjsonEvent(&tx, &json!({ "type": "tool", "blockId": toolBlockId, "tool": toolEntry }));
-                            partLayout.push(json!({
-                                "id": toolBlockId,
-                                "type": "tool",
-                                "startedAt": toolStartedAt,
-                                "durationMs": durationMs,
-                            }));
-                            recordedTools.push(toolEntry);
-                            break 'turns;
-                        }
-                    }
-                };
-
-                let failedStatus = if taskCancel.is_cancelled() {
-                    "interrupted"
-                } else {
-                    "error"
-                };
-                let (statusStr, resultVal, isError, modelContent) = match outcome {
-                    Ok(result) if result.is_error == Some(true) => (
-                        failedStatus,
-                        json!({ "error": toolResultText(&result) }),
-                        true,
-                        modelToolContent(&result, modelVision),
-                    ),
-                    Ok(result) => (
-                        "success",
-                        result.details.0.clone(),
-                        false,
-                        modelToolContent(&result, modelVision),
-                    ),
-                    Err(msg) => (
-                        failedStatus,
-                        json!({ "error": msg }),
-                        true,
-                        vec![Content::Text { text: msg }],
-                    ),
-                };
-
-                let durationMs = crate::events::nowEpochMs().saturating_sub(toolStartedAt);
-                let toolEntry = json!({
-                    "id": tc.id,
-                    "name": tc.name,
-                    "status": statusStr,
-                    "args": uiArgs,
-                    "result": resultVal,
-                    "lane": lane,
-                    "startedAt": toolStartedAt,
-                    "durationMs": durationMs,
-                });
-                sendNdjsonEvent(&tx, &json!({ "type": "tool", "blockId": toolBlockId, "tool": toolEntry }));
-                partLayout.push(json!({
-                    "id": toolBlockId,
-                    "type": "tool",
-                    "startedAt": toolStartedAt,
-                    "durationMs": durationMs,
-                }));
-                recordedTools.push(toolEntry);
-
-                kernelMessages.push(Message::Tool {
-                    call_id: tc.id,
-                    name: tc.name,
-                    result: ToolResult {
-                        content: modelContent,
-                        details: Value::Null,
-                        is_error: isError,
-                    },
-                });
-            }
-
-            if turnIdx + 1 == maxChatRequests && !taskCancel.is_cancelled() {
-                finalError = Some((
-                    format!("本轮已连续请求模型 {maxChatRequests} 次仍未做完，先停在这里；回复「继续」可接着做"),
-                    "REQUEST_LIMIT".to_owned(),
-                ));
-            }
-        }
-        approval.close();
-
-        let cancelled = !completed && (taskCancel.is_cancelled() || finalError.is_none());
-        let finalThinking = allThinking.join("\n\n");
-        let finalText = allText.join("\n\n");
-
-        let mut stored = existingStored;
-        if stored.messages.is_empty()
-            && matches!(
-                stored.session.title.as_str(),
-                "新科研研讨" | "新圆桌研讨" | "科研研讨"
-            )
-        {
-            stored.session.title = deriveSessionTitle(&prompt, &attachedQuotes);
-        }
-        stored.messages.push(json!({
-            "id": format!("u-{}", Uuid::new_v4()),
-            "role": "user",
-            "content": prompt,
-            "pinnedRefs": (!pinnedUi.is_empty()).then_some(pinnedUi),
-            "quotes": (!attachedQuotes.is_empty()).then_some(&attachedQuotes),
-            "createdAt": userCreatedAt,
-        }));
-        stored.messages.push(json!({
-            "id": format!("a-{assistantEntryId}"),
-            "entryId": assistantEntryId,
-            "role": "assistant",
-            "content": finalText,
-            "thinking": (!finalThinking.trim().is_empty()).then_some(&finalThinking),
-            "thinkingCollapsed": true,
-            "tools": (!recordedTools.is_empty()).then_some(&recordedTools),
-            "partLayout": (!partLayout.is_empty()).then_some(&partLayout),
-            "modelId": modelId,
-            "thinkingLevel": thinkingLevel,
-            "quotes": (!attachedQuotes.is_empty()).then_some(&attachedQuotes),
-            "cancelled": cancelled.then_some(true),
-            "error": finalError.as_ref().map(|(m, _)| m),
-            "createdAt": nowIsoUtc(),
-        }));
-        if !super::sessions::persistStream(&tx, move || {
-            saveStoredSession(&dir, leaseOwned.as_deref(), &mut stored)
-        })
-        .await
-        {
-            return;
-        }
-
-        if let Some((message, code)) = finalError {
-            sendNdjsonEvent(
-                &tx,
-                &json!({ "type": "error", "message": message, "code": code }),
-            );
-            return;
-        }
-        sendNdjsonEvent(
-            &tx,
-            &json!({ "type": "done", "cancelled": cancelled, "entryId": assistantEntryId }),
-        );
-    });
+    let task = SingleChat {
+        session,
+        modelId,
+        thinkingLevel,
+        pinned: pinnedCore,
+        tx,
+        cancel: cancel.clone(),
+        registration,
+        pending,
+    };
+    tokio::spawn(task.run(host));
 
     Ok(Out::Raw(ndjsonResponse(rx, cancel)))
 }
@@ -1306,12 +938,13 @@ pub(super) async fn answer(
     let sessionIdRaw = trimmed(input, "sessionId", 1, 96)?;
     let sessionId = validateSessionId(sessionIdRaw)?;
     let toolCallId = trimmed(input, "toolCallId", 1, 128)?;
-    let skipped = input.get("skipped").and_then(Value::as_bool).unwrap_or(false);
+    let skipped = input
+        .get("skipped")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let answerVal = input.get("answer").cloned().unwrap_or(Value::Null);
     if !skipped
-        && !answerVal
-            .as_str()
-            .is_some_and(|s| !s.trim().is_empty())
+        && !answerVal.as_str().is_some_and(|s| !s.trim().is_empty())
         && !input.get("values").is_some_and(Value::is_object)
     {
         return Err(invalidField("answer"));

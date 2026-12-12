@@ -16,6 +16,8 @@ Coda for Science 的原生 Rust 科研核心 crate，负责论文独立工作区
 | `figures` | `runScienceFigure` / `inspectFigure` / `rollbackFigure`：从系统 `PATH` 与平台常见安装位置（Windows：python.org 安装目录、conda / Miniforge 根目录、CRAN R 各版本 `bin` 与 `bin\x64`，最后兜底 `py -3` 启动器；macOS：conda / Miniforge、python.org 框架、Homebrew、R 框架；Linux：conda / Miniforge；Unix 另含 `~/.local/bin`，这些目录插在系统目录之前）按序查找 Python 3 / Rscript，全部排除工作区内部路径，逐个以 `--version` 实测、取第一个能运行的（跳过 Microsoft Store 占位程序、坏掉的 shim 与 Python 2），找不到时报错列出已查找位置与安装建议；所选解释器目录置于子进程 `PATH` 最前，在受监督进程组与独立 `TempDir`（隔离 `TMPDIR`/`TEMP`/`TMP`/`MPLCONFIGDIR`/`XDG_CACHE_HOME`/`PYTHONPYCACHEPREFIX` 并设置 `PYTHONSAFEPATH=1` 与 R `--no-save --no-restore --no-init-file --no-site-file`，同时保留用户级包库，Windows 透传 `APPDATA`/`LOCALAPPDATA`）中执行绘图脚本，按递增版本 `vNNN` 不可变落盘脚本快照、输入数据 SHA-256（≤5 MiB 可选复制快照）、环境指纹、矢量/位图产物与只读源码 `diff` |
 | `tools` / `prompts` / `lib` | 导出 Draft-07 JSON Schema 与统一异步执行入口 `executeScienceTool`（支持 `ScienceWorkspace`、`BotGroup`、`Mcp` 三种模式）、只读查阅子集 `scienceWorkspaceLookupDescriptors()` / `isWorkspaceLookupCall()`（`scienceKnowledge` 的 search / read / list 与 `scienceManuscript` 的 read / listSuggestions，供圆桌席位，执行仍走 `ScienceWorkspace` 模式）、`scienceSystemPromptGuidelines()` 信源权威分级提示词，以及 `scienceSpec` 模块规格与 `isScienceRoutePath()` 路由判定 |
 
+圆桌协调器追加轮次、保存定向追问时核对读取时的文件版本。追问遇到并发修改只对同一轮次重新定位一次。公开会话结构和历史 JSON 格式不变。与统一会话的衔接见[科研设计](../../docs/scienceDesign.md#42-锁并发与轻量混合检索底座)。
+
 ## 宿主注入 Trait 与安全边界
 
 - **宿主注入 Trait**：`ScienceEmbedder`（向量嵌入）、`ScienceVisionClient`（多模态分页 OCR）、`ScienceChatClient`（流式文本/思考模型生成）、`ScienceWorkspaceOpener`（`openInScience` 界面导航回调）与 `DirectoryAuthorizer`（工作区路径授权回调）；明文凭据与模型鉴权一律留在宿主 `codaCore` / `codaRuntime`，本 crate 不持有任何密钥。

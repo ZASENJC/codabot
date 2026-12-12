@@ -13,7 +13,7 @@ use crate::{
     workspace::{
         ensureWorkspaceDirs, maxJsonReadBytes, nowIsoUtc, readWorkspaceText,
         requireValidProjectManifest, resolveExistingDirectory, sanitizeSlug, validateRelativeSegments,
-        validateSlug, writeWorkspaceText,
+        sha256Bytes, validateSlug, writeWorkspaceText,
     },
 };
 use coda_contracts::RunOptionsThinkingLevel;
@@ -1585,7 +1585,7 @@ impl RoundtableCoordinator {
         if questionTrimmed.is_empty() {
             return Err(ScienceError::bad("定向追问内容不能为空"));
         }
-        let mut session = loadRoundtableSession(&self.workspace, sessionId)?;
+        let (mut session, revision) = readRoundtableVersion(&self.workspace, sessionId)?;
         let targetRound = match roundId.map(str::trim).filter(|s| !s.is_empty()) {
             Some(rid) => session
                 .rounds
@@ -1637,9 +1637,36 @@ impl RoundtableCoordinator {
             thinking: followUp.thinking.clone(),
         });
 
+        // 请求模型期间可能已增加其他轮次。发生版本冲突时仅按原轮次 ID 补入本次回答。
+        let targetId = targetRound.roundId.clone();
         targetRound.followUps.push(followUp.clone());
         session.updatedAt = nowIsoUtc();
-        saveRoundtableSession(&self.workspace, self.clientId.as_deref(), &session)?;
+        if let Err(err) = writeRoundtable(
+            &self.workspace,
+            self.clientId.as_deref(),
+            &session,
+            WriteMode::Atomic,
+            Some(&revision),
+        ) {
+            if err.code != "ESTALE" {
+                return Err(err);
+            }
+            let (mut latest, revision) = readRoundtableVersion(&self.workspace, sessionId)?;
+            let target = latest
+                .rounds
+                .iter_mut()
+                .find(|r| r.roundId == targetId)
+                .ok_or_else(|| ScienceError::notFound("目标圆桌轮次不存在"))?;
+            target.followUps.push(followUp.clone());
+            latest.updatedAt = nowIsoUtc();
+            writeRoundtable(
+                &self.workspace,
+                self.clientId.as_deref(),
+                &latest,
+                WriteMode::Atomic,
+                Some(&revision),
+            )?;
+        }
         Ok(followUp)
     }
 
@@ -1755,20 +1782,34 @@ impl RoundtableCoordinator {
         record: RoundtableRoundRecord,
     ) -> ScienceResult<()> {
         let now = nowIsoUtc();
-        let mut session = match loadRoundtableSession(&self.workspace, sessionId) {
-            Ok(s) => s,
-            Err(err) if err.code == "NOT_FOUND" => RoundtableSession {
-                sessionId: sessionId.to_owned(),
-                workspace: self.workspace.to_string_lossy().into_owned(),
-                rounds: Vec::new(),
-                createdAt: now.clone(),
-                updatedAt: now.clone(),
-            },
+        let (mut session, revision) = match readRoundtableVersion(&self.workspace, sessionId) {
+            Ok((session, revision)) => (session, Some(revision)),
+            Err(err) if err.code == "NOT_FOUND" => (
+                RoundtableSession {
+                    sessionId: sessionId.to_owned(),
+                    workspace: self.workspace.to_string_lossy().into_owned(),
+                    rounds: Vec::new(),
+                    createdAt: now.clone(),
+                    updatedAt: now.clone(),
+                },
+                None,
+            ),
             Err(err) => return Err(err),
         };
         session.rounds.push(record);
         session.updatedAt = now;
-        saveRoundtableSession(&self.workspace, self.clientId.as_deref(), &session)
+        let mode = if revision.is_some() {
+            WriteMode::Atomic
+        } else {
+            WriteMode::Exclusive
+        };
+        writeRoundtable(
+            &self.workspace,
+            self.clientId.as_deref(),
+            &session,
+            mode,
+            revision.as_ref(),
+        )
     }
 }
 
@@ -2201,17 +2242,41 @@ fn extractLastJsonBlock(text: &str) -> Option<String> {
     Some(afterStart[..endIdx].trim().to_owned())
 }
 
-pub fn loadRoundtableSession(workspace: &Path, sessionId: &str) -> ScienceResult<RoundtableSession> {
+pub fn loadRoundtableSession(
+    workspace: &Path,
+    sessionId: &str,
+) -> ScienceResult<RoundtableSession> {
+    readRoundtableVersion(workspace, sessionId).map(|(session, _)| session)
+}
+
+fn readRoundtableVersion(
+    workspace: &Path,
+    sessionId: &str,
+) -> ScienceResult<(RoundtableSession, [u8; 32])> {
     validateSlug(sessionId, "sessionId")?;
     let rel = format!(".coda/sessions/rt-{sessionId}.json");
     let raw = readWorkspaceText(workspace, &rel, maxJsonReadBytes)?;
-    Ok(serde_json::from_str(&raw)?)
+    let session: RoundtableSession = serde_json::from_str(&raw)?;
+    if session.sessionId != sessionId {
+        return Err(ScienceError::bad("圆桌会话标识与文件不匹配"));
+    }
+    Ok((session, sha256Bytes(raw.as_bytes())))
 }
 
 pub fn saveRoundtableSession(
     workspace: &Path,
     clientId: Option<&str>,
     session: &RoundtableSession,
+) -> ScienceResult<()> {
+    writeRoundtable(workspace, clientId, session, WriteMode::Atomic, None)
+}
+
+fn writeRoundtable(
+    workspace: &Path,
+    clientId: Option<&str>,
+    session: &RoundtableSession,
+    mode: WriteMode,
+    expected: Option<&[u8; 32]>,
 ) -> ScienceResult<()> {
     validateSlug(&session.sessionId, "sessionId")?;
     ensureWorkspaceDirs(workspace, clientId, &[".coda/sessions"])?;
@@ -2221,8 +2286,8 @@ pub fn saveRoundtableSession(
         clientId,
         &rel,
         &serde_json::to_string_pretty(session)?,
-        WriteMode::Atomic,
-        None,
+        mode,
+        expected,
     )
 }
 

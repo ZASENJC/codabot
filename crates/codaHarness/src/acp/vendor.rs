@@ -3,7 +3,8 @@
 //! 设计见 `docs/harnessDshDesign.md` §4.1，现有供应商：官方 `agy`（`agy.rs`）与 DeepSeek Harness `dsh`（`dsh.rs`）。
 
 use super::AcpError;
-use super::api::AcpSettings;
+use super::api::{AcpSettings, AcpSettingsUpdateRequest};
+use serde_json::Value;
 use super::dshHost::{DshModelHost, DshPluginEvent};
 use crate::quota::AccountQuota;
 use serde::{Deserialize, Serialize};
@@ -166,6 +167,14 @@ pub trait AcpVendor: Send + Sync {
 
     /// 供应商接入的模型桥宿主（权限预设切换与模型目录刷新走它）；没有时为 `None`。
     fn modelHost(&self) -> Option<Arc<dyn DshModelHost>> {
+        None
+    }
+
+    /// 只修改该供应商拥有的字段。通用开关、持久化与重启由 Hub 负责。
+    fn applyVendorSettings(&self, settings: &mut AcpSettings, patch: &AcpSettingsUpdateRequest);
+
+    /// 只在对端已经声明支持系统指令追加时调用。默认不附加任何供应商元数据。
+    fn sessionMeta(&self, _mcpServers: &[Value]) -> Option<Value> {
         None
     }
 

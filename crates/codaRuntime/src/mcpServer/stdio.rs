@@ -11,7 +11,7 @@
 #![allow(clippy::disallowed_macros)]
 
 use super::handler::supportedVersions;
-use crate::dispatch::LocaleService;
+use crate::request::{Language, LocaleService};
 use reqwest::header::{HeaderName, HeaderValue};
 use rmcp::{
     ClientCacheConfig, ErrorData, RoleClient, RoleServer, ServerHandler, ServiceError,
@@ -414,7 +414,7 @@ fn detectLocale() -> String {
             .unwrap_or(value)
             .replace('_', "-")
     });
-    crate::desktop::Language.resolve(normalized.as_deref())
+    Language.resolve(normalized.as_deref())
 }
 
 fn buildHttpClient(local: bool) -> Result<reqwest::Client, String> {

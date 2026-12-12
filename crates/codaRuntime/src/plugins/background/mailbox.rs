@@ -2,15 +2,13 @@
 //!
 //! 明文 `refresh_token` 与 `access_token` 仅在 `coda_core::credentials::Vault` 内流转，绝不进入 Bun、
 //! QuickJS、KV 文件或日志。回调监听复用 `LoopbackRouteManager`（仅绑 `127.0.0.1:0`、每代随机令牌）。
-use crate::{
-    desktop::DesktopHost,
-    plugins::{
-        PluginRuntime, currentAccountScope, openPluginKv,
-        routes::{HostOauthCallback, LoopbackRouteManager},
-        services::{
-            mailbox::{DeliveryRequest, deliverToMainCoda},
-            outbound,
-        },
+use super::ReadBots;
+use crate::plugins::{
+    PluginRuntime, currentAccountScope, openPluginKv,
+    routes::{HostOauthCallback, LoopbackRouteManager},
+    services::{
+        mailbox::{DeliveryRequest, MailboxDelivery, deliverToMainCoda},
+        outbound,
     },
 };
 use axum::http::StatusCode;
@@ -219,7 +217,8 @@ pub(crate) struct MailboxBackground {
     dataRoot: PathBuf,
     profile: String,
     runtime: Arc<PluginRuntime>,
-    desktopHost: Arc<DesktopHost>,
+    readBots: ReadBots,
+    delivery: Arc<dyn MailboxDelivery>,
     routes: Arc<LoopbackRouteManager>,
     account: Option<Arc<DesktopAccountAuthority>>,
     opLock: AsyncMutex<()>,
@@ -311,7 +310,8 @@ impl MailboxBackground {
         dataRoot: PathBuf,
         profile: String,
         runtime: Arc<PluginRuntime>,
-        desktopHost: Arc<DesktopHost>,
+        readBots: ReadBots,
+        delivery: Arc<dyn MailboxDelivery>,
         routes: Arc<LoopbackRouteManager>,
         account: Option<Arc<DesktopAccountAuthority>>,
     ) -> Arc<Self> {
@@ -319,7 +319,8 @@ impl MailboxBackground {
             dataRoot,
             profile,
             runtime,
-            desktopHost,
+            readBots,
+            delivery,
             routes,
             account,
             opLock: AsyncMutex::new(()),
@@ -341,7 +342,7 @@ impl MailboxBackground {
     }
 
     fn defaultMainCodaFile(&self) -> Option<String> {
-        let reg = self.desktopHost.botRegistry().read().ok()?;
+        let reg = (self.readBots)()?;
         reg.bots
             .into_iter()
             .find(|(_, meta)| meta.isDefault == Some(true) && meta.members.is_none())
@@ -1293,7 +1294,7 @@ impl MailboxBackground {
                         meta.page = None;
                         meta.recovering = false;
                         deliverToMainCoda(
-                            &self.desktopHost,
+                            &self.delivery,
                             Some(defaultFile),
                             DeliveryRequest {
                                 dedupeKey: sha256Hex(&format!("{}:{}:reset", meta.bindingId, meta.since)),
@@ -1378,7 +1379,7 @@ impl MailboxBackground {
                                 meta.page = None;
                                 meta.recovering = true;
                                 deliverToMainCoda(
-                                    &self.desktopHost,
+                                    &self.delivery,
                                     Some(defaultFile),
                                     DeliveryRequest {
                                         dedupeKey: sha256Hex(&format!(
@@ -1454,7 +1455,7 @@ impl MailboxBackground {
                     &mail.sender
                 };
                 deliverToMainCoda(
-                    &self.desktopHost,
+                    &self.delivery,
                     Some(defaultFile),
                     DeliveryRequest {
                         dedupeKey,

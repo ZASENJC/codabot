@@ -24,9 +24,12 @@ mod lease;
 pub mod mobileLink;
 pub(crate) mod music;
 pub(crate) mod ocr;
+mod operations;
 mod providers;
 mod relay;
 mod shell;
+#[cfg(any(feature = "harness", feature = "work"))]
+mod toolkits;
 mod update;
 pub(crate) mod usage;
 #[cfg(feature = "harness")]
@@ -237,32 +240,14 @@ pub struct Control {
     /// 远程 VPS 中枢：首次使用时创建（钥匙串 profile 由启动期注入），应用退出时由 `shutdownHarness` 关闭。
     #[cfg(feature = "harness")]
     harnessRemote: std::sync::OnceLock<Arc<coda_harness::remote::RemoteHub>>,
-    /// 外部内核中枢，一个供应商一个：官方 `agy acp`、DeepSeek Harness `dsh` 与本机 Codex `codex app-server`。
-    /// 首次使用时创建，应用退出时由 `shutdownHarness` 关闭。
     #[cfg(feature = "harness")]
-    harnessAcp: std::sync::OnceLock<Arc<coda_harness::acp::AcpHub>>,
-    #[cfg(feature = "harness")]
-    harnessDsh: std::sync::OnceLock<Arc<coda_harness::acp::AcpHub>>,
-    #[cfg(feature = "harness")]
-    harnessCodex: std::sync::OnceLock<Arc<coda_harness::codex::CodexHub>>,
-    /// 本机模型桥（回环 HTTP，`dsh` 的「Coda 模型路由」插件经它用账号与自定义供应商模型生成）：首次使用时创建，应用退出时由 `shutdownHarness` 关闭。
-    #[cfg(feature = "harness")]
-    modelBridge: std::sync::OnceLock<Arc<crate::modelBridge::ModelBridge>>,
-    /// 远程工具包对外开放（授权登记、`/mcp` 授权令牌与 ACP 注入）：首次使用或装配 `/mcp` 时创建。
-    #[cfg(feature = "harness")]
-    harnessToolkit: std::sync::OnceLock<Arc<crate::harnessToolkit::Toolkit>>,
-    /// 受控浏览器工具包（`coda_brt_` 随会话签发、`/mcp` 授权与 ACP 注入）：首次使用或装配 `/mcp` 时创建。
-    #[cfg(all(feature = "harness", any(target_os = "linux", target_os = "macos", windows)))]
-    browserToolkit: std::sync::OnceLock<Arc<crate::browserToolkit::BrowserToolkit>>,
-    /// 协作空间工具包对外开放（`coda_wst_` 授权登记、`/mcp` 授权会话与 ACP 注入）：首次使用或装配 `/mcp` 时创建。
-    #[cfg(feature = "work")]
-    workspaceToolkit: std::sync::OnceLock<Arc<crate::workspaceToolkit::WorkspaceToolkit>>,
+    kernels: harnessAcp::Kernels,
+    #[cfg(any(feature = "harness", feature = "work"))]
+    toolkits: toolkits::Toolkits,
     #[cfg(feature = "science")]
     science: Arc<workbench::ModuleBundleManager>,
     #[cfg(feature = "science")]
     scienceRuns: Arc<crate::science::ScienceRunRegistry>,
-    #[cfg(feature = "science")]
-    scienceOutbound: std::sync::OnceLock<Arc<coda_science::outbound::ScienceOutbound>>,
     #[cfg(feature = "science")]
     botPolicy: parking_lot::Mutex<Option<Arc<crate::policy::BotPolicy>>>,
     #[cfg(feature = "news")]
@@ -318,6 +303,8 @@ impl Control {
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         let audio = audio::AudioManager::new(data.clone(), settings.clone(), ffmpeg.clone(), None);
         let botRegistry = desktopHost.botRegistry().clone();
+        #[cfg(any(feature = "harness", feature = "work"))]
+        let toolkits = toolkits::Toolkits::new(data.clone(), &desktopHost);
         Arc::new(Self {
             data,
             bots,
@@ -348,17 +335,13 @@ impl Control {
             #[cfg(feature = "harness")]
             harnessRemote: std::sync::OnceLock::new(),
             #[cfg(feature = "harness")]
-            harnessAcp: std::sync::OnceLock::new(),
-            #[cfg(feature = "harness")]
-            harnessDsh: std::sync::OnceLock::new(),
-            #[cfg(feature = "harness")]
-            harnessCodex: std::sync::OnceLock::new(),
+            kernels: harnessAcp::Kernels::default(),
+            #[cfg(any(feature = "harness", feature = "work"))]
+            toolkits,
             #[cfg(feature = "science")]
             science: Default::default(),
             #[cfg(feature = "science")]
             scienceRuns: Arc::new(crate::science::ScienceRunRegistry::default()),
-            #[cfg(feature = "science")]
-            scienceOutbound: std::sync::OnceLock::new(),
             #[cfg(feature = "science")]
             botPolicy: parking_lot::Mutex::new(None),
             #[cfg(feature = "news")]
@@ -377,14 +360,6 @@ impl Control {
             nativeBot,
             pageControl: std::sync::OnceLock::new(),
             mcpAccess: std::sync::OnceLock::new(),
-            #[cfg(feature = "harness")]
-            modelBridge: std::sync::OnceLock::new(),
-            #[cfg(feature = "harness")]
-            harnessToolkit: std::sync::OnceLock::new(),
-            #[cfg(all(feature = "harness", any(target_os = "linux", target_os = "macos", windows)))]
-            browserToolkit: std::sync::OnceLock::new(),
-            #[cfg(feature = "work")]
-            workspaceToolkit: std::sync::OnceLock::new(),
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             browser: std::sync::OnceLock::new(),
             pluginAdmin: std::sync::OnceLock::new(),
@@ -411,32 +386,24 @@ impl Control {
         self.a2aServer.shutdown();
     }
 
+    pub async fn shutdownMedia(&self) {
+        self.media.shutdown().await
+    }
+
     /// 优雅关闭远程 VPS 终端/连接与外部 ACP 子进程；未启用 Harness 或中枢尚未创建时无事可做。
     pub async fn shutdownHarness(&self) {
+        // 等最后一次端口发布完成，再删除工具包运行文件。
+        if let Some(client) = self.remoteClient.get() {
+            client.clearGatewayListeners();
+        }
         #[cfg(feature = "harness")]
         if let Some(hub) = self.harnessRemote.get() {
             hub.shutdown().await;
         }
         #[cfg(feature = "harness")]
-        for hub in self.acpHubs() {
-            hub.shutdown().await;
-        }
-        #[cfg(feature = "harness")]
-        if let Some(bridge) = self.modelBridge.get() {
-            bridge.shutdown();
-        }
-        #[cfg(feature = "harness")]
-        if let Some(toolkit) = self.harnessToolkit.get() {
-            toolkit.shutdown();
-        }
-        #[cfg(all(feature = "harness", any(target_os = "linux", target_os = "macos", windows)))]
-        if let Some(toolkit) = self.browserToolkit.get() {
-            toolkit.shutdown();
-        }
-        #[cfg(feature = "work")]
-        if let Some(toolkit) = self.workspaceToolkit.get() {
-            toolkit.shutdown();
-        }
+        self.kernels.shutdown().await;
+        #[cfg(any(feature = "harness", feature = "work"))]
+        self.toolkits.shutdown();
     }
 
     /// 优雅关闭远程桌面活跃会话与媒体工作进程；未启用远控或中枢尚未创建时无事可做。
@@ -452,122 +419,14 @@ impl Control {
     pub(crate) fn remoteDesktopHub(&self) -> Arc<remoteDesktop::Hub> {
         self.remoteDesktop
             .get_or_init(|| {
+                let shell = self.shell.clone();
                 remoteDesktop::Hub::new(
                     self.data.clone(),
                     self.vaultProfile().to_owned(),
-                    self.shell.clone(),
+                    mobileLink::identity::getUniqueDeviceId,
+                    move || shell.activateWindow(),
                 )
             })
-            .clone()
-    }
-
-    /// 取指定供应商的外部内核中枢（首次使用时创建）。
-    #[cfg(feature = "harness")]
-    pub(crate) fn acpHub(&self, vendor: coda_harness::acp::AcpVendorId) -> coda_harness::acp::KernelHub {
-        use coda_harness::acp::{AcpVendorId, KernelHub};
-        match vendor {
-            AcpVendorId::Agy => KernelHub::Acp(
-                self.harnessAcp
-                    .get_or_init(|| self.newAcpHub(Arc::new(coda_harness::acp::agy::AgyVendor)))
-                    .clone(),
-            ),
-            AcpVendorId::Dsh => KernelHub::Acp(
-                self.harnessDsh
-                    .get_or_init(|| {
-                        let vendor = coda_harness::acp::dsh::DshVendor::new(self.data.join("harness"));
-                        // 模型桥作为宿主：启动 `dsh` 前登记、装「Coda 模型路由」插件，权限预设与目录刷新也走它。
-                        vendor.setModelHost(self.modelBridge());
-                        self.newAcpHub(Arc::new(vendor))
-                    })
-                    .clone(),
-            ),
-            AcpVendorId::Codex => KernelHub::Codex(
-                self.harnessCodex
-                    .get_or_init(|| self.newCodexHub())
-                    .clone(),
-            ),
-        }
-    }
-
-    /// 已创建的全部外部内核中枢（停服关闭与脉搏汇总用）。
-    #[cfg(feature = "harness")]
-    pub(crate) fn acpHubs(&self) -> Vec<coda_harness::acp::KernelHub> {
-        use coda_harness::acp::KernelHub;
-        let mut list = Vec::new();
-        if let Some(h) = self.harnessAcp.get() {
-            list.push(KernelHub::Acp(h.clone()));
-        }
-        if let Some(h) = self.harnessDsh.get() {
-            list.push(KernelHub::Acp(h.clone()));
-        }
-        if let Some(h) = self.harnessCodex.get() {
-            list.push(KernelHub::Codex(h.clone()));
-        }
-        list
-    }
-
-    #[cfg(feature = "harness")]
-    fn newCodexHub(&self) -> Arc<coda_harness::codex::CodexHub> {
-        let hub = coda_harness::codex::CodexHub::new(
-            self.data.join("harness"),
-            env!("CARGO_PKG_VERSION"),
-        );
-        hub.setModelHost(self.modelBridge());
-        hub.setMcpInjector(crate::harnessToolkit::CombinedInjector::new(
-            self.harnessToolkit(),
-            #[cfg(feature = "work")]
-            self.workspaceToolkit(),
-            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-            self.browserToolkit(),
-        ));
-        hub
-    }
-
-    #[cfg(feature = "harness")]
-    fn newAcpHub(&self, vendor: Arc<dyn coda_harness::acp::AcpVendor>) -> Arc<coda_harness::acp::AcpHub> {
-        let hub = coda_harness::acp::AcpHub::new(
-            self.data.join("harness"),
-            env!("CARGO_PKG_VERSION"),
-            vendor,
-        );
-        // 远程工具包、协作空间工具包与受控浏览器工具包经 `mcpServers` 注入内核会话（`A-D11`、workWorkspaceToolkitDesign §6），
-        // 各供应商的中枢共用同一套注入实现。
-        hub.setMcpInjector(crate::harnessToolkit::CombinedInjector::new(
-            self.harnessToolkit(),
-            #[cfg(feature = "work")]
-            self.workspaceToolkit(),
-            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-            self.browserToolkit(),
-        ));
-        hub
-    }
-
-    /// 本机模型桥：实现 `DshModelHost`，供 `AcpHub` 启动 `dsh` 前登记。
-    #[cfg(feature = "harness")]
-    pub(crate) fn modelBridge(&self) -> Arc<crate::modelBridge::ModelBridge> {
-        self.modelBridge
-            .get_or_init(|| crate::modelBridge::ModelBridge::new(self.model.clone()))
-            .clone()
-    }
-
-    #[cfg(feature = "harness")]
-    pub(crate) fn harnessToolkit(&self) -> Arc<crate::harnessToolkit::Toolkit> {
-        self.harnessToolkit
-            .get_or_init(|| crate::harnessToolkit::Toolkit::new(self.data.clone(), self.desktopHost.clone()))
-            .clone()
-    }
-
-    #[cfg(all(feature = "harness", any(target_os = "linux", target_os = "macos", windows)))]
-    pub(crate) fn browserToolkit(&self) -> Arc<crate::browserToolkit::BrowserToolkit> {
-        self.browserToolkit
-            .get_or_init(|| crate::browserToolkit::BrowserToolkit::new(self.data.clone(), self.desktopHost.clone()))
-            .clone()
-    }
-
-    #[cfg(feature = "work")]
-    pub(crate) fn workspaceToolkit(&self) -> Arc<crate::workspaceToolkit::WorkspaceToolkit> {
-        self.workspaceToolkit
-            .get_or_init(|| crate::workspaceToolkit::WorkspaceToolkit::new(self.data.clone(), self.desktopHost.clone()))
             .clone()
     }
 
@@ -578,7 +437,18 @@ impl Control {
             return Some(hub.clone());
         }
         let hasBindings = self.data.join("harness/syncBindings/index.json").is_file();
-        (hasBindings && workbench::isHarnessEnabled(&self.data)).then(|| self.harnessHub())
+        (hasBindings && crate::productState::isHarnessEnabled(&self.data)).then(|| self.harnessHub())
+    }
+
+    #[cfg(any(feature = "harness", feature = "science"))]
+    fn reviewRoots(&self) -> crate::desktop::catalog::Roots {
+        let config = self.teamsConfig.get();
+        crate::desktop::catalog::Roots {
+            data: self.data.clone(),
+            bots: self.bots.clone(),
+            bundle: config.and_then(|c| c.bundleTools.clone()),
+            protected: config.map(|c| c.protectedRoots.clone()).unwrap_or_default(),
+        }
     }
 
     #[cfg(feature = "harness")]
@@ -590,16 +460,8 @@ impl Control {
                     Arc::new(harnessRemote::VaultSecrets::new(self.vaultProfile())),
                 );
                 hub.useMachineId(&mobileLink::identity::getUniqueDeviceId(&self.data));
-                let (bundleTools, protectedRoots) = self
-                    .teamsConfig
-                    .get()
-                    .map(|c| (c.bundleTools.clone(), c.protectedRoots.clone()))
-                    .unwrap_or_default();
                 hub.setLinkHost(Arc::new(harnessRemote::RuntimeLinkHost::new(
-                    self.data.clone(),
-                    self.bots.clone(),
-                    bundleTools,
-                    protectedRoots,
+                    self.reviewRoots(),
                     self.model.clone(),
                 )));
                 hub
@@ -609,16 +471,18 @@ impl Control {
 
     /// 注入桌面作为客户端连接另一台电脑的原生运行时。
     pub fn setRemoteClient(&self, client: Arc<connection::RemoteClient>) {
-        #[cfg(feature = "harness")]
-        {
-            let toolkit = self.harnessToolkit();
-            client.onLocalGatewayPort(Box::new(move |port| toolkit.publishEndpoint(port)));
-        }
+        // Control 已持有客户端。客户端的回调只能借用当前实例的服务。
         #[cfg(feature = "work")]
         {
-            let toolkit = self.workspaceToolkit();
-            client.onLocalGatewayPort(Box::new(move |port| toolkit.publishEndpoint(port)));
+            let server = Arc::downgrade(&self.a2aServer);
+            client.setA2aShutdown(Arc::new(move || {
+                if let Some(server) = server.upgrade() {
+                    server.shutdown();
+                }
+            }));
         }
+        #[cfg(any(feature = "harness", feature = "work"))]
+        self.toolkits.listen(&client);
         let _ = self.remoteClient.set(client);
     }
 
@@ -638,18 +502,8 @@ impl Control {
     pub(crate) fn scienceOutbound(
         &self,
     ) -> Result<Arc<coda_science::outbound::ScienceOutbound>, Fail> {
-        if let Some(existing) = self.scienceOutbound.get() {
-            return Ok(existing.clone());
-        }
-        let created = Arc::new(
-            coda_science::outbound::ScienceOutbound::new().map_err(|_| unavailable())?,
-        );
-        let _ = self.scienceOutbound.set(created.clone());
-        Ok(self
-            .scienceOutbound
-            .get()
-            .cloned()
-            .unwrap_or(created))
+        // 科研页面、回合工具与 MCP 共用当前宿主的惰性出站客户端。
+        self.desktopHost.scienceOutbound().map_err(|_| unavailable())
     }
 
     #[cfg(feature = "news")]
@@ -733,7 +587,7 @@ impl Control {
             .and_then(|c| c.bundleTools.as_deref())
     }
 
-    #[cfg_attr(not(any(feature = "work", feature = "science")), allow(dead_code))]
+    #[cfg(feature = "work")]
     pub(crate) fn protectedRoots(&self) -> &[PathBuf] {
         self.teamsConfig
             .get()
@@ -780,13 +634,8 @@ impl Control {
                     Some(pageControl.clone()),
                 ))
             });
-        // `/mcp` 认作用域授权令牌：远程工具包（harnessRemoteToolkitDesign §5.3）、受控浏览器工具包与协作空间工具包（workWorkspaceToolkitDesign §5）。
-        #[cfg(feature = "harness")]
-        access.addGrantAuthority(crate::harnessToolkit::tokenPrefix, self.harnessToolkit());
-        #[cfg(all(feature = "harness", any(target_os = "linux", target_os = "macos", windows)))]
-        access.addGrantAuthority(crate::browserToolkit::tokenPrefix, self.browserToolkit());
-        #[cfg(feature = "work")]
-        access.addGrantAuthority(crate::workspaceToolkit::grants::tokenPrefix, self.workspaceToolkit());
+        #[cfg(any(feature = "harness", feature = "work"))]
+        self.toolkits.register(&access);
         let _ = self.pageControl.set(pageControl);
         let _ = self.mcpAccess.set(access);
     }
@@ -1300,129 +1149,12 @@ impl ControlRoutes {
             localClient,
             appPage,
             workspacePage,
-            language: language.clone(),
+            language,
         };
-        let success = |data: Value, message: &str| {
-            Json(json!({
-                "code": 200,
-                "data": data,
-                "message": self.locale.translate(&language, message),
-            }))
-            .into_response()
-        };
-        let renderOut = |out: Out| match out {
-            Out::Data(data) => success(data, "成功"),
-            Out::Raw(response) => response,
-        };
-        let outcome = match route {
-            Route::Files(op) => self
-                .files(op, &parts, body, &caller)
-                .await
-                .map(|out| match out {
-                    files::Out::Data(data) => success(data, "成功"),
-                    files::Out::Raw(response) => response,
-                }),
-            Route::Music(op) => self
-                .music(op, &parts, body, &caller)
-                .await
-                .map(|out| match out {
-                    music::Out::Data(data) => success(data, "成功"),
-                    music::Out::Raw(response) => response,
-                }),
-            Route::Desktop(op) => self
-                .desktopRoute(op, &parts, body, &caller)
-                .await
-                .map(renderOut),
-            Route::Update(op) => self.updateRoute(op, &parts, &caller).await.map(renderOut),
-            Route::Diagnostics(op) => self
-                .diagnosticsRoute(op, &parts, body, &caller)
-                .await
-                .map(renderOut),
-            #[cfg(any(feature = "work", feature = "harness", feature = "science"))]
-            Route::Workbench(op) => self
-                .workbenchRoute(op, &parts, &caller)
-                .await
-                .map(renderOut),
-            #[cfg(feature = "harness")]
-            Route::HarnessGit(op) => self
-                .harnessGitRoute(op, &parts, body, &caller)
-                .await
-                .map(renderOut),
-            #[cfg(feature = "work")]
-            Route::WorkspaceCollab(op) => self
-                .workspaceCollabRoute(op, &parts, body, &caller)
-                .await
-                .map(renderOut),
-            #[cfg(feature = "science")]
-            Route::Science(op) => self
-                .scienceRoute(op, &parts, body, &caller)
-                .await
-                .map(renderOut),
-            #[cfg(feature = "news")]
-            Route::News(op) => self
-                .newsRoute(op, &parts, body, &caller)
-                .await
-                .map(renderOut),
-            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-            Route::Ffmpeg(op) => self
-                .ffmpegRoute(op, &parts, body, &caller)
-                .await
-                .map(renderOut),
-            Route::Ai(op) => self
-                .aiRoute(op, &parts, body, &caller)
-                .await
-                .map(renderOut),
-            #[cfg(feature = "bot")]
-            Route::Bot(op) => self
-                .botRoute(op, &parts, body, &caller)
-                .await
-                .map(renderOut),
-            Route::Mcp(op) if op.isRaw() => self
-                .mcpRawRoute(op, parts, body, &caller)
-                .await
-                .map(renderOut),
-            Route::Browser(op) => self
-                .browserRoute(op, &parts, body, &caller)
-                .await
-                .map(renderOut),
-            Route::Plugins(op) => self
-                .pluginsRoute(op, &parts, body, &caller)
-                .await
-                .map(renderOut),
-            #[cfg(feature = "harness")]
-            Route::HarnessRemote(op) => self
-                .harnessRemoteRoute(op, &parts, body, &caller)
-                .await
-                .map(renderOut),
-            #[cfg(feature = "harness")]
-            Route::HarnessAcp(op) => self
-                .harnessAcpRoute(op, &parts, body, &caller)
-                .await
-                .map(renderOut),
-            Route::Agent(op) => self
-                .agentRoute(op, &parts, body, &caller)
-                .await
-                .map(renderOut),
-            Route::Connection(op) => self
-                .connectionRoute(op, &parts, body, &caller)
-                .await
-                .map(renderOut),
-            #[cfg(feature = "work")]
-            Route::A2aServer => self
-                .a2aServerRoute(&parts, body, &caller)
-                .await
-                .map(renderOut),
-            #[cfg(all(feature = "remoteDesktop", not(any(target_os = "android", target_os = "ios"))))]
-            Route::RemoteDesktop(op) => self
-                .remoteDesktopRoute(op, &parts, body, &caller)
-                .await
-                .map(renderOut),
-            _ => self
-                .run(route, &parts, body, &caller)
-                .await
-                .map(|(data, message)| success(data, message)),
-        };
-        let mut response = outcome.unwrap_or_else(|fail| self.failure(fail, &language));
+        let mut response = self
+            .dispatchRoute(route, parts, body, &caller)
+            .await
+            .unwrap_or_else(|fail| self.failure(fail, &caller.language));
         let headers = response.headers_mut();
         headers.insert(
             header::ACCESS_CONTROL_ALLOW_ORIGIN,
@@ -1447,7 +1179,7 @@ impl ControlRoutes {
                 .headers_mut()
                 .append(header::VARY, HeaderValue::from_static("Accept-Language"));
         }
-        if let Ok(value) = HeaderValue::from_str(&language) {
+        if let Ok(value) = HeaderValue::from_str(&caller.language) {
             response
                 .headers_mut()
                 .insert(header::CONTENT_LANGUAGE, value);
@@ -1478,266 +1210,94 @@ impl ControlRoutes {
         }
     }
 
-    async fn files(
+    /// 每个接管的请求先按设备来源检查，再由具体处理器决定如何读取请求体。
+    async fn dispatchRoute(
         &self,
-        op: files::Op,
-        parts: &axum::http::request::Parts,
-        body: Body,
-        caller: &Caller,
-    ) -> Result<files::Out, Fail> {
-        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
-        files::handle(op, &self.control, caller, parts, body).await
-    }
-
-    async fn music(
-        &self,
-        op: music::Op,
-        parts: &axum::http::request::Parts,
-        body: Body,
-        caller: &Caller,
-    ) -> Result<music::Out, Fail> {
-        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
-        music::handle(op, &self.control, caller, parts, body).await
-    }
-
-    async fn desktopRoute(
-        &self,
-        op: desktop::Op,
-        parts: &axum::http::request::Parts,
-        body: Body,
-        caller: &Caller,
-    ) -> Result<Out, Fail> {
-        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
-        desktop::handle(op, &self.control, caller, parts, body).await
-    }
-
-    async fn diagnosticsRoute(
-        &self,
-        op: diagnostics::Op,
-        parts: &axum::http::request::Parts,
-        body: Body,
-        caller: &Caller,
-    ) -> Result<Out, Fail> {
-        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
-        let input = input(parts, body).await?;
-        diagnostics::handle(op, caller, &input).await
-    }
-
-    async fn updateRoute(
-        &self,
-        op: update::Op,
-        parts: &axum::http::request::Parts,
-        caller: &Caller,
-    ) -> Result<Out, Fail> {
-        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
-        update::handle(op, &self.control, caller, parts).await
-    }
-
-    #[cfg(any(feature = "work", feature = "harness", feature = "science"))]
-    async fn workbenchRoute(
-        &self,
-        op: workbench::Op,
-        parts: &axum::http::request::Parts,
-        caller: &Caller,
-    ) -> Result<Out, Fail> {
-        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
-        workbench::handle(op, &self.control, caller, parts).await
-    }
-
-    #[cfg(feature = "harness")]
-    async fn harnessGitRoute(
-        &self,
-        op: harnessGit::Op,
-        parts: &axum::http::request::Parts,
-        body: Body,
-        caller: &Caller,
-    ) -> Result<Out, Fail> {
-        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
-        harnessGit::handle(op, &self.control, caller, parts, body).await
-    }
-
-    #[cfg(feature = "work")]
-    async fn workspaceCollabRoute(
-        &self,
-        op: workspaceCollab::Op,
-        parts: &axum::http::request::Parts,
-        body: Body,
-        caller: &Caller,
-    ) -> Result<Out, Fail> {
-        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
-        workspaceCollab::handle(op, &self.control, caller, parts, body).await
-    }
-
-    #[cfg(feature = "science")]
-    async fn scienceRoute(
-        &self,
-        op: science::Op,
-        parts: &axum::http::request::Parts,
-        body: Body,
-        caller: &Caller,
-    ) -> Result<Out, Fail> {
-        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
-        science::handle(op, &self.control, caller, parts, body).await
-    }
-
-    #[cfg(feature = "news")]
-    async fn newsRoute(
-        &self,
-        op: news::Op,
-        parts: &axum::http::request::Parts,
-        body: Body,
-        caller: &Caller,
-    ) -> Result<Out, Fail> {
-        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
-        news::handle(op, &self.control, caller, parts, body).await
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-    async fn ffmpegRoute(
-        &self,
-        op: ffmpeg::Op,
-        parts: &axum::http::request::Parts,
-        body: Body,
-        caller: &Caller,
-    ) -> Result<Out, Fail> {
-        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
-        ffmpeg::handle(op, &self.control, caller, &*self.locale, parts, body).await
-    }
-
-    async fn aiRoute(
-        &self,
-        op: ai::Op,
-        parts: &axum::http::request::Parts,
-        body: Body,
-        caller: &Caller,
-    ) -> Result<Out, Fail> {
-        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
-        ai::handle(op, &self.control, caller, parts, body).await
-    }
-
-    #[cfg(feature = "bot")]
-    async fn botRoute(
-        &self,
-        op: bot::Op,
-        parts: &axum::http::request::Parts,
-        body: Body,
-        caller: &Caller,
-    ) -> Result<Out, Fail> {
-        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
-        let map = input(parts, body).await?;
-        bot::handle(op, &self.control, caller, &map).await
-    }
-
-    async fn mcpRawRoute(
-        &self,
-        op: mcp::Op,
+        route: Route,
         parts: axum::http::request::Parts,
         body: Body,
         caller: &Caller,
-    ) -> Result<Out, Fail> {
+    ) -> Result<Response, Fail> {
         devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
-        mcp::handleRaw(op, &self.control, caller, &*self.locale, parts, body).await
+        let control = &self.control;
+        let success = |data: Value, message: &str| {
+            Json(json!({
+                "code": 200,
+                "data": data,
+                "message": self.locale.translate(&caller.language, message),
+            }))
+            .into_response()
+        };
+        let out = match route {
+            Route::Files(op) => files::handle(op, control, caller, &parts, body).await,
+            Route::Music(op) => music::handle(op, control, caller, &parts, body).await,
+            Route::Desktop(op) => desktop::handle(op, control, caller, &parts, body).await,
+            Route::Update(op) => update::handle(op, control, caller, &parts).await,
+            Route::Diagnostics(op) => {
+                let input = input(&parts, body).await?;
+                diagnostics::handle(op, caller, &input).await
+            }
+            #[cfg(any(feature = "work", feature = "harness", feature = "science"))]
+            Route::Workbench(op) => workbench::handle(op, control, caller, &parts).await,
+            #[cfg(feature = "harness")]
+            Route::HarnessGit(op) => harnessGit::handle(op, control, caller, &parts, body).await,
+            #[cfg(feature = "work")]
+            Route::WorkspaceCollab(op) => {
+                workspaceCollab::handle(op, control, caller, &parts, body).await
+            }
+            #[cfg(feature = "science")]
+            Route::Science(op) => science::handle(op, control, caller, &parts, body).await,
+            #[cfg(feature = "news")]
+            Route::News(op) => news::handle(op, control, caller, &parts, body).await,
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            Route::Ffmpeg(op) => {
+                ffmpeg::handle(op, control, caller, &*self.locale, &parts, body).await
+            }
+            Route::Ai(op) => ai::handle(op, control, caller, &parts, body).await,
+            #[cfg(feature = "bot")]
+            Route::Bot(op) => {
+                let map = input(&parts, body).await?;
+                bot::handle(op, control, caller, &map).await
+            }
+            Route::Mcp(op) if op.isRaw() => {
+                mcp::handleRaw(op, control, caller, &*self.locale, parts, body).await
+            }
+            Route::Browser(op) => {
+                browser::handle(op, control, &self.dispatch, caller, &parts, body).await
+            }
+            Route::Plugins(op) => plugins::handle(op, control, caller, &parts, body).await,
+            #[cfg(feature = "harness")]
+            Route::HarnessRemote(op) => {
+                harnessRemote::handle(op, control, caller, &parts, body).await
+            }
+            #[cfg(feature = "harness")]
+            Route::HarnessAcp(op) => harnessAcp::handle(op, control, caller, &parts, body).await,
+            Route::Agent(op) => agent::handle(op, control, caller, &parts, body).await,
+            Route::Connection(op) => connection::handle(op, control, &parts, body, caller).await,
+            #[cfg(feature = "work")]
+            Route::A2aServer => teams::a2aServer::handle(control, &parts, body, caller).await,
+            #[cfg(all(feature = "remoteDesktop", not(any(target_os = "android", target_os = "ios"))))]
+            Route::RemoteDesktop(op) => {
+                remoteDesktop::handle(op, control, caller, &parts, body).await
+            }
+            _ => {
+                let (data, message) = self.jsonRoute(route, &parts, body, caller).await?;
+                return Ok(success(data, message));
+            }
+        }?;
+        Ok(match out {
+            Out::Data(data) => success(data, "成功"),
+            Out::Raw(response) => response,
+        })
     }
 
-    async fn browserRoute(
-        &self,
-        op: browser::Op,
-        parts: &axum::http::request::Parts,
-        body: Body,
-        caller: &Caller,
-    ) -> Result<Out, Fail> {
-        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
-        browser::handle(op, &self.control, &self.dispatch, caller, parts, body).await
-    }
-
-    async fn pluginsRoute(
-        &self,
-        op: plugins::Op,
-        parts: &axum::http::request::Parts,
-        body: Body,
-        caller: &Caller,
-    ) -> Result<Out, Fail> {
-        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
-        plugins::handle(op, &self.control, caller, parts, body).await
-    }
-
-    #[cfg(feature = "harness")]
-    async fn harnessRemoteRoute(
-        &self,
-        op: harnessRemote::Op,
-        parts: &axum::http::request::Parts,
-        body: Body,
-        caller: &Caller,
-    ) -> Result<Out, Fail> {
-        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
-        harnessRemote::handle(op, &self.control, caller, parts, body).await
-    }
-
-    #[cfg(feature = "harness")]
-    async fn harnessAcpRoute(
-        &self,
-        op: harnessAcp::Op,
-        parts: &axum::http::request::Parts,
-        body: Body,
-        caller: &Caller,
-    ) -> Result<Out, Fail> {
-        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
-        harnessAcp::handle(op, &self.control, caller, parts, body).await
-    }
-
-    async fn agentRoute(
-        &self,
-        op: agent::Op,
-        parts: &axum::http::request::Parts,
-        body: Body,
-        caller: &Caller,
-    ) -> Result<Out, Fail> {
-        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
-        agent::handle(op, &self.control, caller, parts, body).await
-    }
-
-    async fn connectionRoute(
-        &self,
-        op: connection::Op,
-        parts: &axum::http::request::Parts,
-        body: Body,
-        caller: &Caller,
-    ) -> Result<Out, Fail> {
-        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
-        connection::handle(op, &self.control, parts, body, caller).await
-    }
-
-    #[cfg(feature = "work")]
-    async fn a2aServerRoute(
-        &self,
-        parts: &axum::http::request::Parts,
-        body: Body,
-        caller: &Caller,
-    ) -> Result<Out, Fail> {
-        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
-        teams::a2aServer::handle(&self.control, parts, body, caller).await
-    }
-
-    #[cfg(all(feature = "remoteDesktop", not(any(target_os = "android", target_os = "ios"))))]
-    async fn remoteDesktopRoute(
-        &self,
-        op: remoteDesktop::Op,
-        parts: &axum::http::request::Parts,
-        body: Body,
-        caller: &Caller,
-    ) -> Result<Out, Fail> {
-        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
-        remoteDesktop::handle(op, &self.control, caller, parts, body).await
-    }
-
-    async fn run(
+    async fn jsonRoute(
         &self,
         route: Route,
         parts: &axum::http::request::Parts,
         body: Body,
         caller: &Caller,
     ) -> Reply {
-        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
         if route.isDesktop() {
             if parts.method == Method::POST && !(caller.appPage && caller.desktop) {
                 return Err(TurnError::forbidden("仅允许本机客户端页面发起操作。").into());

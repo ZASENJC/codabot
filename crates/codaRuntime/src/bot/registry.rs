@@ -2,11 +2,11 @@
 //!
 //! 所有写操作都在 `WriteQueue` 对 `bots.json` 的独占写锁内经 `ScopedFiles::openUnleasedScoped`
 //! 原子写回（0600 权限，2 空格缩进 + 换行），确保桌面端只有 Rust 一个写者，绝不丢字段或产生半成品。
-use super::avatar::pruneUnusedBotAvatars;
+use super::avatar::{self, BotAvatarMutation, isCustomBotAvatar, writePreparedBotAvatar};
 use crate::{
-    desktop::reads::storeId,
+    botIdentity::storeId,
     policy::{BotPolicy, PolicyInput, PolicyOutput},
-    turn::TurnError,
+    turnError::TurnError,
 };
 use axum::http::StatusCode;
 use chrono::{DateTime, Days, Local, LocalResult, NaiveTime, SecondsFormat, TimeZone, Utc};
@@ -118,30 +118,11 @@ pub(crate) fn isValidPresetName(value: &str) -> bool {
         && bytes[1..].iter().all(u8::is_ascii_alphanumeric)
 }
 
-pub(crate) fn isCustomBotAvatar(value: &str) -> bool {
-    let Some(rest) = value.strip_prefix("assets/avatars/") else {
-        return false;
-    };
-    let Some((hash, ext)) = rest.split_once('.') else {
-        return false;
-    };
-    hash.len() == 16
-        && hash
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        && matches!(ext, "png" | "jpg" | "webp" | "gif")
-}
-
 pub(crate) fn isValidBotAvatarValue(value: &str) -> bool {
     isValidPresetName(value) || isCustomBotAvatar(value)
 }
 
-pub(crate) fn isBotStoreId(segment: &str) -> bool {
-    let Some(rest) = segment.strip_prefix("cd-") else {
-        return false;
-    };
-    rest.len() == 36 && Uuid::parse_str(rest).is_ok()
-}
+pub(crate) use crate::botIdentity::isBotStoreId;
 
 pub(crate) fn isValidIsoOffset(value: &str) -> bool {
     DateTime::parse_from_rfc3339(value).is_ok()
@@ -611,7 +592,7 @@ impl BotRegistryStore {
         }
     }
 
-    fn save(home: &Path, files: &ScopedFiles, registry: &BotRegistry) -> Result<(), TurnError> {
+    fn save(_home: &Path, files: &ScopedFiles, registry: &BotRegistry) -> Result<(), TurnError> {
         validateRegistry(registry)?;
         let mut bytes = serde_json::to_vec_pretty(registry)
             .map_err(|_| TurnError::new(StatusCode::INTERNAL_SERVER_ERROR, "序列化 bots.json 失败"))?;
@@ -623,7 +604,7 @@ impl BotRegistryStore {
         {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(
-                home.join(registryFileName),
+                _home.join(registryFileName),
                 std::fs::Permissions::from_mode(0o600),
             );
         }
@@ -1329,74 +1310,76 @@ impl BotRegistryStore {
     }
 }
 
-/// 展开 `~` 目录前缀（对齐 `expandTildeDirectory`）。
-pub(crate) fn expandTildeDirectory(rawPath: &str) -> String {
-    let trimmed = coda_core::path::normalizeDirectoryInput(rawPath);
-    let Some(home) = std::env::home_dir() else {
-        return trimmed;
-    };
-    if trimmed == "~" {
-        return home.to_string_lossy().into_owned();
-    }
-    if let Some(rest) = trimmed
-        .strip_prefix("~/")
-        .or_else(|| trimmed.strip_prefix("~\\"))
-    {
-        return home.join(rest).to_string_lossy().into_owned();
-    }
-    trimmed
+pub(crate) fn pruneUnusedBotAvatars(home: &Path, registry: &BotRegistry) -> Result<(), TurnError> {
+    let references = registry.bots.values().filter_map(|meta| meta.avatar.as_deref());
+    avatar::pruneUnusedBotAvatars(home, references)
 }
 
-/// 校验并规范化单个 Coda 绑定的外部文件夹工作区（对齐 `normalizeBotWorkspace`）。
-pub(crate) fn normalizeBotWorkspace(
-    home: &Path,
+/// 保存或重置单个 Coda 的头像，在写盘后自动清理孤儿头像文件。
+pub(crate) fn saveBotAvatarValue(
+    store: &BotRegistryStore,
     file: &str,
-    directory: Option<&str>,
-    resolveDirectory: impl FnOnce(&str) -> Result<PathBuf, TurnError>,
-) -> Result<Option<String>, TurnError> {
-    let trimmed = directory.map(str::trim).unwrap_or("");
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-    let expanded = expandTildeDirectory(trimmed);
-    let resolved = resolveDirectory(&expanded)?;
-    if resolved.parent().is_none() || resolved.parent() == Some(resolved.as_path()) {
-        return Err(TurnError::bad(
-            "不能将文件系统根目录直接绑定为工作区，请选择具体文件夹",
-        ));
-    }
-    let canonicalHome =
-        coda_core::path::canonicalizePath(home).unwrap_or_else(|_| home.to_path_buf());
-    if coda_core::path::isSameOrWithinPath(&canonicalHome, &resolved)
-        && coda_core::path::isSameOrWithinPath(&resolved, &canonicalHome)
-    {
-        return Err(TurnError::bad(
-            "不能绑定 ~/.coda 顶层目录，请选择具体工作文件夹",
-        ));
-    }
-    if let Some(rel) = coda_core::path::stripLogicalPrefix(&canonicalHome, &resolved) {
-        let sid = storeId(file);
-        let storeRoot = canonicalHome.join(&sid);
-        if coda_core::path::isSameOrWithinPath(&storeRoot, &resolved)
-            && coda_core::path::isSameOrWithinPath(&resolved, &storeRoot)
-        {
-            return Ok(None);
+    mutation: BotAvatarMutation,
+) -> Result<String, TurnError> {
+    let (avatar, _) = store.updateAndPruneAvatars(|home, _, registry| {
+        let isGroup = registry
+            .bots
+            .get(file)
+            .is_some_and(|meta| meta.members.is_some());
+        if isGroup {
+            return Err(TurnError::bad("群聊使用成员的头像，不支持直接设置群头像"));
         }
-        let top = rel
-            .components()
-            .next()
-            .and_then(|c| c.as_os_str().to_str())
-            .unwrap_or("");
-        if top.eq_ignore_ascii_case(".agent")
-            || top.eq_ignore_ascii_case(".memory")
-            || (isBotStoreId(top) && !top.eq_ignore_ascii_case(&sid))
-        {
-            return Err(TurnError::bad(
-                "不能绑定 Coda 内部目录或其他 Coda 的专属文件夹",
-            ));
+        match &mutation {
+            BotAvatarMutation::Reset => {
+                let meta = registry.bots.get(file).cloned().unwrap_or_default();
+                if meta.isDefault == Some(true) {
+                    registry.bots.entry(file.to_owned()).or_default().avatar = None;
+                    return Ok("codaAvatar".to_owned());
+                }
+                if let Some(preset) = findBotPreset(meta.preset.as_deref())
+                    && let Some(presetAvatar) = preset["avatar"].as_str()
+                {
+                    registry.bots.entry(file.to_owned()).or_default().avatar =
+                        Some(presetAvatar.to_owned());
+                    return Ok(presetAvatar.to_owned());
+                }
+                let pool = botAvatarIds();
+                if let Some(cur) = meta.avatar.as_deref()
+                    && pool.contains(&cur)
+                {
+                    return Ok(cur.to_owned());
+                }
+                let otherUsed: Vec<Option<String>> = registry
+                    .bots
+                    .iter()
+                    .filter(|(otherFile, _)| otherFile.as_str() != file)
+                    .map(|(_, otherMeta)| otherMeta.avatar.clone())
+                    .collect();
+                let picked = pickBotAvatarViaPolicy(otherUsed)?;
+                registry.bots.entry(file.to_owned()).or_default().avatar = Some(picked.clone());
+                Ok(picked)
+            }
+            BotAvatarMutation::Builtin(avatarId) => {
+                if !isBuiltinBotAvatarId(avatarId) {
+                    return Err(TurnError::bad(&format!("未知的内置头像形象：{avatarId}")));
+                }
+                let entry = registry.bots.entry(file.to_owned()).or_default();
+                if entry.isDefault == Some(true) && avatarId == "codaAvatar" {
+                    entry.avatar = None;
+                    return Ok("codaAvatar".to_owned());
+                }
+                entry.avatar = Some(avatarId.clone());
+                Ok(avatarId.clone())
+            }
+            BotAvatarMutation::Custom(prepared) => {
+                writePreparedBotAvatar(home, prepared)?;
+                let entry = registry.bots.entry(file.to_owned()).or_default();
+                entry.avatar = Some(prepared.relativePath.clone());
+                Ok(prepared.relativePath.clone())
+            }
         }
-    }
-    Ok(Some(resolved.to_string_lossy().into_owned()))
+    })?;
+    Ok(avatar)
 }
 
 /// 将 `BotRegistry` 转为与旧结构兼容的 JSON `Value`（供列表或兼容读取复用）。

@@ -325,9 +325,9 @@ async fn saveSettings(
     if let Some(ref model) = control.model {
         let allowLocalCustom = caller.allowLocalCustom();
         let leaseOwned = lease.map(str::to_owned);
-        model.spawnIndexMemories(control.memory.clone(), allowLocalCustom);
+        control.memory.spawnIndexMemories(model, allowLocalCustom, None);
         for st in scienceStores {
-            model.spawnIndexMemoriesWithLease(st, allowLocalCustom, leaseOwned.clone());
+            st.spawnIndexMemories(model, allowLocalCustom, leaseOwned.clone());
         }
     }
 

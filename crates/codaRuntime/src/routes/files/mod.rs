@@ -18,12 +18,11 @@ pub(super) mod sendFile;
 mod textSnapshot;
 mod workspaceFiles;
 
-use super::{Caller, Control, Fail, invalidField, text};
+use super::{Caller, Control, Fail, Out, invalidField, text};
 use crate::dispatch::RequestSource;
 use axum::{
     body::{Body, to_bytes},
     http::{Method, StatusCode, header, request::Parts},
-    response::Response,
 };
 use serde_json::{Map, Value};
 use std::path::PathBuf;
@@ -105,12 +104,6 @@ impl Op {
             _ => false,
         }
     }
-}
-
-/// `Data` 套统一响应壳；`Raw` 是文件内容或需要自定 `data` 的错误。
-pub(super) enum Out {
-    Data(Value),
-    Raw(Response),
 }
 
 /// 阻塞线程里需要的请求上下文。
