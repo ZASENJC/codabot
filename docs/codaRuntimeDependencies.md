@@ -22,6 +22,17 @@
 | 第五批补充 · c9415897 | 56 | 465 | 284 | 0 | 1 |
 | 第六批 · 5ed27b90 | 56 | 472 | 284 | 0 | 1 |
 | 第七批 · c53c93e8 | 56 | 477 | 284 | 0 | 1 |
+| 第八批 · 0e6ec747 | 56 | 498 | 284 | 0 | 1 |
+
+### 第八批实际变化
+
+与 `cee913f7` 相比，Runtime 增加 21 个 Rust 文件。原有 284 条顶层引用逐条保持不变。文件与目标模块的组合从 894 个增至 899 个。普通回合的父执行改为弱引用，这项生命周期变化不会改变静态依赖图。
+
+| 改动类型 | 从这里开始 |
+|---|---|
+| 父执行与工具目录 | [委派上下文](../crates/codaRuntime/src/desktop/children.rs) 区分普通回合和独立团队。[目录装配](../crates/codaRuntime/src/desktop/catalog.rs) 共用宿主信息，实际运行目标由 [Live](../crates/codaRuntime/src/desktop/catalog/active.rs) 持有。 |
+| 异步保存和任务 | [研讨历史](../crates/codaRuntime/src/routes/science/sessions.rs) 负责接续与保存。[圆桌事件](../crates/codaRuntime/src/routes/science/roundtable/events.rs) 负责流式投影。[媒体任务](../crates/codaRuntime/src/media/tasks/execution.rs) 负责生成、恢复与交付。 |
+| 操作入口 | [远控会话](../crates/codaRuntime/src/remoteDesktop/manager.rs) 按申请、确认和事件分开。[QQ 工具](../crates/codaRuntime/src/builtinTools/qqOfficial.rs) 和 [B 站工具](../crates/codaRuntime/src/builtinTools/biliEyes.rs) 按动作分派。[构建器](../crates/codaRuntime/src/plugins/services/builder.rs) 统一准备包元数据。 |
 
 ### 第七批实际变化
 
@@ -92,21 +103,21 @@
 
 1. 各个快照均用 `git ls-tree -r` 和对象库读取 `crates/codaRuntime/src` 的 Rust 文件。排除入口 `lib.rs`，按第一级目录或同名 .rs 文件归组。
 2. 掩去注释、字符串及字符字面量，提取 `crate::name` 和 `crate::{name, ...}` 里各顶层名，排除自身与非模块名，按有序对去重。双向对只计一次。所有平台与 feature 合并，不展开宏、不解析别名及相对路径。词法扫描有漏计和误计可能。
-3. 下列链接按 `c53c93e8` 标行，打开固定提交中的文件，每条边给出一个文件的首个命中。改版后以模块和符号定位。依次将每个相对 src 的路径、NUL、统一 LF 的 UTF-8 内容、NUL 按 Git 列表顺序送入 SHA-256。
+3. 下列链接按 `0e6ec747` 标行，打开固定提交中的文件，每条边给出一个文件的首个命中。改版后以模块和符号定位。依次将每个相对 src 的路径、NUL、统一 LF 的 UTF-8 内容、NUL 按 Git 列表顺序送入 SHA-256。
 
-`a71a98adb78d0c9d96c56daefff5013196e7b8d32da68db52ee655dd4eb75e1f`
+`1849efcaba6406e6253e951a8d3e1118fe5a3354909d94ae312ea5705b144c3e`
 
-第七批另用 Rust 语法树核查路径、分组导入、指向根模块的相对路径和宏参数中的显式路径。按文件和目标模块去重后，两种方法都得到 894 个命中，归并为 284 条有向边。两者都未展开宏或追踪运行时的动态调用。
+第八批另用 Rust 语法树核查路径、分组导入、指向根模块的相对路径和宏参数中的显式路径。按文件和目标模块去重后，两种方法都得到 899 个命中，归并为 284 条有向边。两者都未展开宏或追踪运行时的动态调用。
 
 ## 模块总览
 
 | 模块 | 文件 | 引用其他模块 | 被其他模块引用 | 层 |
 |---|---:|---:|---:|---:|
-| [routes](#routes) | 125 | 41 | 1 | 14 |
+| [routes](#routes) | 129 | 41 | 1 | 14 |
 | [desktop](#desktop) | 44 | 40 | 2 | 13 |
 | [registry](#registry) | 15 | 21 | 2 | 12 |
-| [builtinTools](#builtintools) | 27 | 19 | 4 | 10 |
-| [plugins](#plugins) | 40 | 16 | 4 | 9 |
+| [builtinTools](#builtintools) | 37 | 19 | 4 | 10 |
+| [plugins](#plugins) | 43 | 16 | 4 | 9 |
 | [management](#management) | 4 | 14 | 2 | 10 |
 | [groupRoom](#grouproom) | 9 | 12 | 2 | 10 |
 | [driver](#driver) | 7 | 10 | 12 | 7 |
@@ -132,7 +143,7 @@
 | [model](#model) | 5 | 2 | 12 | 2 |
 | [profile](#profile) | 2 | 2 | 9 | 2 |
 | [tools](#tools) | 3 | 2 | 9 | 3 |
-| [media](#media) | 10 | 2 | 8 | 2 |
+| [media](#media) | 11 | 2 | 8 | 2 |
 | [turnError](#turnerror) | 1 | 1 | 15 | 1 |
 | [policy](#policy) | 6 | 1 | 12 | 1 |
 | [history](#history) | 17 | 1 | 8 | 1 |
@@ -157,7 +168,7 @@
 | [pricing](#pricing) | 1 | 0 | 2 | 0 |
 | [docExtract](#docextract) | 1 | 0 | 1 | 0 |
 | [loopback](#loopback) | 1 | 0 | 1 | 0 |
-| [remoteDesktop](#remotedesktop) | 5 | 0 | 1 | 0 |
+| [remoteDesktop](#remotedesktop) | 8 | 0 | 1 | 0 |
 
 ## 各模块引用位置
 
@@ -169,20 +180,20 @@
 
 | 引用目标 | 涉及文件数 | 首个位置 |
 |---|---:|---|
-| [`context`](#context) | 2 | [`approval/media.rs#L8`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/approval/media.rs#L8) |
-| [`interactions`](#interactions) | 1 | [`approval/mod.rs#L38`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/approval/mod.rs#L38) |
-| [`model`](#model) | 1 | [`approval/intent.rs#L2`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/approval/intent.rs#L2) |
-| [`policy`](#policy) | 1 | [`approval/mod.rs#L33`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/approval/mod.rs#L33) |
-| [`profile`](#profile) | 1 | [`approval/mod.rs#L39`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/approval/mod.rs#L39) |
-| [`tools`](#tools) | 2 | [`approval/mod.rs#L40`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/approval/mod.rs#L40) |
+| [`context`](#context) | 2 | [`approval/media.rs#L8`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/approval/media.rs#L8) |
+| [`interactions`](#interactions) | 1 | [`approval/mod.rs#L38`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/approval/mod.rs#L38) |
+| [`model`](#model) | 1 | [`approval/intent.rs#L2`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/approval/intent.rs#L2) |
+| [`policy`](#policy) | 1 | [`approval/mod.rs#L33`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/approval/mod.rs#L33) |
+| [`profile`](#profile) | 1 | [`approval/mod.rs#L39`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/approval/mod.rs#L39) |
+| [`tools`](#tools) | 2 | [`approval/mod.rs#L40`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/approval/mod.rs#L40) |
 
 ### bot
 
 | 引用目标 | 涉及文件数 | 首个位置 |
 |---|---:|---|
-| [`botIdentity`](#botidentity) | 3 | [`bot/files.rs#L3`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/bot/files.rs#L3) |
-| [`policy`](#policy) | 2 | [`bot/characterCard.rs#L3`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/bot/characterCard.rs#L3) |
-| [`turnError`](#turnerror) | 4 | [`bot/avatar.rs#L2`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/bot/avatar.rs#L2) |
+| [`botIdentity`](#botidentity) | 3 | [`bot/files.rs#L3`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/bot/files.rs#L3) |
+| [`policy`](#policy) | 2 | [`bot/characterCard.rs#L3`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/bot/characterCard.rs#L3) |
+| [`turnError`](#turnerror) | 4 | [`bot/avatar.rs#L2`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/bot/avatar.rs#L2) |
 
 ### botIdentity
 
@@ -192,110 +203,110 @@
 
 | 引用目标 | 涉及文件数 | 首个位置 |
 |---|---:|---|
-| [`driver`](#driver) | 1 | [`browserProtocol.rs#L4`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/browserProtocol.rs#L4) |
+| [`driver`](#driver) | 1 | [`browserProtocol.rs#L4`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/browserProtocol.rs#L4) |
 
 ### browserToolkit
 
 | 引用目标 | 涉及文件数 | 首个位置 |
 |---|---:|---|
-| [`approval`](#approval) | 1 | [`browserToolkit/mod.rs#L358`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/browserToolkit/mod.rs#L358) |
-| [`browserProtocol`](#browserprotocol) | 1 | [`browserToolkit/mod.rs#L9`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/browserToolkit/mod.rs#L9) |
-| [`executors`](#executors) | 1 | [`browserToolkit/mod.rs#L12`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/browserToolkit/mod.rs#L12) |
-| [`harnessAccess`](#harnessaccess) | 1 | [`browserToolkit/mod.rs#L17`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/browserToolkit/mod.rs#L17) |
-| [`mcpServer`](#mcpserver) | 1 | [`browserToolkit/mod.rs#L13`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/browserToolkit/mod.rs#L13) |
+| [`approval`](#approval) | 1 | [`browserToolkit/mod.rs#L358`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/browserToolkit/mod.rs#L358) |
+| [`browserProtocol`](#browserprotocol) | 1 | [`browserToolkit/mod.rs#L9`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/browserToolkit/mod.rs#L9) |
+| [`executors`](#executors) | 1 | [`browserToolkit/mod.rs#L12`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/browserToolkit/mod.rs#L12) |
+| [`harnessAccess`](#harnessaccess) | 1 | [`browserToolkit/mod.rs#L17`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/browserToolkit/mod.rs#L17) |
+| [`mcpServer`](#mcpserver) | 1 | [`browserToolkit/mod.rs#L13`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/browserToolkit/mod.rs#L13) |
 
 ### builtinTools
 
 | 引用目标 | 涉及文件数 | 首个位置 |
 |---|---:|---|
-| [`approval`](#approval) | 7 | [`builtinTools/browser.rs#L9`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/builtinTools/browser.rs#L9) |
-| [`botIdentity`](#botidentity) | 1 | [`builtinTools/permissionConnector.rs#L175`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/builtinTools/permissionConnector.rs#L175) |
-| [`browserProtocol`](#browserprotocol) | 2 | [`builtinTools/browser.rs#L7`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/builtinTools/browser.rs#L7) |
-| [`driver`](#driver) | 13 | [`builtinTools/askUser.rs#L4`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/builtinTools/askUser.rs#L4) |
-| [`files`](#files) | 4 | [`builtinTools/biliEyes.rs#L13`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/builtinTools/biliEyes.rs#L13) |
-| [`harnessAccess`](#harnessaccess) | 1 | [`builtinTools/harnessRemoteCaller.rs#L14`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/builtinTools/harnessRemoteCaller.rs#L14) |
-| [`interactions`](#interactions) | 2 | [`builtinTools/canvas.rs#L6`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/builtinTools/canvas.rs#L6) |
-| [`media`](#media) | 1 | [`builtinTools/mediaGeneration/operations.rs#L2`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/builtinTools/mediaGeneration/operations.rs#L2) |
-| [`model`](#model) | 2 | [`builtinTools/browserAgent.rs#L15`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/builtinTools/browserAgent.rs#L15) |
-| [`permissionConnector`](#permissionconnector) | 1 | [`builtinTools/permissionConnector.rs#L12`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/builtinTools/permissionConnector.rs#L12) |
-| [`plugins`](#plugins) | 13 | [`builtinTools/askUser.rs#L4`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/builtinTools/askUser.rs#L4) |
-| [`policy`](#policy) | 1 | [`builtinTools/permissionConnector.rs#L13`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/builtinTools/permissionConnector.rs#L13) |
-| [`privateFile`](#privatefile) | 1 | [`builtinTools/files.rs#L17`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/builtinTools/files.rs#L17) |
-| [`productState`](#productstate) | 1 | [`builtinTools/harnessRemoteCaller.rs#L69`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/builtinTools/harnessRemoteCaller.rs#L69) |
-| [`profile`](#profile) | 1 | [`builtinTools/workspace.rs#L17`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/builtinTools/workspace.rs#L17) |
-| [`qqChatMemory`](#qqchatmemory) | 1 | [`builtinTools/qqOfficial.rs#L696`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/builtinTools/qqOfficial.rs#L696) |
-| [`settings`](#settings) | 1 | [`builtinTools/qqOfficial.rs#L980`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/builtinTools/qqOfficial.rs#L980) |
-| [`tools`](#tools) | 2 | [`builtinTools/askUser.rs#L4`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/builtinTools/askUser.rs#L4) |
-| [`workspaceToolkit`](#workspacetoolkit) | 1 | [`builtinTools/workspace.rs#L18`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/builtinTools/workspace.rs#L18) |
+| [`approval`](#approval) | 7 | [`builtinTools/browser.rs#L9`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/builtinTools/browser.rs#L9) |
+| [`botIdentity`](#botidentity) | 1 | [`builtinTools/permissionConnector.rs#L175`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/builtinTools/permissionConnector.rs#L175) |
+| [`browserProtocol`](#browserprotocol) | 2 | [`builtinTools/browser.rs#L7`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/builtinTools/browser.rs#L7) |
+| [`driver`](#driver) | 13 | [`builtinTools/askUser.rs#L4`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/builtinTools/askUser.rs#L4) |
+| [`files`](#files) | 4 | [`builtinTools/biliEyes.rs#L19`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/builtinTools/biliEyes.rs#L19) |
+| [`harnessAccess`](#harnessaccess) | 1 | [`builtinTools/harnessRemoteCaller.rs#L14`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/builtinTools/harnessRemoteCaller.rs#L14) |
+| [`interactions`](#interactions) | 2 | [`builtinTools/canvas.rs#L6`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/builtinTools/canvas.rs#L6) |
+| [`media`](#media) | 1 | [`builtinTools/mediaGeneration/operations.rs#L2`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/builtinTools/mediaGeneration/operations.rs#L2) |
+| [`model`](#model) | 2 | [`builtinTools/browserAgent.rs#L15`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/builtinTools/browserAgent.rs#L15) |
+| [`permissionConnector`](#permissionconnector) | 1 | [`builtinTools/permissionConnector.rs#L12`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/builtinTools/permissionConnector.rs#L12) |
+| [`plugins`](#plugins) | 14 | [`builtinTools/askUser.rs#L4`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/builtinTools/askUser.rs#L4) |
+| [`policy`](#policy) | 1 | [`builtinTools/permissionConnector.rs#L13`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/builtinTools/permissionConnector.rs#L13) |
+| [`privateFile`](#privatefile) | 1 | [`builtinTools/files.rs#L17`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/builtinTools/files.rs#L17) |
+| [`productState`](#productstate) | 1 | [`builtinTools/harnessRemoteCaller.rs#L69`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/builtinTools/harnessRemoteCaller.rs#L69) |
+| [`profile`](#profile) | 1 | [`builtinTools/workspace.rs#L17`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/builtinTools/workspace.rs#L17) |
+| [`qqChatMemory`](#qqchatmemory) | 1 | [`builtinTools/qqOfficial.rs#L444`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/builtinTools/qqOfficial.rs#L444) |
+| [`settings`](#settings) | 1 | [`builtinTools/qqOfficial/connection.rs#L36`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/builtinTools/qqOfficial/connection.rs#L36) |
+| [`tools`](#tools) | 2 | [`builtinTools/askUser.rs#L4`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/builtinTools/askUser.rs#L4) |
+| [`workspaceToolkit`](#workspacetoolkit) | 1 | [`builtinTools/workspace.rs#L18`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/builtinTools/workspace.rs#L18) |
 
 ### context
 
 | 引用目标 | 涉及文件数 | 首个位置 |
 |---|---:|---|
-| [`model`](#model) | 2 | [`context/compact.rs#L122`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/context/compact.rs#L122) |
+| [`model`](#model) | 2 | [`context/compact.rs#L122`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/context/compact.rs#L122) |
 
 ### delegation
 
 | 引用目标 | 涉及文件数 | 首个位置 |
 |---|---:|---|
-| [`approval`](#approval) | 1 | [`delegation/mod.rs#L9`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/delegation/mod.rs#L9) |
-| [`driver`](#driver) | 1 | [`delegation/tools.rs#L2`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/delegation/tools.rs#L2) |
-| [`history`](#history) | 3 | [`delegation/background.rs#L74`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/delegation/background.rs#L74) |
-| [`request`](#request) | 1 | [`delegation/background.rs#L39`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/delegation/background.rs#L39) |
+| [`approval`](#approval) | 1 | [`delegation/mod.rs#L9`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/delegation/mod.rs#L9) |
+| [`driver`](#driver) | 1 | [`delegation/tools.rs#L2`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/delegation/tools.rs#L2) |
+| [`history`](#history) | 3 | [`delegation/background.rs#L74`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/delegation/background.rs#L74) |
+| [`request`](#request) | 1 | [`delegation/background.rs#L39`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/delegation/background.rs#L39) |
 
 ### desktop
 
 | 引用目标 | 涉及文件数 | 首个位置 |
 |---|---:|---|
-| [`activity`](#activity) | 2 | [`desktop/execution.rs#L726`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/desktop/execution.rs#L726) |
-| [`approval`](#approval) | 15 | [`desktop/catalog.rs#L13`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/desktop/catalog.rs#L13) |
-| [`bot`](#bot) | 2 | [`desktop/mod.rs#L84`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/desktop/mod.rs#L84) |
-| [`botIdentity`](#botidentity) | 3 | [`desktop/groupMember.rs#L73`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/desktop/groupMember.rs#L73) |
-| [`builtinTools`](#builtintools) | 6 | [`desktop/catalog/active.rs#L157`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/desktop/catalog/active.rs#L157) |
-| [`context`](#context) | 3 | [`desktop/execution.rs#L9`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/desktop/execution.rs#L9) |
-| [`delegation`](#delegation) | 8 | [`desktop/background.rs#L4`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/desktop/background.rs#L4) |
-| [`dispatch`](#dispatch) | 7 | [`desktop/background.rs#L5`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/desktop/background.rs#L5) |
-| [`driver`](#driver) | 8 | [`desktop/catalog.rs#L15`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/desktop/catalog.rs#L15) |
-| [`events`](#events) | 1 | [`desktop/execution.rs#L15`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/desktop/execution.rs#L15) |
-| [`executors`](#executors) | 5 | [`desktop/execution.rs#L531`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/desktop/execution.rs#L531) |
-| [`files`](#files) | 6 | [`desktop/catalog.rs#L16`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/desktop/catalog.rs#L16) |
-| [`goal`](#goal) | 8 | [`desktop/catalog.rs#L73`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/desktop/catalog.rs#L73) |
-| [`groupRoom`](#grouproom) | 3 | [`desktop/groupMember.rs#L6`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/desktop/groupMember.rs#L6) |
-| [`history`](#history) | 11 | [`desktop/background.rs#L6`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/desktop/background.rs#L6) |
-| [`interactions`](#interactions) | 6 | [`desktop/catalog.rs#L17`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/desktop/catalog.rs#L17) |
-| [`management`](#management) | 2 | [`desktop/mod.rs#L36`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/desktop/mod.rs#L36) |
-| [`mcpClient`](#mcpclient) | 1 | [`desktop/mod.rs#L80`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/desktop/mod.rs#L80) |
-| [`mcpServer`](#mcpserver) | 1 | [`desktop/mcpSource.rs#L13`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/desktop/mcpSource.rs#L13) |
-| [`media`](#media) | 3 | [`desktop/mcpSource/workspace.rs#L8`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/desktop/mcpSource/workspace.rs#L8) |
-| [`memory`](#memory) | 10 | [`desktop/catalog.rs#L18`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/desktop/catalog.rs#L18) |
-| [`model`](#model) | 12 | [`desktop/catalog.rs#L19`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/desktop/catalog.rs#L19) |
-| [`operationBinding`](#operationbinding) | 1 | [`desktop/operations.rs#L4`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/desktop/operations.rs#L4) |
-| [`permissionConnector`](#permissionconnector) | 3 | [`desktop/execution.rs#L572`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/desktop/execution.rs#L572) |
-| [`plugins`](#plugins) | 8 | [`desktop/background.rs#L7`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/desktop/background.rs#L7) |
-| [`policy`](#policy) | 13 | [`desktop/catalog.rs#L20`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/desktop/catalog.rs#L20) |
-| [`productState`](#productstate) | 1 | [`desktop/modules.rs#L64`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/desktop/modules.rs#L64) |
-| [`profile`](#profile) | 16 | [`desktop/catalog.rs#L21`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/desktop/catalog.rs#L21) |
-| [`qqChatMemory`](#qqchatmemory) | 3 | [`desktop/memory/consolidate.rs#L199`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/desktop/memory/consolidate.rs#L199) |
-| [`registry`](#registry) | 14 | [`desktop/catalog.rs#L22`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/desktop/catalog.rs#L22) |
-| [`request`](#request) | 5 | [`desktop/catalog.rs#L88`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/desktop/catalog.rs#L88) |
-| [`science`](#science) | 4 | [`desktop/catalog/active.rs#L245`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/desktop/catalog/active.rs#L245) |
-| [`settings`](#settings) | 7 | [`desktop/background.rs#L15`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/desktop/background.rs#L15) |
-| [`shell`](#shell) | 3 | [`desktop/catalog.rs#L75`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/desktop/catalog.rs#L75) |
-| [`steering`](#steering) | 1 | [`desktop/execution.rs#L675`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/desktop/execution.rs#L675) |
-| [`tools`](#tools) | 12 | [`desktop/catalog.rs#L23`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/desktop/catalog.rs#L23) |
-| [`turn`](#turn) | 8 | [`desktop/children.rs#L5`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/desktop/children.rs#L5) |
-| [`turnError`](#turnerror) | 2 | [`desktop/mod.rs#L523`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/desktop/mod.rs#L523) |
-| [`workspaceCollab`](#workspacecollab) | 2 | [`desktop/mod.rs#L103`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/desktop/mod.rs#L103) |
-| [`workspaceToolkit`](#workspacetoolkit) | 1 | [`desktop/toolAccess.rs#L11`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/desktop/toolAccess.rs#L11) |
+| [`activity`](#activity) | 2 | [`desktop/execution.rs#L726`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/desktop/execution.rs#L726) |
+| [`approval`](#approval) | 15 | [`desktop/catalog.rs#L13`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/desktop/catalog.rs#L13) |
+| [`bot`](#bot) | 2 | [`desktop/mod.rs#L84`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/desktop/mod.rs#L84) |
+| [`botIdentity`](#botidentity) | 3 | [`desktop/groupMember.rs#L73`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/desktop/groupMember.rs#L73) |
+| [`builtinTools`](#builtintools) | 6 | [`desktop/catalog/active.rs#L161`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/desktop/catalog/active.rs#L161) |
+| [`context`](#context) | 3 | [`desktop/execution.rs#L9`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/desktop/execution.rs#L9) |
+| [`delegation`](#delegation) | 8 | [`desktop/background.rs#L4`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/desktop/background.rs#L4) |
+| [`dispatch`](#dispatch) | 6 | [`desktop/background.rs#L5`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/desktop/background.rs#L5) |
+| [`driver`](#driver) | 8 | [`desktop/catalog.rs#L15`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/desktop/catalog.rs#L15) |
+| [`events`](#events) | 1 | [`desktop/execution.rs#L15`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/desktop/execution.rs#L15) |
+| [`executors`](#executors) | 5 | [`desktop/execution.rs#L531`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/desktop/execution.rs#L531) |
+| [`files`](#files) | 6 | [`desktop/catalog.rs#L16`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/desktop/catalog.rs#L16) |
+| [`goal`](#goal) | 8 | [`desktop/catalog.rs#L67`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/desktop/catalog.rs#L67) |
+| [`groupRoom`](#grouproom) | 3 | [`desktop/groupMember.rs#L6`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/desktop/groupMember.rs#L6) |
+| [`history`](#history) | 11 | [`desktop/background.rs#L6`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/desktop/background.rs#L6) |
+| [`interactions`](#interactions) | 6 | [`desktop/catalog.rs#L17`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/desktop/catalog.rs#L17) |
+| [`management`](#management) | 2 | [`desktop/mod.rs#L36`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/desktop/mod.rs#L36) |
+| [`mcpClient`](#mcpclient) | 1 | [`desktop/mod.rs#L80`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/desktop/mod.rs#L80) |
+| [`mcpServer`](#mcpserver) | 1 | [`desktop/mcpSource.rs#L13`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/desktop/mcpSource.rs#L13) |
+| [`media`](#media) | 3 | [`desktop/mcpSource/workspace.rs#L8`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/desktop/mcpSource/workspace.rs#L8) |
+| [`memory`](#memory) | 10 | [`desktop/catalog.rs#L18`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/desktop/catalog.rs#L18) |
+| [`model`](#model) | 12 | [`desktop/catalog.rs#L19`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/desktop/catalog.rs#L19) |
+| [`operationBinding`](#operationbinding) | 1 | [`desktop/operations.rs#L4`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/desktop/operations.rs#L4) |
+| [`permissionConnector`](#permissionconnector) | 3 | [`desktop/execution.rs#L572`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/desktop/execution.rs#L572) |
+| [`plugins`](#plugins) | 8 | [`desktop/background.rs#L7`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/desktop/background.rs#L7) |
+| [`policy`](#policy) | 13 | [`desktop/catalog.rs#L20`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/desktop/catalog.rs#L20) |
+| [`productState`](#productstate) | 1 | [`desktop/modules.rs#L64`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/desktop/modules.rs#L64) |
+| [`profile`](#profile) | 16 | [`desktop/catalog.rs#L21`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/desktop/catalog.rs#L21) |
+| [`qqChatMemory`](#qqchatmemory) | 3 | [`desktop/memory/consolidate.rs#L199`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/desktop/memory/consolidate.rs#L199) |
+| [`registry`](#registry) | 14 | [`desktop/catalog.rs#L22`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/desktop/catalog.rs#L22) |
+| [`request`](#request) | 5 | [`desktop/catalog.rs#L23`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/desktop/catalog.rs#L23) |
+| [`science`](#science) | 4 | [`desktop/catalog/active.rs#L249`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/desktop/catalog/active.rs#L249) |
+| [`settings`](#settings) | 7 | [`desktop/background.rs#L15`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/desktop/background.rs#L15) |
+| [`shell`](#shell) | 3 | [`desktop/catalog.rs#L69`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/desktop/catalog.rs#L69) |
+| [`steering`](#steering) | 1 | [`desktop/execution.rs#L675`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/desktop/execution.rs#L675) |
+| [`tools`](#tools) | 12 | [`desktop/catalog.rs#L24`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/desktop/catalog.rs#L24) |
+| [`turn`](#turn) | 8 | [`desktop/children.rs#L5`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/desktop/children.rs#L5) |
+| [`turnError`](#turnerror) | 2 | [`desktop/mod.rs#L519`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/desktop/mod.rs#L519) |
+| [`workspaceCollab`](#workspacecollab) | 2 | [`desktop/mod.rs#L103`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/desktop/mod.rs#L103) |
+| [`workspaceToolkit`](#workspacetoolkit) | 1 | [`desktop/toolAccess.rs#L11`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/desktop/toolAccess.rs#L11) |
 
 ### dispatch
 
 | 引用目标 | 涉及文件数 | 首个位置 |
 |---|---:|---|
-| [`delegation`](#delegation) | 1 | [`dispatch.rs#L363`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/dispatch.rs#L363) |
-| [`management`](#management) | 1 | [`dispatch.rs#L3`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/dispatch.rs#L3) |
-| [`request`](#request) | 1 | [`dispatch.rs#L4`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/dispatch.rs#L4) |
-| [`turn`](#turn) | 1 | [`dispatch.rs#L5`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/dispatch.rs#L5) |
+| [`delegation`](#delegation) | 1 | [`dispatch.rs#L363`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/dispatch.rs#L363) |
+| [`management`](#management) | 1 | [`dispatch.rs#L3`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/dispatch.rs#L3) |
+| [`request`](#request) | 1 | [`dispatch.rs#L4`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/dispatch.rs#L4) |
+| [`turn`](#turn) | 1 | [`dispatch.rs#L5`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/dispatch.rs#L5) |
 
 ### docExtract
 
@@ -305,22 +316,22 @@
 
 | 引用目标 | 涉及文件数 | 首个位置 |
 |---|---:|---|
-| [`approval`](#approval) | 3 | [`driver/mod.rs#L10`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/driver/mod.rs#L10) |
-| [`context`](#context) | 3 | [`driver/mod.rs#L11`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/driver/mod.rs#L11) |
-| [`events`](#events) | 2 | [`driver/mod.rs#L15`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/driver/mod.rs#L15) |
-| [`files`](#files) | 1 | [`driver/native.rs#L4`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/driver/native.rs#L4) |
-| [`history`](#history) | 3 | [`driver/history.rs#L2`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/driver/history.rs#L2) |
-| [`memory`](#memory) | 1 | [`driver/native.rs#L5`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/driver/native.rs#L5) |
-| [`model`](#model) | 1 | [`driver/mod.rs#L17`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/driver/mod.rs#L17) |
-| [`shell`](#shell) | 1 | [`driver/native.rs#L6`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/driver/native.rs#L6) |
-| [`steering`](#steering) | 2 | [`driver/history.rs#L2`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/driver/history.rs#L2) |
-| [`turnError`](#turnerror) | 1 | [`driver/mod.rs#L41`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/driver/mod.rs#L41) |
+| [`approval`](#approval) | 3 | [`driver/mod.rs#L10`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/driver/mod.rs#L10) |
+| [`context`](#context) | 3 | [`driver/mod.rs#L11`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/driver/mod.rs#L11) |
+| [`events`](#events) | 2 | [`driver/mod.rs#L15`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/driver/mod.rs#L15) |
+| [`files`](#files) | 1 | [`driver/native.rs#L4`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/driver/native.rs#L4) |
+| [`history`](#history) | 3 | [`driver/history.rs#L2`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/driver/history.rs#L2) |
+| [`memory`](#memory) | 1 | [`driver/native.rs#L5`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/driver/native.rs#L5) |
+| [`model`](#model) | 1 | [`driver/mod.rs#L17`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/driver/mod.rs#L17) |
+| [`shell`](#shell) | 1 | [`driver/native.rs#L6`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/driver/native.rs#L6) |
+| [`steering`](#steering) | 2 | [`driver/history.rs#L2`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/driver/history.rs#L2) |
+| [`turnError`](#turnerror) | 1 | [`driver/mod.rs#L41`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/driver/mod.rs#L41) |
 
 ### events
 
 | 引用目标 | 涉及文件数 | 首个位置 |
 |---|---:|---|
-| [`goalState`](#goalstate) | 1 | [`events/result.rs#L113`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/events/result.rs#L113) |
+| [`goalState`](#goalstate) | 1 | [`events/result.rs#L113`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/events/result.rs#L113) |
 
 ### executors
 
@@ -334,10 +345,10 @@
 
 | 引用目标 | 涉及文件数 | 首个位置 |
 |---|---:|---|
-| [`approval`](#approval) | 2 | [`goal/mod.rs#L11`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/goal/mod.rs#L11) |
-| [`driver`](#driver) | 1 | [`goal/mod.rs#L12`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/goal/mod.rs#L12) |
-| [`goalState`](#goalstate) | 1 | [`goal/mod.rs#L5`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/goal/mod.rs#L5) |
-| [`turnError`](#turnerror) | 1 | [`goal/mod.rs#L13`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/goal/mod.rs#L13) |
+| [`approval`](#approval) | 2 | [`goal/mod.rs#L11`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/goal/mod.rs#L11) |
+| [`driver`](#driver) | 1 | [`goal/mod.rs#L12`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/goal/mod.rs#L12) |
+| [`goalState`](#goalstate) | 1 | [`goal/mod.rs#L5`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/goal/mod.rs#L5) |
+| [`turnError`](#turnerror) | 1 | [`goal/mod.rs#L13`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/goal/mod.rs#L13) |
 
 ### goalState
 
@@ -347,51 +358,51 @@
 
 | 引用目标 | 涉及文件数 | 首个位置 |
 |---|---:|---|
-| [`activity`](#activity) | 2 | [`groupRoom/host.rs#L3`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/groupRoom/host.rs#L3) |
-| [`approval`](#approval) | 3 | [`groupRoom/mod.rs#L19`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/groupRoom/mod.rs#L19) |
-| [`context`](#context) | 2 | [`groupRoom/input.rs#L101`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/groupRoom/input.rs#L101) |
-| [`driver`](#driver) | 2 | [`groupRoom/tools.rs#L12`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/groupRoom/tools.rs#L12) |
-| [`events`](#events) | 2 | [`groupRoom/mod.rs#L21`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/groupRoom/mod.rs#L21) |
-| [`history`](#history) | 6 | [`groupRoom/input.rs#L8`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/groupRoom/input.rs#L8) |
-| [`interactions`](#interactions) | 2 | [`groupRoom/host.rs#L3`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/groupRoom/host.rs#L3) |
-| [`policy`](#policy) | 2 | [`groupRoom/input.rs#L8`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/groupRoom/input.rs#L8) |
-| [`request`](#request) | 3 | [`groupRoom/mod.rs#L20`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/groupRoom/mod.rs#L20) |
-| [`steering`](#steering) | 1 | [`groupRoom/worker.rs#L35`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/groupRoom/worker.rs#L35) |
-| [`turn`](#turn) | 1 | [`groupRoom/mod.rs#L26`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/groupRoom/mod.rs#L26) |
-| [`turnError`](#turnerror) | 1 | [`groupRoom/worker.rs#L1052`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/groupRoom/worker.rs#L1052) |
+| [`activity`](#activity) | 2 | [`groupRoom/host.rs#L3`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/groupRoom/host.rs#L3) |
+| [`approval`](#approval) | 3 | [`groupRoom/mod.rs#L19`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/groupRoom/mod.rs#L19) |
+| [`context`](#context) | 2 | [`groupRoom/input.rs#L101`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/groupRoom/input.rs#L101) |
+| [`driver`](#driver) | 2 | [`groupRoom/tools.rs#L12`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/groupRoom/tools.rs#L12) |
+| [`events`](#events) | 2 | [`groupRoom/mod.rs#L21`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/groupRoom/mod.rs#L21) |
+| [`history`](#history) | 6 | [`groupRoom/input.rs#L8`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/groupRoom/input.rs#L8) |
+| [`interactions`](#interactions) | 2 | [`groupRoom/host.rs#L3`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/groupRoom/host.rs#L3) |
+| [`policy`](#policy) | 2 | [`groupRoom/input.rs#L8`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/groupRoom/input.rs#L8) |
+| [`request`](#request) | 3 | [`groupRoom/mod.rs#L20`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/groupRoom/mod.rs#L20) |
+| [`steering`](#steering) | 1 | [`groupRoom/worker.rs#L35`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/groupRoom/worker.rs#L35) |
+| [`turn`](#turn) | 1 | [`groupRoom/mod.rs#L26`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/groupRoom/mod.rs#L26) |
+| [`turnError`](#turnerror) | 1 | [`groupRoom/worker.rs#L1052`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/groupRoom/worker.rs#L1052) |
 
 ### harnessAccess
 
 | 引用目标 | 涉及文件数 | 首个位置 |
 |---|---:|---|
-| [`privateFile`](#privatefile) | 1 | [`harnessAccess/mod.rs#L261`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/harnessAccess/mod.rs#L261) |
+| [`privateFile`](#privatefile) | 1 | [`harnessAccess/mod.rs#L261`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/harnessAccess/mod.rs#L261) |
 
 ### harnessToolkit
 
 | 引用目标 | 涉及文件数 | 首个位置 |
 |---|---:|---|
-| [`approval`](#approval) | 1 | [`harnessToolkit/mod.rs#L259`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/harnessToolkit/mod.rs#L259) |
-| [`browserToolkit`](#browsertoolkit) | 1 | [`harnessToolkit/mod.rs#L290`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/harnessToolkit/mod.rs#L290) |
-| [`builtinTools`](#builtintools) | 1 | [`harnessToolkit/mod.rs#L9`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/harnessToolkit/mod.rs#L9) |
-| [`harnessAccess`](#harnessaccess) | 1 | [`harnessToolkit/mod.rs#L10`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/harnessToolkit/mod.rs#L10) |
-| [`mcpServer`](#mcpserver) | 1 | [`harnessToolkit/mod.rs#L11`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/harnessToolkit/mod.rs#L11) |
-| [`privateFile`](#privatefile) | 1 | [`harnessToolkit/mod.rs#L103`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/harnessToolkit/mod.rs#L103) |
-| [`productState`](#productstate) | 1 | [`harnessToolkit/mod.rs#L69`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/harnessToolkit/mod.rs#L69) |
-| [`workspaceToolkit`](#workspacetoolkit) | 1 | [`harnessToolkit/mod.rs#L288`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/harnessToolkit/mod.rs#L288) |
+| [`approval`](#approval) | 1 | [`harnessToolkit/mod.rs#L259`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/harnessToolkit/mod.rs#L259) |
+| [`browserToolkit`](#browsertoolkit) | 1 | [`harnessToolkit/mod.rs#L290`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/harnessToolkit/mod.rs#L290) |
+| [`builtinTools`](#builtintools) | 1 | [`harnessToolkit/mod.rs#L9`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/harnessToolkit/mod.rs#L9) |
+| [`harnessAccess`](#harnessaccess) | 1 | [`harnessToolkit/mod.rs#L10`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/harnessToolkit/mod.rs#L10) |
+| [`mcpServer`](#mcpserver) | 1 | [`harnessToolkit/mod.rs#L11`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/harnessToolkit/mod.rs#L11) |
+| [`privateFile`](#privatefile) | 1 | [`harnessToolkit/mod.rs#L103`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/harnessToolkit/mod.rs#L103) |
+| [`productState`](#productstate) | 1 | [`harnessToolkit/mod.rs#L69`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/harnessToolkit/mod.rs#L69) |
+| [`workspaceToolkit`](#workspacetoolkit) | 1 | [`harnessToolkit/mod.rs#L288`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/harnessToolkit/mod.rs#L288) |
 
 ### history
 
 | 引用目标 | 涉及文件数 | 首个位置 |
 |---|---:|---|
-| [`goalState`](#goalstate) | 2 | [`history/work/messages.rs#L106`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/history/work/messages.rs#L106) |
+| [`goalState`](#goalstate) | 2 | [`history/work/messages.rs#L106`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/history/work/messages.rs#L106) |
 
 ### interactions
 
 | 引用目标 | 涉及文件数 | 首个位置 |
 |---|---:|---|
-| [`request`](#request) | 1 | [`interactions.rs#L41`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/interactions.rs#L41) |
-| [`tools`](#tools) | 1 | [`interactions.rs#L9`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/interactions.rs#L9) |
-| [`turnError`](#turnerror) | 1 | [`interactions.rs#L9`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/interactions.rs#L9) |
+| [`request`](#request) | 1 | [`interactions.rs#L41`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/interactions.rs#L41) |
+| [`tools`](#tools) | 1 | [`interactions.rs#L9`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/interactions.rs#L9) |
+| [`turnError`](#turnerror) | 1 | [`interactions.rs#L9`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/interactions.rs#L9) |
 
 ### loopback
 
@@ -401,132 +412,132 @@
 
 | 引用目标 | 涉及文件数 | 首个位置 |
 |---|---:|---|
-| [`approval`](#approval) | 1 | [`management/single.rs#L4`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/management/single.rs#L4) |
-| [`context`](#context) | 2 | [`management/mod.rs#L649`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/management/mod.rs#L649) |
-| [`driver`](#driver) | 2 | [`management/mod.rs#L649`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/management/mod.rs#L649) |
-| [`events`](#events) | 1 | [`management/single.rs#L7`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/management/single.rs#L7) |
-| [`goal`](#goal) | 1 | [`management/mod.rs#L296`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/management/mod.rs#L296) |
-| [`history`](#history) | 2 | [`management/mod.rs#L10`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/management/mod.rs#L10) |
-| [`interactions`](#interactions) | 3 | [`management/callbacks.rs#L4`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/management/callbacks.rs#L4) |
-| [`model`](#model) | 1 | [`management/single.rs#L9`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/management/single.rs#L9) |
-| [`profile`](#profile) | 1 | [`management/single.rs#L10`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/management/single.rs#L10) |
-| [`request`](#request) | 3 | [`management/callbacks.rs#L3`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/management/callbacks.rs#L3) |
-| [`shell`](#shell) | 1 | [`management/mod.rs#L216`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/management/mod.rs#L216) |
-| [`tools`](#tools) | 1 | [`management/single.rs#L11`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/management/single.rs#L11) |
-| [`turn`](#turn) | 1 | [`management/single.rs#L12`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/management/single.rs#L12) |
-| [`turnError`](#turnerror) | 2 | [`management/mod.rs#L14`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/management/mod.rs#L14) |
+| [`approval`](#approval) | 1 | [`management/single.rs#L4`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/management/single.rs#L4) |
+| [`context`](#context) | 2 | [`management/mod.rs#L649`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/management/mod.rs#L649) |
+| [`driver`](#driver) | 2 | [`management/mod.rs#L649`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/management/mod.rs#L649) |
+| [`events`](#events) | 1 | [`management/single.rs#L7`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/management/single.rs#L7) |
+| [`goal`](#goal) | 1 | [`management/mod.rs#L296`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/management/mod.rs#L296) |
+| [`history`](#history) | 2 | [`management/mod.rs#L10`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/management/mod.rs#L10) |
+| [`interactions`](#interactions) | 3 | [`management/callbacks.rs#L4`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/management/callbacks.rs#L4) |
+| [`model`](#model) | 1 | [`management/single.rs#L9`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/management/single.rs#L9) |
+| [`profile`](#profile) | 1 | [`management/single.rs#L10`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/management/single.rs#L10) |
+| [`request`](#request) | 3 | [`management/callbacks.rs#L3`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/management/callbacks.rs#L3) |
+| [`shell`](#shell) | 1 | [`management/mod.rs#L216`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/management/mod.rs#L216) |
+| [`tools`](#tools) | 1 | [`management/single.rs#L11`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/management/single.rs#L11) |
+| [`turn`](#turn) | 1 | [`management/single.rs#L12`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/management/single.rs#L12) |
+| [`turnError`](#turnerror) | 2 | [`management/mod.rs#L14`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/management/mod.rs#L14) |
 
 ### mcpClient
 
 | 引用目标 | 涉及文件数 | 首个位置 |
 |---|---:|---|
-| [`approval`](#approval) | 1 | [`mcpClient/tools.rs#L9`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/mcpClient/tools.rs#L9) |
-| [`context`](#context) | 1 | [`mcpClient/tools.rs#L10`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/mcpClient/tools.rs#L10) |
-| [`driver`](#driver) | 1 | [`mcpClient/tools.rs#L11`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/mcpClient/tools.rs#L11) |
-| [`shell`](#shell) | 1 | [`mcpClient/stdio.rs#L207`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/mcpClient/stdio.rs#L207) |
-| [`tools`](#tools) | 2 | [`mcpClient/config.rs#L3`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/mcpClient/config.rs#L3) |
+| [`approval`](#approval) | 1 | [`mcpClient/tools.rs#L9`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/mcpClient/tools.rs#L9) |
+| [`context`](#context) | 1 | [`mcpClient/tools.rs#L10`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/mcpClient/tools.rs#L10) |
+| [`driver`](#driver) | 1 | [`mcpClient/tools.rs#L11`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/mcpClient/tools.rs#L11) |
+| [`shell`](#shell) | 1 | [`mcpClient/stdio.rs#L207`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/mcpClient/stdio.rs#L207) |
+| [`tools`](#tools) | 2 | [`mcpClient/config.rs#L3`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/mcpClient/config.rs#L3) |
 
 ### mcpServer
 
 | 引用目标 | 涉及文件数 | 首个位置 |
 |---|---:|---|
-| [`pageControl`](#pagecontrol) | 3 | [`mcpServer/access.rs#L5`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/mcpServer/access.rs#L5) |
-| [`request`](#request) | 3 | [`mcpServer/control.rs#L5`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/mcpServer/control.rs#L5) |
-| [`settings`](#settings) | 1 | [`mcpServer/access.rs#L5`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/mcpServer/access.rs#L5) |
+| [`pageControl`](#pagecontrol) | 3 | [`mcpServer/access.rs#L5`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/mcpServer/access.rs#L5) |
+| [`request`](#request) | 3 | [`mcpServer/control.rs#L5`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/mcpServer/control.rs#L5) |
+| [`settings`](#settings) | 1 | [`mcpServer/access.rs#L5`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/mcpServer/access.rs#L5) |
 
 ### media
 
 | 引用目标 | 涉及文件数 | 首个位置 |
 |---|---:|---|
-| [`pricing`](#pricing) | 1 | [`media/validation.rs#L327`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/media/validation.rs#L327) |
-| [`turnError`](#turnerror) | 1 | [`media/tasks.rs#L30`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/media/tasks.rs#L30) |
+| [`pricing`](#pricing) | 1 | [`media/validation.rs#L327`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/media/validation.rs#L327) |
+| [`turnError`](#turnerror) | 1 | [`media/tasks.rs#L31`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/media/tasks.rs#L31) |
 
 ### memory
 
 | 引用目标 | 涉及文件数 | 首个位置 |
 |---|---:|---|
-| [`approval`](#approval) | 2 | [`memory/consolidate.rs#L9`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/memory/consolidate.rs#L9) |
-| [`botIdentity`](#botidentity) | 1 | [`memory/archive.rs#L106`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/memory/archive.rs#L106) |
-| [`history`](#history) | 2 | [`memory/sidecar/batch.rs#L8`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/memory/sidecar/batch.rs#L8) |
-| [`model`](#model) | 3 | [`memory/consolidate.rs#L10`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/memory/consolidate.rs#L10) |
-| [`policy`](#policy) | 3 | [`memory/consolidate.rs#L11`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/memory/consolidate.rs#L11) |
+| [`approval`](#approval) | 2 | [`memory/consolidate.rs#L9`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/memory/consolidate.rs#L9) |
+| [`botIdentity`](#botidentity) | 1 | [`memory/archive.rs#L106`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/memory/archive.rs#L106) |
+| [`history`](#history) | 2 | [`memory/sidecar/batch.rs#L8`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/memory/sidecar/batch.rs#L8) |
+| [`model`](#model) | 3 | [`memory/consolidate.rs#L10`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/memory/consolidate.rs#L10) |
+| [`policy`](#policy) | 3 | [`memory/consolidate.rs#L11`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/memory/consolidate.rs#L11) |
 
 ### mobile
 
 | 引用目标 | 涉及文件数 | 首个位置 |
 |---|---:|---|
-| [`desktop`](#desktop) | 5 | [`mobile/exports.rs#L9`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/mobile/exports.rs#L9) |
-| [`dispatch`](#dispatch) | 5 | [`mobile/exports.rs#L9`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/mobile/exports.rs#L9) |
-| [`media`](#media) | 1 | [`mobile/mod.rs#L14`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/mobile/mod.rs#L14) |
-| [`model`](#model) | 1 | [`mobile/mod.rs#L15`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/mobile/mod.rs#L15) |
-| [`routes`](#routes) | 2 | [`mobile/gateway.rs#L17`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/mobile/gateway.rs#L17) |
-| [`settings`](#settings) | 1 | [`mobile/mod.rs#L20`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/mobile/mod.rs#L20) |
-| [`turn`](#turn) | 2 | [`mobile/mod.rs#L21`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/mobile/mod.rs#L21) |
+| [`desktop`](#desktop) | 5 | [`mobile/exports.rs#L9`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/mobile/exports.rs#L9) |
+| [`dispatch`](#dispatch) | 5 | [`mobile/exports.rs#L9`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/mobile/exports.rs#L9) |
+| [`media`](#media) | 1 | [`mobile/mod.rs#L14`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/mobile/mod.rs#L14) |
+| [`model`](#model) | 1 | [`mobile/mod.rs#L15`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/mobile/mod.rs#L15) |
+| [`routes`](#routes) | 2 | [`mobile/gateway.rs#L17`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/mobile/gateway.rs#L17) |
+| [`settings`](#settings) | 1 | [`mobile/mod.rs#L20`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/mobile/mod.rs#L20) |
+| [`turn`](#turn) | 2 | [`mobile/mod.rs#L21`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/mobile/mod.rs#L21) |
 
 ### model
 
 | 引用目标 | 涉及文件数 | 首个位置 |
 |---|---:|---|
-| [`turnError`](#turnerror) | 1 | [`model/project.rs#L3`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/model/project.rs#L3) |
-| [`usage`](#usage) | 2 | [`model/mod.rs#L205`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/model/mod.rs#L205) |
+| [`turnError`](#turnerror) | 1 | [`model/project.rs#L3`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/model/project.rs#L3) |
+| [`usage`](#usage) | 2 | [`model/mod.rs#L205`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/model/mod.rs#L205) |
 
 ### modelBridge
 
 | 引用目标 | 涉及文件数 | 首个位置 |
 |---|---:|---|
-| [`model`](#model) | 5 | [`modelBridge/catalog.rs#L5`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/modelBridge/catalog.rs#L5) |
+| [`model`](#model) | 5 | [`modelBridge/catalog.rs#L5`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/modelBridge/catalog.rs#L5) |
 
 ### operationBinding
 
 | 引用目标 | 涉及文件数 | 首个位置 |
 |---|---:|---|
-| [`request`](#request) | 1 | [`operationBinding.rs#L3`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/operationBinding.rs#L3) |
-| [`turn`](#turn) | 1 | [`operationBinding.rs#L3`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/operationBinding.rs#L3) |
-| [`turnError`](#turnerror) | 1 | [`operationBinding.rs#L3`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/operationBinding.rs#L3) |
+| [`request`](#request) | 1 | [`operationBinding.rs#L3`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/operationBinding.rs#L3) |
+| [`turn`](#turn) | 1 | [`operationBinding.rs#L3`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/operationBinding.rs#L3) |
+| [`turnError`](#turnerror) | 1 | [`operationBinding.rs#L3`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/operationBinding.rs#L3) |
 
 ### pageControl
 
 | 引用目标 | 涉及文件数 | 首个位置 |
 |---|---:|---|
-| [`request`](#request) | 1 | [`pageControl.rs#L7`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/pageControl.rs#L7) |
+| [`request`](#request) | 1 | [`pageControl.rs#L7`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/pageControl.rs#L7) |
 
 ### permissionConnector
 
 | 引用目标 | 涉及文件数 | 首个位置 |
 |---|---:|---|
-| [`approval`](#approval) | 1 | [`permissionConnector.rs#L11`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/permissionConnector.rs#L11) |
-| [`bot`](#bot) | 1 | [`permissionConnector.rs#L12`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/permissionConnector.rs#L12) |
-| [`botIdentity`](#botidentity) | 1 | [`permissionConnector.rs#L13`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/permissionConnector.rs#L13) |
-| [`memory`](#memory) | 1 | [`permissionConnector.rs#L14`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/permissionConnector.rs#L14) |
-| [`policy`](#policy) | 1 | [`permissionConnector.rs#L15`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/permissionConnector.rs#L15) |
-| [`privateFile`](#privatefile) | 1 | [`permissionConnector.rs#L333`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/permissionConnector.rs#L333) |
+| [`approval`](#approval) | 1 | [`permissionConnector.rs#L11`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/permissionConnector.rs#L11) |
+| [`bot`](#bot) | 1 | [`permissionConnector.rs#L12`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/permissionConnector.rs#L12) |
+| [`botIdentity`](#botidentity) | 1 | [`permissionConnector.rs#L13`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/permissionConnector.rs#L13) |
+| [`memory`](#memory) | 1 | [`permissionConnector.rs#L14`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/permissionConnector.rs#L14) |
+| [`policy`](#policy) | 1 | [`permissionConnector.rs#L15`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/permissionConnector.rs#L15) |
+| [`privateFile`](#privatefile) | 1 | [`permissionConnector.rs#L333`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/permissionConnector.rs#L333) |
 
 ### plugins
 
 | 引用目标 | 涉及文件数 | 首个位置 |
 |---|---:|---|
-| [`approval`](#approval) | 6 | [`plugins/builtin.rs#L11`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/plugins/builtin.rs#L11) |
-| [`bot`](#bot) | 1 | [`plugins/background/mod.rs#L13`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/plugins/background/mod.rs#L13) |
-| [`delegation`](#delegation) | 1 | [`plugins/background/qqOfficial.rs#L22`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/plugins/background/qqOfficial.rs#L22) |
-| [`driver`](#driver) | 2 | [`plugins/builtin.rs#L12`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/plugins/builtin.rs#L12) |
-| [`files`](#files) | 4 | [`plugins/executor.rs#L9`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/plugins/executor.rs#L9) |
-| [`history`](#history) | 1 | [`plugins/services/mailbox.rs#L9`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/plugins/services/mailbox.rs#L9) |
-| [`interactions`](#interactions) | 4 | [`plugins/builtin.rs#L13`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/plugins/builtin.rs#L13) |
-| [`media`](#media) | 3 | [`plugins/services.rs#L160`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/plugins/services.rs#L160) |
-| [`model`](#model) | 3 | [`plugins/builtin.rs#L100`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/plugins/builtin.rs#L100) |
-| [`permissionConnector`](#permissionconnector) | 3 | [`plugins/background/mod.rs#L14`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/plugins/background/mod.rs#L14) |
-| [`policy`](#policy) | 2 | [`plugins/installer.rs#L23`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/plugins/installer.rs#L23) |
-| [`privateFile`](#privatefile) | 3 | [`plugins/builtinState.rs#L6`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/plugins/builtinState.rs#L6) |
-| [`profile`](#profile) | 1 | [`plugins/toolAccess.rs#L5`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/plugins/toolAccess.rs#L5) |
-| [`qqChatMemory`](#qqchatmemory) | 1 | [`plugins/background/qqOfficial.rs#L25`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/plugins/background/qqOfficial.rs#L25) |
-| [`settings`](#settings) | 3 | [`plugins/background/mod.rs#L19`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/plugins/background/mod.rs#L19) |
-| [`tools`](#tools) | 2 | [`plugins/services/schema.rs#L3`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/plugins/services/schema.rs#L3) |
+| [`approval`](#approval) | 6 | [`plugins/builtin.rs#L11`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/plugins/builtin.rs#L11) |
+| [`bot`](#bot) | 1 | [`plugins/background/mod.rs#L13`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/plugins/background/mod.rs#L13) |
+| [`delegation`](#delegation) | 1 | [`plugins/background/qqOfficial.rs#L23`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/plugins/background/qqOfficial.rs#L23) |
+| [`driver`](#driver) | 2 | [`plugins/builtin.rs#L12`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/plugins/builtin.rs#L12) |
+| [`files`](#files) | 4 | [`plugins/executor.rs#L9`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/plugins/executor.rs#L9) |
+| [`history`](#history) | 1 | [`plugins/services/mailbox.rs#L9`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/plugins/services/mailbox.rs#L9) |
+| [`interactions`](#interactions) | 4 | [`plugins/builtin.rs#L13`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/plugins/builtin.rs#L13) |
+| [`media`](#media) | 3 | [`plugins/services.rs#L160`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/plugins/services.rs#L160) |
+| [`model`](#model) | 3 | [`plugins/builtin.rs#L100`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/plugins/builtin.rs#L100) |
+| [`permissionConnector`](#permissionconnector) | 3 | [`plugins/background/mod.rs#L14`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/plugins/background/mod.rs#L14) |
+| [`policy`](#policy) | 2 | [`plugins/installer.rs#L23`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/plugins/installer.rs#L23) |
+| [`privateFile`](#privatefile) | 3 | [`plugins/builtinState.rs#L6`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/plugins/builtinState.rs#L6) |
+| [`profile`](#profile) | 1 | [`plugins/toolAccess.rs#L5`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/plugins/toolAccess.rs#L5) |
+| [`qqChatMemory`](#qqchatmemory) | 1 | [`plugins/background/qqOfficial.rs#L26`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/plugins/background/qqOfficial.rs#L26) |
+| [`settings`](#settings) | 3 | [`plugins/background/mod.rs#L19`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/plugins/background/mod.rs#L19) |
+| [`tools`](#tools) | 2 | [`plugins/services/schema.rs#L3`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/plugins/services/schema.rs#L3) |
 
 ### policy
 
 | 引用目标 | 涉及文件数 | 首个位置 |
 |---|---:|---|
-| [`settings`](#settings) | 1 | [`policy/protection.rs#L3`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/policy/protection.rs#L3) |
+| [`settings`](#settings) | 1 | [`policy/protection.rs#L3`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/policy/protection.rs#L3) |
 
 ### pricing
 
@@ -544,42 +555,42 @@
 
 | 引用目标 | 涉及文件数 | 首个位置 |
 |---|---:|---|
-| [`policy`](#policy) | 2 | [`profile.rs#L5`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/profile.rs#L5) |
-| [`request`](#request) | 1 | [`profile.rs#L69`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/profile.rs#L69) |
+| [`policy`](#policy) | 2 | [`profile.rs#L5`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/profile.rs#L5) |
+| [`request`](#request) | 1 | [`profile.rs#L69`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/profile.rs#L69) |
 
 ### qqChatMemory
 
 | 引用目标 | 涉及文件数 | 首个位置 |
 |---|---:|---|
-| [`memory`](#memory) | 1 | [`qqChatMemory.rs#L7`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/qqChatMemory.rs#L7) |
-| [`privateFile`](#privatefile) | 1 | [`qqChatMemory.rs#L329`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/qqChatMemory.rs#L329) |
-| [`request`](#request) | 1 | [`qqChatMemory.rs#L8`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/qqChatMemory.rs#L8) |
+| [`memory`](#memory) | 1 | [`qqChatMemory.rs#L7`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/qqChatMemory.rs#L7) |
+| [`privateFile`](#privatefile) | 1 | [`qqChatMemory.rs#L329`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/qqChatMemory.rs#L329) |
+| [`request`](#request) | 1 | [`qqChatMemory.rs#L8`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/qqChatMemory.rs#L8) |
 
 ### registry
 
 | 引用目标 | 涉及文件数 | 首个位置 |
 |---|---:|---|
-| [`approval`](#approval) | 7 | [`registry/collab/messaging.rs#L10`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/registry/collab/messaging.rs#L10) |
-| [`bot`](#bot) | 3 | [`registry/collab/descriptors.rs#L2`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/registry/collab/descriptors.rs#L2) |
-| [`botIdentity`](#botidentity) | 1 | [`registry/collab/manage.rs#L337`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/registry/collab/manage.rs#L337) |
-| [`builtinTools`](#builtintools) | 3 | [`registry/collab/manage.rs#L598`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/registry/collab/manage.rs#L598) |
-| [`delegation`](#delegation) | 3 | [`registry/collab/messaging.rs#L11`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/registry/collab/messaging.rs#L11) |
-| [`dispatch`](#dispatch) | 2 | [`registry/collab/messaging.rs#L12`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/registry/collab/messaging.rs#L12) |
-| [`driver`](#driver) | 6 | [`registry/collab/messaging.rs#L13`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/registry/collab/messaging.rs#L13) |
-| [`files`](#files) | 2 | [`registry/discovery.rs#L4`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/registry/discovery.rs#L4) |
-| [`interactions`](#interactions) | 3 | [`registry/collab/mod.rs#L14`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/registry/collab/mod.rs#L14) |
-| [`media`](#media) | 1 | [`registry/media.rs#L12`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/registry/media.rs#L12) |
-| [`operationBinding`](#operationbinding) | 1 | [`registry/operations.rs#L12`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/registry/operations.rs#L12) |
-| [`pageControl`](#pagecontrol) | 2 | [`registry/control.rs#L3`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/registry/control.rs#L3) |
-| [`permissionConnector`](#permissionconnector) | 1 | [`registry/collab/manage.rs#L335`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/registry/collab/manage.rs#L335) |
-| [`plugins`](#plugins) | 7 | [`registry/collab/manage.rs#L642`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/registry/collab/manage.rs#L642) |
-| [`policy`](#policy) | 3 | [`registry/collab/messaging.rs#L14`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/registry/collab/messaging.rs#L14) |
-| [`productState`](#productstate) | 1 | [`registry/discovery.rs#L104`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/registry/discovery.rs#L104) |
-| [`profile`](#profile) | 5 | [`registry/collab/manage.rs#L604`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/registry/collab/manage.rs#L604) |
-| [`request`](#request) | 3 | [`registry/control.rs#L6`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/registry/control.rs#L6) |
-| [`settings`](#settings) | 4 | [`registry/collab/manage.rs#L597`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/registry/collab/manage.rs#L597) |
-| [`tools`](#tools) | 3 | [`registry/discovery.rs#L10`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/registry/discovery.rs#L10) |
-| [`turnError`](#turnerror) | 1 | [`registry/collab/manage.rs#L342`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/registry/collab/manage.rs#L342) |
+| [`approval`](#approval) | 7 | [`registry/collab/messaging.rs#L10`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/registry/collab/messaging.rs#L10) |
+| [`bot`](#bot) | 3 | [`registry/collab/descriptors.rs#L2`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/registry/collab/descriptors.rs#L2) |
+| [`botIdentity`](#botidentity) | 1 | [`registry/collab/manage.rs#L337`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/registry/collab/manage.rs#L337) |
+| [`builtinTools`](#builtintools) | 3 | [`registry/collab/manage.rs#L598`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/registry/collab/manage.rs#L598) |
+| [`delegation`](#delegation) | 3 | [`registry/collab/messaging.rs#L11`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/registry/collab/messaging.rs#L11) |
+| [`dispatch`](#dispatch) | 2 | [`registry/collab/messaging.rs#L12`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/registry/collab/messaging.rs#L12) |
+| [`driver`](#driver) | 6 | [`registry/collab/messaging.rs#L13`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/registry/collab/messaging.rs#L13) |
+| [`files`](#files) | 2 | [`registry/discovery.rs#L4`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/registry/discovery.rs#L4) |
+| [`interactions`](#interactions) | 3 | [`registry/collab/mod.rs#L14`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/registry/collab/mod.rs#L14) |
+| [`media`](#media) | 1 | [`registry/media.rs#L12`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/registry/media.rs#L12) |
+| [`operationBinding`](#operationbinding) | 1 | [`registry/operations.rs#L12`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/registry/operations.rs#L12) |
+| [`pageControl`](#pagecontrol) | 2 | [`registry/control.rs#L3`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/registry/control.rs#L3) |
+| [`permissionConnector`](#permissionconnector) | 1 | [`registry/collab/manage.rs#L335`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/registry/collab/manage.rs#L335) |
+| [`plugins`](#plugins) | 7 | [`registry/collab/manage.rs#L642`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/registry/collab/manage.rs#L642) |
+| [`policy`](#policy) | 3 | [`registry/collab/messaging.rs#L14`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/registry/collab/messaging.rs#L14) |
+| [`productState`](#productstate) | 1 | [`registry/discovery.rs#L104`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/registry/discovery.rs#L104) |
+| [`profile`](#profile) | 5 | [`registry/collab/manage.rs#L604`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/registry/collab/manage.rs#L604) |
+| [`request`](#request) | 3 | [`registry/control.rs#L6`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/registry/control.rs#L6) |
+| [`settings`](#settings) | 4 | [`registry/collab/manage.rs#L597`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/registry/collab/manage.rs#L597) |
+| [`tools`](#tools) | 3 | [`registry/discovery.rs#L10`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/registry/discovery.rs#L10) |
+| [`turnError`](#turnerror) | 1 | [`registry/collab/manage.rs#L342`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/registry/collab/manage.rs#L342) |
 
 ### remoteDesktop
 
@@ -593,61 +604,61 @@
 
 | 引用目标 | 涉及文件数 | 首个位置 |
 |---|---:|---|
-| [`approval`](#approval) | 4 | [`routes/science/chat.rs#L18`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/routes/science/chat.rs#L18) |
-| [`bot`](#bot) | 2 | [`routes/bot/crud.rs#L2`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/routes/bot/crud.rs#L2) |
-| [`browserToolkit`](#browsertoolkit) | 1 | [`routes/toolkits.rs#L7`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/routes/toolkits.rs#L7) |
-| [`builtinTools`](#builtintools) | 5 | [`routes/bot/crud.rs#L506`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/routes/bot/crud.rs#L506) |
-| [`delegation`](#delegation) | 3 | [`routes/bot/scheduler.rs#L16`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/routes/bot/scheduler.rs#L16) |
-| [`desktop`](#desktop) | 19 | [`routes/ai/generate.rs#L20`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/routes/ai/generate.rs#L20) |
-| [`dispatch`](#dispatch) | 40 | [`routes/account.rs#L3`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/routes/account.rs#L3) |
-| [`docExtract`](#docextract) | 2 | [`routes/ai/generate.rs#L22`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/routes/ai/generate.rs#L22) |
-| [`driver`](#driver) | 1 | [`routes/science/chat.rs#L23`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/routes/science/chat.rs#L23) |
-| [`events`](#events) | 3 | [`routes/harnessAcp/mod.rs#L13`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/routes/harnessAcp/mod.rs#L13) |
-| [`executors`](#executors) | 8 | [`routes/audio.rs#L14`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/routes/audio.rs#L14) |
-| [`groupRoom`](#grouproom) | 2 | [`routes/bot/group.rs#L11`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/routes/bot/group.rs#L11) |
-| [`harnessAccess`](#harnessaccess) | 3 | [`routes/harnessRemote/link.rs#L242`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/routes/harnessRemote/link.rs#L242) |
-| [`harnessToolkit`](#harnesstoolkit) | 2 | [`routes/harnessRemote/toolkit.rs#L111`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/routes/harnessRemote/toolkit.rs#L111) |
-| [`history`](#history) | 2 | [`routes/agent/convertHistories.rs#L12`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/routes/agent/convertHistories.rs#L12) |
-| [`loopback`](#loopback) | 1 | [`routes/music/netease.rs#L163`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/routes/music/netease.rs#L163) |
-| [`mcpClient`](#mcpclient) | 3 | [`routes/files/clone.rs#L8`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/routes/files/clone.rs#L8) |
-| [`mcpServer`](#mcpserver) | 4 | [`routes/connection/runtime.rs#L13`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/routes/connection/runtime.rs#L13) |
-| [`media`](#media) | 6 | [`routes/ai/generate.rs#L23`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/routes/ai/generate.rs#L23) |
-| [`memory`](#memory) | 8 | [`routes/bot/crud.rs#L597`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/routes/bot/crud.rs#L597) |
-| [`model`](#model) | 11 | [`routes/ai/generate.rs#L28`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/routes/ai/generate.rs#L28) |
-| [`modelBridge`](#modelbridge) | 1 | [`routes/harnessAcp/kernels.rs#L3`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/routes/harnessAcp/kernels.rs#L3) |
-| [`operationBinding`](#operationbinding) | 1 | [`routes/operations.rs#L5`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/routes/operations.rs#L5) |
-| [`permissionConnector`](#permissionconnector) | 2 | [`routes/bot/crud.rs#L1501`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/routes/bot/crud.rs#L1501) |
-| [`plugins`](#plugins) | 10 | [`routes/agent/skills.rs#L8`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/routes/agent/skills.rs#L8) |
-| [`policy`](#policy) | 7 | [`routes/bot/intro.rs#L9`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/routes/bot/intro.rs#L9) |
-| [`productState`](#productstate) | 2 | [`routes/mod.rs#L440`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/routes/mod.rs#L440) |
-| [`profile`](#profile) | 9 | [`routes/bot/crud.rs#L164`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/routes/bot/crud.rs#L164) |
-| [`qqChatMemory`](#qqchatmemory) | 2 | [`routes/plugins/tools.rs#L1096`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/routes/plugins/tools.rs#L1096) |
-| [`registry`](#registry) | 7 | [`routes/browser.rs#L19`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/routes/browser.rs#L19) |
-| [`remoteDesktop`](#remotedesktop) | 1 | [`routes/remoteDesktop.rs#L12`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/routes/remoteDesktop.rs#L12) |
-| [`request`](#request) | 4 | [`routes/mcp/mod.rs#L10`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/routes/mcp/mod.rs#L10) |
-| [`science`](#science) | 8 | [`routes/mod.rs#L250`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/routes/mod.rs#L250) |
-| [`settings`](#settings) | 5 | [`routes/files/audio.rs#L7`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/routes/files/audio.rs#L7) |
-| [`shell`](#shell) | 1 | [`routes/harnessRemote/link.rs#L248`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/routes/harnessRemote/link.rs#L248) |
-| [`tools`](#tools) | 8 | [`routes/bot/memory.rs#L6`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/routes/bot/memory.rs#L6) |
-| [`turn`](#turn) | 70 | [`routes/account.rs#L3`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/routes/account.rs#L3) |
-| [`turnError`](#turnerror) | 1 | [`routes/music/mod.rs#L16`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/routes/music/mod.rs#L16) |
-| [`usage`](#usage) | 1 | [`routes/usage.rs#L7`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/routes/usage.rs#L7) |
-| [`workspaceCollab`](#workspacecollab) | 7 | [`routes/workspaceCollab/docs.rs#L8`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/routes/workspaceCollab/docs.rs#L8) |
-| [`workspaceToolkit`](#workspacetoolkit) | 2 | [`routes/toolkits.rs#L11`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/routes/toolkits.rs#L11) |
+| [`approval`](#approval) | 5 | [`routes/science/chat.rs#L21`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/routes/science/chat.rs#L21) |
+| [`bot`](#bot) | 2 | [`routes/bot/crud.rs#L2`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/routes/bot/crud.rs#L2) |
+| [`browserToolkit`](#browsertoolkit) | 1 | [`routes/toolkits.rs#L7`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/routes/toolkits.rs#L7) |
+| [`builtinTools`](#builtintools) | 5 | [`routes/bot/crud.rs#L506`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/routes/bot/crud.rs#L506) |
+| [`delegation`](#delegation) | 3 | [`routes/bot/scheduler.rs#L16`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/routes/bot/scheduler.rs#L16) |
+| [`desktop`](#desktop) | 20 | [`routes/ai/generate.rs#L20`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/routes/ai/generate.rs#L20) |
+| [`dispatch`](#dispatch) | 40 | [`routes/account.rs#L3`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/routes/account.rs#L3) |
+| [`docExtract`](#docextract) | 2 | [`routes/ai/generate.rs#L22`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/routes/ai/generate.rs#L22) |
+| [`driver`](#driver) | 1 | [`routes/science/chat.rs#L26`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/routes/science/chat.rs#L26) |
+| [`events`](#events) | 3 | [`routes/harnessAcp/mod.rs#L13`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/routes/harnessAcp/mod.rs#L13) |
+| [`executors`](#executors) | 8 | [`routes/audio.rs#L14`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/routes/audio.rs#L14) |
+| [`groupRoom`](#grouproom) | 2 | [`routes/bot/group.rs#L11`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/routes/bot/group.rs#L11) |
+| [`harnessAccess`](#harnessaccess) | 3 | [`routes/harnessRemote/link.rs#L242`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/routes/harnessRemote/link.rs#L242) |
+| [`harnessToolkit`](#harnesstoolkit) | 2 | [`routes/harnessRemote/toolkit.rs#L111`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/routes/harnessRemote/toolkit.rs#L111) |
+| [`history`](#history) | 2 | [`routes/agent/convertHistories.rs#L12`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/routes/agent/convertHistories.rs#L12) |
+| [`loopback`](#loopback) | 1 | [`routes/music/netease.rs#L163`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/routes/music/netease.rs#L163) |
+| [`mcpClient`](#mcpclient) | 3 | [`routes/files/clone.rs#L8`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/routes/files/clone.rs#L8) |
+| [`mcpServer`](#mcpserver) | 4 | [`routes/connection/runtime.rs#L13`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/routes/connection/runtime.rs#L13) |
+| [`media`](#media) | 6 | [`routes/ai/generate.rs#L23`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/routes/ai/generate.rs#L23) |
+| [`memory`](#memory) | 9 | [`routes/bot/crud.rs#L597`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/routes/bot/crud.rs#L597) |
+| [`model`](#model) | 12 | [`routes/ai/generate.rs#L28`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/routes/ai/generate.rs#L28) |
+| [`modelBridge`](#modelbridge) | 1 | [`routes/harnessAcp/kernels.rs#L3`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/routes/harnessAcp/kernels.rs#L3) |
+| [`operationBinding`](#operationbinding) | 1 | [`routes/operations.rs#L5`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/routes/operations.rs#L5) |
+| [`permissionConnector`](#permissionconnector) | 2 | [`routes/bot/crud.rs#L1501`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/routes/bot/crud.rs#L1501) |
+| [`plugins`](#plugins) | 10 | [`routes/agent/skills.rs#L8`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/routes/agent/skills.rs#L8) |
+| [`policy`](#policy) | 7 | [`routes/bot/intro.rs#L9`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/routes/bot/intro.rs#L9) |
+| [`productState`](#productstate) | 2 | [`routes/mod.rs#L440`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/routes/mod.rs#L440) |
+| [`profile`](#profile) | 9 | [`routes/bot/crud.rs#L164`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/routes/bot/crud.rs#L164) |
+| [`qqChatMemory`](#qqchatmemory) | 2 | [`routes/plugins/tools.rs#L1096`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/routes/plugins/tools.rs#L1096) |
+| [`registry`](#registry) | 7 | [`routes/browser.rs#L19`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/routes/browser.rs#L19) |
+| [`remoteDesktop`](#remotedesktop) | 1 | [`routes/remoteDesktop.rs#L12`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/routes/remoteDesktop.rs#L12) |
+| [`request`](#request) | 4 | [`routes/mcp/mod.rs#L10`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/routes/mcp/mod.rs#L10) |
+| [`science`](#science) | 9 | [`routes/mod.rs#L250`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/routes/mod.rs#L250) |
+| [`settings`](#settings) | 5 | [`routes/files/audio.rs#L7`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/routes/files/audio.rs#L7) |
+| [`shell`](#shell) | 1 | [`routes/harnessRemote/link.rs#L248`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/routes/harnessRemote/link.rs#L248) |
+| [`tools`](#tools) | 8 | [`routes/bot/memory.rs#L6`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/routes/bot/memory.rs#L6) |
+| [`turn`](#turn) | 70 | [`routes/account.rs#L3`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/routes/account.rs#L3) |
+| [`turnError`](#turnerror) | 1 | [`routes/music/mod.rs#L16`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/routes/music/mod.rs#L16) |
+| [`usage`](#usage) | 1 | [`routes/usage.rs#L7`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/routes/usage.rs#L7) |
+| [`workspaceCollab`](#workspacecollab) | 7 | [`routes/workspaceCollab/docs.rs#L8`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/routes/workspaceCollab/docs.rs#L8) |
+| [`workspaceToolkit`](#workspacetoolkit) | 2 | [`routes/toolkits.rs#L11`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/routes/toolkits.rs#L11) |
 
 ### science
 
 | 引用目标 | 涉及文件数 | 首个位置 |
 |---|---:|---|
-| [`approval`](#approval) | 1 | [`science/toolBridge.rs#L8`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/science/toolBridge.rs#L8) |
-| [`driver`](#driver) | 1 | [`science/toolBridge.rs#L9`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/science/toolBridge.rs#L9) |
-| [`media`](#media) | 1 | [`science/modelBridge.rs#L8`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/science/modelBridge.rs#L8) |
-| [`memory`](#memory) | 2 | [`science/modelBridge.rs#L9`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/science/modelBridge.rs#L9) |
-| [`model`](#model) | 2 | [`science/modelBridge.rs#L10`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/science/modelBridge.rs#L10) |
-| [`pageControl`](#pagecontrol) | 1 | [`science/toolBridge.rs#L12`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/science/toolBridge.rs#L12) |
-| [`profile`](#profile) | 1 | [`science/toolBridge.rs#L13`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/science/toolBridge.rs#L13) |
-| [`request`](#request) | 2 | [`science/modelBridge.rs#L14`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/science/modelBridge.rs#L14) |
-| [`turnError`](#turnerror) | 1 | [`science/modelBridge.rs#L15`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/science/modelBridge.rs#L15) |
+| [`approval`](#approval) | 1 | [`science/toolBridge.rs#L8`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/science/toolBridge.rs#L8) |
+| [`driver`](#driver) | 1 | [`science/toolBridge.rs#L9`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/science/toolBridge.rs#L9) |
+| [`media`](#media) | 1 | [`science/modelBridge.rs#L8`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/science/modelBridge.rs#L8) |
+| [`memory`](#memory) | 2 | [`science/modelBridge.rs#L9`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/science/modelBridge.rs#L9) |
+| [`model`](#model) | 2 | [`science/modelBridge.rs#L10`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/science/modelBridge.rs#L10) |
+| [`pageControl`](#pagecontrol) | 1 | [`science/toolBridge.rs#L12`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/science/toolBridge.rs#L12) |
+| [`profile`](#profile) | 1 | [`science/toolBridge.rs#L13`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/science/toolBridge.rs#L13) |
+| [`request`](#request) | 2 | [`science/modelBridge.rs#L14`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/science/modelBridge.rs#L14) |
+| [`turnError`](#turnerror) | 1 | [`science/modelBridge.rs#L15`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/science/modelBridge.rs#L15) |
 
 ### settings
 
@@ -661,52 +672,52 @@
 
 | 引用目标 | 涉及文件数 | 首个位置 |
 |---|---:|---|
-| [`approval`](#approval) | 1 | [`steering.rs#L3`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/steering.rs#L3) |
-| [`events`](#events) | 1 | [`steering.rs#L3`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/steering.rs#L3) |
-| [`turnError`](#turnerror) | 1 | [`steering.rs#L3`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/steering.rs#L3) |
+| [`approval`](#approval) | 1 | [`steering.rs#L3`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/steering.rs#L3) |
+| [`events`](#events) | 1 | [`steering.rs#L3`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/steering.rs#L3) |
+| [`turnError`](#turnerror) | 1 | [`steering.rs#L3`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/steering.rs#L3) |
 
 ### tools
 
 | 引用目标 | 涉及文件数 | 首个位置 |
 |---|---:|---|
-| [`policy`](#policy) | 1 | [`tools.rs#L6`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/tools.rs#L6) |
-| [`profile`](#profile) | 1 | [`tools.rs#L7`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/tools.rs#L7) |
+| [`policy`](#policy) | 1 | [`tools.rs#L6`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/tools.rs#L6) |
+| [`profile`](#profile) | 1 | [`tools.rs#L7`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/tools.rs#L7) |
 
 ### turn
 
 | 引用目标 | 涉及文件数 | 首个位置 |
 |---|---:|---|
-| [`delegation`](#delegation) | 2 | [`turn/background.rs#L2`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/turn/background.rs#L2) |
-| [`events`](#events) | 3 | [`turn/mod.rs#L13`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/turn/mod.rs#L13) |
-| [`goal`](#goal) | 2 | [`turn/input.rs#L26`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/turn/input.rs#L26) |
-| [`media`](#media) | 1 | [`turn/mod.rs#L344`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/turn/mod.rs#L344) |
-| [`request`](#request) | 2 | [`turn/mod.rs#L12`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/turn/mod.rs#L12) |
-| [`steering`](#steering) | 2 | [`turn/background.rs#L72`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/turn/background.rs#L72) |
-| [`turnError`](#turnerror) | 2 | [`turn/mod.rs#L38`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/turn/mod.rs#L38) |
+| [`delegation`](#delegation) | 2 | [`turn/background.rs#L2`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/turn/background.rs#L2) |
+| [`events`](#events) | 3 | [`turn/mod.rs#L13`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/turn/mod.rs#L13) |
+| [`goal`](#goal) | 2 | [`turn/input.rs#L26`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/turn/input.rs#L26) |
+| [`media`](#media) | 1 | [`turn/mod.rs#L344`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/turn/mod.rs#L344) |
+| [`request`](#request) | 2 | [`turn/mod.rs#L12`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/turn/mod.rs#L12) |
+| [`steering`](#steering) | 2 | [`turn/background.rs#L72`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/turn/background.rs#L72) |
+| [`turnError`](#turnerror) | 2 | [`turn/mod.rs#L38`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/turn/mod.rs#L38) |
 
 ### turnError
 
 | 引用目标 | 涉及文件数 | 首个位置 |
 |---|---:|---|
-| [`goalState`](#goalstate) | 1 | [`turnError.rs#L214`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/turnError.rs#L214) |
+| [`goalState`](#goalstate) | 1 | [`turnError.rs#L214`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/turnError.rs#L214) |
 
 ### usage
 
 | 引用目标 | 涉及文件数 | 首个位置 |
 |---|---:|---|
-| [`pricing`](#pricing) | 1 | [`usage.rs#L3`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/usage.rs#L3) |
+| [`pricing`](#pricing) | 1 | [`usage.rs#L3`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/usage.rs#L3) |
 
 ### workspaceCollab
 
 | 引用目标 | 涉及文件数 | 首个位置 |
 |---|---:|---|
-| [`pageControl`](#pagecontrol) | 1 | [`workspaceCollab/mod.rs#L10`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/workspaceCollab/mod.rs#L10) |
+| [`pageControl`](#pagecontrol) | 1 | [`workspaceCollab/mod.rs#L10`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/workspaceCollab/mod.rs#L10) |
 
 ### workspaceToolkit
 
 | 引用目标 | 涉及文件数 | 首个位置 |
 |---|---:|---|
-| [`approval`](#approval) | 1 | [`workspaceToolkit/caller.rs#L7`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/workspaceToolkit/caller.rs#L7) |
-| [`mcpServer`](#mcpserver) | 1 | [`workspaceToolkit/mod.rs#L17`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/workspaceToolkit/mod.rs#L17) |
-| [`privateFile`](#privatefile) | 2 | [`workspaceToolkit/grants.rs#L222`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/workspaceToolkit/grants.rs#L222) |
-| [`workspaceCollab`](#workspacecollab) | 2 | [`workspaceToolkit/caller.rs#L8`](https://github.com/ZASENJC/codabot/blob/c53c93e8240374cf19250cf2c9b925f44869f90b/crates/codaRuntime/src/workspaceToolkit/caller.rs#L8) |
+| [`approval`](#approval) | 1 | [`workspaceToolkit/caller.rs#L7`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/workspaceToolkit/caller.rs#L7) |
+| [`mcpServer`](#mcpserver) | 1 | [`workspaceToolkit/mod.rs#L17`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/workspaceToolkit/mod.rs#L17) |
+| [`privateFile`](#privatefile) | 2 | [`workspaceToolkit/grants.rs#L222`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/workspaceToolkit/grants.rs#L222) |
+| [`workspaceCollab`](#workspacecollab) | 2 | [`workspaceToolkit/caller.rs#L8`](https://github.com/ZASENJC/codabot/blob/0e6ec7475317e05632df6068b22ff70351f2e02d/crates/codaRuntime/src/workspaceToolkit/caller.rs#L8) |
