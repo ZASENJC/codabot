@@ -2317,8 +2317,10 @@ defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom });
         gap: var(--uiSpace8);
         width: 100%;
 
+        // 按文字宽度伸展、不在按钮内折行：登录方式名称较长（如 agy 新增的 Agent Platform）时整行换行，避免文字溢出胶囊。
         .acpAuthSecondaryBtn {
-          flex: 1 1 0;
+          flex: 1 1 auto;
+          white-space: nowrap;
           justify-content: center;
           background: var(--uiFillSubtle);
 

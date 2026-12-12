@@ -212,7 +212,7 @@ fn refreshWorkDir(hub: &Arc<RemoteHub>, term: &Arc<Terminal>, relocate: bool) {
 }
 
 /// 核对 Claude Code 进程是否因 `/clear` 或 `/resume` 切换了会话文件；切换时更新缓存并重置自动标题优先级。
-async fn relocateClaudeIfSwitched(hub: &RemoteHub, term: &Terminal) {
+pub(crate) async fn relocateClaudeIfSwitched(hub: &RemoteHub, term: &Terminal) {
     if term.agentView().adapter != Adapter::ClaudeCode {
         return;
     }

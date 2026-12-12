@@ -100,7 +100,8 @@ try {
     `Architecture: ${debArch}`,
     // ACT: 托盘与图标渲染库是 桌面原生层的硬依赖，缺任一项应用启动即退出（干净 Debian 容器实测）。
     `Depends: libgtk-3-0, libwebkit2gtk-4.1-0, libayatana-appindicator3-1, librsvg2-2, xdg-utils`,
-    "Recommends: ffmpeg, zenity",
+    // 界面字体栈在 Linux 上回退到 Noto Sans CJK；系统没有中文字体时中文全是方框（干净 Debian 容器实测），按推荐依赖随包安装。
+    "Recommends: ffmpeg, zenity, fonts-noto-cjk",
     "Maintainer: Coda Bot <support@codabot.app>",
     `Description: ${profile.name} 桌面客户端`,
     "",
