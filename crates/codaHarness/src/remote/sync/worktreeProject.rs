@@ -442,6 +442,32 @@ fn lockSource(local: &Path) -> io::Result<(WriteGuard, Option<ArchiveLease>)> {
     Ok((guard, lease))
 }
 
+/// 调用者始终持有同步绑定锁和源工作树写锁。Windows 工程租约的目录句柄会拦住最后一次删除空根。
+fn removeArchivedRoot(target: &Path, gitAttempted: bool, lease: Option<ArchiveLease>) -> io::Result<bool> {
+    if !cfg!(windows) || lease.is_none() {
+        return Ok(std::fs::remove_dir_all(target).is_ok());
+    }
+    let Some(root) = archiveMeta(target)?.filter(|meta| meta.is_dir()) else { return Ok(false) };
+    // Git 已尝试移除整棵树，若仍有文件，不能再递归清空。
+    let removed = if gitAttempted { std::fs::remove_dir(target) } else { std::fs::remove_dir_all(target) };
+    match removed {
+        Ok(()) => return Ok(true),
+        Err(e) if e.raw_os_error() == Some(32) => {}
+        Err(_) => return Ok(false),
+    }
+    if std::fs::read_dir(target)?.next().transpose()?.is_some() {
+        return Ok(false);
+    }
+    let created = root.created()?;
+    drop(lease);
+    if let Some(parent) = target.parent() {
+        archiveMeta(parent)?;
+    }
+    let Some(current) = archiveMeta(target)? else { return Ok(false) };
+    // 释放句柄的间隙有新写入时，非递归删除会失败并原地保留内容。
+    Ok(current.is_dir() && current.created()? == created && std::fs::remove_dir(target).is_ok())
+}
+
 fn scanSessions(sessions: &Path) -> io::Result<Option<Vec<String>>> {
     if archiveMeta(sessions)?.is_none() {
         return Ok(None);
@@ -753,7 +779,7 @@ pub(crate) async fn archive(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, request: Sy
     let (target, isGit) = (local.clone(), origin.localGit);
     let removed = tokio::task::spawn_blocking(move || -> io::Result<bool> {
         let _binding = binding;
-        let _source = lockSource(&target)?;
+        let (_sourceGuard, lease) = lockSource(&target)?;
         let remaining = collectKeep(&target, &rows)?;
         if remaining.nested.is_some() || !remaining.files.is_empty() || archiveMeta(&target.join(".agent"))?.is_some() {
             return Err(io::Error::other("归档期间又有本机改动"));
@@ -761,7 +787,7 @@ pub(crate) async fn archive(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, request: Sy
         if isGit && gitLocal::removeWorktree(&main, &target) && !target.exists() {
             return Ok(true);
         }
-        Ok(std::fs::remove_dir_all(&target).is_ok())
+        removeArchivedRoot(&target, isGit, lease)
     })
     .await
     .map_err(|_| RemoteError::new(500, None, "删除本机工作树异常"))?

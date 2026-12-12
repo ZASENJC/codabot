@@ -899,6 +899,8 @@ impl Leases {
                 .is_some_and(|holder| holder.client == self.client)
         {
             entry.owner = None;
+            // 保留撤销记录时也要放开目录句柄，否则 Windows 无法删除已释放的工程目录。
+            entry.dir = None;
             if entry.revoked.is_empty() {
                 table.remove(&self.id);
             }
