@@ -62,6 +62,8 @@ Bot 专属目录的生成与校验共用 `botIdentity.rs`，保留旧文件名�
 
 例行任务批准后的补跑复用 `BotScheduler::routineResumer`。插件只传递已处理的请求和批准说明，调度器复核目标、账号与停用状态。QQ 接收者和备选模型来自同一登记快照，补跑时原接收者失效则终止。
 
+`plugins/background/qqOfficial.rs` 负责连接、投递和任务生命周期。其私有模块分别处理[消息投影](./src/plugins/background/qqOfficial/message.rs)、[群聊上下文](./src/plugins/background/qqOfficial/context.rs)、[模型选择](./src/plugins/background/qqOfficial/model.rs) 和[二维码编码](./src/plugins/background/qqOfficial/qr.rs)。这些模块不持有宿主或连接。
+
 `desktop/background.rs` 向后台注入 QQ 线程查询、记忆、入站回合与邮箱投递能力。`desktop/mailbox.rs` 核对主会话与忙碌状态，服务端在同一写锁内去重、追加。`NativeServices` 只保留投递接口的弱引用。
 
 ### 权限连接器

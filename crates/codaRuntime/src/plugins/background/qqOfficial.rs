@@ -4,6 +4,20 @@
 //! `appSecret` 与 `QQBot <access_token>` 仅存于 `coda_core::credentials::Vault`，
 //! 经 `Vault::exchangeQqAppToken`、`Vault::fetchPlugin` 与 `Vault::buildSocketAuthFrame` 使用，
 //! 明文密钥与访问令牌绝不进入 Bun、QuickJS、KV 或日志。
+mod context;
+mod message;
+mod model;
+mod qr;
+
+use self::{
+    context::{
+        BufferedChatItem, bufferedLine, collectPassiveGroupContext, formatLocalTimeText,
+        passiveGroupContextLimit,
+    },
+    message::{MentionClassification, MessageEvent, ParsedMessage},
+    model::{ModelSelection, ResolvedInboundModel, isThinkingFallbackError},
+    qr::encodeUriComponent,
+};
 use crate::{
     delegation::background::{BackgroundTurn, ConnectorTurn, Relay, RelayKind, Sender},
     permissionConnector::PermissionContext,
@@ -13,7 +27,6 @@ use crate::{
 };
 use axum::body::to_bytes;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use chrono::{Local, TimeZone};
 use coda_contracts::{HostFailure, HostId, HostServiceInput, HostServiceInputService};
 use coda_core::{
     credentials::{
@@ -49,7 +62,6 @@ use zeroize::Zeroizing;
 const maxQqResponseBytes: usize = 2 * 1024 * 1024;
 const maxStoredMessages: usize = 200;
 const maxBufferedPerChat: usize = 500;
-const passiveGroupContextLimit: usize = 30;
 const metaFileName: &str = "nativeQqMeta.json";
 const legacySecretBackupFile: &str = "legacyAppSecret.backup.json";
 const legacyMigratedMarker: &str = "legacyMigrated.json";
@@ -175,22 +187,6 @@ struct ConnectionStatus {
     lastError: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum MentionClassification {
-    Mention,
-    NonMention,
-    UnknownMention,
-}
-
-#[derive(Clone, Debug)]
-struct BufferedChatItem {
-    messageId: String,
-    senderName: String,
-    isSelf: bool,
-    timeText: String,
-    text: String,
-}
-
 #[derive(Clone, Copy, Debug)]
 struct DispatchRecord {
     classification: MentionClassification,
@@ -208,12 +204,6 @@ struct ChatRuntimeState {
 }
 
 type ChatLockPair = (Arc<tokio::sync::Mutex<()>>, Arc<tokio::sync::Mutex<()>>);
-
-struct ResolvedInboundModel {
-    modelId: String,
-    thinkingLevel: Option<String>,
-    autoNegotiatedThinking: bool,
-}
 
 struct QrBindSession {
     accountScope: Option<String>,
@@ -539,272 +529,6 @@ fn stripThinking(raw: &str) -> String {
     out.trim().to_owned()
 }
 
-fn formatLocalTimeText(tsMs: u64) -> String {
-    let secs = (tsMs / 1000) as i64;
-    let nanos = ((tsMs % 1000) * 1_000_000) as u32;
-    Local
-        .timestamp_opt(secs, nanos)
-        .single()
-        .map(|dt| dt.format("%m-%d %H:%M:%S").to_string())
-        .unwrap_or_else(|| "-".to_owned())
-}
-
-fn replaceAtEveryoneTags(input: &str) -> String {
-    let mut out = input.to_owned();
-    loop {
-        let lower = out.to_ascii_lowercase();
-        let Some(start) = lower.find("<qqbot-at-everyone") else {
-            break;
-        };
-        let Some(endRel) = lower[start..].find('>') else {
-            break;
-        };
-        out.replace_range(start..start + endRel + 1, "@全体成员");
-    }
-    out
-}
-
-fn parseMentionsAndContent(
-    eventType: &str,
-    chatType: &str,
-    rawContent: &str,
-    rawMentions: Option<&Value>,
-    knownSelfIds: &HashSet<String>,
-    selfNickname: Option<&str>,
-    hasGroupBotMemberId: bool,
-) -> (MentionClassification, bool, String) {
-    let mut nameById: HashMap<String, String> = HashMap::new();
-    let mut confirmedHumanIds: HashSet<String> = HashSet::new();
-    let mut mentionHitSelf = false;
-    let mut hasBotMention = false;
-    let selfNickTrimmed = selfNickname.map(str::trim).filter(|s| !s.is_empty());
-
-    if let Some(list) = rawMentions.and_then(Value::as_array) {
-        for entry in list {
-            let Some(user) = entry.as_object() else {
-                continue;
-            };
-            let isBot = user.get("bot").and_then(Value::as_bool);
-            if isBot == Some(true) {
-                hasBotMention = true;
-            }
-            let displayName = user
-                .get("username")
-                .or_else(|| user.get("nick"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            if isBot == Some(true)
-                && !hasGroupBotMemberId
-                && let (Some(nick), Some(expected)) = (displayName, selfNickTrimmed)
-                && nick == expected
-            {
-                mentionHitSelf = true;
-            }
-            for field in ["id", "member_openid", "user_openid", "union_openid"] {
-                if let Some(id) = user
-                    .get(field)
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    if knownSelfIds.contains(id) {
-                        mentionHitSelf = true;
-                    }
-                    if isBot == Some(false) {
-                        confirmedHumanIds.insert(id.to_owned());
-                    }
-                    if let Some(name) = displayName {
-                        nameById
-                            .entry(id.to_owned())
-                            .or_insert_with(|| name.to_owned());
-                    }
-                }
-            }
-        }
-    }
-
-    let withEveryone = replaceAtEveryoneTags(rawContent);
-    let mut contentHitSelf = false;
-    let mut hasUnconfirmedContentMention = false;
-    let mut cleaned = String::with_capacity(withEveryone.len());
-    let mut cursor = 0usize;
-    let bytes = withEveryone.as_bytes();
-    while cursor < bytes.len() {
-        if bytes[cursor] == b'<'
-            && cursor + 2 < bytes.len()
-            && bytes[cursor + 1] == b'@'
-        {
-            let mut tokenStart = cursor + 2;
-            if tokenStart < bytes.len() && bytes[tokenStart] == b'!' {
-                tokenStart += 1;
-            }
-            if let Some(relEnd) = withEveryone[tokenStart..].find('>') {
-                let token = &withEveryone[tokenStart..tokenStart + relEnd];
-                if !token.is_empty()
-                    && !token.contains('<')
-                    && !token.chars().any(char::is_whitespace)
-                {
-                    let fullEnd = tokenStart + relEnd + 1;
-                    if token.eq_ignore_ascii_case("all") || token.eq_ignore_ascii_case("everyone") {
-                        cleaned.push_str("@全体成员");
-                    } else if knownSelfIds.contains(token) {
-                        contentHitSelf = true;
-                    } else {
-                        if !confirmedHumanIds.contains(token) {
-                            hasUnconfirmedContentMention = true;
-                        }
-                        if let Some(name) = nameById.get(token) {
-                            cleaned.push('@');
-                            cleaned.push_str(name);
-                        } else {
-                            cleaned.push_str(&withEveryone[cursor..fullEnd]);
-                        }
-                    }
-                    cursor = fullEnd;
-                    continue;
-                }
-            }
-        }
-        let ch = withEveryone[cursor..].chars().next().unwrap();
-        cleaned.push(ch);
-        cursor += ch.len_utf8();
-    }
-
-    let explicitAtEvent = matches!(eventType, "GROUP_AT_MESSAGE_CREATE" | "AT_MESSAGE_CREATE")
-        || matches!(chatType, "c2c" | "dms");
-    let confirmedMention = explicitAtEvent || mentionHitSelf || contentHitSelf;
-    let unknownMention = !confirmedMention
-        && eventType == "GROUP_MESSAGE_CREATE"
-        && !hasGroupBotMemberId
-        && (hasBotMention || hasUnconfirmedContentMention);
-    let classification = if confirmedMention {
-        MentionClassification::Mention
-    } else if unknownMention {
-        MentionClassification::UnknownMention
-    } else {
-        MentionClassification::NonMention
-    };
-
-    (classification, confirmedMention, cleaned.trim().to_owned())
-}
-
-fn extractAttachmentNotes(d: &Value) -> Vec<String> {
-    let mut notes = Vec::new();
-    let Some(list) = d.get("attachments").and_then(Value::as_array) else {
-        return notes;
-    };
-    for item in list {
-        let Some(att) = item.as_object() else {
-            continue;
-        };
-        let Some(rawUrl) = att
-            .get("url")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
-            continue;
-        };
-        let fullUrl = if rawUrl.starts_with("//") {
-            format!("https:{rawUrl}")
-        } else if rawUrl.starts_with("http://") || rawUrl.starts_with("https://") {
-            rawUrl.to_owned()
-        } else {
-            format!("https://{rawUrl}")
-        };
-        let contentType = att
-            .get("content_type")
-            .and_then(Value::as_str)
-            .unwrap_or("application/octet-stream");
-        let filename = att
-            .get("filename")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("attachment");
-        if contentType.starts_with("image/") {
-            notes.push(format!("[图片:{filename} url={fullUrl}]"));
-        } else {
-            notes.push(format!("[附件:{filename} url={fullUrl}]"));
-        }
-    }
-    notes
-}
-
-fn isKnownNativeReasoningModel(modelId: &str) -> bool {
-    let lower = modelId.to_ascii_lowercase();
-    [
-        "antigravity",
-        "gemini-2.5",
-        "gemini-3",
-        "deepseek-r1",
-        "deepseek-reasoner",
-        "claude-3.7",
-        "claude-3-7",
-        "claude-sonnet-4",
-        "claude-opus-4",
-        "claude-haiku-4",
-    ]
-    .iter()
-    .any(|needle| lower.contains(needle))
-}
-
-fn resolvePreferredQqThinking(
-    modelEntry: &Value,
-    requestedThinking: Option<&str>,
-) -> (Option<String>, bool) {
-    let levels: Vec<&str> = modelEntry["reasoningLevels"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect();
-    if let Some(req) = requestedThinking.map(str::trim).filter(|s| !s.is_empty())
-        && levels.contains(&req)
-    {
-        return (Some(req.to_owned()), false);
-    }
-    let hasDeclaredReasoning = levels.iter().any(|l| *l != "off");
-    let modelId = modelEntry["modelId"].as_str().unwrap_or_default();
-    if !hasDeclaredReasoning && !isKnownNativeReasoningModel(modelId) {
-        return (None, false);
-    }
-    let light = levels
-        .iter()
-        .copied()
-        .find(|l| matches!(*l, "minimal" | "low"))
-        .or_else(|| levels.iter().copied().find(|l| *l != "off"));
-    match light {
-        Some(level) => (Some(level.to_owned()), true),
-        None => (None, false),
-    }
-}
-
-fn isThinkingFallbackError(code: &str, message: &str) -> bool {
-    if matches!(
-        code,
-        "UNSUPPORTED_REASONING_EFFORT" | "MODEL_THINKING_BUDGET"
-    ) || message.contains("不支持所选思考强度")
-        || message.contains("不支持这一档思考强度")
-    {
-        return true;
-    }
-    let lower = message.to_ascii_lowercase();
-    let mentionsThinking = lower.contains("thinking")
-        || lower.contains("reasoning")
-        || lower.contains("budget_tokens")
-        || lower.contains("effort");
-    mentionsThinking
-        && (code == "upstream_invalid_request"
-            || lower.contains("400")
-            || lower.contains("422")
-            || lower.contains("http 4")
-            || lower.contains("unsupported")
-            || lower.contains("not supported")
-            || lower.contains("invalid"))
-}
-
 fn redactOutbound(text: &str) -> String {
     // 对齐 qqOfficial v2 脱敏规则：不向外发送私钥块或常见明文 Bearer 凭据。
     if text.contains("-----BEGIN ") && text.contains(" PRIVATE KEY-----") {
@@ -835,323 +559,8 @@ fn readLegacyCredentialsFile(dir: &Path) -> Option<LegacyQqCredentials> {
     Some(parsed)
 }
 
-fn encodeUriComponent(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for byte in input.as_bytes() {
-        match byte {
-            b'A'..=b'Z'
-            | b'a'..=b'z'
-            | b'0'..=b'9'
-            | b'-'
-            | b'_'
-            | b'.'
-            | b'!'
-            | b'~'
-            | b'*'
-            | b'\''
-            | b'('
-            | b')' => out.push(*byte as char),
-            _ => {
-                use std::fmt::Write as _;
-                let _ = write!(out, "%{byte:02X}");
-            }
-        }
-    }
-    out
-}
-
 fn renderQrSvgDataUrl(text: &str) -> Result<String, HostFailure> {
-    const ecCodewordsL: [usize; 11] = [0, 7, 10, 15, 20, 26, 18, 20, 24, 30, 18];
-    const numBlocksL: [usize; 11] = [0, 1, 1, 1, 1, 1, 2, 2, 2, 2, 4];
-    const totalCodewords: [usize; 11] = [0, 26, 44, 70, 100, 134, 172, 196, 242, 292, 346];
-    const alignmentPositions: [&[usize]; 11] = [
-        &[],
-        &[],
-        &[6, 18],
-        &[6, 22],
-        &[6, 26],
-        &[6, 30],
-        &[6, 34],
-        &[6, 22, 38],
-        &[6, 24, 42],
-        &[6, 26, 46],
-        &[6, 28, 50],
-    ];
-    const formatCoords: [(usize, usize); 15] = [
-        (8, 0),
-        (8, 1),
-        (8, 2),
-        (8, 3),
-        (8, 4),
-        (8, 5),
-        (8, 7),
-        (8, 8),
-        (7, 8),
-        (5, 8),
-        (4, 8),
-        (3, 8),
-        (2, 8),
-        (1, 8),
-        (0, 8),
-    ];
-    let mut gfExp = [0u8; 512];
-    let mut gfLog = [0u8; 256];
-    let mut gfVal = 1u16;
-    for (i, slot) in gfExp.iter_mut().enumerate().take(255) {
-        *slot = gfVal as u8;
-        gfLog[gfVal as usize] = i as u8;
-        gfVal = (gfVal << 1) ^ if (gfVal & 0x80) != 0 { 0x11d } else { 0 };
-    }
-    for i in 255..512 {
-        gfExp[i] = gfExp[i - 255];
-    }
-    let gfMul = |a: u8, b: u8| -> u8 {
-        if a == 0 || b == 0 {
-            0
-        } else {
-            gfExp[usize::from(gfLog[usize::from(a)]) + usize::from(gfLog[usize::from(b)])]
-        }
-    };
-
-    let data = text.as_bytes();
-    let mut version = 1usize;
-    while version <= 10 {
-        let dataCap = totalCodewords[version] - ecCodewordsL[version] * numBlocksL[version];
-        let lenBits = if version <= 9 { 8 } else { 16 };
-        if 4 + lenBits + data.len() * 8 <= dataCap * 8 {
-            break;
-        }
-        version += 1;
-    }
-    if version > 10 {
-        return Err(fail(500, "INTERNAL", "二维码内容超出最大容量限制"));
-    }
-    let numBlocks = numBlocksL[version];
-    let ecPerBlock = ecCodewordsL[version];
-    let totalCw = totalCodewords[version];
-    let totalDataCw = totalCw - ecPerBlock * numBlocks;
-
-    let mut bits = Vec::with_capacity(totalDataCw * 8);
-    let pushBits = |buf: &mut Vec<u8>, val: usize, len: usize| {
-        for i in (0..len).rev() {
-            buf.push(((val >> i) & 1) as u8);
-        }
-    };
-    pushBits(&mut bits, 0b0100, 4);
-    let sliceLen = data.len().min(totalDataCw.saturating_sub(2));
-    pushBits(&mut bits, sliceLen, if version <= 9 { 8 } else { 16 });
-    for &byte in &data[..sliceLen] {
-        pushBits(&mut bits, usize::from(byte), 8);
-    }
-    let remTerm = (totalDataCw * 8).saturating_sub(bits.len()).min(4);
-    pushBits(&mut bits, 0, remTerm);
-    while !bits.len().is_multiple_of(8) {
-        bits.push(0);
-    }
-    let mut codewords = Vec::with_capacity(totalDataCw);
-    for chunk in bits.chunks(8) {
-        let mut byte = 0u8;
-        for &bit in chunk {
-            byte = (byte << 1) | bit;
-        }
-        codewords.push(byte);
-    }
-    let mut padByte = 0xecu8;
-    while codewords.len() < totalDataCw {
-        codewords.push(padByte);
-        padByte ^= 0xec ^ 0x11;
-    }
-
-    let mut generator = vec![1u8];
-    for &gf in gfExp.iter().take(ecPerBlock) {
-        let mut next = vec![0u8; generator.len() + 1];
-        for (j, &g) in generator.iter().enumerate() {
-            next[j] ^= g;
-            next[j + 1] ^= gfMul(g, gf);
-        }
-        generator = next;
-    }
-
-    let mut blocks: Vec<Vec<u8>> = Vec::with_capacity(numBlocks);
-    let mut ecBlocks: Vec<Vec<u8>> = Vec::with_capacity(numBlocks);
-    let shortLen = totalDataCw / numBlocks;
-    let numShort = numBlocks - (totalDataCw % numBlocks);
-    let mut offset = 0usize;
-    for b in 0..numBlocks {
-        let len = shortLen + if b < numShort { 0 } else { 1 };
-        let block = codewords[offset..offset + len].to_vec();
-        offset += len;
-        let mut rem = vec![0u8; ecPerBlock];
-        for &cw in &block {
-            let factor = cw ^ rem[0];
-            rem.copy_within(1.., 0);
-            rem[ecPerBlock - 1] = 0;
-            for j in 0..ecPerBlock {
-                rem[j] ^= gfMul(generator[j + 1], factor);
-            }
-        }
-        blocks.push(block);
-        ecBlocks.push(rem);
-    }
-
-    let mut finalCw = Vec::with_capacity(totalCw);
-    for i in 0..=shortLen {
-        for block in &blocks {
-            if i < block.len() {
-                finalCw.push(block[i]);
-            }
-        }
-    }
-    for i in 0..ecPerBlock {
-        for ecBlock in &ecBlocks {
-            finalCw.push(ecBlock[i]);
-        }
-    }
-
-    let matrixSize = version * 4 + 17;
-    let mut grid = vec![vec![0u8; matrixSize]; matrixSize];
-    let mut isFunction = vec![vec![0u8; matrixSize]; matrixSize];
-    let setModule = |grid: &mut [Vec<u8>], isFunc: &mut [Vec<u8>], r: usize, c: usize, val: bool| {
-        grid[r][c] = u8::from(val);
-        isFunc[r][c] = 1;
-    };
-    let drawFinder = |grid: &mut [Vec<u8>], isFunc: &mut [Vec<u8>], r: isize, c: isize| {
-        for dy in -1isize..=7 {
-            for dx in -1isize..=7 {
-                let y = r + dy;
-                let x = c + dx;
-                if y >= 0 && (y as usize) < matrixSize && x >= 0 && (x as usize) < matrixSize {
-                    let inOuter = (0..=6).contains(&dy)
-                        && (0..=6).contains(&dx)
-                        && (dy == 0 || dy == 6 || dx == 0 || dx == 6);
-                    let inInner = (2..=4).contains(&dy) && (2..=4).contains(&dx);
-                    setModule(grid, isFunc, y as usize, x as usize, inOuter || inInner);
-                }
-            }
-        }
-    };
-    drawFinder(&mut grid, &mut isFunction, 0, 0);
-    drawFinder(&mut grid, &mut isFunction, 0, (matrixSize - 7) as isize);
-    drawFinder(&mut grid, &mut isFunction, (matrixSize - 7) as isize, 0);
-    for i in 8..(matrixSize - 8) {
-        setModule(&mut grid, &mut isFunction, 6, i, i.is_multiple_of(2));
-        setModule(&mut grid, &mut isFunction, i, 6, i.is_multiple_of(2));
-    }
-    for &r in alignmentPositions[version] {
-        for &c in alignmentPositions[version] {
-            if (r == 6 && c == 6)
-                || (r == 6 && c == matrixSize - 7)
-                || (r == matrixSize - 7 && c == 6)
-            {
-                continue;
-            }
-            for dy in -2isize..=2 {
-                for dx in -2isize..=2 {
-                    setModule(
-                        &mut grid,
-                        &mut isFunction,
-                        (r as isize + dy) as usize,
-                        (c as isize + dx) as usize,
-                        dy.abs().max(dx.abs()) != 1,
-                    );
-                }
-            }
-        }
-    }
-    for (i, row) in isFunction.iter_mut().enumerate().take(9) {
-        if i != 6 {
-            row[8] = 1;
-        }
-    }
-    for (i, cell) in isFunction[8].iter_mut().enumerate().take(9) {
-        if i != 6 {
-            *cell = 1;
-        }
-    }
-    for i in 0..8 {
-        isFunction[8][matrixSize - 1 - i] = 1;
-        isFunction[matrixSize - 1 - i][8] = 1;
-    }
-    setModule(&mut grid, &mut isFunction, matrixSize - 8, 8, true);
-    if version >= 7 {
-        let mut rem = version;
-        for _ in 0..12 {
-            rem = (rem << 1) ^ ((rem >> 11) * 0x1f25);
-        }
-        let vBits = (version << 12) | rem;
-        for i in 0..18 {
-            let bit = ((vBits >> i) & 1) != 0;
-            let a = matrixSize - 11 + (i % 3);
-            let b = i / 3;
-            setModule(&mut grid, &mut isFunction, a, b, bit);
-            setModule(&mut grid, &mut isFunction, b, a, bit);
-        }
-    }
-
-    let mut bitIdx = 0usize;
-    let mut right = (matrixSize - 1) as isize;
-    while right >= 1 {
-        if right == 6 {
-            right = 5;
-        }
-        for vert in 0..matrixSize {
-            for j in 0..2 {
-                let c = (right - j as isize) as usize;
-                let upward = ((right + 1) & 2) == 0;
-                let r = if upward { matrixSize - 1 - vert } else { vert };
-                if isFunction[r][c] == 0 {
-                    let bit = if bitIdx < finalCw.len() * 8 {
-                        (finalCw[bitIdx >> 3] >> (7 - (bitIdx & 7))) & 1
-                    } else {
-                        0
-                    };
-                    bitIdx += 1;
-                    grid[r][c] = bit ^ u8::from((r + c).is_multiple_of(2));
-                }
-            }
-        }
-        right -= 2;
-    }
-
-    let dataBits = 0b01000usize;
-    let mut rem = dataBits;
-    for _ in 0..10 {
-        rem = (rem << 1) ^ ((rem >> 9) * 0x537);
-    }
-    let fmt = ((dataBits << 10) | rem) ^ 0x5412;
-    for (i, &(r, c)) in formatCoords.iter().enumerate() {
-        let bit = ((fmt >> i) & 1) as u8;
-        grid[r][c] = bit;
-        if i < 8 {
-            grid[8][matrixSize - 1 - i] = bit;
-        } else {
-            grid[matrixSize - 15 + i][8] = bit;
-        }
-    }
-
-    let pad = 2usize;
-    let viewSize = matrixSize + pad * 2;
-    let mut d = String::new();
-    for (r, row) in grid.iter().enumerate() {
-        let mut c = 0usize;
-        while c < row.len() {
-            if row[c] == 0 {
-                c += 1;
-                continue;
-            }
-            let mut len = 1usize;
-            while c + len < row.len() && row[c + len] != 0 {
-                len += 1;
-            }
-            use std::fmt::Write as _;
-            let _ = write!(d, "M{},{}h{}v1h-{}z", c + pad, r + pad, len, len);
-            c += len;
-        }
-    }
-    let svg = format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {viewSize} {viewSize}\" width=\"200\" height=\"200\"><rect width=\"100%\" height=\"100%\" fill=\"#FFFFFF\"/><path d=\"{d}\" fill=\"#18181B\"/></svg>"
-    );
-    Ok(format!("data:image/svg+xml;utf8,{}", encodeUriComponent(&svg)))
+    qr::svgDataUrl(text).ok_or_else(|| fail(500, "INTERNAL", "二维码内容超出最大容量限制"))
 }
 
 fn decryptQrBindSecret(encryptedBase64: &str, key: &[u8; 32]) -> Result<Zeroizing<String>, HostFailure> {
@@ -4337,49 +3746,19 @@ impl QqOfficialBackground {
         accountScope: Option<&str>,
         fallbackOwnerOpenid: &str,
     ) {
-        let (chatType, targetId, senderId) = match eventType {
-            "GROUP_AT_MESSAGE_CREATE" | "GROUP_MESSAGE_CREATE" => (
-                "group",
-                d["group_openid"].as_str().unwrap_or_default().trim(),
-                d["author"]["member_openid"]
-                    .as_str()
-                    .or_else(|| d["author"]["id"].as_str())
-                    .unwrap_or_default()
-                    .trim(),
-            ),
-            "C2C_MESSAGE_CREATE" => {
-                let uid = d["author"]["user_openid"]
-                    .as_str()
-                    .or_else(|| d["author"]["id"].as_str())
-                    .unwrap_or_default()
-                    .trim();
-                ("c2c", uid, uid)
-            }
-            "AT_MESSAGE_CREATE" | "MESSAGE_CREATE" => (
-                "channel",
-                d["channel_id"].as_str().unwrap_or_default().trim(),
-                d["author"]["id"].as_str().unwrap_or_default().trim(),
-            ),
-            "DIRECT_MESSAGE_CREATE" => (
-                "dms",
-                d["guild_id"]
-                    .as_str()
-                    .filter(|s| !s.trim().is_empty())
-                    .or_else(|| d["channel_id"].as_str())
-                    .unwrap_or_default()
-                    .trim(),
-                d["author"]["id"].as_str().unwrap_or_default().trim(),
-            ),
-            _ => return,
-        };
-        let messageId = d["id"].as_str().unwrap_or_default().trim();
-        if targetId.is_empty() || messageId.is_empty() {
+        let Some(event) = MessageEvent::parse(eventType, d) else {
             return;
-        }
+        };
+        let MessageEvent {
+            chatType,
+            targetId,
+            senderId,
+            messageId,
+            ..
+        } = event;
         let chatKey = format!("{chatType}:{targetId}");
         let (ingestLock, replyLock) = self.chatLockPair(&chatKey);
 
-        let rawContent = d["content"].as_str().unwrap_or_default();
         if eventType == "GROUP_AT_MESSAGE_CREATE" {
             self.learnGroupBotMemberFromAtEvent(targetId, d);
         }
@@ -4390,10 +3769,7 @@ impl QqOfficialBackground {
 
             if eventType == "GROUP_MESSAGE_CREATE"
                 && !self.groupBotMemberIds.lock().contains_key(targetId)
-                && (rawContent.contains("<@")
-                    || d.get("mentions")
-                        .and_then(Value::as_array)
-                        .is_some_and(|arr| !arr.is_empty()))
+                && event.hasMentions()
             {
                 let _ = self
                     .resolveGroupBotMemberOpenid(accountScope, targetId)
@@ -4411,63 +3787,21 @@ impl QqOfficialBackground {
                     st.selfNickname.clone(),
                 )
             };
-            let mut knownSelfIds = HashSet::new();
-            for candidate in [
+            let Some(ParsedMessage {
+                classification,
+                text,
+                senderName,
+                isSelf,
+                timestampMs,
+            }) = event.content(
                 selfId.as_deref(),
                 selfUnionOpenid.as_deref(),
                 groupBotMemberId.as_deref(),
-            ]
-            .into_iter()
-            .flatten()
-            {
-                let trimmed = candidate.trim();
-                if !trimmed.is_empty() {
-                    knownSelfIds.insert(trimmed.to_owned());
-                }
-            }
-            let (classification, mentionedBot, cleanedContent) = parseMentionsAndContent(
-                eventType,
-                chatType,
-                rawContent,
-                d.get("mentions"),
-                &knownSelfIds,
                 selfNickname.as_deref(),
-                groupBotMemberId.is_some(),
-            );
-            let attachmentNotes = extractAttachmentNotes(d);
-            let mut parts = Vec::new();
-            if !cleanedContent.is_empty() {
-                parts.push(cleanedContent);
-            }
-            parts.extend(attachmentNotes);
-            let text = if !parts.is_empty() {
-                parts.join(" ")
-            } else if mentionedBot && matches!(chatType, "group" | "channel") {
-                format!("@{}", selfNickname.as_deref().unwrap_or("Coda"))
-            } else {
+            ) else {
                 return;
             };
-            let senderName = d["author"]["username"]
-                .as_str()
-                .or_else(|| d["author"]["nick"].as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .unwrap_or_else(|| {
-                    if senderId.is_empty() {
-                        "QQ 用户".to_owned()
-                    } else {
-                        let prefix: String = senderId.chars().take(8).collect();
-                        format!("用户({prefix})")
-                    }
-                });
-            let isSelf = !senderId.is_empty() && knownSelfIds.contains(senderId);
-            let tsMs = d["timestamp"]
-                .as_str()
-                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-                .map(|dt| dt.timestamp_millis().max(0) as u64)
-                .unwrap_or_else(nowMs);
-            let timeText = formatLocalTimeText(tsMs);
+            let timeText = formatLocalTimeText(timestampMs.unwrap_or_else(nowMs));
 
             let cfg = self.readConfig();
             let decideTrigger = |cls: MentionClassification, roll: u32| -> Option<&'static str> {
@@ -5199,158 +4533,37 @@ impl QqOfficialBackground {
 
     async fn resolveInboundModel(
         &self,
-        mut models: SessionModels,
-        cfg: &QqRuntimeConfig,
+        models: SessionModels,
+        configured: &str,
         requireToolCalls: bool,
     ) -> Option<ResolvedInboundModel> {
-        let catalog: Vec<Value> = self
-            .inbound
-            .sessions
-            .textModels()
-            .await
-            .into_iter()
-            .filter(|item| item["streaming"].as_bool() != Some(false))
-            .collect();
-
-        let configured = cfg.modelId.trim();
-        if !configured.is_empty() {
-            if !catalog.is_empty() {
-                if let Some(entry) = catalog
-                    .iter()
-                    .find(|item| item["modelId"].as_str() == Some(configured))
-                    && (!requireToolCalls || entry["toolCalls"].as_bool() != Some(false))
-                {
-                    let (thinkingLevel, autoNegotiatedThinking) =
-                        resolvePreferredQqThinking(entry, None);
-                    return Some(ResolvedInboundModel {
-                        modelId: configured.to_owned(),
-                        thinkingLevel,
-                        autoNegotiatedThinking,
-                    });
-                }
-                tracing::warn!(
-                    "QQ 官方机器人配置的模型 {configured} 当前不可用或不支持工具调用，已回退跟随 Coda 会话模型"
-                );
-            } else {
-                return Some(ResolvedInboundModel {
-                    modelId: configured.to_owned(),
-                    thinkingLevel: None,
-                    autoNegotiatedThinking: false,
-                });
-            }
-        }
-
-        let eligible: Vec<&Value> = if !catalog.is_empty() {
-            if requireToolCalls {
-                let withTools: Vec<&Value> = catalog
-                    .iter()
-                    .filter(|item| item["toolCalls"].as_bool() != Some(false))
-                    .collect();
-                if withTools.is_empty() {
-                    catalog.iter().collect()
-                } else {
-                    withTools
-                }
-            } else {
-                catalog.iter().collect()
-            }
-        } else {
-            Vec::new()
+        let catalog = self.inbound.sessions.textModels().await;
+        let configured = configured.trim();
+        let eligible = match model::selectConfigured(catalog, configured, requireToolCalls) {
+            ModelSelection::Configured(resolved) => return Some(resolved),
+            ModelSelection::FollowSession(entries) => entries,
         };
+        if !configured.is_empty() {
+            tracing::warn!(
+                "QQ 官方机器人配置的模型 {configured} 当前不可用或不支持工具调用，已回退跟随 Coda 会话模型"
+            );
+        }
         let eligibleIds: HashSet<String> = eligible
             .iter()
             .filter_map(|item| item["modelId"].as_str().map(str::to_owned))
             .collect();
-
         let settings = self.settings.clone();
-        let (matchedCandidate, firstRecorded) = tokio::task::spawn_blocking(move || {
-            let readBotLastModel = || -> (Option<String>, Option<String>) {
-                let Ok(root) = settings.read() else {
-                    return (None, None);
-                };
-                let Some(pickObj) = root
-                    .get("settings")
-                    .and_then(|s| s.get("botLastModel"))
-                    .or_else(|| root.get("botLastModel"))
-                else {
-                    return (None, None);
-                };
-                let id = pickObj["modelId"]
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned);
-                let thinking = pickObj["thinkingLevel"]
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned);
-                (id, thinking)
-            };
-
-            let mut first: Option<(String, Option<String>)> = None;
-            let mut consider = |(m, t): (Option<String>, Option<String>)| -> Option<(String, Option<String>)> {
-                let id = m?;
-                if first.is_none() {
-                    first = Some((id.clone(), t.clone()));
-                }
-                if eligibleIds.is_empty() || eligibleIds.contains(&id) {
-                    return Some((id, t));
-                }
-                None
-            };
-
-            // 依次跟随接收 Coda、设置里的最近模型、其他单聊会话。
-            if let Some(hit) = models.next().and_then(&mut consider) {
-                return (Some(hit), first);
-            }
-            if let Some(hit) = consider(readBotLastModel()) {
-                return (Some(hit), first);
-            }
-            (models.find_map(consider), first)
+        let recorded = tokio::task::spawn_blocking(move || {
+            model::recordedModels(models, &eligibleIds, || {
+                settings
+                    .read()
+                    .map(|root| model::botLastModel(&root))
+                    .unwrap_or_default()
+            })
         })
         .await
-        .ok()
-        .unwrap_or((None, None));
-
-        if !catalog.is_empty() {
-            if let Some((recId, recThinking)) = &matchedCandidate
-                && let Some(entry) = eligible
-                    .iter()
-                    .copied()
-                    .find(|item| item["modelId"].as_str() == Some(recId.as_str()))
-            {
-                let (thinkingLevel, autoNegotiatedThinking) =
-                    resolvePreferredQqThinking(entry, recThinking.as_deref());
-                return Some(ResolvedInboundModel {
-                    modelId: recId.clone(),
-                    thinkingLevel,
-                    autoNegotiatedThinking,
-                });
-            }
-            if let Some(fallback) = eligible.first().copied()
-                && let Some(id) = fallback["modelId"]
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-            {
-                let (thinkingLevel, autoNegotiatedThinking) =
-                    resolvePreferredQqThinking(fallback, None);
-                return Some(ResolvedInboundModel {
-                    modelId: id.to_owned(),
-                    thinkingLevel,
-                    autoNegotiatedThinking,
-                });
-            }
-        }
-
-        matchedCandidate
-            .or(firstRecorded)
-            .map(|(modelId, thinkingLevel)| ResolvedInboundModel {
-                modelId,
-                thinkingLevel,
-                autoNegotiatedThinking: false,
-            })
+        .unwrap_or_default();
+        model::resolveRecorded(&eligible, recorded)
     }
 
     async fn prepareInboundTarget(
@@ -5376,7 +4589,9 @@ impl QqOfficialBackground {
         .ok()
         .flatten()?;
 
-        let resolved = self.resolveInboundModel(target.models, cfg, !guest).await?;
+        let resolved = self
+            .resolveInboundModel(target.models, &cfg.modelId, !guest)
+            .await?;
         Some((target.botFile, target.threadFile, resolved))
     }
 
@@ -5444,52 +4659,4 @@ impl QqOfficialBackground {
         }
         Ok(())
     }
-}
-
-/// 群聊记录的一行：`[时间] 群成员 "昵称": 正文`（Coda 自己的发言写作「我」）；空消息返回 None。
-fn bufferedLine(item: &BufferedChatItem) -> Option<String> {
-    let clean: String = item
-        .text
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    if clean.is_empty() || clean == "[空消息]" {
-        return None;
-    }
-    let clipped: String = clean.chars().take(500).collect();
-    let safeName: String = item
-        .senderName
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .take(64)
-        .collect();
-    let quotedName = serde_json::to_string(if safeName.is_empty() {
-        "QQ 用户"
-    } else {
-        safeName.as_str()
-    })
-    .unwrap_or_else(|_| "\"QQ 用户\"".into());
-    let speaker = if item.isSelf {
-        format!("我（{quotedName}）")
-    } else {
-        format!("群成员 {quotedName}")
-    };
-    Some(format!("[{}] {}: {}", item.timeText, speaker, clipped))
-}
-
-fn collectPassiveGroupContext(
-    recentItems: &VecDeque<BufferedChatItem>,
-    excludeMessageId: &str,
-) -> Vec<String> {
-    let mut lines: Vec<String> = recentItems
-        .iter()
-        .filter(|item| item.messageId != excludeMessageId)
-        .filter_map(bufferedLine)
-        .collect();
-    if lines.len() > passiveGroupContextLimit {
-        lines.drain(0..lines.len() - passiveGroupContextLimit);
-    }
-    lines
 }
