@@ -380,6 +380,8 @@ export type AcpSessionDetail = {
   plan?: AcpPlanEntry[];
   focus?: string;
   stopReason?: string;
+  /** 其他 Codex 进程占用写入权，当前仅回放历史。 */
+  codexWriterBusy?: boolean;
   /** 模型路由插件状态（`dsh` 会话才有）。 */
   router?: AcpRouterStatus;
   /** 本会话经 `coda-browser` 工具包（含子代理调用）当前关联的受控浏览器会话 ID。 */

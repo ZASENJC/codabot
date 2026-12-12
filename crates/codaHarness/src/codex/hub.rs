@@ -157,6 +157,7 @@ struct SessionState {
     plan: Vec<AcpPlanEntry>,
     focus: Option<String>,
     stopReason: Option<String>,
+    writerBusy: bool,
     toolkitGrant: Option<String>,
     browserSessionId: Option<String>,
     updatedAt: String,
@@ -193,6 +194,7 @@ impl SessionState {
             plan: self.plan.clone(),
             focus: self.focus.clone(),
             stopReason: self.stopReason.clone(),
+            codexWriterBusy: self.writerBusy.then_some(true),
             router: Some(buildRouterStatus(&meta.codaCatalog, hasModelHost)),
             browserSessionId: self.browserSessionId.clone(),
             live: None,
@@ -1031,6 +1033,7 @@ impl CodexHub {
             plan: Vec::new(),
             focus: None,
             stopReason: None,
+            writerBusy: false,
             toolkitGrant: None,
             browserSessionId: None,
             updatedAt: unixSecToRfc3339(nowSecs()),
@@ -1090,11 +1093,11 @@ impl CodexHub {
             .map_err(|err| mapRpcError("ACP_OPEN_FAILED", err))?;
 
         let thread = &readRes["thread"];
-        let matchesWorkspace = thread["cwd"].as_str().is_some_and(|cwd| {
+        let matchesWorkspace = |item: &Value| item["id"] == threadId && item["cwd"].as_str().is_some_and(|cwd| {
             pathsEqual(cwd, &dirStr)
                 || validateCodingDirectory(cwd).is_ok_and(|dir| dir == canonical)
         });
-        if !matchesWorkspace {
+        if !matchesWorkspace(thread) {
             return Err(AcpError::bad("ACP_SESSION_INVALID", "该 Codex 会话不属于当前工程"));
         }
         let modelProvider = thread["modelProvider"].as_str().unwrap_or("openai");
@@ -1126,14 +1129,31 @@ impl CodexHub {
             resumeParams["config"] = json!({ "mcp_servers": mcpVal });
         }
 
-        let resumeRes = match targetConn
+        let (resumeRes, conn, grantId) = match targetConn
             .request("thread/resume", resumeParams, Some(rpcTimeout))
             .await
         {
-            Ok(v) => v,
+            Ok(v) => (v, Some(targetConn), grantId),
             Err(err) => {
                 self.revokeGrant(grantId.as_deref());
-                return Err(mapRpcError("ACP_OPEN_FAILED", err));
+                if err.code != -32600
+                    || err.message != format!("thread {threadId} already has an active writer")
+                {
+                    return Err(mapRpcError("ACP_OPEN_FAILED", err));
+                }
+                // 其他进程仍持有写锁。只取快照，不关联写连接或工具授权。
+                let snapshot = nativeConn
+                    .request(
+                        "thread/read",
+                        json!({ "threadId": threadId, "includeTurns": true }),
+                        Some(rpcTimeout),
+                    )
+                    .await
+                    .map_err(|err| mapRpcError("ACP_OPEN_FAILED", err))?;
+                if !matchesWorkspace(&snapshot["thread"]) {
+                    return Err(AcpError::bad("ACP_SESSION_INVALID", "该 Codex 会话不属于当前工程"));
+                }
+                (snapshot, None, None)
             }
         };
 
@@ -1222,7 +1242,8 @@ impl CodexHub {
             activeTurnId: None,
             startedAtMs: None,
             lane: Some(lane),
-            conn: Some(targetConn),
+            writerBusy: conn.is_none(),
+            conn,
             modelValue,
             effortValue,
             preset: rememberedPreset,
@@ -1518,6 +1539,7 @@ impl CodexHub {
             contextUsage: None,
             plan: Vec::new(),
             focus: None,
+            writerBusy: false,
             stopReason: None,
             toolkitGrant: grantId,
             browserSessionId: None,
@@ -1565,6 +1587,9 @@ impl CodexHub {
             let sess = sessions
                 .get_mut(sessionId)
                 .ok_or_else(|| AcpError::notFound("ACP_SESSION_NOT_FOUND", "未找到该 Codex 会话"))?;
+            if sess.writerBusy {
+                return Err(AcpError::conflict("ACP_OPEN_FAILED", "请先重新连接被占用的 Codex 会话"));
+            }
             if sess.starting || (sess.running && sess.activeTurnId.is_none()) {
                 return Err(AcpError::conflict(
                     "ACP_TURN_RUNNING",

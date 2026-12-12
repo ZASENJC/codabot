@@ -296,6 +296,11 @@
       </div>
     </div>
 
+    <div v-if="session?.codexWriterBusy" class="acpStopNote" role="status">
+      <span>其他 Codex 进程正在使用此会话，当前仅可查看历史。释放占用后可重新连接。</span>
+      <actionButton size="small" :disabled="store.loadingSession.value" @click="store.openSession(session.directory, session.sessionId)">重新连接</actionButton>
+    </div>
+
     <!-- 原生任务清单（update_steps / ACP plan）与活跃子代理 / 后台任务停靠栏 -->
     <acpPlanDock
       v-if="isReady && session && features.plan"
@@ -1381,6 +1386,7 @@ const hasQuoteReply = computed(() => draftQuotes.value.some(item => Boolean(item
 const hasSendableDraft = computed(() => Boolean(inputText.value.trim() || draftAttachments.value.length || hasQuoteReply.value));
 // dsh / codex 没有能用的模型、或所选模型已不在目录时发出去只会被后端 403：禁用发送并在输入框写明原因。
 const dshSendBlock = computed(() => {
+  if (session.value?.codexWriterBusy) return "只读历史，重新连接后可发送消息";
   if (!isGroupedModels.value || !isReady.value || !session.value || props.store.loadingSession.value) return "";
   if (noUsableModels.value) return session.value.router?.state === "pending" ? "正在连接 Coda 模型路由…" : "还没有可用的模型";
   if (currentModelStale.value) return "所选模型已不可用，请重新选择模型";

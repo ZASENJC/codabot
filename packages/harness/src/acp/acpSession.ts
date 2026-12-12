@@ -1052,7 +1052,7 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
     }
     const intact = streamOnline.value && epoch === streamEpoch;
     const cached = openSessions[sessionId];
-    if (cached && !force && intact && syncedEpoch.get(sessionId) === streamEpoch) {
+    if (cached && !cached.codexWriterBusy && !detail.codexWriterBusy && !force && intact && syncedEpoch.get(sessionId) === streamEpoch) {
       if (detail.configOptions.length) cached.configOptions = detail.configOptions;
       if (detail.commands.length) cached.commands = detail.commands;
       if (detail.tier) cached.tier = detail.tier;

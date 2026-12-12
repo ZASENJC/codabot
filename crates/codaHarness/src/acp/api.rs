@@ -637,6 +637,8 @@ pub struct AcpSessionDetail {
     pub focus: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopReason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub codexWriterBusy: Option<bool>,
     /// 模型路由插件状态（`dsh` 会话才有）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub router: Option<AcpRouterStatus>,
