@@ -7,8 +7,8 @@
           <span v-if="item.author">{{ item.author }}</span>
           <span class="timeText">{{ formatEditionTime(item.publishedAt || item.fetchedAt) }}</span>
         </div>
-        <h1 v-ascii-reveal="compact && 260" class="articleTitle">{{ displayTitle }}</h1>
-        <p v-if="showOriginalSub" v-ascii-reveal="compact && 340" class="articleOriginalTitle">{{ item.originalTitle }}</p>
+        <h1 ref="titleRef" v-ascii-reveal="compact && 260" class="articleTitle"><span>{{ displayTitle }}</span></h1>
+        <p v-if="showOriginalSub" v-ascii-reveal="compact && 340" class="articleOriginalTitle"><span>{{ item.originalTitle }}</span></p>
 
         <div v-if="clusterLinks.length > 0" class="clusterBox">
           <button type="button" class="clusterToggle" @click="clusterOpen = !clusterOpen">
@@ -94,15 +94,17 @@
             <span>正在抽取并清洗正文…</span>
           </div>
 
-          <div v-else-if="article?.extractStatus === 'ok' && article.cleanMarkdown" v-ascii-reveal="compact && 420" class="proseBody">
-            <component :is="messageMarkdown" :content="article.cleanMarkdown" :remoteImages="false" :localFiles="false" />
+          <div v-else-if="article?.extractStatus === 'ok' && article.cleanMarkdown" v-ascii-reveal="420" class="proseBody">
+            <div>
+              <component :is="messageMarkdown" :content="article.cleanMarkdown" :remoteImages="false" :localFiles="false" />
+            </div>
           </div>
 
           <div v-else class="fallbackBox">
             <div class="fallbackReason">
               <span>{{ fallbackMessage }}</span>
             </div>
-            <p v-if="fallbackExcerpt" v-ascii-reveal="compact && 420" class="fallbackExcerpt">{{ fallbackExcerpt }}</p>
+            <p v-if="fallbackExcerpt" v-ascii-reveal="420" class="fallbackExcerpt"><span>{{ fallbackExcerpt }}</span></p>
             <div class="fallbackActions" data-quote-skip="1">
               <component :is="actionButton" variant="secondary" size="small" @click="reloadArticle">
                 <icon-refresh :size="14" aria-hidden="true" />
@@ -160,7 +162,7 @@
         <div
           v-if="selectionState"
           ref="selectionMenuRef"
-          class="newsSelectionMenu"
+          class="newsSelectionMenu newsDrawerOverlay"
           role="toolbar"
           aria-label="划词伴读操作"
           :data-placement="selectionPlacement"
@@ -218,6 +220,9 @@ const actionButton = host.components.actionButton;
 const messageMarkdown = host.components.messageMarkdown;
 const spinnerIcon = host.components.spinnerIcon;
 const thinkingOrb = host.components.thinkingOrb;
+
+const titleRef = ref<HTMLElement>();
+defineExpose({ titleRef });
 
 const clusterOpen = ref(false);
 const scrollAreaRef = ref<HTMLElement>();
@@ -512,8 +517,19 @@ onBeforeUnmount(() => {
     font-variation-settings: "ROND" var(--uiRondTitle);
   }
 
-  &.compact :is(.articleTitle, .articleOriginalTitle, .proseBody, .fallbackExcerpt) {
+  :is(.articleTitle, .articleOriginalTitle, .proseBody, .fallbackExcerpt) {
     position: relative;
+
+    > span {
+      display: block;
+    }
+  }
+
+  // 跨栏期间保留标题的排版位置，移动结束后在同一帧交接。
+  @media (prefers-reduced-motion: no-preference) {
+    &.titleInFlight .articleTitle {
+      opacity: 0;
+    }
   }
 
   &.compact .articleTitle {

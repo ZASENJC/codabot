@@ -176,8 +176,11 @@
         </div>
       </div>
 
-      <transition name="newsExpand">
-        <div v-if="showDetail && activeItem" class="detailPane" :style="detailOrigin">
+      <transition name="newsExpand" @enter="startExpansion" @beforeLeave="alignSurface">
+        <div v-if="showDetail" class="detailSurface" aria-hidden="true" />
+      </transition>
+      <transition name="newsRead">
+        <div v-if="showDetail && activeItem" class="detailPane">
           <div class="detailBackRow">
             <button type="button" class="backBtn" @click="backToList">
               <icon-arrow-left :size="15" aria-hidden="true" />
@@ -274,23 +277,41 @@ function setSavedFilter(filter: NewsSavedFilter) {
   void store.loadFeed();
 }
 
-const detailOrigin = ref<Record<string, string>>({});
 let sourceCard: HTMLElement | undefined;
+let sourceBounds: DOMRect | undefined;
 
 function openDetail(item: NewsItem, event: Event) {
   sourceCard = event.currentTarget as HTMLElement;
-  const card = sourceCard.getBoundingClientRect();
-  const pane = listScrollRef.value!.getBoundingClientRect();
-  detailOrigin.value = {
-    "--newsTop": Math.max(0, card.top - pane.top) + "px",
-    "--newsBottom": Math.max(0, pane.bottom - card.bottom) + "px",
-  };
+  sourceBounds = sourceCard.getBoundingClientRect();
   void store.selectItem(item, { openDrawerDetail: true });
 }
 
+// 只移动卡片底板，阅读器始终按最终宽度排版。返回时重新测量，兼容拖宽和窗口缩放。
+function alignSurface(surface: Element) {
+  if (!(surface instanceof HTMLElement) || !sourceBounds) return;
+  const parent = surface.offsetParent;
+  if (!parent || !surface.offsetWidth || !surface.offsetHeight) return;
+  const bounds = parent.getBoundingClientRect();
+  const x = sourceBounds.left - bounds.left - surface.offsetLeft;
+  const y = sourceBounds.top - bounds.top - surface.offsetTop;
+  const sx = sourceBounds.width / surface.offsetWidth;
+  const sy = sourceBounds.height / surface.offsetHeight;
+  surface.style.setProperty("--newsOrigin", `translate(${x}px, ${y}px) scale(${sx}, ${sy})`);
+}
+
+function startExpansion(surface: Element) {
+  if (!(surface instanceof HTMLElement)) return;
+  // 先提交卡片原位，避免首次测量把完整底板当作动画起点。
+  surface.style.transition = "none";
+  alignSurface(surface);
+  void surface.offsetWidth;
+  surface.style.removeProperty("transition");
+}
+
 function backToList() {
-  void nextTick(() => sourceCard?.focus({ preventScroll: true }));
+  if (sourceCard?.isConnected) sourceBounds = sourceCard.getBoundingClientRect();
   store.state.drawerView = "list";
+  void nextTick(() => sourceCard?.focus({ preventScroll: true }));
 }
 
 function toggleBookmark(item: NewsItem) {
@@ -336,8 +357,6 @@ onBeforeUnmount(() => {
     --newsCardBg: var(--uiBgElevated);
     --newsCardActiveBg: color-mix(in srgb, var(--uiBgElevated) 93%, var(--uiTextPrimary));
 
-    .viewSwitch,
-    .topbarActions,
     .drawerFilters,
     .drawerStatus,
     :deep(.sectionHead),
@@ -347,15 +366,49 @@ onBeforeUnmount(() => {
       box-shadow: var(--uiShadowKnob);
     }
 
-    .viewSwitch,
-    .topbarActions,
     :deep(.sectionHead) {
       padding: var(--uiSpace4);
       border-radius: var(--uiRadiusFull);
     }
 
-    .viewTab.active {
-      background: var(--uiFillDefault);
+    .drawerTopbar {
+      margin: 0 var(--uiSpace12);
+      padding: 0 var(--uiSpace8);
+      border-radius: var(--uiRadiusMd);
+      background: var(--newsCardBg);
+    }
+
+    .viewSwitch {
+      background: transparent;
+      padding: 0;
+    }
+
+    .viewTab {
+      position: relative;
+      height: 32px;
+      padding: 0 var(--uiSpace8);
+      font-size: var(--uiFontBodySm);
+      white-space: nowrap;
+
+      &:hover {
+        color: var(--uiTextPrimary);
+      }
+
+      &.active:not(:focus-visible) {
+        background: transparent;
+      }
+
+      &.active::after {
+        content: "";
+        position: absolute;
+        bottom: 0;
+        left: 50%;
+        transform: translateX(-50%);
+        width: 16px;
+        height: 2px;
+        border-radius: var(--uiRadiusFull);
+        background: var(--uiBrand);
+      }
     }
 
     .drawerFilters,
@@ -528,13 +581,22 @@ onBeforeUnmount(() => {
     padding-top: var(--uiSpace6);
   }
 
+  .detailSurface,
   .detailPane {
     position: absolute;
     inset: var(--uiSpace8) var(--uiSpace12) var(--uiSpace12);
-    padding: var(--uiSpace12);
     border-radius: var(--uiRadiusMd);
+  }
+
+  .detailSurface {
+    transform-origin: top left;
     background: var(--uiBgElevated);
     box-shadow: var(--uiShadowFloat);
+    pointer-events: none;
+  }
+
+  .detailPane {
+    padding: var(--uiSpace12);
     display: flex;
     flex-direction: column;
     flex: 1;
@@ -577,24 +639,33 @@ onBeforeUnmount(() => {
 
 .newsExpand-enter-active,
 .newsExpand-leave-active {
-  clip-path: inset(0 round var(--uiRadiusMd));
-  transition: clip-path var(--uiDurationFold) var(--uiEaseStandard), opacity var(--uiDurationBase) var(--uiEaseOutExpo);
-  pointer-events: none;
+  transition: transform var(--uiDurationSpringGentle) var(--uiSpringGentle);
 }
 
 .newsExpand-enter-from,
 .newsExpand-leave-to {
-  clip-path: inset(var(--newsTop) 0 var(--newsBottom) round var(--uiRadiusMd));
-  opacity: 0;
+  transform: var(--newsOrigin, none);
 }
 
-.newsExpand-leave-active {
-  transition-duration: var(--uiDurationBase);
+.newsRead-enter-active {
+  transition: opacity var(--uiDurationEffects) var(--uiEaseEffects) var(--uiDurationFast);
+}
+
+.newsRead-leave-active {
+  pointer-events: none;
+  transition: opacity var(--uiDurationFast) var(--uiEaseExit);
+}
+
+.newsRead-enter-from,
+.newsRead-leave-to {
+  opacity: 0;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .newsExpand-enter-active,
   .newsExpand-leave-active,
+  .newsRead-enter-active,
+  .newsRead-leave-active,
   .newsDrawer .listPane,
   .newsDrawer .viewTab {
     transition: none;
