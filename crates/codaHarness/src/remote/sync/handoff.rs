@@ -287,6 +287,8 @@ async fn settlePushed(hub: &RemoteHub, rt: &Arc<Runtime>, hostId: &str, root: &s
     remove.retain(|d| gone.contains(d));
     rt.db.putMany(&update)?;
     rt.db.removeMany(&remove)?;
+    // 推回改了基准摘要，待审列表的版本标记要跟着库刷新，否则信任门确认会一直判为已变化
+    rt.reloadReviews();
     Ok(verified)
 }
 

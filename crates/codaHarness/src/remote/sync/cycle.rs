@@ -735,8 +735,14 @@ async fn detectOnly(rt: &Arc<Runtime>, plan: Plan, remoteCoverage: &[String]) ->
     let removes = plan.forgets;
     let dbRt = rt.clone();
     tokio::task::spawn_blocking(move || -> Result<(), RemoteError> {
+        let touched = !rows.is_empty() || !removes.is_empty();
         dbRt.db.putMany(&rows)?;
-        dbRt.db.removeMany(&removes)
+        dbRt.db.removeMany(&removes)?;
+        // 待审记录的基准可能随之改变，内存里的待审列表（信任门卡片与界面的版本标记）要跟着库刷新
+        if touched {
+            dbRt.reloadReviews();
+        }
+        Ok(())
     })
     .await
     .map_err(|_| RemoteError::new(500, None, "状态库写入异常"))??;
