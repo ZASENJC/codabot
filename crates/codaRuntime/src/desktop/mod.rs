@@ -187,10 +187,6 @@ impl DesktopHost {
         &self.bots
     }
 
-    pub(crate) fn plugins(&self) -> Option<&Arc<crate::plugins::PluginRuntime>> {
-        self.plugins.as_ref()
-    }
-
     pub(crate) fn mcpClients(&self) -> Option<&Arc<crate::mcpClient::McpClients>> {
         self.mcp.as_ref()
     }

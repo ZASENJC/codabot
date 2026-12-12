@@ -108,6 +108,7 @@ impl RegisteredTools {
         if discovered.nativeMedia
             && input.profile.hasWorkspace()
             && let Some(tasks) = input
+                .scope
                 .access
                 .as_ref()
                 .and_then(|access| access.host.nativeMedia())
@@ -140,7 +141,7 @@ impl RegisteredTools {
         builtin: &[ReadyBuiltinPlugin],
         native: &[ReadyPlugin],
     ) -> Result<()> {
-        let Some(runtime) = &input.plugins else {
+        let Some(runtime) = &input.scope.plugins else {
             return Ok(());
         };
         let workspace = &input.fileGrant.workspace;
@@ -158,7 +159,7 @@ impl RegisteredTools {
             isLocalDevice: input.profile.isLocalHost(),
             restricted: input.profile.restricted(),
             mobile: false,
-            accountScope: input.accountScope.clone(),
+            accountScope: input.scope.accountScope.clone(),
         });
         // 受限会话对内置 workspace 仍须放行只读文件工具（WorkspaceFiles 自身按 FileGrant.restricted 约束边界）；
         // 服务桥（assets / pluginBuilder 等）在 coda_host 与 TurnService 两处均按 restricted 拒绝。
@@ -184,10 +185,10 @@ impl RegisteredTools {
             } else {
                 None
             };
-        let hostArc = input
-            .access
-            .as_ref()
-            .map(|access| access.host.clone() as Arc<dyn crate::plugins::toolAccess::ToolAccess>);
+        let hostArc =
+            input.scope.access.as_ref().map(|access| {
+                access.host.clone() as Arc<dyn crate::plugins::toolAccess::ToolAccess>
+            });
         for builtinPlugin in builtin {
             let executor: Arc<dyn ApprovedExecutor> =
                 Arc::new(crate::builtinTools::BuiltinToolExecutor {
@@ -275,6 +276,7 @@ impl RegisteredTools {
             // 记忆卡授权只按主记忆库记与核对：QQ 会话库的卡不交给权限连接器，否则核对时在主库查不到会被当作已删除撤掉。
             let standing = input.standing.clone().filter(|_| {
                 input
+                    .scope
                     .access
                     .as_ref()
                     .is_none_or(|access| Arc::ptr_eq(access.host.memory(), &store))
@@ -310,6 +312,7 @@ impl RegisteredTools {
             )?;
         }
         if let Some(mcp) = input
+            .scope
             .access
             .as_ref()
             .and_then(|access| access.host.mcpClients())

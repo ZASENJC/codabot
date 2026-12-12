@@ -1,10 +1,9 @@
 use super::*;
-use crate::tools::Registration;
 use crate::registry::discovery::{Discovered, Surface};
+use crate::tools::Registration;
 pub(super) struct Discovery {
     pub roots: Roots,
     pub profile: Profile,
-    pub target: RunTarget,
     pub mediaFallback: bool,
     pub plugins: Option<Arc<PluginRuntime>>,
 }
@@ -59,29 +58,22 @@ impl Discovery {
     }
 }
 
-pub(crate) struct SingleProbe {
-    pub roots: Roots,
-    pub profile: Profile,
-    pub policy: Arc<BotPolicy>,
-    pub target: RunTarget,
-    pub plugins: Option<Arc<PluginRuntime>>,
-}
-pub(crate) async fn singleDescriptors(
-    probe: SingleProbe,
+pub(in crate::desktop) async fn singleDescriptors(
+    roots: Roots,
+    profile: Profile,
+    plugins: Option<Arc<PluginRuntime>>,
     refs: &[SingleReference],
-    _cancel: &CancellationToken,
 ) -> Result<Vec<ToolDescriptor>> {
-    let roots = probe.roots;
+    let policy = BotPolicy::start()?;
     let conf = roots.conf()?;
     let mode = roots.mode(&conf)?;
-    let d = Discovery {
+    let probe = Discovery {
         roots,
-        profile: probe.profile.clone(),
-        target: probe.target,
+        profile,
         mediaFallback: false,
-        plugins: probe.plugins,
+        plugins,
     };
-    let discovered = d.get(&conf, mode).await;
+    let discovered = probe.get(&conf, mode).await;
     let mut catalog = discovered.catalog;
     if !discovered.nativeWorkspace {
         for raw in mode.descriptors() {
@@ -94,7 +86,7 @@ pub(crate) async fn singleDescriptors(
         &probe.profile,
         &catalog,
         refs,
-        &probe.policy,
+        &policy,
         Cancellation::new(),
     )?
     .into_iter()

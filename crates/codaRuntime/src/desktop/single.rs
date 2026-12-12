@@ -123,22 +123,13 @@ impl TemporaryDriver for DesktopHost {
         &self,
         _: &RequestContext,
         s: &TemporarySession,
-        cancel: &CancellationToken,
+        _: &CancellationToken,
     ) -> SingleResult<Vec<ToolDescriptor>> {
-        let policy = Arc::new(BotPolicy::start().map_err(|e| public(e.into()))?);
         catalog::singleDescriptors(
-            catalog::SingleProbe {
-                roots: self.catalogRoots(),
-                profile: s.profile.clone(),
-                policy,
-                target: RunTarget {
-                    sessionId: s.historyId.clone(),
-                    runId: s.id.to_string(),
-                },
-                plugins: self.plugins.clone(),
-            },
+            self.catalogRoots(),
+            s.profile.clone(),
+            self.plugins.clone(),
             &s.references,
-            cancel,
         )
         .await
         .map_err(public)
@@ -189,12 +180,10 @@ impl TemporaryDriver for DesktopHost {
         }
         let policy = Arc::new(BotPolicy::start().map_err(|e| public(e.into()))?);
         let page = Arc::new(Page(run.clone()));
-        let accountScope = self.pluginAccountScope().await;
         let input = catalog::CatalogInput {
             standing: None,
-            roots: self.catalogRoots(),
+            scope: catalog::Scope::capture(self, None).await,
             file: None,
-            openDocuments: self.openDocuments(),
             profile: s.profile.clone(),
             target: RunTarget {
                 sessionId: s.historyId.clone(),
@@ -221,12 +210,7 @@ impl TemporaryDriver for DesktopHost {
             delegation: None,
             allowedTools: None,
             collab: None,
-            plugins: self.plugins.clone(),
             pinnedWorkPage: None,
-            accountScope,
-            access: None,
-            source: context.source.clone(),
-            lease: context.lease.clone(),
             initialGuard: Default::default(),
             goal: None,
             services: None,

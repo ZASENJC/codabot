@@ -213,8 +213,7 @@ impl DriveOptions<'_> {
         &self,
         ctx: &RequestContext,
         profile: &Profile,
-        botFile: Option<&str>,
-    ) -> Option<Value> {
+    ) -> Option<catalog::Collaboration> {
         if self.entry != Entry::Bot
             || !profile.ownerContext()
             || profile.chatOnly()
@@ -222,15 +221,21 @@ impl DriveOptions<'_> {
         {
             return None;
         }
-        let background = self.request.and_then(|r| r.background.as_ref());
-        let mut value =
-            json!({"file": botFile, "depth": background.and_then(|b| b.depth).unwrap_or(0)});
-        if let RequestSource::Relay(scope) = &ctx.source
-            && let Some((tenant, userId)) = scope.split_once(':')
-        {
-            value["cloudRelay"] = json!({"tenant":tenant,"userId":userId});
-        }
-        Some(value)
+        let depth = self
+            .request
+            .and_then(|r| r.background.as_ref())
+            .and_then(|b| b.depth)
+            .unwrap_or(0);
+        let cloudRelay = match &ctx.source {
+            RequestSource::Relay(scope) => scope.split_once(':').map(|(tenant, userId)| {
+                crate::delegation::background::CloudRelay {
+                    tenant: tenant.to_owned(),
+                    userId: userId.to_owned(),
+                }
+            }),
+            _ => None,
+        };
+        Some(catalog::Collaboration { depth, cloudRelay })
     }
 
     fn runOptions(
@@ -413,14 +418,13 @@ impl Execution {
 
         let words = opts.ownerWords(&resource.profile);
         let isBot = opts.entry == Entry::Bot;
-        let collab = opts.collaboration(ctx, &resource.profile, botFile.as_deref());
+        let collab = opts.collaboration(ctx, &resource.profile);
         let mcpPinned = self
             .mcpCanvas
             .lock()
             .as_ref()
             .map(|binding| binding.pinned.clone());
-        let access = self.host.catalogAccess(ctx);
-        let accountScope = self.host.pluginAccountScope().await;
+        let scope = catalog::Scope::capture(&self.host, Some(ctx)).await;
         let standing = if child.is_none() {
             self.standingGrants(opts.request, botFile.as_deref(), &policy)
         } else {
@@ -429,9 +433,8 @@ impl Execution {
         let catalog = catalog::open(
             catalog::CatalogInput {
                 standing,
-                roots: self.host.catalogRoots(),
+                scope,
                 file: botFile,
-                openDocuments: self.host.openDocuments(),
                 profile: resource.profile.clone(),
                 target: target.clone(),
                 fileGrant: resource.fileGrant,
@@ -450,12 +453,7 @@ impl Execution {
                 delegation: Some(Arc::new(delegated.clone())),
                 allowedTools: child.map(|c| c.tools.clone()),
                 collab,
-                plugins: self.host.plugins.clone(),
                 pinnedWorkPage: mcpPinned,
-                accountScope,
-                access: Some(access),
-                source: ctx.source.clone(),
-                lease: ctx.lease.clone(),
                 initialGuard: if linkRecord.is_some() {
                     crate::approval::InitialTurnGuard::remoteOrigin()
                 } else {

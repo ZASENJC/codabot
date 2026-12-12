@@ -15,6 +15,7 @@ pub(super) struct NativeGate {
 }
 pub(super) struct Live {
     probe: discovery::Discovery,
+    target: RunTarget,
     run: Mutex<Option<RunTools>>,
     registered: RegisteredTools,
     claims: Claims,
@@ -49,6 +50,7 @@ impl Live {
         // 只保留运行时重查所需的回调和句柄，初次装配的完整上下文到此为止。
         let live = Arc::new(Self {
             probe,
+            target: input.target.clone(),
             run: Mutex::new(selected.run),
             registered: tools,
             claims: workspace.claims,
@@ -57,17 +59,19 @@ impl Live {
             file: input.file,
             model: input.model,
             policy: input.policy.clone(),
-            native: input.plugins.map(|runtime| NativeGate {
+            native: input.scope.plugins.map(|runtime| NativeGate {
                 runtime,
                 plugins: gates,
             }),
             delegation: input.delegation,
             allowed: input.allowedTools,
             checkWorkbench: input
+                .scope
                 .access
                 .as_ref()
                 .map(|access| access.checkWorkbench.clone()),
             checkScience: input
+                .scope
                 .access
                 .as_ref()
                 .map(|access| access.checkScience.clone()),
@@ -91,7 +95,7 @@ impl Live {
         }));
         live.approval.set(Arc::downgrade(&approval)).ok();
         #[cfg(feature = "harness")]
-        if let Some(access) = input.access {
+        if let Some(access) = input.scope.access {
             live.syncGate
                 .set(crate::desktop::syncGate::syncGateFor(
                     access.host.as_ref().clone(),
@@ -178,7 +182,7 @@ impl Live {
     }
 
     fn revision(&self, target: &RunTarget, name: &str) -> Result<u64> {
-        ensure!(*target == self.probe.target, "工具不属于当前运行");
+        ensure!(*target == self.target, "工具不属于当前运行");
         ensure!(
             self.claims == self.probe.roots.claims(self.file.as_deref())?,
             "Bot 绑定已变更"
@@ -273,7 +277,7 @@ impl Live {
         let mut persist = false;
         let before = run.current()?.revision;
         run.setTools(
-            &self.probe.target,
+            &self.target,
             &self.registered.catalog,
             ToolChange::Expand(names),
             &self.policy,
@@ -300,7 +304,20 @@ impl Live {
             "已安装的工具在展开期间变更"
         );
         let (tools, active) = self.bind(&next).await?;
-        handles.replaceToolsWith(&self.probe.target.runId,tools,||{ensure!(!cancel.is_cancelled(),"已取消");if persist{handles.history.append(json!({"type":"custom","customType":"codaToolGroups","data":{"groups":next.loaded}}))?;}*self.active.write()=Some(active);Ok(())}).await?;
+        handles
+            .replaceToolsWith(&self.target.runId, tools, || {
+                ensure!(!cancel.is_cancelled(), "已取消");
+                if persist {
+                    handles.history.append(json!({
+                        "type": "custom",
+                        "customType": "codaToolGroups",
+                        "data": { "groups": next.loaded }
+                    }))?;
+                }
+                *self.active.write() = Some(active);
+                Ok(())
+            })
+            .await?;
         Ok(next.loaded)
     }
 }
@@ -384,7 +401,7 @@ impl ApprovalHost for Live {
             .map(|(p, _)| p.to_owned());
         boundIntentText(
             &self.model,
-            &self.probe.target,
+            &self.target,
             &Model { id, provider },
             system,
             prompt,

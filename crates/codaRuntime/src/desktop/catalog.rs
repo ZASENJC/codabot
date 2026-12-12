@@ -20,6 +20,7 @@ use crate::{
     policy::BotPolicy,
     profile::{Profile, ScienceState, Workbench},
     registry::tools::{ResolveDirectory, registrationFromRaw},
+    request::RequestContext,
     tools::{
         Bindings, PluginState, RunTarget, RunTools, SingleReference, Source, ToolChange,
         ToolSnapshot,
@@ -45,9 +46,8 @@ type Clients = BTreeMap<String, (Value, Arc<dyn ApprovedExecutor>)>;
 pub(super) struct CatalogInput {
     /// 权限连接器（IM 主人回合与例行任务运行），其余回合为 None。
     pub standing: Option<Arc<dyn crate::approval::StandingGrants>>,
-    pub roots: Roots,
+    pub scope: Scope,
     pub file: Option<String>,
-    pub openDocuments: Arc<dyn Fn() -> Vec<PathBuf> + Send + Sync>,
     pub profile: Profile,
     pub target: RunTarget,
     pub fileGrant: FileGrant,
@@ -59,14 +59,8 @@ pub(super) struct CatalogInput {
     pub loadedGroups: Vec<String>,
     pub delegation: Option<Arc<Delegation>>,
     pub allowedTools: Option<Vec<String>>,
-    pub collab: Option<Value>,
-    pub plugins: Option<Arc<PluginRuntime>>,
+    pub collab: Option<Collaboration>,
     pub pinnedWorkPage: Option<(String, uuid::Uuid)>,
-    pub accountScope: Option<String>,
-    /// 临时会话不装配桌面操作、外部 MCP 或协作入口。
-    pub access: Option<CatalogAccess>,
-    pub source: crate::dispatch::RequestSource,
-    pub lease: Option<String>,
     /// 回合初始安全护栏状态（污点标记与本机内容指纹，供分叉子回合、持久化目标等统一注入）。
     pub initialGuard: crate::approval::InitialTurnGuard,
     /// 持久化会话目标续跑模式句柄；仅续跑模式传入，普通回合为 None。
@@ -77,22 +71,62 @@ pub(super) struct CatalogInput {
     pub extraHostTools: Vec<(ToolDescriptor, Arc<dyn ApprovedExecutor>)>,
 }
 
-pub(super) struct CatalogAccess {
+/// 目录、插件和可用入口都从当前宿主取得。临时会话不装配桌面操作、外部 MCP 或协作入口。
+pub(super) struct Scope {
+    pub roots: Roots,
+    openDocuments: Arc<dyn Fn() -> Vec<PathBuf> + Send + Sync>,
+    plugins: Option<Arc<PluginRuntime>>,
+    accountScope: Option<String>,
+    access: Option<CatalogAccess>,
+}
+
+impl Scope {
+    pub(super) async fn capture(host: &DesktopHost, caller: Option<&RequestContext>) -> Self {
+        let access = caller.map(|ctx| CatalogAccess::new(host, ctx));
+        let accountScope = if host.plugins.is_some() {
+            crate::plugins::currentAccountScope(host.account().map(Arc::as_ref)).await
+        } else {
+            None
+        };
+        let control = host.pageControl.clone();
+        Self {
+            roots: host.catalogRoots(),
+            openDocuments: Arc::new(move || {
+                control
+                    .as_ref()
+                    .map(|c| c.openDocuments())
+                    .unwrap_or_default()
+            }),
+            plugins: host.plugins.clone(),
+            accountScope,
+            access,
+        }
+    }
+}
+
+pub(super) struct Collaboration {
+    pub depth: u32,
+    pub cloudRelay: Option<crate::delegation::background::CloudRelay>,
+}
+
+struct CatalogAccess {
     host: Arc<DesktopHost>,
+    context: Arc<RequestContext>,
     resolveDirectory: ResolveDirectory,
     checkWorkbench: Arc<dyn Fn() -> Result<Workbench> + Send + Sync>,
     checkScience: Arc<dyn Fn() -> Result<ScienceState> + Send + Sync>,
 }
 
-impl DesktopHost {
-    pub(super) fn catalogAccess(&self, context: &crate::request::RequestContext) -> CatalogAccess {
-        let host = Arc::new(self.clone());
+impl CatalogAccess {
+    fn new(host: &DesktopHost, caller: &RequestContext) -> Self {
+        let host = Arc::new(host.clone());
         let resolver = host.clone();
         let work = host.clone();
         let science = host.clone();
-        let context = context.clone();
-        CatalogAccess {
+        let context = Arc::new(caller.clone());
+        Self {
             host,
+            context: context.clone(),
             resolveDirectory: Arc::new(move |dir| {
                 resolver
                     .resolveWorkspace(&context, dir)
@@ -102,12 +136,9 @@ impl DesktopHost {
             checkScience: Arc::new(move || science.science()),
         }
     }
+}
 
-    pub(super) async fn pluginAccountScope(&self) -> Option<String> {
-        self.plugins.as_ref()?;
-        crate::plugins::currentAccountScope(self.account().map(Arc::as_ref)).await
-    }
-
+impl DesktopHost {
     /// 各 MCP 入口共用宿主的路径快照。只把目录传给插件的策略回调。
     pub(super) fn catalogRoots(&self) -> Roots {
         Roots {
@@ -173,7 +204,7 @@ struct Workspace {
 
 impl Workspace {
     fn open(input: &CatalogInput) -> Result<(Self, Value)> {
-        let roots = &input.roots;
+        let roots = &input.scope.roots;
         let grant = &input.fileGrant;
         ensure!(
             grant.restricted == input.profile.restricted()
@@ -226,7 +257,7 @@ impl Workspace {
             let home = home.clone();
             let cwd = cwd.clone();
             let bot = input.file.is_some();
-            let docs = input.openDocuments.clone();
+            let docs = input.scope.openDocuments.clone();
             let workspaceAvailable = input.profile.hasWorkspace();
             Arc::new(move || {
                 ensure!(
@@ -259,7 +290,7 @@ impl CatalogInput {
     }
 
     fn validateCollaboration(&self, single: bool) -> Result<()> {
-        if let Some(collab) = &self.collab {
+        if self.collab.is_some() {
             ensure!(
                 !single
                     && self.allowedTools.is_none()
@@ -267,8 +298,7 @@ impl CatalogInput {
                     && self.profile.channel().is_some()
                     && self.profile.ownerContext()
                     && !self.profile.chatOnly()
-                    && collab["file"].as_str() == self.file.as_deref()
-                    && collab["depth"].as_u64().is_some(),
+                    && self.file.is_some(),
                 "协作上下文与本轮身份不符"
             );
         }
@@ -283,25 +313,28 @@ async fn assemble(
 ) -> Result<OpenedCatalog> {
     ensure!(!cancel.is_cancelled(), "运行已取消");
     let (workspace, conf) = Workspace::open(&input)?;
-    let mode = input.roots.mode(&conf)?;
+    let mode = input.scope.roots.mode(&conf)?;
     input.validateCollaboration(single.is_some())?;
 
-    let host = input.access.as_ref().map(|access| access.host.as_ref());
+    let host = input
+        .scope
+        .access
+        .as_ref()
+        .map(|access| access.host.as_ref());
     let page = host.and_then(DesktopHost::pageControl);
     let media = host.and_then(DesktopHost::nativeMedia);
     let probe = discovery::Discovery {
-        roots: input.roots.clone(),
+        roots: input.scope.roots.clone(),
         profile: input.profile.clone(),
-        target: input.target.clone(),
         mediaFallback: page.is_some() && media.is_some(),
-        plugins: input.plugins.clone(),
+        plugins: input.scope.plugins.clone(),
     };
     let discovered = probe.get(&conf, mode).await;
     let gates = discovered.gates();
     let mut tools = RegisteredTools::fromDiscovery(&input, &workspace, discovered, mode, &conf)?;
     if single.is_none()
         && !input.profile.chatOnly()
-        && let (Some(access), Some(page)) = (&input.access, page)
+        && let (Some(access), Some(page)) = (&input.scope.access, page)
     {
         tools.hostTools(&input, &workspace, access, page).await?;
     }
@@ -311,7 +344,7 @@ async fn assemble(
     let selected = tools.select(&mut input, &workspace.claims, single)?;
     Live::open(input, workspace, probe, tools, selected, gates).await
 }
-pub(crate) use discovery::{SingleProbe, singleDescriptors};
+pub(super) use discovery::singleDescriptors;
 
 fn filterAllowed(snapshot: &mut ToolSnapshot, allowed: Option<&[String]>) {
     if let Some(names) = allowed {

@@ -363,26 +363,18 @@ impl MemberCatalog {
     ) -> Result<catalog::OpenedCatalog> {
         let trigger = request.trigger;
         let memberFile = request.member.file.as_str();
-        let memberSessionId = request.sessionId;
-        let runId = request.runId;
-        let target = RunTarget {
-            sessionId: memberSessionId.to_owned(),
-            runId: runId.to_owned(),
-        };
-        let access = host.catalogAccess(ctx);
-        let accountScope = host.pluginAccountScope().await;
-
+        let mut scope = catalog::Scope::capture(host, Some(ctx)).await;
+        // 房间打开时已固定 Bot 根，后续成员与日志写者沿用同一目录。
+        scope.roots.bots = request.botsHome().to_path_buf();
         catalog::open(
             catalog::CatalogInput {
-                // 房间打开时已固定 Bot 根，后续成员与日志写者沿用同一目录。
-                roots: catalog::Roots {
-                    bots: request.botsHome().to_path_buf(),
-                    ..host.catalogRoots()
-                },
+                scope,
                 file: Some(memberFile.to_owned()),
-                openDocuments: host.openDocuments(),
                 profile: self.profile,
-                target,
+                target: RunTarget {
+                    sessionId: request.sessionId.to_owned(),
+                    runId: request.runId.to_owned(),
+                },
                 fileGrant: self.fileGrant,
                 memory: self.memory.map(|m| (host.memory().clone(), m)),
                 model,
@@ -392,13 +384,11 @@ impl MemberCatalog {
                 loadedGroups: Vec::new(),
                 delegation: None,
                 allowedTools: None,
-                collab: Some(json!({ "file": memberFile, "depth": trigger.cascadeDepth })),
-                plugins: host.plugins().cloned(),
+                collab: Some(catalog::Collaboration {
+                    depth: u32::from(trigger.cascadeDepth),
+                    cloudRelay: None,
+                }),
                 pinnedWorkPage: None,
-                accountScope,
-                access: Some(access),
-                source: trigger.authority.origin.clone(),
-                lease: None,
                 // 群成员回合没有权限连接器长期授权。
                 standing: None,
                 initialGuard: tools.initialGuard,

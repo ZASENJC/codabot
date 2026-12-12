@@ -106,11 +106,13 @@ Bot 专属目录的生成与校验共用 `botIdentity.rs`，保留旧文件名�
 
 [回合目录](./src/desktop/catalog.rs) 依次核对文件授权、发现插件、登记工具、选择可见集合，再交给 [Live](./src/desktop/catalog/active.rs) 激活。插件、记忆和回合工具在 [register.rs](./src/desktop/catalog/register.rs) 登记，页面、应用操作及协作工具由 [host.rs](./src/desktop/catalog/host.rs) 绑定。[selection.rs](./src/desktop/catalog/selection.rs) 区分临时会话、团队白名单和普通回合可展开工具。
 
+`Scope::capture` 从同一宿主取得目录、插件、账号范围和打开文档的查询入口。普通回合与群成员从同一请求上下文取来源和租约，群成员沿用房间已固定的 Bot 根。协作工具读取本回合的 Bot 文件、委派深度与可选中继身份。临时会话只在实际绑定时提供运行目标，不装配桌面操作、外部 MCP 和协作入口。
+
 `RegisteredTools` 用有序清单保留声明顺序，按工具名将执行器、标签与执行模式绑定为一条记录。重名时拒绝新绑定。动态展开只从当前声明和已绑定的展示字段生成描述，仍须核对版本、插件代次及当前权限。
 
 [目录检查](./src/desktop/catalog/state.rs) 在一次装配或文件策略计算中只读一次设置，用同一份内容决定权限和工作区模式。仅构造文件策略时跳过只读应用操作表。每次新调用、授权和动态展开仍重新核对。外部插件与科研工具在执行前重新取设置，模块状态和本次审批都用该次读取结果。文件策略只在需要时获取打开的文档路径，不持有页面控制器。
 
-[文件策略](./src/files/mod.rs) 在执行前通过 `FilePolicyProvider` 取得当前快照，文件执行器通过 `asPolicy()` 借用路径、打开文档和内置技能集合。普通回合和对外 MCP 共用 [catalog::filePolicy](./src/desktop/catalog.rs) 从审查结果取得这些集合，仍按各自入口实时检查工作区模式。旧的 `driver::DriverFilePolicy` 导出指向同一类型。
+[文件策略](./src/files/mod.rs) 在执行前通过 `FilePolicyProvider` 取得当前快照，文件执行器通过 `asPolicy()` 借用路径、打开文档和内置技能集合。普通回合和对外 MCP 共用 [Review::filePolicy](./src/desktop/catalog/state.rs) 从审查结果取得这些集合，仍按各自入口实时检查工作区模式。旧的 `driver::DriverFilePolicy` 导出指向同一类型。
 
 安装器、保护路径、节点、扩展及团队管理共用 `packages/bot/data/builtinNames.json` 保留名。动态发行目录仍由各入口合并。外部源码与系统保留 ID 冲突时拒绝覆盖，已有文件和配置不做自动迁移。内置工具恢复继续按当前构建已注册的 ID 处理。
 

@@ -45,9 +45,9 @@ impl RegisteredTools {
                     router,
                     pageControl: pageControl.clone(),
                     agentDirectory: ws.cwd.to_string_lossy().into_owned(),
-                    source: input.source.clone(),
+                    source: access.context.source.clone(),
                     localClient: input.profile.localClient(),
-                    lease: input.lease.clone(),
+                    lease: access.context.lease.clone(),
                 }),
             )?;
         } else {
@@ -85,14 +85,16 @@ impl RegisteredTools {
             .collect::<std::result::Result<_, _>>()?;
         if !sciDescs.is_empty() {
             let outbound = access.host.scienceOutbound()?;
-            let localOwner = matches!(input.source, crate::dispatch::RequestSource::Local)
+            let localOwner = matches!(access.context.source, crate::dispatch::RequestSource::Local)
                 && input.profile.localClient();
-            let relayIdentity = crate::science::modelBridge::relayIdentityFromSource(&input.source);
+            let relayIdentity =
+                crate::science::modelBridge::relayIdentityFromSource(&access.context.source);
             let executor = Arc::new(crate::science::toolBridge::ScienceHostExecutor {
-                dataRoot: input.roots.data.clone(),
+                dataRoot: input.scope.roots.data.clone(),
                 mode: coda_science::tools::ToolCatalogMode::BotGroup,
                 workspace: None,
-                clientId: input
+                clientId: access
+                    .context
                     .lease
                     .clone()
                     .or_else(|| Some(input.fileGrant.clientId.clone())),
@@ -118,7 +120,7 @@ impl RegisteredTools {
             self.host(
                 harnessDescriptors(wb == Workbench::Enabled),
                 Arc::new(HarnessExecutor {
-                    data: input.roots.data.clone(),
+                    data: input.scope.roots.data.clone(),
                     resolveDirectory: access.resolveDirectory.clone(),
                     checkWorkbench: access.checkWorkbench.clone(),
                 }),
@@ -189,16 +191,10 @@ impl RegisteredTools {
         else {
             return Ok(());
         };
-        let roots = &input.roots;
+        let roots = &input.scope.roots;
         let host = access.host.as_ref().clone();
         let botsHome =
             coda_core::path::canonicalizePath(&roots.bots).unwrap_or_else(|_| roots.bots.clone());
-        let cloudRelay = collab.get("cloudRelay").and_then(|cr| {
-            Some(crate::delegation::background::CloudRelay {
-                tenant: cr["tenant"].as_str()?.to_owned(),
-                userId: cr["userId"].as_str()?.to_owned(),
-            })
-        });
         let collabCtx = crate::registry::collab::CollabContext {
             dispatch: host.weakDispatch(),
             botRegistry: host.botRegistry().clone(),
@@ -217,11 +213,11 @@ impl RegisteredTools {
             modelId: input.model.description().modelId.clone(),
             localClient: input.profile.localClient(),
             restricted: input.profile.restricted(),
-            depth: collab["depth"].as_u64().unwrap_or(0) as u32,
-            cloudRelay,
+            depth: collab.depth,
+            cloudRelay: collab.cloudRelay.clone(),
             question: input.pages.question.clone(),
             resolveDirectory: access.resolveDirectory.clone(),
-            plugins: input.plugins.clone(),
+            plugins: input.scope.plugins.clone(),
         };
         let collabDescs = crate::registry::collab::buildCollabDescriptors();
         self.host(
