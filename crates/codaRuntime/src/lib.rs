@@ -6,6 +6,7 @@
 //! 各批次只在自己的子模块内实现，跨模块接口经本文件的 `pub mod` 公开。
 pub mod activity;
 pub mod approval;
+pub(crate) mod botIdentity;
 pub mod builtinTools;
 pub mod context;
 pub mod delegation;
@@ -26,6 +27,8 @@ pub mod mobile;
 pub mod model;
 pub mod policy;
 pub(crate) mod pricing;
+#[cfg(any(feature = "work", feature = "harness", feature = "science"))]
+pub(crate) mod productState;
 pub mod profile;
 #[cfg(feature = "bot")]
 pub mod permissionConnector;

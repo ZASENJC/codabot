@@ -4,7 +4,7 @@
 //! 原子写回（0600 权限，2 空格缩进 + 换行），确保桌面端只有 Rust 一个写者，绝不丢字段或产生半成品。
 use super::avatar::pruneUnusedBotAvatars;
 use crate::{
-    desktop::reads::storeId,
+    botIdentity::storeId,
     policy::{BotPolicy, PolicyInput, PolicyOutput},
     turn::TurnError,
 };
@@ -136,12 +136,7 @@ pub(crate) fn isValidBotAvatarValue(value: &str) -> bool {
     isValidPresetName(value) || isCustomBotAvatar(value)
 }
 
-pub(crate) fn isBotStoreId(segment: &str) -> bool {
-    let Some(rest) = segment.strip_prefix("cd-") else {
-        return false;
-    };
-    rest.len() == 36 && Uuid::parse_str(rest).is_ok()
-}
+pub(crate) use crate::botIdentity::isBotStoreId;
 
 pub(crate) fn isValidIsoOffset(value: &str) -> bool {
     DateTime::parse_from_rfc3339(value).is_ok()

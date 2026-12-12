@@ -66,7 +66,7 @@ impl RemoteCaller {
         let Some(host) = ctx.host else {
             return Err(hostFailure(503, "SERVICE_UNAVAILABLE", "当前运行环境未装配 Harness 宿主服务"));
         };
-        if !crate::routes::workbench::isHarnessEnabled(&ctx.runtime.config().dataRoot) {
+        if !crate::productState::isHarnessEnabled(&ctx.runtime.config().dataRoot) {
             return Err(hostFailure(409, "CONFLICT", "Harness 模块已在设置中关闭，请在「设置 → 模块」开启后使用"));
         }
         let active = host.activeRoutes()

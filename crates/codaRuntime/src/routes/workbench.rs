@@ -101,7 +101,7 @@ impl BundleKind {
             #[cfg(feature = "work")]
             Self::Workbench => "/settings/workbench/enabled",
             #[cfg(feature = "harness")]
-            Self::Harness => "/settings/harness/enabled",
+            Self::Harness => crate::productState::harnessEnabledPointer,
             #[cfg(feature = "science")]
             Self::Science => "/settings/science/enabled",
         }
@@ -136,7 +136,7 @@ impl BundleKind {
         match self {
             #[cfg(feature = "work")]
             Self::Workbench => {
-                let settings = readSettingsJson(data);
+                let settings = crate::productState::readSettingsJson(data);
                 let hasProjects = settings
                     .get("knownProjects")
                     .and_then(Value::as_array)
@@ -148,7 +148,7 @@ impl BundleKind {
                 hasProjects || choseWork
             }
             #[cfg(feature = "harness")]
-            Self::Harness => readSettingsJson(data)
+            Self::Harness => crate::productState::readSettingsJson(data)
                 .pointer("/settings/codaWork/harness")
                 .is_some(),
             #[cfg(feature = "science")]
@@ -322,21 +322,8 @@ fn removedPath(data: &Path, kind: BundleKind) -> PathBuf {
     rootDir(data, kind).join("removed")
 }
 
-fn readSettingsJson(data: &Path) -> Value {
-    fs::read(data.join("settings.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        .unwrap_or_else(|| json!({}))
-}
-
 fn isBundleEnabled(data: &Path, kind: BundleKind) -> bool {
-    readSettingsJson(data).pointer(kind.settingsPointer()) != Some(&Value::Bool(false))
-}
-
-/// Harness 模块是否在设置中启用（设置里关闭后，Harness 原生工具不再展开）。
-#[cfg(feature = "harness")]
-pub(crate) fn isHarnessEnabled(data: &Path) -> bool {
-    isBundleEnabled(data, BundleKind::Harness)
+    crate::productState::enabled(data, kind.settingsPointer())
 }
 
 fn readPointerDir(data: &Path, kind: BundleKind) -> Option<String> {

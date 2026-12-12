@@ -584,7 +584,7 @@ impl Control {
             return Some(hub.clone());
         }
         let hasBindings = self.data.join("harness/syncBindings/index.json").is_file();
-        (hasBindings && workbench::isHarnessEnabled(&self.data)).then(|| self.harnessHub())
+        (hasBindings && crate::productState::isHarnessEnabled(&self.data)).then(|| self.harnessHub())
     }
 
     #[cfg(feature = "harness")]

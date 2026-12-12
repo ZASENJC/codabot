@@ -15,33 +15,6 @@ use std::{
 fn valid(file: &str) -> bool {
     isValidBotFile(file)
 }
-pub(crate) fn storeId(file: &str) -> String {
-    if let Some(stem) = file.strip_suffix(".jsonl")
-        && let Some(s) = stem.get(stem.len().saturating_sub(36)..)
-        && s.len() == 36
-        && let Ok(id) = Uuid::parse_str(s)
-    {
-        return format!("cd-{id}");
-    }
-    let hex: String = (0..4)
-        .map(|seed| {
-            format!(
-                "{:08x}",
-                file.chars()
-                    .fold(0x811c9dc5u32 ^ seed, |h, c| (h ^ c as u32)
-                        .wrapping_mul(0x01000193))
-            )
-        })
-        .collect();
-    format!(
-        "cd-{}-{}-4{}-8{}-{}",
-        &hex[..8],
-        &hex[8..12],
-        &hex[13..16],
-        &hex[17..20],
-        &hex[20..]
-    )
-}
 fn strings(v: &Value) -> impl Iterator<Item = &str> {
     v.as_array().into_iter().flatten().filter_map(Value::as_str)
 }

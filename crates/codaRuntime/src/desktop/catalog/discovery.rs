@@ -120,7 +120,7 @@ impl Discovery {
                 owned.insert(id.to_owned());
                 #[cfg(feature = "harness")]
                 if id == "harnessRemote"
-                    && !crate::routes::workbench::isHarnessEnabled(&self.roots.data)
+                    && !crate::productState::isHarnessEnabled(&self.roots.data)
                 {
                     continue;
                 }

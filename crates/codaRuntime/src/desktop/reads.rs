@@ -21,7 +21,8 @@ use uuid::Uuid;
 mod bots;
 mod models;
 mod settings;
-pub(crate) use bots::{listBotSummaries, readBotSummary, storeId};
+pub(crate) use bots::{listBotSummaries, readBotSummary};
+pub(crate) use crate::botIdentity::storeId;
 pub(super) use bots::summary;
 
 #[derive(Clone, Copy, PartialEq, Eq)]

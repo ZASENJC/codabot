@@ -61,7 +61,7 @@ impl Toolkit {
 
     /// Harness 模块启用且中枢已装配时返回与侧边栏同一个中枢。
     pub(crate) fn hub(&self) -> Option<Arc<RemoteHub>> {
-        if !crate::routes::workbench::isHarnessEnabled(&self.data) {
+        if !crate::productState::isHarnessEnabled(&self.data) {
             return None;
         }
         Some(self.desktop.activeRoutes().ok()?.routes.control().harnessHub())
