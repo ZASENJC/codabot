@@ -1,12 +1,10 @@
 use super::{
     CompactEvent, CompactReason, LiveSystem, RequestHistory,
     compact::{instructions, running},
-    compactTokensBefore,
-    estimate::imageChars,
-    exceedsCompactionThreshold,
+    estimate::{RequestLimits, historyTokens, imageChars},
     projection::{
-        ProjectionHost, ProjectionOptions, collapseOldestTools, projectRequest,
-        pruneCompactionMessages, shortenOldestTools,
+        ProjectionHost, ProjectionOptions, projectRequest, pruneCompactionMessages,
+        shortenOldestTools,
     },
 };
 use crate::model::BoundModel;
@@ -15,9 +13,15 @@ use coda_contracts::{KernelEvent, KernelEventReason};
 use coda_kernel::{
     KernelError, RunFrame,
     embedded::{self as e, BoxFuture, CancellationToken, ModelTransport},
+    transport::{
+        budgetToolOutputs, maxModelMessages, messageLimitCode, messageLimitHint,
+        minimumModelOutput, modelRequestLimits, pairedToolResults, preflightToolOutputs,
+    },
 };
 use parking_lot::Mutex;
 use serde_json::Value;
+use std::borrow::Cow;
+use std::collections::HashSet;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -64,6 +68,7 @@ pub struct RequestBoundary {
     model: Arc<BoundModel>,
     cancel: CancellationToken,
     enabled: bool,
+    limits: RequestLimits,
     first: AtomicBool,
     firstRequest: AtomicBool,
     initialPreflight: AtomicBool,
@@ -82,12 +87,14 @@ impl RequestBoundary {
         model: Arc<BoundModel>,
         cancel: CancellationToken,
         enabled: bool,
+        limits: RequestLimits,
     ) -> Self {
         Self {
             host,
             model,
             cancel,
             enabled,
+            limits,
             first: AtomicBool::new(true),
             firstRequest: AtomicBool::new(true),
             initialPreflight: AtomicBool::new(false),
@@ -250,19 +257,62 @@ impl RequestBoundary {
         );
         let first = self.first.swap(false, Ordering::AcqRel);
         self.initialPreflight.store(first, Ordering::Release);
-        if first || !self.enabled || self.host.stopping() {
+        // 摘要指令本身占一条，为下一批工具回执和插话留出 5%。空历史首轮至多
+        // 1 条用户消息和 1,024 条插话，不会进入需要已提交历史的压缩分支。
+        let nearMessageLimit = request.messages.len() >= maxModelMessages * 95 / 100;
+        if (first && !nearMessageLimit) || !self.enabled || self.host.stopping() {
             return Ok(e::CompactionDecision::Continue);
         }
         let state = self.host.refresh(cancel).await?;
-        let tokens = compactTokensBefore(state.history.view(), state.live())
-            + pendingTokens(&request.messages);
-        let window = request
-            .settings
-            .context_window
-            .unwrap_or(self.model.description().contextWindow);
-        if !exceedsCompactionThreshold(tokens, window as u64) {
+        // 续轮已提交部分止于助手或工具。首轮若由条数触发，末尾还可能有已入档的用户消息与快照。
+        let mut tail = request.messages.as_slice();
+        if first {
+            let mut seenSnapshot = false;
+            let archived = state
+                .history
+                .messages
+                .iter()
+                .rev()
+                .take_while(|row| {
+                    matches!(
+                        row.message["role"].as_str(),
+                        Some("user" | "custom" | "branchSummary")
+                    )
+                })
+                // 内核只投影最后一条运行快照，同文用户消息仍逐条计入。
+                .filter(|row| {
+                    row.message["role"] != "custom"
+                        || row.message["customType"] != "codaRuntimeContext"
+                        || !std::mem::replace(&mut seenSnapshot, true)
+                })
+                .count();
+            let start = tail
+                .iter()
+                .rposition(|m| !matches!(m, e::Message::User { .. } | e::Message::Custom(_)))
+                .map_or(0, |index| index + 1);
+            tail = &tail[(start + archived).min(tail.len())..];
+        }
+        let (window, maxOutput) =
+            modelRequestLimits(request, self.limits.window, self.limits.maxOutput);
+        let limits = RequestLimits {
+            window,
+            maxOutput,
+            minimum: minimumModelOutput(
+                self.model.description().protocol,
+                &request.model.id,
+                request.settings.thinking_level.as_deref(),
+            ),
+        };
+        let estimate = historyTokens(
+            state.history.view(),
+            Some(state.live()),
+            Some(limits),
+            pendingTokens(tail),
+        );
+        if !nearMessageLimit && !estimate.needsCompaction {
             return Ok(e::CompactionDecision::Continue);
         }
+        let tokens = estimate.tokens;
         self.host.beforeAction(cancel).await?;
         self.model.revalidate(cancel).await?;
         running(cancel)?;
@@ -286,7 +336,7 @@ impl RequestBoundary {
         &self,
         request: &e::ModelRequest,
         cancel: &CancellationToken,
-    ) -> Result<e::ModelRequest> {
+    ) -> Result<(e::ModelRequest, HashSet<String>)> {
         let mut barrier = self.pending.subscribe();
         tokio::select! { biased;
             _ = cancel.cancelled() => return Err(KernelError("ABORTED").into()),
@@ -310,16 +360,17 @@ impl RequestBoundary {
         let host = self.host.clone();
         let request = request.clone();
         let cancel = cancel.clone();
-        let vision = self.model.description().vision;
+        let model = self.model.clone();
         tokio::task::spawn_blocking(move || {
             let (mut options, mut io) = host.projection()?;
-            options.vision = vision;
+            options.vision = model.description().vision;
             projectRequest(
                 &state.history.view(),
                 request,
                 &options,
                 io.as_mut(),
                 &cancel,
+                model.workspace(),
             )
         })
         .await?
@@ -331,24 +382,40 @@ impl RequestBoundary {
     ) -> Result<e::ModelRequest> {
         running(cancel)?;
         let mut projected = request.clone();
-        let savedBoundaryId = self.compactionSeed.lock().clone();
-        pruneCompactionMessages(&mut projected.messages, savedBoundaryId.as_deref());
-        let mut preflight = self.model.preflight(&projected);
-        while let Err(err) = &preflight
-            && isCompactionBudgetError(err)
-        {
+        let workspace = self.model.workspace();
+        let paired = pairedToolResults(&projected.messages);
+        if paired {
+            let seed = self.compactionSeed.lock().clone();
+            pruneCompactionMessages(&mut projected.messages, seed.as_deref(), workspace);
+        }
+        loop {
             running(cancel)?;
-            if shortenOldestTools(&mut projected.messages, 8_000)
-                || collapseOldestTools(&mut projected.messages, 8_000, false)
-                || collapseOldestTools(&mut projected.messages, 4_800, true)
-            {
-                preflight = self.model.preflight(&projected);
-            } else {
-                break;
+            let prepared = budgetToolOutputs(
+                Cow::Borrowed(&projected),
+                self.limits.window,
+                self.limits.maxOutput,
+                self.model.description().protocol,
+                workspace,
+                &HashSet::new(),
+            )
+            .and_then(|copy| {
+                self.model.preflight(&copy)?;
+                Ok(copy)
+            });
+            match prepared {
+                Ok(Cow::Owned(request)) => return Ok(request),
+                Ok(Cow::Borrowed(_)) => return Ok(projected),
+                Err(error) => {
+                    if !paired
+                        || !isCompactionBudgetError(&error)
+                        || !(shortenOldestTools(&mut projected.messages, workspace, false)
+                            || shortenOldestTools(&mut projected.messages, workspace, true))
+                    {
+                        return Err(error);
+                    }
+                }
             }
         }
-        preflight?;
-        Ok(projected)
     }
 }
 
@@ -356,10 +423,7 @@ fn isCompactionBudgetError(error: &anyhow::Error) -> bool {
     error.downcast_ref::<KernelError>().is_some_and(|e| {
         matches!(
             e.0,
-            "MODEL_CONTEXT_LIMIT"
-                | "MODEL_RESPONSES_MIN_OUTPUT"
-                | "MODEL_THINKING_BUDGET"
-                | "MODEL_IMAGES_TOO_LARGE"
+            "MODEL_CONTEXT_LIMIT" | "MODEL_RESPONSES_MIN_OUTPUT" | "MODEL_THINKING_BUDGET"
         )
     }) || error.to_string().contains("请求超过模型代理限制")
 }
@@ -407,21 +471,43 @@ impl ModelTransport for RequestBoundary {
     }
     fn preflight(&self, request: &e::ModelRequest) -> Result<()> {
         running(&self.cancel)?;
-        if request.purpose == e::RequestPurpose::Compaction {
-            return self.prepareCompaction(request, &self.cancel).map(drop);
+        let result = if request.purpose == e::RequestPurpose::Compaction {
+            // 先拒绝原始摘要的非预算错误，预检和发送再复用同一裁剪路径。
+            match self.model.preflight(request) {
+                Err(error) if !isCompactionBudgetError(&error) => Err(error),
+                _ => self.prepareCompaction(request, &self.cancel).map(drop),
+            }
+        } else {
+            preflightToolOutputs(
+                self.model.as_ref(),
+                request,
+                self.limits.window,
+                self.limits.maxOutput,
+                self.model.description().protocol,
+                self.model.workspace(),
+            )
+        };
+        let code = result
+            .as_ref()
+            .err()
+            .and_then(|e| e.downcast_ref::<KernelError>())
+            .map(|error| error.0);
+        if code == Some(messageLimitCode) {
+            // 独立摘要没有运行事件，需让宿主也能取回可操作的诊断。
+            self.failure.lock().get_or_insert_with(|| {
+                crate::turn::TurnError {
+                    status: axum::http::StatusCode::PAYLOAD_TOO_LARGE,
+                    message: messageLimitHint.to_owned(),
+                    code: Some(messageLimitCode.to_owned()),
+                }
+                .into()
+            });
         }
-        let result = self.model.preflight(request);
         if request.purpose == e::RequestPurpose::Generation
             && self.initialPreflight.swap(false, Ordering::AcqRel)
         {
-            self.overflow.store(
-                result
-                    .as_ref()
-                    .err()
-                    .and_then(|e| e.downcast_ref::<KernelError>())
-                    == Some(&KernelError("MODEL_CONTEXT_LIMIT")),
-                Ordering::Release,
-            );
+            self.overflow
+                .store(code == Some("MODEL_CONTEXT_LIMIT"), Ordering::Release);
         }
         result
     }
@@ -437,32 +523,33 @@ impl ModelTransport for RequestBoundary {
                 && self.firstRequest.swap(false, Ordering::AcqRel);
             let call = async {
                 running(&child)?;
-                let projected = match request.purpose {
-                    e::RequestPurpose::Generation => {
-                        let result = self.beforeModel(request, &child).await;
-                        let projected = if self.stoppedAtTurn.load(Ordering::Acquire) {
-                            result?
-                        } else {
-                            self.retain(result)?
-                        };
-                        Some(projected)
-                    }
-                    e::RequestPurpose::Compaction => None,
-                };
-                let result = async {
-                    let request = match &projected {
-                        Some(projected) => {
-                            self.model.preflight(projected)?;
-                            projected
-                        }
-                        None if request.purpose == e::RequestPurpose::Compaction => {
-                            &self.prepareCompaction(request, &child)?
-                        }
-                        None => request,
+                let prepared = if request.purpose == e::RequestPurpose::Generation {
+                    let result = self.beforeModel(request, &child).await;
+                    let (projected, progress) = if self.stoppedAtTurn.load(Ordering::Acquire) {
+                        result?
+                    } else {
+                        self.retain(result)?
                     };
-                    self.model.complete(request, emit, child.clone()).await
-                }
-                .await;
+                    // 进度与图片投影可能重装工具正文。只对最终副本分配额度。
+                    budgetToolOutputs(
+                        Cow::Owned(projected),
+                        self.limits.window,
+                        self.limits.maxOutput,
+                        self.model.description().protocol,
+                        self.model.workspace(),
+                        &progress,
+                    )
+                } else {
+                    self.prepareCompaction(request, &child).map(Cow::Owned)
+                };
+                let result = match prepared {
+                    Ok(prepared) => {
+                        self.model
+                            .complete(prepared.as_ref(), emit, child.clone())
+                            .await
+                    }
+                    Err(error) => Err(error),
+                };
                 if initialRequest
                     && !self.hasModelOutput.load(Ordering::Acquire)
                     && result

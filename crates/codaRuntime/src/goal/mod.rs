@@ -235,6 +235,10 @@ impl UpdateGoalExecutor {
 
 #[async_trait]
 impl ApprovedExecutor for UpdateGoalExecutor {
+    fn effect(&self, _: &str) -> crate::driver::ToolEffect {
+        crate::driver::ToolEffect::Session
+    }
+
     async fn execute(
         &self,
         approved: ApprovedCall,

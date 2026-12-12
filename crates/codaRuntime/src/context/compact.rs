@@ -1,16 +1,16 @@
 use super::{
-    HistoryView, LiveSystem, RequestBoundary, RequestHost, compactTokensBefore,
-    estimate::{assistantUsage, timestamp},
+    HistoryView, LiveSystem, RequestBoundary, RequestHost,
+    estimate::{RequestLimits, assistantUsage, historyTokens, timestamp},
 };
 use anyhow::{Result, ensure};
 use coda_kernel::{
     KernelError,
     embedded::{BoxFuture, CancellationToken},
+    transport::{minimumModelOutput, toolOutputReserve},
 };
 use serde_json::Value;
 use std::sync::Arc;
 
-const reserveTokens: u64 = 16_384;
 // 与宿主 codaExtension 的 compactionSystemPrompt 和 checkpointFormat 相同。
 const summaryInstructions: &str = "You are the context compaction engine of Coda. Read the conversation between the user and Coda and output only the structured checkpoint the instructions describe. Do not continue the conversation and do not answer questions in it.\n\nOutput EXACTLY the Markdown structure below, keeping every section in order. Use terse bullets, not prose paragraphs. Write \"(none)\" for an empty section; never drop a section. Keep names, quotes and creative content in the language the user used.\n\n## Primary Request and Intent\n## Constraints and Preferences\n## Progress\n### Done\n### In Progress\n### Blocked\n## Key Decisions\n## Files and Artifacts\n## Next Steps\n## Critical Context\n\nPreserve exact file paths, node and canvas names, model IDs, function names and error messages.";
 
@@ -33,7 +33,8 @@ pub fn compactionPolicy(window: u64) -> CompactionPolicy {
 }
 
 pub fn exceedsCompactionThreshold(tokens: u64, window: u64) -> bool {
-    window < reserveTokens || tokens > window - reserveTokens
+    let size = usize::try_from(window).unwrap_or(usize::MAX);
+    tokens > window - toolOutputReserve(size, size, 0).unwrap_or_default() as u64
 }
 
 pub fn shouldCompactEarly(branch: &[Value], threshold: u64) -> bool {
@@ -60,6 +61,19 @@ pub fn shouldCompactEarly(branch: &[Value], threshold: u64) -> bool {
 }
 
 pub fn needsPromptCompaction(view: HistoryView<'_>, live: LiveSystem<'_>, window: u64) -> bool {
+    let window = usize::try_from(window).unwrap_or(usize::MAX);
+    needsCompaction(
+        view,
+        live,
+        RequestLimits {
+            window,
+            maxOutput: window,
+            minimum: 0,
+        },
+    )
+}
+
+fn needsCompaction(view: HistoryView<'_>, live: LiveSystem<'_>, limits: RequestLimits) -> bool {
     let Some(last) = view
         .messages
         .iter()
@@ -73,7 +87,7 @@ pub fn needsPromptCompaction(view: HistoryView<'_>, live: LiveSystem<'_>, window
         timestamp(row)
             .zip(last.message["timestamp"].as_i64())
             .is_some_and(|(t, last)| last > t)
-    }) && exceedsCompactionThreshold(compactTokensBefore(view, live), window)
+    }) && historyTokens(view, Some(live), Some(limits), 0).needsCompaction
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -122,7 +136,7 @@ pub struct PromptContext<H: PromptHost> {
     model: Arc<crate::model::BoundModel>,
     cancel: CancellationToken,
     enabled: bool,
-    window: usize,
+    limits: RequestLimits,
 }
 
 impl<H: PromptHost + 'static> PromptContext<H> {
@@ -133,19 +147,41 @@ impl<H: PromptHost + 'static> PromptContext<H> {
         cancel: CancellationToken,
         enabled: bool,
     ) -> Self {
-        let window = model.description().contextWindow;
+        let limits = RequestLimits {
+            window: model.description().contextWindow,
+            maxOutput: model.description().maxOutputTokens,
+            minimum: minimumModelOutput(
+                model.description().protocol,
+                &model.description().modelId,
+                None,
+            ),
+        };
         Self {
             host,
             model,
             cancel,
             enabled,
-            window,
+            limits,
         }
     }
 
     /// 会话可调低窗口；生成的 RunOptions 使用相同的有效值。
     pub fn withContextWindow(mut self, window: std::num::NonZeroUsize) -> Self {
-        self.window = self.model.description().contextWindow.min(window.get());
+        self.limits.window = self.model.description().contextWindow.min(window.get());
+        self
+    }
+
+    pub(crate) fn withOutput(
+        mut self,
+        output: std::num::NonZeroUsize,
+        level: Option<&str>,
+    ) -> Self {
+        self.limits.maxOutput = self.model.description().maxOutputTokens.min(output.get());
+        self.limits.minimum = minimumModelOutput(
+            self.model.description().protocol,
+            &self.model.description().modelId,
+            level,
+        );
         self
     }
 
@@ -155,6 +191,7 @@ impl<H: PromptHost + 'static> PromptContext<H> {
             self.model.clone(),
             self.cancel.clone(),
             self.enabled,
+            self.limits,
         ))
     }
 
@@ -166,7 +203,13 @@ impl<H: PromptHost + 'static> PromptContext<H> {
             self.model.revalidate(&self.cancel).await?;
             let snapshot = self.host.refresh(&self.cancel).await?;
             super::projection::checkUserImageHistory(&snapshot.history.branch)?;
-            let tokens = compactTokensBefore(snapshot.history.view(), snapshot.live());
+            let tokens = historyTokens(
+                snapshot.history.view(),
+                Some(snapshot.live()),
+                Some(self.limits),
+                0,
+            )
+            .tokens;
             let op = self.boundary();
             op.seedCompaction(&snapshot.history.branch);
             let KernelOutcome::Settled(result) = self
@@ -232,7 +275,7 @@ impl<H: PromptHost + 'static> PromptContext<H> {
         running(&self.cancel)?;
         if self.enabled {
             let state = self.host.refresh(&self.cancel).await?;
-            let window = self.window as u64;
+            let window = self.limits.window as u64;
             let state =
                 if shouldCompactEarly(&state.history.branch, compactionPolicy(window).threshold) {
                     self.manualCompact().await?;
@@ -240,7 +283,7 @@ impl<H: PromptHost + 'static> PromptContext<H> {
                 } else {
                     state
                 };
-            if needsPromptCompaction(state.history.view(), state.live(), window) {
+            if needsCompaction(state.history.view(), state.live(), self.limits) {
                 self.compactPhase(CompactReason::Threshold).await?;
             }
         }

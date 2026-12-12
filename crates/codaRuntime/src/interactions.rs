@@ -76,7 +76,28 @@ impl PageKind {
     }
 }
 
-type Reply = oneshot::Sender<Result<Value, String>>;
+/// 拒绝发送或收到明确的页面错误时有结论；成功发出后失去应答时不能判断操作是否生效。
+#[derive(Debug)]
+pub enum PageFailure {
+    Rejected(String),
+    Interrupted(String),
+}
+
+impl From<&str> for PageFailure {
+    fn from(message: &str) -> Self {
+        Self::Rejected(message.into())
+    }
+}
+
+impl From<PageFailure> for String {
+    fn from(error: PageFailure) -> Self {
+        match error {
+            PageFailure::Rejected(message) | PageFailure::Interrupted(message) => message,
+        }
+    }
+}
+
+type Reply = oneshot::Sender<Result<Value, PageFailure>>;
 
 /// 提问/授权卡的统一结算原因（供单聊、群聊与未来 V2 后台任务事件流复用）。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -290,7 +311,13 @@ fn settle(entry: Entry, result: Result<Value, String>, reason: SettleReason) -> 
         }
         let _ = sink.send(settledEvent);
     }
-    let _ = entry.reply.send(result);
+    let _ = entry.reply.send(result.map_err(|message| {
+        if matches!(entry.slot, Slot::Page(..)) && reason != SettleReason::Answered {
+            PageFailure::Interrupted(message)
+        } else {
+            PageFailure::Rejected(message)
+        }
+    }));
     outcome
 }
 
@@ -531,10 +558,10 @@ impl Interactions {
         &self,
         id: String,
         entry: Entry,
-        mut receiver: oneshot::Receiver<Result<Value, String>>,
+        mut receiver: oneshot::Receiver<Result<Value, PageFailure>>,
         sink: &dyn CardSink,
         event: Value,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, PageFailure> {
         let life = entry.life.clone();
         let (dropped, run) = match &entry.slot {
             Slot::Question { cancelRun, .. } => (questionCancelled, Some(cancelRun.clone())),
@@ -553,11 +580,11 @@ impl Interactions {
             pending.insert(guard.id.clone(), entry);
             if let Err(error) = sink.send(event) {
                 pending.remove(&guard.id);
-                return Err(if error.is_empty() {
+                return Err(PageFailure::Rejected(if error.is_empty() {
                     "发送交互请求失败".into()
                 } else {
                     error
-                });
+                }));
             }
         }
         let deadline = async {
@@ -574,14 +601,16 @@ impl Interactions {
         };
         tokio::select! {
             biased;
-            result = &mut receiver => return result.unwrap_or_else(|_| Err(dropped.into())),
+            result = &mut receiver => return result.unwrap_or_else(|_| Err(PageFailure::Interrupted(dropped.into()))),
             _ = life.cancel.cancelled() => {},
             _ = life.released.cancelled() => {},
             _ = runCancelled => {},
             _ = deadline => {},
         }
         drop(guard);
-        receiver.await.unwrap_or_else(|_| Err(dropped.into()))
+        receiver
+            .await
+            .unwrap_or_else(|_| Err(PageFailure::Interrupted(dropped.into())))
     }
 }
 
@@ -759,6 +788,7 @@ impl Asker for QuestionChannel {
         self.hub
             .exchange(callId, entry, receiver, self.sink.as_ref(), card)
             .await
+            .map_err(String::from)
     }
 }
 
@@ -803,7 +833,7 @@ impl PageChannel {
         fields: Map<String, Value>,
         timeout: Option<Duration>,
         cancel: &CancellationToken,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, PageFailure> {
         let _turn = tokio::select! {
             guard = self.queue.lock() => guard,
             _ = cancel.cancelled() => return Err("工作台调用已取消".into()),
@@ -908,7 +938,7 @@ pub trait CanvasCaller: Send + Sync {
         args: Value,
         timeout: Option<Duration>,
         cancel: &CancellationToken,
-    ) -> Result<Value, String>;
+    ) -> Result<Value, PageFailure>;
 }
 
 #[async_trait]
@@ -919,7 +949,7 @@ impl CanvasCaller for PageChannel {
         args: Value,
         timeout: Option<Duration>,
         cancel: &CancellationToken,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, PageFailure> {
         let mut fields = Map::new();
         fields.insert("name".into(), json!(name));
         fields.insert("args".into(), args);

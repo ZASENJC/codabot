@@ -634,6 +634,15 @@ pub(crate) struct BuiltinToolExecutor {
 
 #[async_trait]
 impl ApprovedExecutor for BuiltinToolExecutor {
+    fn effect(&self, name: &str) -> crate::driver::ToolEffect {
+        use crate::driver::ToolEffect;
+        match (self.plugin.id(), name) {
+            ("files", _) => ToolEffect::files(name),
+            ("askUser", "askUser") => ToolEffect::Session,
+            _ => ToolEffect::External,
+        }
+    }
+
     async fn execute(
         &self,
         approved: ApprovedCall,
@@ -719,6 +728,7 @@ impl ApprovedExecutor for BuiltinToolExecutor {
             _ if stopped => bail!("工具调用已取消"),
             Err(_elapsed) => {
                 callCancel.cancel();
+                approved.uncertain();
                 let timeoutErr = hostFailure(504, "TIMEOUT", "工具执行超时");
                 Ok(approved.finish(hostFailureToResult(&timeoutErr)?, false))
             }
@@ -731,7 +741,17 @@ impl ApprovedExecutor for BuiltinToolExecutor {
                 Ok(approved.finish(output.result, false))
             }
             Ok(Err(error)) if error.code.as_str() == "CANCELLED" => bail!("工具调用已取消"),
-            Ok(Err(error)) => Ok(approved.finish(hostFailureToResult(&error)?, false)),
+            Ok(Err(error)) => {
+                let pageReply =
+                    self.plugin.id() == "canvas" && error.code.as_str() == "UPSTREAM_ERROR";
+                if !pageReply
+                    && (matches!(error.status, 408 | 500 | 502 | 504)
+                        || error.code.as_str() == "TIMEOUT")
+                {
+                    approved.uncertain();
+                }
+                Ok(approved.finish(hostFailureToResult(&error)?, false))
+            }
         }
     }
 }

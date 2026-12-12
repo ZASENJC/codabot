@@ -36,7 +36,7 @@ use std::{
     },
 };
 use tools::Callbacks;
-pub use tools::{ApprovedExecutor, DriverTools, UpdateSink, toolResult};
+pub use tools::{ApprovedExecutor, DriverTools, ToolEffect, UpdateSink, toolResult};
 
 /// 保留内核发出的结构化错误代号、可选 HTTP 状态与原文，避免拼入字符串丢失机器可读的错误类型。
 #[derive(Debug)]
@@ -73,6 +73,12 @@ impl std::error::Error for ToolStopped {}
 
 #[async_trait]
 pub trait DriverHost: Send + Sync {
+    fn tracksRecovery(&self) -> bool {
+        false
+    }
+    fn checkInheritedReplay(&self, _name: &str, _params: &Value) -> crate::history::Result<()> {
+        Ok(())
+    }
     async fn emit(&self, event: Value) -> Result<()>;
     fn projection(
         &self,
@@ -191,8 +197,10 @@ impl Driver {
             approval: config.approval.clone(),
             tools: parking_lot::RwLock::new(tools),
         });
+        let track = !callbacks.single && host.tracksRecovery();
         let transport = Arc::new(operation::Transport::new(host));
-        let (history, kernel) = DriverHistory::open(history, transport.clone(), callbacks.clone())?;
+        let (history, kernel) =
+            DriverHistory::open(history, transport.clone(), callbacks.clone(), track)?;
         callbacks
             .history
             .set(history.downgrade())
@@ -257,6 +265,7 @@ impl Driver {
             .content
             .iter()
             .any(|v| matches!(v, KernelContent::Image { .. }));
+        let level = options.thinking_level.map(|level| level.to_string());
         let op = Arc::new(operation::Operation::new(self, options)?);
         *self.transport.operation.write() = Arc::downgrade(&op);
         let mut prompt = context::PromptContext::new(
@@ -267,6 +276,9 @@ impl Driver {
         );
         if let Some(window) = NonZeroUsize::new(window as usize) {
             prompt = prompt.withContextWindow(window);
+        }
+        if let Some(output) = NonZeroUsize::new(output as usize) {
+            prompt = prompt.withOutput(output, level.as_deref());
         }
         let result = if compact {
             prompt.manualCompact().await

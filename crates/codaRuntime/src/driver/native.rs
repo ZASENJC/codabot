@@ -27,6 +27,9 @@ fn finished(approved: &ApprovedCall, result: Result<Value>) -> Result<KernelTool
 }
 #[async_trait]
 impl ApprovedExecutor for FileExecutor {
+    fn effect(&self, name: &str) -> ToolEffect {
+        ToolEffect::files(name)
+    }
     async fn execute(
         &self,
         approved: ApprovedCall,
@@ -67,6 +70,12 @@ pub struct ShellExecutor {
 }
 #[async_trait]
 impl ApprovedExecutor for ShellExecutor {
+    fn effect(&self, name: &str) -> ToolEffect {
+        match name {
+            "bashOutput" => ToolEffect::Session,
+            _ => ToolEffect::External,
+        }
+    }
     async fn execute(
         &self,
         approved: ApprovedCall,
@@ -108,6 +117,14 @@ impl ApprovedExecutor for ShellExecutor {
                 let result = services::start(owner, command, &cwd, path.as_deref(), || {
                     cancel.is_cancelled() || approved.checkActive().is_err()
                 });
+                if let Err(error) = &result
+                    && matches!(
+                        error.kind(),
+                        std::io::ErrorKind::Interrupted | std::io::ErrorKind::TimedOut
+                    )
+                {
+                    approved.uncertain();
+                }
                 return finished(&approved, result.map_err(Into::into));
             }
             let timeout = args
@@ -129,6 +146,12 @@ impl ApprovedExecutor for ShellExecutor {
                     }
                 }),
             );
+            // 正常非零退出仍有进程回执；超时、被中断或丢失进程输出则不能假定未生效。
+            if let Err(error) = &result
+                && error.kind() != std::io::ErrorKind::InvalidInput
+            {
+                approved.uncertain();
+            }
             finished(&approved, result.map_err(Into::into))
         })
         .await?

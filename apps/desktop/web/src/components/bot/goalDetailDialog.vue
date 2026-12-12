@@ -47,7 +47,7 @@
             :step="1"
             :precision="0"
             size="small"
-            :disabled="actionsDisabled"
+            :disabled="actionsDisabled || resumeDisabled"
             aria-label="继续本段最多续跑轮数" />
         </div>
       </section>
@@ -81,7 +81,7 @@
         variant="ink"
         size="medium"
         compactTouch
-        :disabled="actionsDisabled"
+        :disabled="actionsDisabled || resumeDisabled"
         @click="onResume">
         <icon-player-play :size="16" aria-hidden="true" />
         <span>继续推进</span>
@@ -119,6 +119,7 @@ const props = defineProps<{
   goal: SessionGoalSnapshot;
   cancelling?: boolean;
   actionsDisabled?: boolean;
+  resumeDisabled?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -143,6 +144,7 @@ const statusLabel = computed(() => goalStatusLabel(props.goal));
 const summaryHeading = computed(() => goalSummaryHeading(props.goal));
 
 const pauseDescription = computed(() => {
+  if (isPaused.value && props.resumeDisabled) return "请先核实中断的操作再继续。终止目标后仍需核实这些操作。";
   if (!isPaused.value || !props.goal.pauseReason) return "";
   return goalPauseDescriptions[props.goal.pauseReason];
 });

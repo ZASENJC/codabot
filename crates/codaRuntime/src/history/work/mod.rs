@@ -5,6 +5,7 @@ mod attachments;
 mod coda;
 mod delete;
 mod messages;
+pub(crate) mod recovery;
 
 pub use delete::{DeleteTarget, deleteMessages};
 
@@ -60,19 +61,21 @@ fn blocksText(content: &Value, separator: &str) -> String {
 pub struct WorkHistory {
     rows: Vec<Value>,
     positions: HashMap<String, usize>,
+    origins: recovery::Origins,
 }
 
 impl WorkHistory {
     pub fn fromCoda(tree: &SessionFile) -> Result<Self> {
-        Self::index(coda::project(tree)?)
+        let (rows, origins) = coda::project(tree)?;
+        Self::index(rows, origins)
     }
 
     /// 输入含会话头。旧 pi v1/v2 的稳定 ID 升级与损坏行筛除由旧格式解码器完成。
     pub fn fromHostRows(rows: &[Value]) -> Result<Self> {
-        Self::index(rows.to_vec())
+        Self::index(rows.to_vec(), recovery::Origins::default())
     }
 
-    fn index(rows: Vec<Value>) -> Result<Self> {
+    fn index(rows: Vec<Value>, origins: recovery::Origins) -> Result<Self> {
         if !rows.first().is_some_and(|h| h["type"] == "session") {
             return Err(invalid);
         }
@@ -92,7 +95,7 @@ impl WorkHistory {
                 return Err(invalid);
             }
         }
-        Ok(Self { rows, positions })
+        Ok(Self { rows, positions, origins })
     }
 
     /// 第 0 行是宿主会话头，其余行保持全文件顺序，包括不可见的宿主条目。
@@ -215,8 +218,10 @@ impl WorkHistory {
             .filter(|r| isCustom(r, "codaRequestReceipt"))
             .filter_map(|r| r["data"]["requestId"].as_str())
             .collect();
-        let goal = crate::goal::reduceGoal(&branch, &self.rows)
-            .map(|record| crate::goal::projectGoal(&record, running && goalRunning));
+        let pending = !running && !self.recovery(leaf)?.is_empty();
+        let goal = crate::goal::reduceGoal(&branch, &self.rows).map(|record| {
+            crate::goal::projectGoalWithRecovery(&record, running && goalRunning, pending)
+        });
         let mut result = json!({"file":file, "name":self.name().unwrap_or(if fallback.is_empty() {"新对话"} else {&fallback}), "historyId":self.rows[0]["id"], "messages":messages, "leafId":leaf, "branches":branches, "requestReceipts":receipts, "stats":stats(&branch), "subAgents":children(&branch,running,activeChildren), "running":running, "archived":self.archived(), "goal":goal});
         if let Some(parent) = self
             .parentSession()
@@ -297,10 +302,15 @@ impl WorkHistory {
         entryId: &str,
     ) -> Result<(Option<&str>, Vec<Value>)> {
         let branch = self.branch(leaf)?;
-        let target = branch
+        let index = branch
             .iter()
-            .find(|r| r["id"] == entryId && isMessage(r, "user"))
+            .position(|r| r["id"] == entryId && isMessage(r, "user"))
             .ok_or(KernelError("INVALID_RESEND_TARGET"))?;
+        // 重发、回退都会切到目标用户消息之前，不能由此剪掉已生效操作的防重放依据。
+        if self.appliedAfter(&branch[index..]) {
+            return Err(KernelError("TOOL_ALREADY_APPLIED"));
+        }
+        let target = branch[index];
         let mentions = branch
             .iter()
             .rev()

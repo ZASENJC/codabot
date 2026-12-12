@@ -559,6 +559,20 @@ impl TurnApproval {
         Ok(state)
     }
 
+    pub(crate) fn receiptActive(
+        &self,
+        call: &ToolCall,
+        cancel: &CancellationToken,
+        changedBinding: bool,
+    ) -> bool {
+        // 变更绑定成功后原许可已经失效。只确认本次回执，下一次审查仍须匹配实时绑定。
+        if changedBinding {
+            !self.end.is_cancelled() && !cancel.is_cancelled() && !self.state.lock().closed
+        } else {
+            self.liveState(call, cancel).is_ok()
+        }
+    }
+
     fn grant(
         &self,
         call: &ToolCall,
@@ -864,6 +878,7 @@ impl TurnApproval {
             return Err(mismatch());
         }
         Ok(ApprovedCall {
+            dispatch: None,
             target: self.target.clone(),
             question: self.question.clone(),
             ownerIntent: self.intent,
@@ -984,6 +999,7 @@ impl TurnGuard {
 
 /// 一次已审定的调用。只能由 `TurnApproval::take` 产生，执行器只拿到这里的实际参数。
 pub struct ApprovedCall {
+    dispatch: Option<Arc<coda_kernel::ToolDispatch>>,
     ownerIntent: bool,
     ownerAccess: bool,
     ownerConfirmed: bool,
@@ -1001,6 +1017,16 @@ pub struct ApprovedCall {
 }
 
 impl ApprovedCall {
+    pub(crate) fn trackDispatch(&mut self, dispatch: Arc<coda_kernel::ToolDispatch>) {
+        dispatch.sent();
+        self.dispatch = Some(dispatch);
+    }
+    /// 执行器把超时或通信中断转成工具错误时，仍要保留真实的未知状态。
+    pub(crate) fn uncertain(&self) {
+        if let Some(dispatch) = &self.dispatch {
+            dispatch.uncertain();
+        }
+    }
     pub(crate) fn capabilityConfirmer(&self) -> CapabilityConfirmer {
         let preConfirmed = (self.ownerConfirmed && self.name == "pluginBuilder")
             .then(|| self.params.get("capabilities"))

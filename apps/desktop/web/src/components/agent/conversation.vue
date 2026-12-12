@@ -40,11 +40,37 @@
         :goal="visibleSessionGoal"
         :busy="busy || remoteRunning"
         :cancelling="cancellingGoal"
-        :disabled="locked"
+        :disabled="goalWriteDisabled"
+        :resumeDisabled="recoveryBlocked"
         @stop="stopMessage('user')"
         @resume="resumeGoal"
         @cancel="cancelGoal"
         @dismiss="dismissSessionGoal" />
+      <section
+        v-if="recoveryBlocked && !busy && !remoteRunning"
+        class="recoveryCard"
+        aria-label="核实中断的操作"
+        :aria-busy="syncingGoal || !!writingGoal">
+        <div role="status">
+          <strong>请核实中断的操作</strong>
+          <div v-if="recoveryStale">核实记录可能已变化，请刷新后再确认。</div>
+          <div v-else>请先检查实际结果。仍不确定时会保持暂停，全部核实后也不会自动执行。</div>
+        </div>
+        <actionButton v-if="recoveryStale" variant="secondary" size="medium" :loading="syncingGoal" @click="syncSessionGoal()">刷新</actionButton>
+        <div
+          v-for="item in recovery"
+          :key="JSON.stringify([item.intentId, item.callId, item.revision])"
+          class="recoveryItem"
+          role="group"
+          :aria-label="item.toolName">
+          <div><bdi class="toolName">{{ item.toolName }}</bdi> <bdi>{{ item.summary }}</bdi></div>
+          <div v-if="!recoveryStale" class="recoveryActions">
+            <actionButton variant="secondary" size="medium" :disabled="goalWriteDisabled" @click="resolveRecovery(item, 'applied')">已生效</actionButton>
+            <actionButton variant="secondary" size="medium" :disabled="goalWriteDisabled" @click="resolveRecovery(item, 'notApplied')">未生效</actionButton>
+            <actionButton size="medium" :disabled="goalWriteDisabled" @click="resolveRecovery(item, 'unknown')">仍不确定</actionButton>
+          </div>
+        </div>
+      </section>
       <botProgress
         v-if="scope.surface === 'harness'"
         harness
@@ -69,6 +95,7 @@
         :modelSaving="modelSaving"
         :busy="busy"
         :remoteRunning="remoteRunning"
+        :sendBlocked="sendBlocked"
         :appendable="appendable"
         :deletingId="deletingId ?? rewindingId ?? forkingId"
         :directory="directory"
@@ -95,6 +122,7 @@
 
 <script setup lang="ts">
 import spinnerIcon from "@/components/ui/spinnerIcon.vue";
+import actionButton from "@/components/ui/actionButton.vue";
 import { locale, translate } from "@coda/i18n/vue";
 import { computed, inject, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { runWorkbenchCall } from "@/lib/modeRoute";
@@ -150,11 +178,10 @@ const stream = createConversationStream(messages, { autoExpandThinking: scope.su
 const remoteRunning = ref(props.initialSession?.running ?? false);
 const stats = ref(props.initialSession?.stats);
 const contextUsage = ref(props.initialSession?.contextUsage);
-let latestSessionFile = props.sessionFile;
-let unmounted = false;
+const latestSessionFile = ref(props.sessionFile);
 
 function activeSessionFile(): string | undefined {
-  return props.sessionFile ?? latestSessionFile ?? props.initialSession?.file;
+  return props.sessionFile ?? latestSessionFile.value ?? props.initialSession?.file;
 }
 
 const busy = ref(false);
@@ -231,12 +258,11 @@ watch(dock, (element, _previous, onCleanup) => {
   onCleanup(() => observer.disconnect());
 }, { immediate: true });
 const voiceActive = ref(false);
-const locked = computed(() => props.disabled || modelSaving.value || busy.value || deletingId.value !== undefined || rewindingId.value !== undefined || forkingId.value !== undefined || restoringAttachment.value || voiceActive.value);
+const interactionLocked = computed(() => props.disabled || modelSaving.value || busy.value || deletingId.value !== undefined || rewindingId.value !== undefined || forkingId.value !== undefined || restoringAttachment.value || voiceActive.value);
 const editingId = ref<string>();
 // Coda 回复进行中可追加文字；等主人回答提问或授权时先答卡，不追加（服务端会把新消息当作结束提问另起一轮）。
 const appendingCount = ref(0);
 const asking = computed(() => messages.value.some(message => message.parts?.some(part => part.type === "tool" && part.tool.status === "running" && part.tool.question && !part.tool.question.answered)));
-const appendable = computed(() => scope.kind === "bot" && (busy.value || remoteRunning.value) && !asking.value && !props.disabled);
 let controller: AbortController | undefined;
 // 主人点了停止：与页面卸载、连接断开区分开，只有它会结束服务端的 Coda 回复与提问。
 let stopRequested = false;
@@ -269,7 +295,7 @@ function applyEvent(event: AgentEvent) {
       break;
     case "goalEvent": updateSessionGoal(event.goal, isGoalTerminal(event.goal)); break;
     case "session":
-      latestSessionFile = event.file;
+      latestSessionFile.value = event.file;
       emit("session", event.file);
       break;
     case "stats": {
@@ -397,7 +423,7 @@ function mergeMessage(previous: AgentMessage, next: AgentMessage): AgentMessage 
 
 // 后台进展（其他 bot 转达、例行任务）：本页不在发送、编辑或删除时，对齐服务端最新内容，复用已有消息与分段 ID 避免整行重建闪屏。
 function refresh(session: AgentConversation) {
-  if (busy.value || appendingCount.value > 0 || editingId.value !== undefined || deletingId.value !== undefined || rewindingId.value !== undefined || forkingId.value !== undefined || cancellingGoal.value) return false;
+  if (busy.value || appendingCount.value > 0 || editingId.value !== undefined || deletingId.value !== undefined || rewindingId.value !== undefined || forkingId.value !== undefined || writingGoal.value) return false;
   const unresolved = pendingSends.recover(session.requestReceipts);
   const used = new Set<AgentMessage>();
   const next = session.messages.map(item => {
@@ -442,6 +468,14 @@ function refresh(session: AgentConversation) {
 const {
   sessionGoal,
   cancellingGoal,
+  writingGoal,
+  goalWriteDisabled,
+  recovery,
+  recoveryStale,
+  recoveryBlocked,
+  syncingGoal,
+  resolveRecovery,
+  refreshOnConflict,
   goalMode,
   goalConfirmVisible,
   goalConfirmObjective,
@@ -460,12 +494,13 @@ const {
   cancelGoal,
   dispose: disposeSessionGoal,
 } = useSessionGoal({
+  active: () => props.active,
   initialSession: () => props.initialSession,
   directory,
   activeSessionFile,
   busy,
   remoteRunning,
-  locked,
+  locked: interactionLocked,
   editingId,
   hasSelectedModel: computed(() => Boolean(selectedModelChoice.value)),
   readDraftPrompt: () => input.value?.getDraft().prompt,
@@ -474,6 +509,10 @@ const {
   },
   onSettled: () => emit("settled"),
 });
+
+const sendBlocked = computed(() => recoveryBlocked.value || !!writingGoal.value);
+const locked = computed(() => interactionLocked.value || sendBlocked.value);
+const appendable = computed(() => scope.kind === "bot" && (busy.value || remoteRunning.value) && !asking.value && !props.disabled && !sendBlocked.value);
 
 defineExpose({
   receiveEvent,
@@ -494,6 +533,7 @@ defineExpose({
   focusInput: () => input.value?.focus(),
   scrollToBottom: () => list.value?.scrollToBottom(),
   isBusy: () => busy.value,
+  sendBlocked,
   hasMessages: () => messages.value.length > 0,
   hasPendingState: () =>
     busy.value
@@ -502,7 +542,7 @@ defineExpose({
     || deletingId.value !== undefined
     || rewindingId.value !== undefined
     || forkingId.value !== undefined
-    || cancellingGoal.value
+    || !!writingGoal.value
     || voiceActive.value
     || messages.value.some(item => !item.entryId && (
       (item.role === "user" && Boolean(item.error))
@@ -534,7 +574,7 @@ async function sendPrompt(prompt: string) {
 }
 
 function submitMessage() {
-  if (modelSaving.value) return;
+  if (modelSaving.value || sendBlocked.value) return;
   if (runLocalCommand()) return;
   if (busy.value || (scope.kind === "bot" && remoteRunning.value)) return appendMessage();
   if (editingId.value) return sendMessage(messages.value.find(item => item.id === editingId.value));
@@ -587,6 +627,7 @@ async function deleteMessage(item: AgentMessage) {
       && !(item.replyTo && message.role === "assistant" && !message.report && message.replyTo === item.replyTo)
       && !(item.role === "user" && item.entryId && message.role === "assistant" && !message.entryId && !message.report && message.replyTo === item.entryId));
   } catch (error) {
+    refreshOnConflict(error);
     const message = axios.isAxiosError<{ message?: string }>(error) ? error.response?.data?.message : undefined;
     toast.error(message || (error instanceof Error ? error.message : "删除消息失败"));
   } finally {
@@ -608,7 +649,7 @@ async function rewindMessage(item: AgentMessage) {
       { type: "warning", confirmButtonText: "回退", cancelButtonText: "取消" },
     )
     .catch(() => null);
-  if (!confirmed) return;
+  if (!confirmed || locked.value || remoteRunning.value) return;
   rewindingId.value = item.id;
   try {
     const { data } = await axios.post<{ code: number; data: AgentConversation; message?: string }>("/api/agent/rewind", {
@@ -625,6 +666,7 @@ async function rewindMessage(item: AgentMessage) {
     emit("settled");
     toast.success("已回退对话");
   } catch (error) {
+    refreshOnConflict(error);
     const message = axios.isAxiosError<{ message?: string }>(error) ? error.response?.data?.message : undefined;
     toast.error(message || (error instanceof Error ? error.message : "回退对话失败"));
   } finally {
@@ -651,6 +693,7 @@ async function forkMessage(item: AgentMessage) {
     emit("forked", data.data);
     toast.success("已创建对话分支");
   } catch (error) {
+    refreshOnConflict(error);
     const message = axios.isAxiosError<{ message?: string }>(error) ? error.response?.data?.message : undefined;
     toast.error(message || (error instanceof Error ? error.message : "创建对话分支失败"));
   } finally {
@@ -690,10 +733,7 @@ function stopMessage(reason: "user" | "detach" = "user") {
   if (scope.kind === "project" && reason === "user" && directory && sessionFile && streaming) {
     workStopFallbackTimer = window.setTimeout(() => {
       workStopFallbackTimer = undefined;
-      if (controller === activeController) {
-        activeController?.abort();
-        if (stoppingGoal) void syncSessionGoal(true);
-      }
+      if (controller === activeController) activeController?.abort();
     }, 1500);
     void fetch("/api/agent", {
       method: "POST",
@@ -705,18 +745,12 @@ function stopMessage(reason: "user" | "detach" = "user") {
         clearWorkStopFallbackTimer();
         activeController?.abort();
       }
-      // 服务端等本段续跑停稳（目标已写 paused、运行已注销）才返回，此时快照即最终状态；兜底中止可能已丢掉最终 goalEvent，
-      // 这里重读快照。停止落在预检阶段（回合尚未登记运行）时服务端不等待即返回，快照可能仍是运行中，
-      // 因此一律按原有上限等到非运行态；已停稳时首次读取即结束。已开始新回合则不再重读。
-      if (stoppingGoal && (!controller || controller === activeController)) {
-        abortGoalSync();
-        void syncSessionGoal(true);
-      }
+      // 通常由回合结束触发读取。若先断流、停止回执晚到，再对齐一次最终状态。
+      if (!controller && activeController?.signal.aborted) void syncSessionGoal();
     }).catch(() => {
       if (controller === activeController) {
         clearWorkStopFallbackTimer();
         activeController?.abort();
-        if (stoppingGoal) void syncSessionGoal(true);
       }
     });
     return;
@@ -724,12 +758,11 @@ function stopMessage(reason: "user" | "detach" = "user") {
   if (stoppingGoal) emit("reconnect");
   if (activeController) {
     activeController.abort();
-    if (scope.kind === "project" && stoppingGoal && reason === "user") void syncSessionGoal(true);
     return;
   }
   remoteRunning.value = false;
   compacting.value = false;
-  if (scope.kind === "project" && stoppingGoal && reason === "user") void syncSessionGoal(true);
+  if (scope.kind === "project" && stoppingGoal && reason === "user") void syncSessionGoal();
 }
 
 async function uploadAttachments(attachments: AgentAttachment[], directory: string, signal: AbortSignal) {
@@ -847,7 +880,6 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
   stopRequested = false;
   abortGoalSync();
   let detached = false;
-  let receivedFinalGoalEvent = false;
   busy.value = true;
   compacting.value = false;
   const now = new Date().toISOString();
@@ -946,7 +978,6 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
         continue;
       }
       if (event.type === "accepted" || event.type === "userMessage") pendingSends.settle(clientRequestId);
-      if (event.type === "goalEvent") receivedFinalGoalEvent = !event.goal.running;
       if (event.type === "error" && (event as { code?: unknown }).code === "leaseLost") confirmLeaseLost();
       switch (event.type) {
         case "accepted":
@@ -1052,25 +1083,25 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
       return;
     }
     finishStats(requestController.signal.aborted ? "cancelled" : "failed");
+    const needsRecovery = refreshOnConflict(error);
     if (resend && !resend.accepted) {
       messages.value = messages.value.filter(item => item !== reply);
       if (!requestController.signal.aborted) resend.failure = error instanceof Error && error.message ? error.message : "发送失败，请重试";
       return;
     }
+    // 终帧和重新打开会话后均可能先收到发送手势，后收到核实列表。回填前保留期间新写的草稿。
+    const restoreUnsentDraft = async () => {
+      if (!savedDraft || !userMessage || input.value !== instance || editingId.value !== undefined || instance.hasUserDraft()) return false;
+      messages.value = messages.value.filter(item => item !== userMessage);
+      await instance.restoreDraft(savedDraft, { focus: props.active });
+      return true;
+    };
     if (requestController.signal.aborted) {
       if (!accepted || !ownsStream) {
         if (!accepted && !forwarded) {
           messages.value = messages.value.filter(item => item !== reply);
           if (savedDraft && userMessage) {
-            const restorable = input.value === instance
-              && editingId.value === undefined
-              && !instance.hasUserDraft();
-            if (restorable) {
-              messages.value = messages.value.filter(item => item !== userMessage);
-              await instance.restoreDraft(savedDraft);
-            } else {
-              userMessage.error = "已取消发送";
-            }
+            if (!(await restoreUnsentDraft())) userMessage.error = "已取消发送";
           } else if (directResendSource && source) {
             source.error = source.unconfirmed ? (previousSourceError || "发送状态待确认") : "已取消发送";
           }
@@ -1093,8 +1124,9 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
       if (!accepted && !forwarded) {
         messages.value = messages.value.filter(item => item !== reply);
       }
+      const restored = needsRecovery && !accepted && !forwarded && await restoreUnsentDraft();
       if (directResendSource && source) source.error = message;
-      else if (userMessage) userMessage.error = message;
+      else if (userMessage && !restored) userMessage.error = message;
       toast.error(message);
     } else {
       currentReply.error = message;
@@ -1121,9 +1153,6 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
     busy.value = false;
     retryAttempt.value = undefined;
     controller = undefined;
-    if (scope.kind === "project" && !unmounted && !receivedFinalGoalEvent && ((posted && goalRequest) || sessionGoal.value?.running)) {
-      void syncSessionGoal(true);
-    }
     emit("settled");
   }
 }
@@ -1189,6 +1218,7 @@ async function appendMessage() {
     try {
       if (!failure || accepted || stopRequested || (!requestController.signal.aborted && !isStreamDetached(failure))) pendingSends.forget(clientRequestId);
       if (!failure || requestController.signal.aborted) return;
+      refreshOnConflict(failure);
       if (isStreamDetached(failure)) {
         if (!accepted) reconcileSend(clientRequestId, userMessage);
         else emit("reconnect");
@@ -1283,7 +1313,6 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
-  unmounted = true;
   clearWorkStopFallbackTimer();
   disposeSessionGoal();
   const draft = draftDirectory ? input.value?.draftToKeep() : undefined;
@@ -1321,7 +1350,8 @@ onBeforeUnmount(() => {
         margin: 0 auto var(--uiSpace8);
       }
 
-      .goalStatusBar {
+      .goalStatusBar,
+      .recoveryCard {
         width: calc(100% - var(--uiSpace48));
         max-width: 660px;
         margin: var(--uiSpace8) auto 0;
@@ -1333,6 +1363,50 @@ onBeforeUnmount(() => {
     display: flex;
     flex-shrink: 0;
     flex-direction: column;
+
+    .recoveryCard {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      justify-items: start;
+      gap: var(--uiSpace12);
+      box-sizing: border-box;
+      max-height: min(32dvh, 280px);
+      margin: 0 var(--uiSpace12) var(--uiSpace8);
+      padding: var(--uiSpace16);
+      overflow: auto;
+      overscroll-behavior: contain;
+      border-radius: var(--uiRadiusMd);
+      background: var(--uiBgSurface);
+      color: var(--uiTextSecondary);
+      font-size: var(--uiFontBodySm);
+      line-height: var(--uiLineBodySm);
+      overflow-wrap: anywhere;
+
+      strong {
+        color: var(--uiTextPrimary);
+        font-size: var(--uiFontTitleSm);
+        line-height: var(--uiLineTitleSm);
+        font-weight: 600;
+      }
+
+      .recoveryItem {
+        min-width: 0;
+        user-select: text;
+
+        .toolName {
+          color: var(--uiTextPrimary);
+          font-weight: 500;
+          margin-inline-end: var(--uiSpace4);
+        }
+
+        .recoveryActions {
+          display: flex;
+          flex-wrap: wrap;
+          gap: var(--uiSpace8);
+          margin-top: var(--uiSpace8);
+        }
+      }
+    }
 
     // 不透明、叠在消息流之上：内容滚到这里就被顶边盖住。
     &.covering {

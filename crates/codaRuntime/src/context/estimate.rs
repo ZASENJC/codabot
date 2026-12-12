@@ -1,4 +1,8 @@
-use super::{HistoryView, ProjectedMessage};
+use super::{
+    HistoryView, ProjectedMessage,
+    projection::{effectiveEdits, plainToolLengths},
+};
+use coda_kernel::transport::{toolAllowances, toolOutputReserve};
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -208,7 +212,7 @@ pub(super) fn assistantUsage(entry: &Value) -> Option<u64> {
     (total > 0).then_some(total)
 }
 
-fn historyTokens(view: HistoryView<'_>, live: Option<LiveSystem<'_>>) -> u64 {
+fn usageBase(view: HistoryView<'_>, live: Option<LiveSystem<'_>>) -> Option<(usize, u64)> {
     let last = view
         .branch
         .iter()
@@ -234,27 +238,75 @@ fn historyTokens(view: HistoryView<'_>, live: Option<LiveSystem<'_>>) -> u64 {
                     && time.zip(timestamp(r)).is_some_and(|(start, t)| t >= start)
             });
         if !deleted {
-            return tokens
-                + view.messages[index + 1..]
-                    .iter()
-                    .map(|r| messageTokens(&r.message))
-                    .sum::<u64>();
+            return Some((index + 1, tokens));
         }
     }
-    let body: u64 = view
-        .messages
-        .iter()
-        .map(|r| &r.message)
-        .filter(|m| live.is_none() || m["role"] != "system")
-        .map(messageTokens)
-        .sum();
-    body + live.map_or(0, |l| systemTokens(view.messages, l))
+    None
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct RequestLimits {
+    pub window: usize,
+    pub maxOutput: usize,
+    pub minimum: usize,
+}
+
+pub(super) struct Estimate {
+    pub tokens: u64,
+    pub needsCompaction: bool,
+}
+
+/// 实测用量已包含当时真正发送的旧回执。只估计此后的增量，待提交输入也只占一次固定额度。
+pub(super) fn historyTokens(
+    view: HistoryView<'_>,
+    live: Option<LiveSystem<'_>>,
+    limits: Option<RequestLimits>,
+    pending: u64,
+) -> Estimate {
+    let (start, base) = usageBase(view, live)
+        .unwrap_or_else(|| (0, live.map_or(0, |l| systemTokens(view.messages, l))));
+    let mut fixed = base.saturating_add(pending);
+    let tail = &view.messages[start..];
+    let lengths = if limits.is_some() && tail.iter().any(|r| r.message["role"] == "toolResult") {
+        plainToolLengths(view.messages, start, &effectiveEdits(view.branch))
+    } else {
+        Vec::new()
+    };
+    let mut sizes = Vec::new();
+    for (offset, row) in tail.iter().enumerate() {
+        if let Some(Some(length)) = lengths.get(start + offset) {
+            sizes.push(length.div_ceil(4));
+        } else if start != 0 || live.is_none() || row.message["role"] != "system" {
+            fixed = fixed.saturating_add(messageTokens(&row.message));
+        }
+    }
+    let Some(limits) = limits else {
+        return Estimate {
+            tokens: fixed,
+            needsCompaction: false,
+        };
+    };
+    let window = limits.window;
+    let Some(reserve) = toolOutputReserve(window, limits.maxOutput, limits.minimum) else {
+        return Estimate {
+            tokens: fixed.saturating_add(sizes.iter().sum::<usize>() as u64),
+            needsCompaction: false,
+        };
+    };
+    let protected = usize::try_from(fixed).unwrap_or(usize::MAX);
+    let allowed = toolAllowances(window, reserve, protected, &sizes);
+    let tools = allowed.as_ref().unwrap_or(&sizes).iter().sum::<usize>();
+    let tokens = fixed.saturating_add(tools as u64);
+    Estimate {
+        tokens,
+        needsCompaction: allowed.is_none() || tokens > (window - reserve) as u64,
+    }
 }
 
 pub fn contextTokens(view: HistoryView<'_>) -> u64 {
-    historyTokens(view, None)
+    historyTokens(view, None, None, 0).tokens
 }
 
 pub fn compactTokensBefore(view: HistoryView<'_>, live: LiveSystem<'_>) -> u64 {
-    historyTokens(view, Some(live))
+    historyTokens(view, Some(live), None, 0).tokens
 }

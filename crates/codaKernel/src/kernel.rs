@@ -2,7 +2,7 @@ use crate::{
     SessionFile,
     embedded::{EmbeddedEngine, ModelTransport, ToolHost},
     media::CheckedTools,
-    store::Store,
+    store::{Store, ToolDispatch},
 };
 use chrono::{DateTime, Utc};
 use coda_contracts::{CreateSession, CreateSessionStorage, ResumeSession, SessionHandle};
@@ -53,6 +53,9 @@ struct Disk {
 pub(crate) struct Record {
     pub tree: SessionFile,
     pub leaf: Option<String>,
+    // 仅指向本次原生运行中新提交的助手行，不从压缩投影或模型提供的标识推断。
+    pub intent: Option<usize>,
+    pub dispatch: Option<Arc<ToolDispatch>>,
     bytes: usize,
     // 宿主之后必须接到同一文件的字节（pending 行、重发回滚锚点）。内核写入不得占用。
     reserved: usize,
@@ -77,11 +80,17 @@ impl Record {
             return Err(KernelError("ESTALE"));
         }
         let length = self.tree.entries().len();
+        let mut intent = self.intent;
         let mut leaf = self.leaf.clone();
         let mut size = self.bytes;
         let budget = fileLimit.saturating_sub(self.reserved);
         let result = (|| {
             for mut row in rows {
+                if row["type"] == "message" {
+                    intent = (row["role"] == "assistant"
+                        && row["metadata"]["kernel"]["stopReason"] != "aborted")
+                        .then(|| self.tree.entries().len());
+                }
                 let id = uid();
                 if row["type"] == "compaction" {
                     row["firstKeptEntryId"] = json!(id);
@@ -107,12 +116,19 @@ impl Record {
                 if let Some((lease, _)) = &disk.ownership {
                     lease.renew()?;
                 }
-                disk.files.write(
-                    &disk.path,
-                    &snapshot,
-                    WriteMode::Atomic,
-                    Some(&disk.revision),
-                )?;
+                disk.files
+                    .write(
+                        &disk.path,
+                        &snapshot,
+                        WriteMode::Atomic,
+                        Some(&disk.revision),
+                    )
+                    .map_err(|error| match error {
+                        StorageError::Io(e) if e.kind() == std::io::ErrorKind::StorageFull => {
+                            KernelError("ENOSPC")
+                        }
+                        other => other.into(),
+                    })?;
                 disk.revision = sha(&snapshot);
             }
             Ok(())
@@ -121,6 +137,7 @@ impl Record {
             self.tree.truncate(length);
             return Err(error);
         }
+        self.intent = intent;
         self.leaf = leaf;
         self.bytes = size;
         Ok(self.revision().to_owned())
@@ -134,8 +151,10 @@ pub(crate) enum Operation {
     Run {
         id: String,
         finished: crate::embedded::CancellationToken,
-        inputError: Option<KernelError>,
         started: bool,
+        runtimeContext: Option<(usize, Box<crate::embedded::CustomMessage>)>,
+        appendError: Option<(&'static str, String)>,
+        inputError: Option<KernelError>,
     },
     Compact(u64),
 }
@@ -265,6 +284,8 @@ impl Kernel {
             bytes: tree.header().len() + 1,
             tree,
             leaf: None,
+            intent: None,
+            dispatch: None,
             reserved: 0,
             disk,
         };
@@ -366,6 +387,8 @@ impl Kernel {
         let record = Record {
             tree,
             leaf,
+            intent: None,
+            dispatch: None,
             bytes: bytes.len(),
             reserved: 0,
             disk,
@@ -407,6 +430,7 @@ impl Kernel {
         let tools = Arc::new(CheckedTools {
             inner: self.tools.clone(),
             workspace: self.workspace.clone(),
+            record: record.clone(),
         });
         let engine = EmbeddedEngine::new(store.clone(), tools, store);
         Arc::new(OpenSession {

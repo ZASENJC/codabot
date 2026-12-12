@@ -324,6 +324,7 @@ pub(crate) fn checkMessage(workspace: &str, message: &Message) -> Result<()> {
 pub(crate) struct CheckedTools {
     pub inner: Arc<dyn ToolHost>,
     pub workspace: Arc<str>,
+    pub record: Arc<parking_lot::Mutex<crate::kernel::Record>>,
 }
 impl ToolHost for CheckedTools {
     fn definitions(&self, session_id: &str, run_id: &str) -> anyhow::Result<Vec<ToolDefinition>> {
@@ -347,8 +348,13 @@ impl ToolHost for CheckedTools {
                 checkContent(&self.workspace, &result.content)?;
                 update(result)
             };
-            let result = self.inner.execute(call, &checked, cancel).await?;
+            let result = self.inner.execute(call, &checked, cancel.clone()).await?;
             checkContent(&self.workspace, &result.content)?;
+            if !cancel.is_cancelled()
+                && let Some(dispatch) = &self.record.lock().dispatch
+            {
+                dispatch.received(&call.call.id, &call.call.name);
+            }
             Ok(result)
         })
     }

@@ -5,8 +5,30 @@ use coda_contracts::{KernelContent, KernelToolResult};
 /// 工具执行过程中的增量进度回调。
 pub type UpdateSink = Arc<dyn Fn(KernelToolResult) + Send + Sync>;
 
+/// 只由实际登记的 Rust 执行器声明。插件清单、同名工具及模型参数不提供此权限。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ToolEffect {
+    ReadOnly,
+    Session,
+    External,
+}
+impl ToolEffect {
+    pub(crate) fn files(name: &str) -> Self {
+        match name {
+            "read" | "ls" | "glob" | "grep" => Self::ReadOnly,
+            _ => Self::External,
+        }
+    }
+}
+
 #[async_trait]
 pub trait ApprovedExecutor: Send + Sync {
+    fn effect(&self, _name: &str) -> ToolEffect {
+        ToolEffect::External
+    }
+    fn changesBinding(&self, _call: &ToolCall) -> bool {
+        false
+    }
     async fn execute(
         &self,
         approved: ApprovedCall,
@@ -32,7 +54,9 @@ impl DriverTools {
         }
     }
     pub fn insert(&mut self, descriptor: Value, executor: Arc<dyn ApprovedExecutor>) -> Result<()> {
-        let definition: e::ToolDefinition = serde_json::from_value(descriptor.clone())?;
+        let mut definition: e::ToolDefinition = serde_json::from_value(descriptor.clone())?;
+        // 契约的 KernelRecord 用 HashMap 存参数。只稳定模型副本的根键，保留 properties 顺序。
+        definition.parameters.sort_keys();
         ensure!(
             !definition.name.trim().is_empty()
                 && !self
@@ -136,6 +160,23 @@ pub(super) struct Callbacks {
     pub(super) cancel: CancellationToken,
 }
 impl Callbacks {
+    fn history(&self) -> Result<DriverHistory> {
+        self.history
+            .get()
+            .and_then(|h| h.upgrade())
+            .ok_or_else(|| anyhow!("SESSION_CLOSED"))
+    }
+    fn deny(&self, call: ToolCall, message: String) {
+        self.deniedCalls.lock().insert(
+            call.toolCallId,
+            DeniedCall {
+                name: call.name,
+                params: call.params,
+                revision: call.revision,
+                message,
+            },
+        );
+    }
     fn current(&self, session: &str, run: &str) -> Result<Arc<DriverTools>> {
         ensure!(
             session == self.session && *self.activeRun.read() == run && !self.cancel.is_cancelled(),
@@ -185,20 +226,21 @@ impl e::ToolHost for Callbacks {
         cancel: CancellationToken,
     ) -> e::BoxFuture<'a, Result<bool>> {
         Box::pin(async move {
-            let (call, _, validator) = self.lookup(call)?;
+            let (call, executor, validator) = self.lookup(call)?;
             self.host.beforeAction(&cancel).await?;
             if let Some(message) = formatSchemaErrors(&call.name, &validator, &call.params) {
-                // 参数不合 schema 时不进入 reviewToolCall 策略审查与授权签发，直接交由 execute 回传错误结果。
-                self.deniedCalls.lock().insert(
-                    call.toolCallId,
-                    DeniedCall {
-                        name: call.name,
-                        params: call.params,
-                        revision: call.revision,
-                        message,
-                    },
-                );
+                self.deny(call, message);
                 return Ok(true);
+            }
+            match self
+                .history()?
+                .checkCall(&call, executor.effect(&call.name), self.host.as_ref())
+            {
+                Err(KernelError("TOOL_ALREADY_APPLIED")) => {
+                    self.deny(call, "主人已核实该操作已生效，已跳过重复执行。如主人确需再次执行相同操作，请让主人在新会话中重新授权。".into());
+                    return Ok(true);
+                }
+                result => result?,
             }
             let reviewed = self.approval.review(&call, &cancel).await;
             ensure!(!cancel.is_cancelled(), "ABORTED");
@@ -206,15 +248,7 @@ impl e::ToolHost for Callbacks {
                 if denied.isToolError() {
                     // 策略硬拦截、主人点拒绝/取消或无提问通道：不签发许可，
                     // 由 execute 直接回传中文拒绝原因作为工具错误结果，避免内核写入裸 TOOL_DENIED 并强行中断整轮。
-                    self.deniedCalls.lock().insert(
-                        call.toolCallId,
-                        DeniedCall {
-                            name: call.name,
-                            params: call.params,
-                            revision: call.revision,
-                            message: denied.to_string(),
-                        },
-                    );
+                    self.deny(call, denied.to_string());
                     return Ok(true);
                 }
                 *self.toolFailure.lock() = Some(denied.to_string());
@@ -230,6 +264,7 @@ impl e::ToolHost for Callbacks {
         cancel: CancellationToken,
     ) -> e::BoxFuture<'a, Result<e::ToolResult>> {
         Box::pin(async move {
+            let run = &call.run_id;
             let (call, executor, validator) = self.lookup(call)?;
             if let Some(denied) = self.deniedCalls.lock().remove(&call.toolCallId) {
                 ensure!(!cancel.is_cancelled(), "ABORTED");
@@ -259,10 +294,26 @@ impl e::ToolHost for Callbacks {
             self.host
                 .beforeToolStart(&call.name, &call.toolCallId)
                 .await;
-            let approved = self.approval.take(&call)?;
+            let mut approved = self.approval.take(&call)?;
             approved.checkActive()?;
+            let history = self.history()?;
+            let dispatch = history.start(
+                run,
+                &call,
+                executor.effect(&call.name),
+                self.host.as_ref(),
+            )?;
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
             let child = cancel.child_token();
+            if let Some(dispatch) = &dispatch {
+                // pending 写入期间可能停止或撤权。尚未交给执行器时，合成回执可明确标记未派发。
+                ensure!(
+                    !self.cancel.is_cancelled() && !cancel.is_cancelled(),
+                    "ABORTED"
+                );
+                approved.checkActive()?;
+                approved.trackDispatch(dispatch.clone());
+            }
             let execute = executor.execute(
                 approved,
                 child.clone(),
@@ -294,6 +345,15 @@ impl e::ToolHost for Callbacks {
             if let Some(error) = failed {
                 return Err(error);
             }
+            if let Some(dispatch) = &dispatch {
+                let changed = executor.changesBinding(&call)
+                    && result.as_ref().is_ok_and(|r| r.is_error != Some(true));
+                if self.cancel.is_cancelled()
+                    || !self.approval.receiptActive(&call, &child, changed)
+                {
+                    dispatch.uncertain();
+                }
+            }
             let result = redactResult(result?);
             if !result
                 .content
@@ -303,11 +363,6 @@ impl e::ToolHost for Callbacks {
                 self.host.afterToolExecuted(&call.name).await;
                 return embedded(result);
             }
-            let history = self
-                .history
-                .get()
-                .and_then(|h| h.upgrade())
-                .ok_or_else(|| anyhow!("SESSION_CLOSED"))?;
             let host = self.host.clone();
             let scope = child.clone();
             let raw = self.single.then(|| json!(&result));

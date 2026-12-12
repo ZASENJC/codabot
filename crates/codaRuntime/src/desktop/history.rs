@@ -41,7 +41,7 @@ impl ManagementHost for DesktopHost {
         {
             return Err(TurnError::forbidden("共享连接不能访问 Coda 内部目录"));
         }
-        if matches!(action, WorkAction::GoalGet | WorkAction::GoalCancel) {
+        if matches!(action, WorkAction::GoalGet | WorkAction::GoalWrite) {
             let sessionFile = file.ok_or_else(|| TurnError::bad("缺少会话文件"))?;
             self.ensureGoalEligible(context, &workspace, sessionFile, false, true)?;
         }

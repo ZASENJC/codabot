@@ -25,7 +25,7 @@ impl Drop for GoalRunGuard<'_> {
 }
 
 struct GoalRoundStep {
-    outcome: RoundOutcome,
+    decision: RoundDecision,
     done: Option<Value>,
     fatalErrorFrame: Option<Value>,
 }
@@ -296,17 +296,15 @@ impl Execution {
         runner.setGoal(roundHandle.snapshot());
         runner.noteTainted(tainted);
 
-        let (requestsUsed, hadNonReadOnlySuccess) = self
-            .withDirectHistory(|history| {
-                let work = history.work()?;
-                let branch = work.branch(history.leaf())?;
-                Ok(summarizeRoundFromBranch(
-                    &branch,
-                    startBranchLen,
-                    runner.readOnlyTools(),
-                ))
-            })
-            .unwrap_or((0, false));
+        // 与空转判定共用轮末持锁快照。任何未决调用都优先暂停，不再启动下一轮。
+        let progress = self.withDirectHistory(|history| {
+            let work = history.work()?;
+            let branch = work.branch(history.leaf())?;
+            Ok((
+                summarizeRoundFromBranch(&branch, startBranchLen, runner.readOnlyTools()),
+                !work.recovery(history.leaf())?.is_empty(),
+            ))
+        });
 
         let frameLeaseLost = roundFatalError.as_ref().is_some_and(|frame| {
             matches!(
@@ -354,16 +352,31 @@ impl Execution {
             (None, None)
         };
 
+        let (requestsUsed, hadNonReadOnlySuccess) =
+            progress.as_ref().map(|(summary, _)| *summary).unwrap_or_default();
+        let decision = runner.afterRound(RoundOutcome {
+            requestsUsed,
+            hadNonReadOnlySuccess,
+            turnError: turnErrorMsg,
+            ownerDenied,
+            cancelled,
+            pageDetached,
+            isRoundZero,
+        });
+        let decision = match progress {
+            Ok((_, true)) if !leaseLost && !runner.goal().status.isTerminal() => {
+                RoundDecision::Pause {
+                    reason: PauseReason::Interrupted,
+                    summary: None,
+                }
+            }
+            Err(err) if matches!(decision, RoundDecision::Continue { .. }) => {
+                return Err(turnError(err));
+            }
+            _ => decision,
+        };
         Ok(GoalRoundStep {
-            outcome: RoundOutcome {
-                requestsUsed,
-                hadNonReadOnlySuccess,
-                turnError: turnErrorMsg,
-                ownerDenied,
-                cancelled,
-                pageDetached,
-                isRoundZero,
-            },
+            decision,
             done: roundDone,
             fatalErrorFrame,
         })
@@ -441,6 +454,7 @@ impl Execution {
             .readOnlyTools;
 
         let branch = workView.branch(history.leaf()).map_err(turnError)?;
+        workView.recoveryGate(history.leaf()).map_err(turnError)?;
         let existing = reduceGoal(&branch, workView.rows());
         let (initialEvent, initialGoal) =
             prepareGoalTransition(existing, goalInput, request.input.text(), nowIso())
@@ -497,7 +511,7 @@ impl Execution {
                 pendingDone = Some(done);
             }
             fatalErrorFrame = step.fatalErrorFrame;
-            runner.afterRound(step.outcome)
+            step.decision
         } else {
             let remaining = runner
                 .goal()
@@ -548,7 +562,9 @@ impl Execution {
                             Err(err) => {
                                 if !matches!(
                                     reason,
-                                    PauseReason::TurnError | PauseReason::PageDetached
+                                    PauseReason::TurnError
+                                        | PauseReason::PageDetached
+                                        | PauseReason::Interrupted
                                 ) {
                                     return Err(turnError(err));
                                 }
@@ -568,10 +584,12 @@ impl Execution {
                     output
                         .emit(goalEventFrame(GoalEventKind::Paused, &emittedGoal))
                         .await?;
-                    let terminal = if reason == PauseReason::TurnError {
-                        fatalErrorFrame.take().unwrap_or_else(
-                            || json!({"type": "error", "message": "服务暂时不可用，请稍后再试"}),
-                        )
+                    let terminal = if reason == PauseReason::TurnError
+                        || (reason == PauseReason::Interrupted && fatalErrorFrame.is_some())
+                    {
+                        fatalErrorFrame.take().unwrap_or_else(|| {
+                            json!({"type": "error", "message": "服务暂时不可用，请稍后再试"})
+                        })
                     } else if signals.cancelled.is_cancelled() {
                         json!({"type": "done", "cancelled": true})
                     } else {
@@ -650,7 +668,7 @@ impl Execution {
                         pendingDone = Some(done);
                     }
                     fatalErrorFrame = step.fatalErrorFrame;
-                    decision = runner.afterRound(step.outcome);
+                    decision = step.decision;
                 }
             }
         }

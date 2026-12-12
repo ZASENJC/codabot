@@ -3,7 +3,7 @@
 use super::{BuiltinCallContext, BuiltinToolOutput, BuiltinToolPlugin, BuiltinToolSpec, hostFailure};
 use crate::{
     driver::toolResult,
-    interactions::pageCallTimeout,
+    interactions::{PageFailure, pageCallTimeout},
     plugins::services::canvas,
     registry::tools::canvasOperations,
 };
@@ -176,11 +176,16 @@ impl BuiltinToolPlugin for CanvasPlugin {
             } else {
                 return Err(hostFailure(403, "FORBIDDEN", "当前宿主回合未开放工作台服务"));
             }
-            .map_err(|msg| {
+            .map_err(|failure| {
                 if ctx.cancel.is_cancelled() {
                     hostFailure(499, "CANCELLED", "工作台调用已取消")
                 } else {
-                    hostFailure(500, "UPSTREAM_ERROR", &msg)
+                    match failure {
+                        PageFailure::Rejected(msg) => hostFailure(500, "UPSTREAM_ERROR", msg),
+                        PageFailure::Interrupted(msg) => {
+                            hostFailure(500, "PAGE_RESULT_UNKNOWN", msg)
+                        }
+                    }
                 }
             })?;
 

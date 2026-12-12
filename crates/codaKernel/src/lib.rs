@@ -15,3 +15,4 @@ pub use coda::media as mediaEngine;
 pub use kernel::{Kernel, KernelError};
 pub use run::RunFrame;
 pub use session::SessionFile;
+pub use store::ToolDispatch;

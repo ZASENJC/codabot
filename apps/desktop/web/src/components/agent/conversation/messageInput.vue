@@ -191,7 +191,7 @@
                 <actionButton v-if="running && appendReady" class="sendButton stopButton" variant="brand" iconOnly compactTouch :aria-label="translate('停止生成')" :title="translate('停止生成')" @click="emit('stop')">
                   <icon-player-stop-filled :size="14" aria-hidden="true" />
                 </actionButton>
-                <actionButton class="sendButton" :variant="running && !appendReady ? 'brand' : 'ink'" iconOnly compactTouch :disabled="!running && locked" :aria-label="sendLabel" :title="sendLabel" @click="running && !appendReady ? emit('stop') : trySubmit()">
+                <actionButton class="sendButton" :variant="running && !appendReady ? 'brand' : 'ink'" iconOnly compactTouch :disabled="!running && (locked || sendBlocked)" :aria-label="sendLabel" :title="sendLabel" @click="running && !appendReady ? emit('stop') : trySubmit()">
                   <icon-player-stop-filled v-if="running && !appendReady" :size="14" aria-hidden="true" />
                   <icon-arrow-up v-else :size="16" aria-hidden="true" />
                 </actionButton>
@@ -203,7 +203,7 @@
           <actionButton v-if="running && appendReady" class="sendButton stopButton" variant="brand" iconOnly compactTouch :aria-label="translate('停止生成')" :title="translate('停止生成')" @click="emit('stop')">
             <icon-player-stop-filled :size="14" aria-hidden="true" />
           </actionButton>
-          <actionButton class="sendButton" :variant="running && !appendReady ? 'brand' : 'ink'" iconOnly compactTouch :disabled="!running && locked" :aria-label="sendLabel" :title="sendLabel" @click="onHarnessSendClick">
+          <actionButton class="sendButton" :variant="running && !appendReady ? 'brand' : 'ink'" iconOnly compactTouch :disabled="!running && (locked || sendBlocked)" :aria-label="sendLabel" :title="sendLabel" @click="onHarnessSendClick">
             <icon-player-stop-filled v-if="running && !appendReady" :size="14" aria-hidden="true" />
             <icon-arrow-up v-else :size="16" aria-hidden="true" />
           </actionButton>
@@ -282,7 +282,7 @@ import xSender, { type AnyTagProps } from "x-sender";
 import "x-sender/lib/XSender.css";
 import { createXSender, guardXSenderComposition } from "@coda/node-shared/xSenderComposition";
 
-const props = defineProps<{ active: boolean; disabled: boolean; modelSaving?: boolean; busy: boolean; remoteRunning: boolean; appendable?: boolean; deletingId?: string; directory?: string; contextUsage?: AgentContext; stats?: AgentStats; contextWindow: number; placeholder?: string; inputHistory?: string[]; showGoalToggle?: boolean; goalToggleDisabled?: boolean }>();
+const props = defineProps<{ active: boolean; disabled: boolean; modelSaving?: boolean; busy: boolean; remoteRunning: boolean; sendBlocked?: boolean; appendable?: boolean; deletingId?: string; directory?: string; contextUsage?: AgentContext; stats?: AgentStats; contextWindow: number; placeholder?: string; inputHistory?: string[]; showGoalToggle?: boolean; goalToggleDisabled?: boolean }>();
 const emit = defineEmits<{ submit: []; stop: []; openKeyboard: []; modelPicked: [pick: BotModelPick] }>();
 const selectedModel = defineModel<string>("selectedModel", { required: true });
 const reasoningEffort = defineModel<string>("reasoningEffort", { required: true });
@@ -1163,6 +1163,7 @@ function looksLikeCloudflareToken(text: string): boolean {
 }
 
 function trySubmit() {
+  if (props.sendBlocked) return;
   const rawPrompt = getDraftContent();
   if (draftQuotes.value.length && !rawPrompt.trim() && !draftAttachments.value.length && !hasQuoteReply.value) {
     toast.info("请输入针对引用内容的回复");

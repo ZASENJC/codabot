@@ -1,5 +1,5 @@
 use super::super::legacy::{restorePiEntry, restorePiHeader, viewValue};
-use super::{Result, array, copyField, invalid, text};
+use super::{Result, array, copyField, invalid, recovery::Origins, text};
 use chrono::DateTime;
 use coda_kernel::SessionFile;
 use serde_json::{Value, json, value::RawValue};
@@ -53,12 +53,19 @@ fn viewEntry(line: &str) -> Result<Value> {
     {
         extra["details"] = viewValue(details.get())?;
     }
-    if kind == "message"
-        && row["role"] == "assistant"
+    if (kind == "toolResult" || (kind == "message" && row["role"] == "assistant"))
         && let Some(kernel) = metadata.get("kernel").filter(|v| v.get().starts_with('{'))
     {
         let kernel: Fields = serde_json::from_str(kernel.get()).map_err(|_| invalid)?;
-        if kernel
+        if kind == "toolResult" {
+            for key in ["intentId", "outcome"] {
+                if let Some(raw) = kernel.get(key)
+                    && let Ok(value) = serde_json::from_str::<String>(raw.get())
+                {
+                    extra["kernel"][key] = json!(value);
+                }
+            }
+        } else if kernel
             .get("stopReason")
             .is_some_and(|v| serde_json::from_str::<String>(v.get()).is_ok_and(|s| s == "aborted"))
         {
@@ -197,7 +204,7 @@ fn unpackTool(message: &mut Value, details: &Value) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn project(tree: &SessionFile) -> Result<Vec<Value>> {
+pub(super) fn project(tree: &SessionFile) -> Result<(Vec<Value>, Origins)> {
     let header = viewValue(tree.header())?;
     let mut rows = Vec::with_capacity(tree.entries().len() + 1);
     rows.push(restorePiHeader(&header));
@@ -282,5 +289,5 @@ pub(super) fn project(tree: &SessionFile) -> Result<Vec<Value>> {
         models.insert(text(entry, "id"), model);
         rows.push(row);
     }
-    Ok(rows)
+    Ok((rows, Origins::fromCoda(&entries)))
 }

@@ -412,7 +412,10 @@ impl ApprovedExecutor for PluginExecutor {
             }
             Err(_) if stopped => bail!("工具调用已取消"),
             Err(error) if error.code == "CANCELLED" => bail!("工具调用已取消"),
-            Err(error) => Ok(approved.finish(failure(&error)?, false)),
+            Err(error) => {
+                approved.uncertain();
+                Ok(approved.finish(failure(&error)?, false))
+            }
         }
     }
 }

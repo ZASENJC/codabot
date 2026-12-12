@@ -11,7 +11,107 @@ use coda_protocol::embedded::{
 };
 use parking_lot::Mutex;
 use serde_json::{Value, json};
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DispatchState {
+    Prepared,
+    Sent,
+    Uncertain,
+    Received,
+    Saved,
+}
+
+/// 串行派发中的唯一凭据。只在本机传递，工具的 details、错误标志和文本均无权签发回执。
+pub struct ToolDispatch {
+    intentId: String,
+    callId: String,
+    name: String,
+    state: Mutex<DispatchState>,
+}
+impl ToolDispatch {
+    pub fn intentId(&self) -> &str {
+        &self.intentId
+    }
+    pub fn sent(&self) {
+        *self.state.lock() = DispatchState::Sent;
+    }
+    pub fn uncertain(&self) {
+        *self.state.lock() = DispatchState::Uncertain;
+    }
+    pub fn saved(&self) -> bool {
+        *self.state.lock() == DispatchState::Saved
+    }
+    pub(crate) fn received(&self, id: &str, name: &str) {
+        let mut state = self.state.lock();
+        if self.callId == id && self.name == name && *state == DispatchState::Sent {
+            *state = DispatchState::Received;
+        }
+    }
+
+    // 只有最终回调通过媒体检查才是权威回执。回调失败时嵌入引擎也会合成同形错误行。
+    fn annotate(&self, row: &mut Value) -> bool {
+        if row["type"] != "toolResult" || row["callId"] != self.callId || row["name"] != self.name {
+            return false;
+        }
+        let outcome = match *self.state.lock() {
+            DispatchState::Prepared => "notDispatched",
+            DispatchState::Received => "completed",
+            _ => "unknown",
+        };
+        row["metadata"]["kernel"] = json!({"intentId":self.intentId,"outcome":outcome});
+        outcome != "unknown"
+    }
+}
+
+impl crate::Kernel {
+    /// 此时引擎已保存助手意图，尚未派发。只核对该批原始行，不反复反序列化整份历史。
+    pub fn prepareDispatch(
+        &self,
+        sessionId: &str,
+        runId: &str,
+        callId: &str,
+        name: &str,
+        params: &Value,
+    ) -> Result<Arc<ToolDispatch>> {
+        let session = self.opened(sessionId)?;
+        if !matches!(&*session.operation.lock(), Operation::Run { id, .. } if id == runId) {
+            return Err(KernelError("UNKNOWN_RUN"));
+        }
+        let mut record = session.record.lock();
+        if record.dispatch.is_some() {
+            return Err(KernelError("TOOL_RECOVERY_REQUIRED"));
+        }
+        let mismatch = KernelError("TOOL_INTENT_MISMATCH");
+        let line = record
+            .tree
+            .entries()
+            .nth(record.intent.ok_or(mismatch)?)
+            .ok_or(mismatch)?;
+        let row: Value = serde_json::from_str(line).map_err(|_| mismatch)?;
+        let mut calls = row["content"]
+            .as_array()
+            .ok_or(mismatch)?
+            .iter()
+            .filter(|b| b["type"] == "toolCall" && b["callId"] == callId);
+        let call = calls.next().ok_or(mismatch)?;
+        if calls.next().is_some() || call["name"] != name || &call["args"] != params {
+            return Err(mismatch);
+        }
+        let dispatch = Arc::new(ToolDispatch {
+            intentId: row["id"].as_str().ok_or(mismatch)?.to_owned(),
+            callId: callId.to_owned(),
+            name: name.to_owned(),
+            state: Mutex::new(DispatchState::Prepared),
+        });
+        record.dispatch = Some(dispatch.clone());
+        Ok(dispatch)
+    }
+}
 
 /// 仅在引擎已独占该会话且本轮实际请求通过预检后，记录该次写入的审计字段。
 #[derive(Clone)]
@@ -56,6 +156,49 @@ impl Store {
             Err(KernelError("UNKNOWN_SESSION"))
         }
     }
+    // 独立压缩在读取 C3 时已排除运行上下文。轮内压缩接收的是内核生成的 User 投影，
+    // 只能按本轮已确认的位置与完整内容排除快照，不能按正文查找用户消息。
+    fn modelRequest<'a>(&self, request: &'a ModelRequest) -> Result<Cow<'a, ModelRequest>> {
+        let mut projected = Cow::Borrowed(request);
+        if request.purpose == crate::embedded::RequestPurpose::Compaction
+            && let Some(run) = &request.run_id
+        {
+            let index = match &*self.operation.lock() {
+                Operation::Run {
+                    id, runtimeContext, ..
+                } if id == run => {
+                    let Some((index, ctx)) = runtimeContext else {
+                        return Ok(projected);
+                    };
+                    if !matches!(request.messages.get(*index), Some(Message::User { content }) if content == &ctx.content)
+                    {
+                        return Err(KernelError("INVALID_CONTEXT_PROJECTION"));
+                    }
+                    *index
+                }
+                _ => return Err(KernelError("UNKNOWN_RUN")),
+            };
+            projected.to_mut().messages.remove(index);
+        }
+        Ok(projected)
+    }
+}
+
+// 与 NoHumanCode 的 model_projection 保持一致：连续的中止标记会合入前一个助手块。
+fn projectedPosition(messages: &[Message]) -> usize {
+    messages.len()
+        - messages
+            .windows(2)
+            .filter(|pair| {
+                matches!(
+                    pair,
+                    [
+                        Message::Assistant { .. } | Message::Aborted { .. },
+                        Message::Aborted { .. }
+                    ]
+                )
+            })
+            .count()
 }
 impl ModelTransport for Store {
     fn before_request<'a>(
@@ -96,7 +239,7 @@ impl ModelTransport for Store {
         {
             *started = true;
         }
-        if let Err(error) = self.model.preflight(request) {
+        if let Err(error) = self.model.preflight(self.modelRequest(request)?.as_ref()) {
             if let Some(typed) = error.downcast_ref::<KernelError>()
                 && let Operation::Run { id, inputError, .. } = &mut *self.operation.lock()
                 && request.run_id.as_ref() == Some(id)
@@ -128,7 +271,8 @@ impl ModelTransport for Store {
         cancel: CancellationToken,
     ) -> BoxFuture<'a, anyhow::Result<ModelReply>> {
         Box::pin(async move {
-            let reply = self.model.complete(request, emit, cancel).await?;
+            let request = self.modelRequest(request)?;
+            let reply = self.model.complete(request.as_ref(), emit, cancel).await?;
             // 来源四：模型回复的助手块。
             media::checkBlocks(&self.workspace, &reply.blocks)?;
             let audit = self.audit.lock();
@@ -144,53 +288,65 @@ impl ModelTransport for Store {
         })
     }
 }
-struct UnfinishedTail {
-    pending: Vec<(String, String)>,
-    trailingCtx: Option<crate::embedded::CustomMessage>,
-}
-
-fn unfinishedTailCalls(messages: &[Message]) -> Option<UnfinishedTail> {
-    let mut pending: Vec<(String, String)> = Vec::new();
-    let mut trailingCtx = None;
+/// 与嵌入内核的 validate_history 同步。只修末尾缺少回执的批次，歧义或中间断裂交给内核拒绝。
+fn interruptedToolRows(messages: &[Message]) -> Result<Vec<Value>> {
+    let mut seen = HashSet::new();
+    let mut pending = HashMap::new();
+    let mut trailingContext = None;
     for message in messages {
         match message {
-            Message::Assistant { blocks } => {
-                if !pending.is_empty() {
-                    return None;
+            Message::Tool { call_id, name, .. } => {
+                if trailingContext.is_some()
+                    || pending.remove(call_id).map(|(_, expected)| expected) != Some(name)
+                {
+                    return Ok(Vec::new());
                 }
-                trailingCtx = None;
-                for block in blocks {
+            }
+            Message::Custom(ctx)
+                if !pending.is_empty() && ctx.custom_type == "codaRuntimeContext" =>
+            {
+                trailingContext = Some(message);
+            }
+            _ if !pending.is_empty() => return Ok(Vec::new()),
+            Message::Assistant { blocks } => {
+                for (index, block) in blocks.iter().enumerate() {
                     if let Block::ToolCall { call } = block {
-                        pending.push((call.id.clone(), call.name.clone()));
+                        if call.id.trim().is_empty()
+                            || call.name.trim().is_empty()
+                            || !seen.insert(&call.id)
+                        {
+                            return Ok(Vec::new());
+                        }
+                        pending.insert(&call.id, (index, &call.name));
                     }
                 }
             }
-            Message::Tool { call_id, name, .. } => {
-                if trailingCtx.is_some() {
-                    return None;
-                }
-                let pos = pending
-                    .iter()
-                    .position(|(id, n)| id == call_id && n == name)?;
-                pending.remove(pos);
-            }
-            Message::Custom(custom)
-                if !pending.is_empty() && custom.custom_type == "codaRuntimeContext" =>
-            {
-                trailingCtx = Some(custom.clone());
-            }
-            _ => {
-                if !pending.is_empty() {
-                    return None;
-                }
-                trailingCtx = None;
-            }
+            _ => {}
         }
     }
-    (!pending.is_empty()).then_some(UnfinishedTail {
-        pending,
-        trailingCtx,
-    })
+    let mut missing: Vec<_> = pending.into_iter().collect();
+    missing.sort_unstable_by_key(|(_, (index, _))| *index);
+    let mut rows = Vec::with_capacity(missing.len() + usize::from(trailingContext.is_some()));
+    for (id, (_, name)) in missing {
+        let mut row = messageRow(&Message::Tool {
+            call_id: id.clone(),
+            name: name.clone(),
+            result: coda_protocol::embedded::ToolResult {
+                content: vec![Content::Text {
+                    text: "未收到工具结果，操作可能已执行。请先核实实际状态，不要直接重试。".into(),
+                }],
+                details: Value::Null,
+                is_error: true,
+            },
+        })?;
+        row["metadata"]["kernel"] = json!({"outcome":"unknown"});
+        rows.push(row);
+    }
+    // 历史只投影最后一条运行上下文。把它移到回执之后，避免隔开工具意图与回执。
+    if let Some(ctx) = trailingContext {
+        rows.push(messageRow(ctx)?);
+    }
+    Ok(rows)
 }
 
 impl SessionStore for Store {
@@ -199,59 +355,32 @@ impl SessionStore for Store {
             self.checkSession(id)?;
             let record = self.record.clone();
             let workspace = self.workspace.clone();
-            // 仅在初始加载/独立压缩/空闲态允许补全末尾未闭环工具调用；回合内二次 load（如回合内压缩）绝不写盘。
-            let (compact, canRepair) = {
-                let mut op = self.operation.lock();
-                match &mut *op {
-                    Operation::Idle => (false, true),
-                    Operation::Compact(_) => (true, true),
-                    Operation::Run { started, .. } => {
-                        let firstLoad = !*started;
-                        *started = true;
-                        (false, firstLoad)
-                    }
-                }
+            let (compact, canRepair) = match &mut *self.operation.lock() {
+                Operation::Run { started, .. } => (false, !std::mem::replace(started, true)),
+                Operation::Compact(_) => (true, true),
+                Operation::Idle => (false, true),
             };
             let snapshot = tokio::task::spawn_blocking(move || -> Result<Snapshot> {
                 let mut rec = record.lock();
-                let mut messages = history::messages(&rec, compact)?;
-                // 来源五：读回的会话历史。写盘补全前先校验既有媒体路径，避免掩盖损坏历史。
+                // 来源五：校验既有媒体路径后才允许追加。轮内压缩重载不再补写。
+                let (mut messages, missingReceipts) = history::messages(&rec, compact)?;
                 for message in &messages {
                     media::checkMessage(&workspace, message)?;
                 }
-                if canRepair {
-                    let scanMessages = if compact {
-                        history::messages(&rec, false).ok()
-                    } else {
-                        None
-                    };
-                    if let Some(UnfinishedTail {
-                        pending,
-                        trailingCtx,
-                    }) = unfinishedTailCalls(scanMessages.as_deref().unwrap_or(&messages))
-                    {
-                        let mut repairRows =
-                            Vec::with_capacity(pending.len() + usize::from(trailingCtx.is_some()));
-                        for (callId, name) in pending {
-                            let toolMsg = Message::Tool {
-                                call_id: callId,
-                                name,
-                                result: coda_protocol::embedded::ToolResult {
-                                    content: vec![Content::Text {
-                                        text: "工具执行被中断（应用异常退出），结果未知".into(),
-                                    }],
-                                    details: Value::Null,
-                                    is_error: true,
-                                },
-                            };
-                            repairRows.push(messageRow(&toolMsg)?);
+                if canRepair && missingReceipts {
+                    let mut rows = interruptedToolRows(&messages)?;
+                    // 独立压缩会省略运行上下文。仅发现缺口时按续聊视图重核并保留它。
+                    if compact && !rows.is_empty() {
+                        let (full, _) = history::messages(&rec, false)?;
+                        for message in &full {
+                            media::checkMessage(&workspace, message)?;
                         }
-                        if let Some(ctx) = trailingCtx {
-                            repairRows.push(messageRow(&Message::Custom(ctx))?);
-                        }
+                        rows = interruptedToolRows(&full)?;
+                    }
+                    if !rows.is_empty() {
                         let expected = rec.revision().to_owned();
-                        rec.save(&expected, repairRows)?;
-                        messages = history::messages(&rec, compact)?;
+                        rec.save(&expected, rows)?;
+                        messages = history::messages(&rec, compact)?.0;
                     }
                 }
                 Ok(Snapshot {
@@ -262,25 +391,33 @@ impl SessionStore for Store {
             .await?;
             // EmbeddedEngine 的运行流只回 SESSION_LOAD。沿用当轮的错误槽保留这项可操作诊断。
             if let Err(error) = &snapshot
+                && (matches!(*error, KernelError("UNSUPPORTED_SYSTEM_HISTORY") | media::invalidPath)
+                    || storageFailure(*error).is_some())
                 && let Operation::Run { inputError, .. } = &mut *self.operation.lock()
-                && matches!(
-                    error.0,
-                    "UNSUPPORTED_SYSTEM_HISTORY"
-                        | "INVALID_MEDIA_PATH"
-                        | "SESSION_TOO_LARGE"
-                        | "ESTALE"
-                        | "LEASE_LOST"
-                        | "leaseLost"
-                        | "EACCES"
-                        | "EPERM"
-                        | "EIO"
-                        | "ENOSPC"
-                        | "SESSION_WRITE"
-                )
             {
                 *inputError = Some(*error);
             }
-            Ok(snapshot?)
+            let mut snapshot = snapshot?;
+            if let Operation::Run { runtimeContext, .. } = &mut *self.operation.lock() {
+                let messages = &mut snapshot.messages;
+                if canRepair {
+                    *runtimeContext =
+                        messages
+                            .iter()
+                            .enumerate()
+                            .find_map(|(i, message)| match message {
+                                Message::Custom(ctx) if ctx.custom_type == "codaRuntimeContext" => {
+                                    Some((projectedPosition(&messages[..i]), Box::new(ctx.clone())))
+                                }
+                                _ => None,
+                            });
+                } else if let Some((index, ctx)) = runtimeContext {
+                    // 成功压缩后的重载只在本轮内存中接回快照，不另写 C3 或改动修订号。
+                    *index = projectedPosition(messages);
+                    messages.push(Message::Custom((**ctx).clone()));
+                }
+            }
+            Ok(snapshot)
         })
     }
     fn append<'a>(
@@ -302,12 +439,69 @@ impl SessionStore for Store {
                 .lock()
                 .clone()
                 .ok_or(KernelError("MISSING_MODEL_AUDIT"))?;
-            let rows = rows(entries, &audit)?;
+            let mut rows = rows(entries, &audit)?;
             let (record, expected) = (self.record.clone(), expected.to_owned());
-            Ok(tokio::task::spawn_blocking(move || record.lock().save(&expected, rows)).await??)
+            let saved = tokio::task::spawn_blocking(move || {
+                let mut record = record.lock();
+                let settled = record
+                    .dispatch
+                    .as_ref()
+                    .is_some_and(|dispatch| rows.iter_mut().any(|row| dispatch.annotate(row)));
+                let saved = record.save(&expected, rows);
+                if saved.is_ok()
+                    && settled
+                    && let Some(dispatch) = record.dispatch.take()
+                {
+                    *dispatch.state.lock() = DispatchState::Saved;
+                }
+                saved
+            })
+            .await?;
+            // 引擎把保存失败统一变成 SESSION_APPEND。只给发起这次写入的运行保留脱敏诊断。
+            if let Err(error) = &saved
+                && let Operation::Run {
+                    id, appendError, ..
+                } = &mut *self.operation.lock()
+                && audit.runId.as_ref() == Some(id)
+            {
+                *appendError = Some(appendFailure(*error, entries));
+            }
+            Ok(saved?)
         })
     }
 }
+
+pub(crate) fn storageFailure(error: KernelError) -> Option<&'static str> {
+    Some(match error.0 {
+        "SESSION_TOO_LARGE" | "EFBIG" => "会话文件已达到大小上限。",
+        "ESTALE" => "会话内容已被其他操作更改。",
+        "leaseLost" | "LEASE_LOST" => "当前客户端已失去工作区占用权。",
+        "EACCES" | "EPERM" => "没有写入会话文件的权限。",
+        "ENOSPC" => "磁盘空间不足。",
+        "SESSION_WRITE" | "EIO" => "写入会话文件失败，请检查磁盘状态。",
+        _ => return None,
+    })
+}
+
+fn appendFailure(error: KernelError, entries: &[Entry]) -> (&'static str, String) {
+    let reason = storageFailure(error).unwrap_or_default();
+    let code = if reason.is_empty() {
+        "SESSION_APPEND"
+    } else {
+        error.0
+    };
+    let detail = match entries.first() {
+        Some(Entry::Message(Message::Tool { .. })) => {
+            "工具结果未能保存。操作可能已生效，请先核实实际结果，避免重复执行。"
+        }
+        Some(Entry::Message(Message::User { .. } | Message::Custom(_))) => {
+            "本批输入未能保存，未发送给模型。"
+        }
+        _ => "本次会话记录未能保存。",
+    };
+    (code, format!("{reason}{detail}"))
+}
+
 fn contentRow(p: &Content) -> Value {
     match p {
         Content::Text { text } => json!({"type":"text","text":text}),

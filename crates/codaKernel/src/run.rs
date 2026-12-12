@@ -214,8 +214,10 @@ impl Kernel {
             *operation = Operation::Run {
                 id: runId.clone(),
                 finished: finished.clone(),
-                inputError: None,
                 started: false,
+                runtimeContext: None,
+                appendError: None,
+                inputError: None,
             };
             source
         };
@@ -237,7 +239,16 @@ impl Kernel {
                     next => next,
                 }.map(|mut next| {
                     if let Event::Error { code, message } = &mut next
-                        && matches!(code.as_str(), "MODEL_PREFLIGHT" | "SESSION_LOAD")
+                        && code == "SESSION_APPEND"
+                        && let Operation::Run { id, appendError, .. } = &mut *session.operation.lock()
+                        && id == &runId
+                        && let Some((cause, detail)) = appendError.take()
+                    {
+                        *code = cause.to_owned();
+                        *message = detail;
+                    }
+                    if let Event::Error { code, message } = &mut next
+                        && matches!(code.as_str(), "MODEL_PREFLIGHT" | "COMPACTION_PREFLIGHT" | "SESSION_LOAD")
                         && let Operation::Run { id, inputError, .. } =
                             &mut *session.operation.lock()
                         && id == &runId
@@ -245,6 +256,7 @@ impl Kernel {
                     {
                         *code = error.0.to_owned();
                         *message = match error.0 {
+                            crate::transport::messageLimitCode => crate::transport::messageLimitHint,
                             "MODEL_CONTEXT_LIMIT" => "当前对话已达到所选模型的上下文上限。请压缩对话、新建对话或选择更大窗口的模型。",
                             "MODEL_RESPONSES_MIN_OUTPUT" => "所选协议至少需要 16 个输出 token，请提高输出上限或压缩对话。",
                             "MODEL_THINKING_BUDGET" => "剩余输出预算不足以启用思考。请关闭思考、压缩对话或提高输出上限。",
@@ -258,7 +270,7 @@ impl Kernel {
                             "ESTALE" => "会话状态已变更，请重试或重新打开会话。",
                             "ENOSPC" => "磁盘空间不足，无法写入会话文件。",
                             "SESSION_WRITE" | "EIO" => "写入会话文件失败，请检查磁盘状态后重试。",
-                            _ => error.0,
+                            _ => crate::store::storageFailure(error).unwrap_or(error.0),
                         }.to_owned();
                     }
                     event(next)
