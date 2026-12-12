@@ -163,7 +163,7 @@ private final class ArticlePage: TextPage {
         navigationItem.rightBarButtonItems = [
             UIBarButtonItem(image: icon("ellipsis"), menu: menu),
             buttonItem(saved ? "bookmark.fill" : "bookmark", saved ? "取消收藏" : "收藏") { [weak self] in self?.toggle("bookmarked", !saved) },
-            buttonItem("sparkles", "AI 伴读") { [weak self] in self?.commentary() }
+            UIBarButtonItem(title: "AI 伴读", image: icon("sparkles"), menu: commentaryMenu())
         ]
     }
 
@@ -189,35 +189,36 @@ private final class ArticlePage: TextPage {
         onChange?()
     }
 
-    private func commentary() {
-        let rows = [Item("深度解读", id: "deep"), Item("轻松聊聊", id: "gossip"), Item("犀利点评", id: "roast")]
-        choose("AI 伴读 · 可能使用模型额度", rows: rows) { [weak self] selection in
-            guard let self, let tone = selection.first else { return }
-            performTask { [self] in
-                let models = try await self.api.models()
+    private func commentaryMenu() -> UIMenu {
+        let modes = [("深度解读", "deep"), ("轻松聊聊", "gossip"), ("犀利点评", "roast")]
+        return UIMenu(title: "AI 伴读 · 可能使用模型额度", children: modes.map { title, tone in
+            UIMenu(title: title, children: [ModelMenu.deferred { [weak self] in
+                guard let self else { return [] }
+                let models = try await api.models()
                 guard !models.isEmpty else { throw ServiceError("电脑账号当前没有可用模型") }
-                self.choose("选择模型", rows: models.map { Item($0.label, $0.providerLabel, id: $0.modelId) }) { [weak self] ids in
-                    guard let self, let model = ids.first else { return }
-                    let page = TextPage("AI 伴读", text: "")
-                    self.sheet(page)
-                    let task = page.performTask { [weak page, api = self.api, articleId = self.articleId] in
-                        var content = ""
-                        var done = false
-                        try await api.stream(.newsItemsCommentary(articleId), NewsCompanion(modelId: model, kind: "commentary", tone: tone).fields()) { e in
-                            switch e.text("type") {
-                            case "delta": content += e.text("delta")
-                            case "done": content = e.text("content", content); done = true
-                            case "error": throw ServiceError(e.text("message", "伴读失败"))
-                            default: return
-                            }
-                            page?.editor.text = content
-                        }
-                        if !done { throw ServiceError("伴读中断，未自动重试") }
-                        page?.editor.attributedText = content.renderedMarkdown(font: .preferredFont(forTextStyle: .body))
-                    }
-                    page.close = { task.cancel() }
+                return ModelMenu.choices(models) { [weak self] model in self?.commentary(model, tone) }
+            }])
+        })
+    }
+
+    private func commentary(_ model: String, _ tone: String) {
+        let page = TextPage("AI 伴读", text: "")
+        self.sheet(page)
+        let task = page.performTask { [weak page, api = self.api, articleId = self.articleId] in
+            var content = ""
+            var done = false
+            try await api.stream(.newsItemsCommentary(articleId), NewsCompanion(modelId: model, kind: "commentary", tone: tone).fields()) { e in
+                switch e.text("type") {
+                case "delta": content += e.text("delta")
+                case "done": content = e.text("content", content); done = true
+                case "error": throw ServiceError(e.text("message", "伴读失败"))
+                default: return
                 }
+                page?.editor.text = content
             }
+            if !done { throw ServiceError("伴读中断，未自动重试") }
+            page?.editor.attributedText = content.renderedMarkdown(font: .preferredFont(forTextStyle: .body))
         }
+        page.close = { task.cancel() }
     }
 }

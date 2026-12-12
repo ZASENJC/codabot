@@ -372,16 +372,19 @@ final class BotPage: ConversationPage {
         present(alert, animated: true)
     }
 
-    override func pickModel() {
-        if room {
-            let members = current["members"] as? [String] ?? []
-            let choices = bots.filter { members.contains($0.text("file")) }.map { Item($0.text("name"), id: $0.text("name")) }
-            choose("提及成员", rows: choices) { [weak self] names in
-                guard let self, let name = names.first else { return }
+    override var modelContext: String { generation.uuidString }
+    override func modelActions() async throws -> [UIMenuElement] {
+        guard room else { return try await super.modelActions() }
+        let members = current["members"] as? [String] ?? []
+        let token = generation
+        return bots.filter { members.contains($0.text("file")) }.map { member in
+            let name = member.text("name")
+            return UIAction(title: name, image: icon("at")) { [weak self] _ in
+                guard let self, generation == token, canWrite else { return }
                 field.insertText("@\(name) ")
                 field.becomeFirstResponder()
             }
-        } else { super.pickModel() }
+        }
     }
 
     override func selectModel(_ id: String) async throws {

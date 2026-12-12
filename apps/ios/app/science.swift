@@ -272,24 +272,24 @@ private final class DiscussionPage: ConversationPage {
         render(true)
     }
 
-    override func pickModel() {
-        if !round { super.pickModel(); return }
-        performTask { [self] in
-            catalog = try await api.models()
-            guard catalog.count >= 2 else { throw ServiceError("圆桌需要两个不同的账号模型") }
-            choose("研讨席位 · 首个模型兼任综合", rows: catalog.map { m in Item(m.label, m.providerLabel, id: m.modelId) },
-                   multiple: true, selected: seats.map { $0.text("modelId") }) { [weak self] ids in
-                guard let self else { return }
-                guard (2...4).contains(ids.count) else { showError(ServiceError("请选择 2 至 4 个不同模型")); return }
-                let roles = ["方法论", "反方审阅", "实证分析", "跨学科视角"]
-                do {
-                    seats = try ids.enumerated().map { index, id in
-                        try ScienceSeat(seatId: "seat\(index + 1)", roleName: roles[index], modelId: id).fields()
-                    }
-                } catch { showError(error); return }
-                moderator = ["modelId": ids[0]]
-                modelButton.setTitle("\(ids.count) 个席位", for: .normal)
-            }
+    override func modelActions() async throws -> [UIMenuElement] {
+        guard round else { return try await super.modelActions() }
+        catalog = try await api.models()
+        guard catalog.count >= 2 else { throw ServiceError("圆桌需要两个不同的账号模型") }
+        let choices = catalog.map { Item($0.label, $0.providerLabel, id: $0.modelId) }
+        let available = Set(catalog.map(\.modelId))
+        let selected = seats.map { $0.text("modelId") }.filter { available.contains($0) }
+        return ModelMenu.multiple(choices, selected: selected, title: "选择 2 至 4 个席位，首个模型兼任综合") { [weak self] ids in
+            guard let self, canWrite, !busy else { return }
+            guard (2...4).contains(ids.count) else { showError(ServiceError("请选择 2 至 4 个不同模型")); return }
+            let roles = ["方法论", "反方审阅", "实证分析", "跨学科视角"]
+            do {
+                seats = try ids.enumerated().map { index, id in
+                    try ScienceSeat(seatId: "seat\(index + 1)", roleName: roles[index], modelId: id).fields()
+                }
+            } catch { showError(error); return }
+            moderator = ["modelId": ids[0]]
+            modelButton.setTitle("\(ids.count) 个席位", for: .normal)
         }
     }
 

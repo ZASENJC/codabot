@@ -169,10 +169,11 @@ final class ProviderEditor: UITableViewController, UITextFieldDelegate, UIAdapti
         case .test: config.text = "测试模型"; config.image = icon("play.circle")
         case .catalog:
             config.text = "从列表选择模型"; config.image = icon("list.bullet")
-            cell.accessoryType = .disclosureIndicator
+            cell.accessoryView = modelPicker(for: .catalog)
         case .remove: config.text = "删除供应商"; config.image = icon("trash")
         default: break
         }
+        if row == .test && ids.count > 1 { cell.accessoryView = modelPicker(for: .test) }
         if active == row {
             config.text = "正在测试…"
             let spinner = UIActivityIndicatorView(style: .medium)
@@ -197,8 +198,12 @@ final class ProviderEditor: UITableViewController, UITextFieldDelegate, UIAdapti
         case .secret: secret.becomeFirstResponder()
         case .models: models.becomeFirstResponder()
         case .format: protocolPicker.performPrimaryAction()
-        case .connection, .test: if active == nil { test(row) }
-        case .catalog: chooseModels()
+        case .connection: if active == nil { test(row) }
+        case .test, .catalog:
+            guard active == nil else { return }
+            if let button = tableView.cellForRow(at: index)?.accessoryView as? UIButton {
+                button.performPrimaryAction()
+            } else if row == .test { test(row) }
         case .remove: removeProvider()
         }
     }
@@ -220,6 +225,11 @@ final class ProviderEditor: UITableViewController, UITextFieldDelegate, UIAdapti
             status.removeValue(forKey: .test)
             if field !== models { status.removeAll(); catalog.removeAll() }
             if old { refreshResults() }
+            else if field === models, let row = groups[2].firstIndex(of: .test),
+                    let cell = tableView.cellForRow(at: IndexPath(row: row, section: 2)) {
+                if ids.count > 1 && cell.accessoryView == nil { cell.accessoryView = modelPicker(for: .test) }
+                if ids.count <= 1 { cell.accessoryView = nil }
+            }
         }
         updateSave()
     }
@@ -238,35 +248,40 @@ final class ProviderEditor: UITableViewController, UITextFieldDelegate, UIAdapti
         updateSave()
     }
 
-    private func chooseModels() {
-        let options = catalog.map { Item($0.text("label", $0.text("id")), $0.text("id"), id: $0.text("id")) }
-        choose("选择文本模型", rows: options, multiple: true, selected: ids) { [weak self] selected in
-            guard let self else { return }
-            models.text = selected.joined(separator: ", ")
-            changed(models)
-        }
+    private func modelPicker(for row: Row) -> UIButton {
+        let button = UIButton(type: .system)
+        button.setImage(icon("chevron.up.chevron.down"), for: .normal)
+        button.frame.size = CGSize(width: 44, height: 44)
+        button.accessibilityLabel = row == .catalog ? "选择文本模型" : "选择要测试的模型"
+        button.showsMenuAsPrimaryAction = true
+        button.preferredMenuElementOrder = .fixed
+        button.menu = UIMenu(children: [ModelMenu.deferred { [weak self] in
+            guard let self, active == nil else { return [] }
+            if row == .test {
+                return ids.map { id in UIAction(title: id) { [weak self] _ in self?.test(.test, model: id) } }
+            }
+            let rows = catalog.map { Item($0.text("label", $0.text("id")), $0.text("id"), id: $0.text("id")) }
+            return ModelMenu.multiple(rows, selected: ids, title: "选择文本模型") { [weak self] selected in
+                guard let self else { return }
+                models.text = selected.joined(separator: ", ")
+                changed(models)
+            }
+        }])
+        return button
     }
 
-    private func test(_ row: Row) {
+    private func test(_ row: Row, model: String? = nil) {
         view.endEditing(true)
         guard let endpoint = address.text?.trimmed.nilIfEmpty else { address.becomeFirstResponder(); return }
         let probe = ProviderProbe(baseUrl: endpoint, protocol: selectedFormat, id: record.text("id").nilIfEmpty,
                                   apiKey: secret.text?.trimmed.nilIfEmpty)
         if row == .connection { run(probe, row: row); return }
-        guard let first = ids.first else { models.becomeFirstResponder(); return }
-        func confirmTest(_ id: String) {
-            confirm("测试模型？", "将向 \(id) 发送一条简短消息，可能产生费用。", button: "测试") { [weak self] in
-                var request = probe
-                request.modelId = id
-                request.modelType = "text"
-                self?.run(request, row: row)
-            }
-        }
-        if ids.count == 1 { confirmTest(first) }
-        else {
-            choose("选择要测试的模型", rows: ids.map { Item($0, id: $0) }) { selected in
-                if let model = selected.first { confirmTest(model) }
-            }
+        guard let id = model ?? ids.first, ids.contains(id) else { models.becomeFirstResponder(); return }
+        confirm("测试模型？", "将向 \(id) 发送一条简短消息，可能产生费用。", button: "测试") { [weak self] in
+            var request = probe
+            request.modelId = id
+            request.modelType = "text"
+            self?.run(request, row: row)
         }
     }
 

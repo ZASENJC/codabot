@@ -389,14 +389,18 @@ private final class CodingPage: ConversationPage {
         render(initial)
     }
 
-    override func pickModel() {
-        if coda { super.pickModel(); return }
-        choose("当前内核模型", rows: values.map { Item($0.text("name"), id: $0.text("id")) },
-               selected: values.filter { $0.flag("selected") }.map { $0.text("id") }) { [weak self] selection in
-            guard let self, let model = selection.first else { return }
-            performTask {
-                try await self.control.send(.model, ["modelId": model])
-                self.apply(try await self.control.relay.call(self.control.scope, .snapshot))
+    override var modelContext: String { control.epoch ?? "" }
+    override func modelActions() async throws -> [UIMenuElement] {
+        if coda { return try await super.modelActions() }
+        guard let epoch = control.epoch else { return [] }
+        return values.map { model in
+            let id = model.text("id")
+            return UIAction(title: model.text("name", id), state: model.flag("selected") ? .on : .off) { [weak self] _ in
+                guard let self, !busy, canWrite, control.epoch == epoch, !model.flag("selected") else { return }
+                performTask { [control] in
+                    try await control.send(.model, ["modelId": id], expected: epoch)
+                    self.apply(try await control.relay.call(control.scope, .snapshot))
+                }
             }
         }
     }
