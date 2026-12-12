@@ -2076,8 +2076,12 @@ async function runProjectAction(action: ProjectAction, signal: AbortSignal): Pro
   const external = action.kind === "select"
     ? isAcpFileKey(action.file) || parseTuiFileKey(action.file)
     : isAcpKernel(activeKernel.value) || isRemoteTuiKernel(activeKernel.value);
-  if (!external && (switching || action.kind === "select") && !(await waitForHistory(signal, agentState))) {
-    return signal.aborted ? "cancelled" : "failed";
+  if (!external && (switching || action.kind === "select")) {
+    const directory = currentDirectory.value;
+    await waitForHistory(signal, agentState);
+    if (signal.aborted || currentDirectory.value !== directory) return "cancelled";
+    // 列表失败时左栏仍可能有可用条目。明确选中的文件可以单独读取并完成初始化。
+    if (action.kind !== "select" && !agentState.initialized) return "failed";
   }
   return action.kind === "select" ? selectSession(action.file, signal) : createChat(signal);
 }

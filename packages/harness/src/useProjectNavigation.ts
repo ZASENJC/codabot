@@ -49,9 +49,9 @@ export function useProjectNavigation(
 }
 
 export async function waitForHistory(signal: AbortSignal, agentState: HarnessAgentState) {
-  // 等子组件先切到新工程并发布 loading。载入失败也会结束 loading，但 initialized 仍为 false。
+  // 等子组件先切到新工程并发布 loading。这里仅等待在途读取结束。
   await nextTick();
-  if (signal.aborted) return false;
+  if (signal.aborted) return;
   const loading = () => agentState.loading || agentState.historyLoading;
   if (loading()) {
     await new Promise<void>(resolve => {
@@ -64,5 +64,4 @@ export async function waitForHistory(signal: AbortSignal, agentState: HarnessAge
       signal.addEventListener("abort", finish, { once: true });
     });
   }
-  return !signal.aborted && agentState.initialized;
 }
