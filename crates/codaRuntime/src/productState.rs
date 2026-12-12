@@ -1,5 +1,7 @@
 //! 读取产品启用设置。缺省启用的语义由工具目录与签名包管理共用。
 #![allow(non_snake_case, non_upper_case_globals)]
+pub(crate) mod bundle;
+
 use serde_json::{Value, json};
 use std::{fs, path::Path};
 

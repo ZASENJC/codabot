@@ -81,7 +81,7 @@ impl DesktopHost {
                 _ => cfg!(debug_assertions),
             };
             let installed = bundled
-                || crate::routes::workbench::isScienceInstalled(&self.data, &self.appVersion);
+                || crate::productState::bundle::isScienceInstalled(&self.data, &self.appVersion);
             if !installed {
                 return Ok(ScienceState::Missing);
             }
@@ -127,7 +127,7 @@ impl DesktopHost {
                 _ => cfg!(debug_assertions),
             };
             let installed = bundled
-                || crate::routes::workbench::isWorkbenchInstalled(&self.data, &self.appVersion);
+                || crate::productState::bundle::isWorkbenchInstalled(&self.data, &self.appVersion);
             if !installed {
                 return Ok(Workbench::Missing);
             }
