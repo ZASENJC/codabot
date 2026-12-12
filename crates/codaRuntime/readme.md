@@ -1,5 +1,7 @@
 # `coda-runtime`（`crates/codaRuntime`）
 
+客户端（Tauri 桌面与 Android）的全部原生业务运行时核心，整合 `coda-core`、`coda-kernel`、`coda-host`、`coda-plugin-host` 及按 Cargo feature 可选链接的 `coda-work`、`coda-harness`、`coda-science`、`coda-news`，对外提供对话回合、科研工作区原生后端、资讯聚合与伴读引擎、工具与插件宿主、内外部 MCP、媒体任务引擎、手机端回环网关及原生 HTTP 路由（含 `/api/workbench/*`、`/api/harness/*` 与 `/api/science/*` 通用模块包分发），由桌面外壳 [`apps/desktop/shell/src/native.rs`](../../apps/desktop/shell/src/native.rs) 与移动端 [`apps/desktop/shell/src/mobile.rs`](../../apps/desktop/shell/src/mobile.rs) 统一装配。完整开发规则、锁模型与跨语言内嵌清单唯一以 [`docs/developerWhitepaper.md`](../../docs/developerWhitepaper.md) 为准。
+
 ## 模型用量
 
 [用量账本](./src/usage.rs) 独立负责 `dailyUsage.json` 的校验、聚合及异步写入。并发写在同一 `WriteQueue` 中有界排队，锁内按同一作用域读取并原子替换。记录按收到用量时的本地日期归档，未计价量单独累计，解析失败保留旧文件。HTTP 路由只负责本机主人准入、参数及错误映射。媒体与账本共用 [定价判定](./src/pricing.rs)。
@@ -42,7 +44,7 @@ Bot 专属目录的生成与校验共用 `botIdentity.rs`，保留旧文件名�
 
 `pageControl.rs` 持有页面连接、修订号和待处理命令。目录绑定与语言解析归 `request`，`mcpServer/control.rs` 负责 HTTP、事件流及回执，`registry/control.rs` 保留画布适配与原类型导出。工具包共用 MCP 层的结果转换，不依赖整个工具注册表。
 
-## 连接器身份
+## 连接器与模型授权
 
 `request::ConnectorTurn` 只承载已核对的连接器会话标识，`delegation::background` 保留旧导出。设备访问级别、主人身份和来源审查仍在入口与回合策略中判定。
 
@@ -62,6 +64,8 @@ Bot 专属目录的生成与校验共用 `botIdentity.rs`，保留旧文件名�
 
 `privateFile::writeAtomicFile` 只做同目录临时写入、权限设置、同步与原子替换，沿用 Windows 专属访问控制和 Unix 文件权限。路径来源、队列和业务锁仍归各调用方。
 
+## 协作工具包
+
 协作空间授权收件箱归 `workspaceCollab` 持有。`HostCfDeployCardBridge` 通过回调发出脱敏进度值，内置工具负责文本和详情组装，不向协作模块传入执行驱动。
 
 Work 工具包只保存查询协作空间的回调。装配层弱持有当前宿主，每次请求都重新核对平台与 Work 安装状态，宿主释放后不再提供协作服务。
@@ -79,8 +83,6 @@ Work 工具包只保存查询协作空间的回调。装配层弱持有当前宿
 `DesktopHost` 与应用操作执行器只保存控制路由的弱句柄。调用前取得当前实例的准入守卫与短期路由引用，应用操作仍走 `handleVerified`。完整宿主未就绪或进入停服时，同步审查和指令装配返回错误。仅创建分派器的 `desktop::routes` 明确不带控制面。
 
 每个 `NativeDispatch` 惰性持有一份群聊注册表，`DesktopHost` 经弱引用访问。桌面与 Android 停服时先调用 `closeAdmission`，停止后台服务后由 `shutdown` 排空存量任务。查询、停服与历史变更不会为未使用的群聊创建房间。房间写者的关闭规则见[群聊设计](../../docs/botGroupChatDesign.md#49-宿主持有与停服)。
-
-客户端（Tauri 桌面与 Android）的全部原生业务运行时核心，整合 `coda-core`、`coda-kernel`、`coda-host`、`coda-plugin-host` 及按 Cargo feature 可选链接的 `coda-work`、`coda-harness`、`coda-science`、`coda-news`，对外提供对话回合、科研工作区原生后端、资讯聚合与伴读引擎、工具与插件宿主、内外部 MCP、媒体任务引擎、手机端回环网关及原生 HTTP 路由（含 `/api/workbench/*`、`/api/harness/*` 与 `/api/science/*` 通用模块包分发），由桌面外壳 [`apps/desktop/shell/src/native.rs`](../../apps/desktop/shell/src/native.rs) 与移动端 [`apps/desktop/shell/src/mobile.rs`](../../apps/desktop/shell/src/mobile.rs) 统一装配。完整开发规则、锁模型与跨语言内嵌清单唯一以 [`docs/developerWhitepaper.md`](../../docs/developerWhitepaper.md) 为准。
 
 ## 产品特性门控
 

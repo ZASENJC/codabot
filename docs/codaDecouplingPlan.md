@@ -1,6 +1,6 @@
 # Coda 架构优化与解耦实施方案
 
-2026-12-12 · 第二批已在立项分支实现，待实机验收 · 立项分支 `plan/runtimeDecoupling` · [Runtime 依赖索引与源码位置](./codaRuntimeDependencies.md)
+2026-12-12 · 第三批已在立项分支实现，待实机验收 · 立项分支 `plan/runtimeDecoupling` · [Runtime 依赖索引与源码位置](./codaRuntimeDependencies.md)
 
 **建议保留现有单进程宿主和产品拆分，先把对象由谁释放、一次操作由谁提交、工具能力由谁授予这三件事固定下来。** 第一批优先处理宿主回收和工程切换。第二批继续拆分页面、外部内核、模型、设置、插件与媒体服务。
 
@@ -34,7 +34,24 @@
 
 **合流前注意**　K1 对应的双读实现仍在 [另一立项分支](https://github.com/ZASENJC/codabot/tree/plan/kernelReadPairs)，尚未纳入本分支。与双读分支合流时需把 `localDesktopPage` 放在请求类型中，普通构造和后台请求保持 false，仅在已验证的桌面入口按原条件赋值。此标志不赋予权限。
 
-**下一步**　先实测媒体与群聊停服、旧配置及多窗口切换。剩余较多双向引用仍集中在 `desktop`、`registry`、`plugins` 和 `builtinTools`。继续缩小应用操作入口和后台调度器对整个宿主的依赖。静态扫描结果见[当前依赖索引](./codaRuntimeDependencies.md)。
+### 第三批　从执行器和路由中分离共享职责
+
+本批基线为 `3669c700`，实现截至 `47c25ea4`。同一口径下，Runtime 的双向引用由 30 对降到 13 对，最大强连通分量从 31 个模块减至 11 个。总引用从 289 条增至 290 条。新增依赖主要指向共享状态、错误类型和各自的接口。[依赖索引](./codaRuntimeDependencies.md) 列出全部 290 条关系的首个源码位置。
+
+| 变更 | 实现与约束 |
+|---|---|
+| [f02b20d4](https://github.com/ZASENJC/codabot/commit/f02b20d4386defd993a8a150140121853c888665)、[82dfac02](https://github.com/ZASENJC/codabot/commit/82dfac02624c8a55ec62b3254d861bf7bc655d06) | 目标格式和还原逻辑由 [goalState.rs](../crates/codaRuntime/src/goalState.rs) 定义，读取历史无需经目标执行器。错误与执行器失败类型迁至 [turnError.rs](../crates/codaRuntime/src/turnError.rs)，保持原状态码、业务码、错误翻译与公开导出。提问接口归交互层，回答凭据仍由原通道签发。 |
+| [18818e62](https://github.com/ZASENJC/codabot/commit/18818e622ca2c7df9dbb1bcf5f1811b4bcbc3fdf)、[d5cbfba1](https://github.com/ZASENJC/codabot/commit/d5cbfba148e4280a27cf3ca5fec11217cb5301d9) | [页面控制](../crates/codaRuntime/src/pageControl.rs) 持有连接、修订和待办命令。MCP 层负责协议、回执及事件流，注册表只保留画布适配。连接器来源数据与后台执行器分离。 |
+| [65e503c8](https://github.com/ZASENJC/codabot/commit/65e503c8a7428148f1bdeafdb21592ae9b2ee86f)、[ccd16352](https://github.com/ZASENJC/codabot/commit/ccd1635263510adf710809b657c73309ef5a3f09) | 桌面和模型桥共用清单绑定。科研入口直接消费请求上下文、目录授权和页面能力。权限检查仍在原调用路径。 |
+| [dbd0d54e](https://github.com/ZASENJC/codabot/commit/dbd0d54e9af57523b5e4704a927ba603939b787c)、[ecad2b37](https://github.com/ZASENJC/codabot/commit/ecad2b372f7632865616c0fc4f717f2e057daf66) | 记忆库保留快照与租约复查，宿主选择目标并按需绑定模型。媒体实例只接收类型明确的音乐动作，插件适配器核对工作区，音乐适配器复用账号和工程校验。 |
+| [eb877f74](https://github.com/ZASENJC/codabot/commit/eb877f749708b7115612822bf58ee3c1bdadd6f0)、[ea7ac7cd](https://github.com/ZASENJC/codabot/commit/ea7ac7cd8b2bf2445b8d48503f7e77e050f6e297) | 宿主私有状态共用同一份原子替换实现。协作空间持有审批收件箱，进度值在内置工具侧转换为回执，不把驱动对象传入协作层。 |
+| [a25eb491](https://github.com/ZASENJC/codabot/commit/a25eb4918e6d6b22c5c545d5492c8fcdbffb7375)、[47c25ea4](https://github.com/ZASENJC/codabot/commit/47c25ea4cd0f3ea65751d9429ab3ccc3ed6f4e5c) | [远程授权](../crates/codaRuntime/src/harnessAccess/mod.rs) 供原生执行器和外部工具包共同使用。Work 工具包通过弱引用回调取得本实例的协作空间，每次访问复查可用性。 |
+
+**兼容性**　HTTP 路径、C1–C4、会话文件格式和工作区授权规则保持原状。Rust 的记忆整理调度入口移到 `desktop::memory`。直接构造 `HostCfDeployCardBridge` 的调用方需提供接收结构化进度值的回调。仓内调用点已同步。
+
+**验证范围**　Windows 工作区锁定检查按规范排除 Linux 专用远端助手，另检查 Runtime 最小特性、独立 Work、Harness 和 Science 构建档。运行时 Clippy 通过，仍有 17 个警告。隔离重放覆盖目标跨分支终态、过期修订、页面身份、取消后迟到结果、同名连接重连、语言选择、临时授权回收和持久授权重开及吊销。未在真实设备或外部服务上验证账号切换、定时整理、协作部署、音乐上传与付费请求。
+
+**剩余重点**　`desktop` 仍直接连接工具、群聊、注册表和路由。下一步沿后台续跑及 Bot 登记两条调用链收窄依赖，先保留现有身份核对、停服和回执行为。双读分支仍需单独合流。不能由依赖图推算故障率或性能。
 
 ### 第二批验证范围
 
