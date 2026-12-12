@@ -27,7 +27,7 @@ Coda Harness 当前提供基于 `codacli` 进程内内核的三栏编程工作�
 | `A-D1` | 适用范围与产品边界 | 仅限桌面端 **Coda Harness**（同时服务 Coda Bot 内置 Harness 模块与独立 `Coda Harness` App）；不进入 Coda Bot 主对话、Work、Science、Android 与线上 Web；不接入对外 `/mcp` | §2、§3、§5 |
 | `A-D2` | Rust 分层与依赖策略 | 后端落在 `crates/codaHarness/src/acp/`（仅 `harness` Cargo feature 编译），分为「通用 ACP v1 客户端核心 + `agy` 官方供应商适配」两层；复用 workspace 既有 `tokio`、`serde_json` 与 `coda_core::supervisor`，不引入重型第三方 ACP SDK | §3、§4 |
 | `A-D3` | 子进程托管与清理 | 托管本机官方 `agy acp` 子进程（支持可选 `--sandbox` 与按工程目录隔离连接池），统一纳入 `coda_core::supervisor` 跨平台进程组 / Windows Job Object，`Control::shutdownHarness()` 停服时确保无残留进程。按规范化工程目录隔离托管各自的 `agy acp` 子进程且启动 `cwd` 绑定为对应工程目录，避免单进程累积跨工程 Active Workspaces 或将宿主启动目录混入工作区与规则；无目录探测/认证/列举优先复用已有连接，必要时使用临时控制连接并在建立工程连接后自动退休；支持时启用 `--process-per-session`，同工程空闲会话 worker 超过 4 个时回收最久未访问的；连接级空闲超时尚未接入（§4.1） | §4.1 |
-| `A-D4` | 会话级内核绑定与顶栏切换 | **单会话固定绑定单内核**（`codacli`、`acp:agy`、`acp:dsh`、`acp:codex`、`tui:claudeCode` 或 `tui:agy`）。**中栏顶栏 `stageTopBar` 右侧分支选择旁**常驻同高无边框滑块胶囊 `[ Coda \| Antigravity 标志 \| Claude Code 标志 \| DeepSeek 标志 \| Codex 标志 ]`（远程 TUI 段见 `harnessTermViewDesign.md` `TV-D10`，DeepSeek 与 Codex 段仅在本机轻量探测到对应 CLI 时出现）：草稿态点击即时无损切换内核；已有历史会话点击另一侧直接以目标内核开启新对话，不混写各内核会话历史 | §6.1 |
+| `A-D4` | 会话级内核绑定与顶栏切换 | **单会话固定绑定单内核**（`codacli`、`acp:agy`、`acp:dsh`、`acp:codex`、`tui:claudeCode` 或 `tui:agy`）。**中栏顶栏 `stageTopBar` 右侧分支选择旁**常驻同高无边框滑块胶囊 `[ Coda 标志 \| Antigravity 标志 \| Claude Code 标志 \| Codex 标志 \| DeepSeek 标志 ]`（远程 TUI 段见 `harnessTermViewDesign.md` `TV-D10`，DeepSeek 与 Codex 段仅在本机轻量探测到对应 CLI 时出现）：草稿态点击即时无损切换内核；已有历史会话点击另一侧直接以目标内核开启新对话，不混写各内核会话历史 | §6.1 |
 | `A-D5` | 左栏会话列表合流 | 同一工程下合并展示 `codacli`（C3 v2 JSONL）、本机 `agy` / `dsh` / `codex` 与已连接远程主机 `tui:claudeCode` / `tui:agy` 的可读历史会话，以轻量内核徽章区分、按最后更新时间排序；仅展示能读取到历史信息的会话，自动过滤无历史信息的空对话；外部 CLI 未安装或未登录时不影响既有功能 | §6.1 |
 | `A-D6` | 探测与官方登录引导 | 切换至 `Antigravity` 时探测本机 `agy`（支持 `PATH` 自动探测与设置页指定绝对路径）并校验 `agy acp` 可用性；未登录收到 ACP `-32000` 时在会话面板直接展示官方登录引导卡，调用 ACP 官方认证方法（`oauth-personal` / `oauth-business` / `terminal-login`） | §2、§4.2、§6.2 |
 | `A-D7` | 回环事件流复用 | 遵循 `crates/codaCore/src/gateway.rs` HTTP/1.1 边界（同 `harnessRemote` 的 `H-D11`），提供单条多路复用 NDJSON 事件流 `GET /api/harness/acp/events`（含空行心跳），承载所有 ACP 会话的流式输出、状态与待决交互 | §4.3、§5.1 |
@@ -240,7 +240,7 @@ sequenceDiagram
 ### 6.1 会话面板内切换交互（`A-D4`、`A-D5`）
 
 1. **中栏顶栏 `stageTopBar` 右侧（`packages/harness/src/harnessPage.vue`）**：
-   - 在 Git 分支选择器旁常驻同等尺度（`26px` 高、无边框 `--uiFillSubtle` 胶囊）的内核切换控件（除 `Coda` 用文字外，外部内核为图标标志 `[ Coda | Antigravity 标志 | Claude Code 标志 | DeepSeek 标志 ]`，不使用弹层）；Antigravity 图标常驻顶栏，页面挂载时仅做轻量探测（`connect=0`）而不提前拉起本机常驻子进程（仅在切入内核、显式刷新/展开会话列表、新建或打开会话时按需建连），未安装本机 `agy` 时默认对应远程 `tui:agy`。处于 `acp:agy`（或远程 `tui:agy` / `tui:claudeCode`）时，内核切换条旁并列展示同高紧凑「账号额度」胶囊，点击展开弹层按需查询各模型分组与时间窗剩余比例及重置倒计时（不后台轮询、不落盘）。
+   - 在 Git 分支选择器旁常驻同等尺度（`26px` 高、无边框 `--uiFillSubtle` 胶囊）的内核切换控件（各段均使用图标，顺序见 [设计规范](./designSystem.md)，不使用弹层）；Antigravity 图标常驻顶栏，页面挂载时仅做轻量探测（`connect=0`）而不提前拉起本机常驻子进程（仅在切入内核、显式刷新/展开会话列表、新建或打开会话时按需建连），未安装本机 `agy` 时默认对应远程 `tui:agy`。处于 `acp:agy`（或远程 `tui:agy` / `tui:claudeCode`）时，内核切换条旁并列展示同高紧凑「账号额度」胶囊，点击展开弹层按需查询各模型分组与时间窗剩余比例及重置倒计时（不后台轮询、不落盘）。
    - **已安装但未登录提示**：检测到 `authState === "authRequired"` 时，滑块右侧 `Antigravity` 旁亮起琥珀提示点，中栏展示居中的官方账号登录引导卡（含本机版本与未登录状态徽章、一键触发官方 OAuth / 企业登录、终端 `agy --login` 后刷新状态与切回 Coda 入口）。
    - **新对话草稿态（尚未发送首条消息）**：点击滑块即时无损切换当前草稿使用的内核与底部模型选择器。左栏不为草稿加占位条目（由所在工程行显示为选中），再点新建对话回到同一份草稿；两种内核的输入框草稿都按「工程 + 会话」记在本次运行内，切换会话、工程、内核或离开 Harness 页面再回来都会填回。
    - **已有历史的会话**：滑块高亮当前会话所属内核；点击另一侧直接以目标内核开启新对话（原历史会话完整留在左栏），绝不将两套独立历史混写进同一会话。

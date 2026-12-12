@@ -40,7 +40,7 @@ Coda Harness 的特色是**远程终端**：主力 CLI Agent 跑在 VPS 的受�
 | `TV-D7` | 内容不落本机（已由 `TV-D20` 取代） | 原定会话记录内容只在内存里有界缓存、不写本机磁盘，本机只存会话索引；2026-12-10 起中栏会话的记录按 `TV-D20` 缓存到本机。渲染走宿主 `messageMarkdown`，远端图片不自动加载，网址走现有打开确认（不变） | §6.2、§8 |
 | `TV-D8` | 终端观感 | 字号可调并记住、四周留白、行高、中文等宽回退、底板与停靠卡融为一体，只改前端，可单独先合入 | §7 |
 | `TV-D9` | 落地方式 | 立项分支 `plan/harnessTermView`，按阶段合入 `dev`，不设预览开关，合入即默认开放 | §11 |
-| `TV-D10` | 顶栏内核切换条（Q1） | 除 Coda 用文字外，其他内核一律只显示图标标志（悬停与读屏给全名）；CC 是独立内核 `tui:claudeCode`，MVP 中新建的就是远程会话（现行各段见 §6.1） | §6.1 |
+| `TV-D10` | 顶栏内核切换条（Q1） | 所有内核只显示图标（悬停与读屏给全名）；CC 是独立内核 `tui:claudeCode`，MVP 中新建的就是远程会话（现行各段见 §6.1） | §6.1 |
 | `TV-D11` | MVP 会话范围（Q2） | MVP 只做由中栏 CC 内核新建的远程会话；左栏只列本工程里这样新建、终端仍开着的会话；接入已有终端与远端历史放 TV5（「只列开着的」已由 `TV-D16` 改为终端结束后保留） | §6.2 |
 | `TV-D12` | 右栏跟随（Q3） | 中栏切到某个 CC 会话时，右栏远程面正开着终端视图就自动切到该会话的终端；右栏收起或在看文件 / 检视时不动它 | §6.3 |
 | `TV-D13` | 实时块正文（Q4）与范围（Q5） | TV0 实测 CC 会画未完成正文，实时块显示它，会话记录到达后替换；MVP 只实现 CC，Codex 在 TV6 | §5.4、§11、§13 |
@@ -182,8 +182,8 @@ TV0 实测（§13）：CC 会把正在生成的正文逐行画到屏幕上，比
 
 ### 6.1 顶栏内核切换条（`TV-D10`）
 
-- 切换条为 `[ Coda | Antigravity 标志 | Claude Code 标志 | DeepSeek 标志 ]`。Coda 保持文字；`agy` 用 `acp/antigravityLogo.svg`；CC 用随包的 `cc/claudeCodeLogo.svg`。标志 16px、与胶囊同高，`title` 与 `aria-label` 给全名；`agy` 未登录的提示点保留在标志角上。
-- 显示规则：Antigravity 段常驻，草稿态在「本机（ACP，`acp:agy`）/ 远程主机（TUI，`tui:agy`）」之间切换；CC 段常驻（即远程，没有主机时草稿态引导添加主机）；DeepSeek 段（`acp:dsh`）只在本机探测到 `dsh` 时出现（见 [`harnessAcpDesign.md`](./harnessAcpDesign.md)）。未打开工程、子会话与引导预览下整条隐藏。
+- 切换条图标顺序与尺寸见 [设计规范](./designSystem.md)。`agy` 用 `acp/antigravityLogo.svg`；CC 用随包的 `cc/claudeCodeLogo.svg`。`title` 与 `aria-label` 给全名；`agy` 未登录的提示点保留在标志角上。
+- 显示规则：Antigravity 段常驻，草稿态在「本机（ACP，`acp:agy`）/ 远程主机（TUI，`tui:agy`）」之间切换；CC 段常驻（即远程，没有主机时草稿态引导添加主机）；Codex 段在本机探测到 Codex 时出现；DeepSeek 段（`acp:dsh`）只在本机探测到 `dsh` 时出现（见 [`harnessAcpDesign.md`](./harnessAcpDesign.md)）。未打开工程、子会话与引导预览下整条隐藏。
 - 内核标识新增 `tui:claudeCode`（`HarnessKernelId` 与 `HarnessAgentHistory.kernel`）；与 `agy` 一样单会话固定单内核，草稿态可切，已有会话不可切。
 - 顶栏账号额度胶囊：处于 `acp:agy`、`tui:agy` 或 `tui:claudeCode` 时，内核切换条旁展示同高 `26px` 紧凑额度胶囊，点击弹层按需查询账号剩余额度（不后台轮询、不落盘，严格零凭据读取）：`tui:agy` 经 `GET /api/harness/remote/hosts/:hostId/usage?adapter=agy` 通过 SSH `exec` 通道运行 `agy usage --json`（不干扰终端）；`tui:claudeCode` 经 `GET /api/harness/remote/hosts/:hostId/usage?adapter=claudeCode` 先以 `claude auth status --json` 读取非隐私订阅档位，再在空闲且输入框为空、由我控制的远端 CC 终端里按需执行 `/usage` 读屏解析并按 `Esc` 关闭（期间抑制中栏瞬时对话框提示；忙碌、未开终端或遇限流时回退该主机内存缓存并给出提示）。
 

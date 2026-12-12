@@ -497,7 +497,7 @@ flowchart LR
 
 ### 6.1 顶栏与草稿态
 
-- **内核切换条**：本机探测到 `dsh` 时加 DeepSeek Harness 图标段，顺序为 `[ Coda | Antigravity | Claude Code | DeepSeek ]`。
+- **内核切换条**：本机探测到 `dsh` 时在末尾显示 DeepSeek Harness 图标段。
   - 没探测到时不显示，也不拉起进程。
   - 悬停提示写「DeepSeek Harness（本机）」。
   - 图标按 DeepSeek 的品牌使用规范取用，只作识别。

@@ -332,8 +332,7 @@
                 <span>连接主机</span>
               </button>
 
-              <!-- 会话面板顶栏内核滑块切换（Coda 文字，其余内核只显示标志；Antigravity 段常驻，支持本机 ACP 与远程 TUI 切换，远程 Claude Code 段常驻），
-                   置于分支选择旁并保持同等胶囊尺度（harnessTermViewDesign §6.1） -->
+              <!-- 内核切换条与分支选择器保持同等胶囊尺度（harnessTermViewDesign §6.1） -->
               <div
                 v-if="!isGuidePreview && currentDirectory && !agentState.parentFile"
                 ref="kernelSwitchRef"
@@ -352,14 +351,15 @@
                   class="kernelSwitchBtn"
                   :class="{ active: activeKernel === 'codacli' }"
                   :aria-pressed="activeKernel === 'codacli'"
+                  aria-label="Coda"
                   :title="kernelSwitchTitle('codacli')"
                   @click="selectKernel('codacli')">
-                  Coda
+                  <img :src="codaLogo" class="kernelLogo" alt="" aria-hidden="true" />
                 </button>
                 <button
                   ref="agySwitchBtnRef"
                   type="button"
-                  class="kernelSwitchBtn logo"
+                  class="kernelSwitchBtn"
                   :class="{ active: activeKernel === 'acp:agy' || activeKernel === 'tui:agy' }"
                   :aria-pressed="activeKernel === 'acp:agy' || activeKernel === 'tui:agy'"
                   aria-label="Antigravity"
@@ -375,7 +375,7 @@
                 <button
                   ref="ccSwitchBtnRef"
                   type="button"
-                  class="kernelSwitchBtn logo"
+                  class="kernelSwitchBtn"
                   :class="{ active: activeKernel === 'tui:claudeCode' }"
                   :aria-pressed="activeKernel === 'tui:claudeCode'"
                   aria-label="Claude Code"
@@ -383,30 +383,12 @@
                   @click="selectKernel('tui:claudeCode')">
                   <img :src="claudeCodeLogo" class="kernelLogo" alt="" aria-hidden="true" />
                 </button>
-                <!-- DeepSeek Harness 段：本机探测到 dsh 才出现（探测只读状态，不拉起进程） -->
-                <button
-                  v-if="dshKernelVisible"
-                  ref="dshSwitchBtnRef"
-                  type="button"
-                  class="kernelSwitchBtn logo"
-                  :class="{ active: activeKernel === 'acp:dsh' }"
-                  :aria-pressed="activeKernel === 'acp:dsh'"
-                  aria-label="DeepSeek Harness"
-                  :title="kernelSwitchTitle('acp:dsh')"
-                  @click="selectKernel('acp:dsh')">
-                  <img :src="deepseekLogo" class="kernelLogo" alt="" aria-hidden="true" />
-                  <span
-                    v-if="dshStore.versionBlocked.value"
-                    class="kernelWarnDot"
-                    title="本机 DeepSeek Harness 的版本暂未经 Coda 验证"
-                    aria-hidden="true" />
-                </button>
                 <!-- 本机 Codex 段：本机探测到 codex 才出现（探测只读状态，不拉起进程） -->
                 <button
                   v-if="codexKernelVisible"
                   ref="codexSwitchBtnRef"
                   type="button"
-                  class="kernelSwitchBtn logo"
+                  class="kernelSwitchBtn"
                   :class="{ active: activeKernel === 'acp:codex' }"
                   :aria-pressed="activeKernel === 'acp:codex'"
                   aria-label="Codex"
@@ -417,6 +399,24 @@
                     v-if="codexAuthRequired"
                     class="kernelWarnDot"
                     title="尚未登录本机 Codex 账号（也可使用 Coda 模型）"
+                    aria-hidden="true" />
+                </button>
+                <!-- DeepSeek Harness 段：本机探测到 dsh 才出现（探测只读状态，不拉起进程） -->
+                <button
+                  v-if="dshKernelVisible"
+                  ref="dshSwitchBtnRef"
+                  type="button"
+                  class="kernelSwitchBtn"
+                  :class="{ active: activeKernel === 'acp:dsh' }"
+                  :aria-pressed="activeKernel === 'acp:dsh'"
+                  aria-label="DeepSeek Harness"
+                  :title="kernelSwitchTitle('acp:dsh')"
+                  @click="selectKernel('acp:dsh')">
+                  <img :src="deepseekLogo" class="kernelLogo" alt="" aria-hidden="true" />
+                  <span
+                    v-if="dshStore.versionBlocked.value"
+                    class="kernelWarnDot"
+                    title="本机 DeepSeek Harness 的版本暂未经 Coda 验证"
                     aria-hidden="true" />
                 </button>
               </div>
@@ -1059,6 +1059,7 @@ async function onQuoteReply(quote: HarnessQuoteItem, done?: (accepted: boolean) 
     done?.(accepted);
   }
 }
+const codaLogo = "/logoMark.svg";
 const kernelSwitchRef = ref<HTMLElement>();
 const codaSwitchBtnRef = ref<HTMLButtonElement>();
 const agySwitchBtnRef = ref<HTMLButtonElement>();
@@ -3151,71 +3152,46 @@ onBeforeUnmount(() => {
             display: inline-flex;
             align-items: center;
             justify-content: center;
-            gap: 5px;
             height: 22px;
-            padding: 0 var(--uiSpace8);
+            padding: 0 var(--uiSpace6);
             border: 0;
             border-radius: var(--uiRadiusFull);
             background: transparent;
-            color: var(--uiTextSecondary);
-            font-size: var(--uiFontCaption);
-            font-weight: 500;
-            line-height: 1;
-            white-space: nowrap;
             cursor: pointer;
-            transition: color var(--uiDurationFast) var(--uiEaseStandard);
-
-            .kernelWarnDot {
-              width: 6px;
-              height: 6px;
-              border-radius: var(--uiRadiusFull);
-              background: var(--uiWarningIcon);
-              flex-shrink: 0;
-            }
-
-            &:hover:not(.active) {
-              color: var(--uiTextPrimary);
-            }
 
             &:focus-visible {
               outline: none;
               background: var(--uiFocusPlate);
-              color: var(--uiTextPrimary);
             }
 
-            &.active {
-              color: var(--uiTextPrimary);
-              font-weight: 600;
-            }
+            .kernelLogo {
+              width: 16px;
+              height: 16px;
+              object-fit: contain;
+              opacity: 0.72;
+              transition: opacity var(--uiDurationFast) var(--uiEaseStandard);
 
-            // 外部内核段只显示标志（16px），提示点挂在标志右上角。
-            &.logo {
-              padding: 0 var(--uiSpace6);
-
-              .kernelLogo {
-                width: 16px;
-                height: 16px;
-                opacity: 0.72;
-                transition: opacity var(--uiDurationFast) var(--uiEaseStandard);
-
-                &.monochrome {
-                  .dark & {
-                    filter: invert(1);
-                  }
+              &.monochrome {
+                .dark & {
+                  filter: invert(1);
                 }
               }
+            }
 
-              .kernelWarnDot {
-                position: absolute;
-                top: 2px;
-                right: 2px;
-              }
+            .kernelWarnDot {
+              position: absolute;
+              top: 2px;
+              right: 2px;
+              width: 6px;
+              height: 6px;
+              border-radius: var(--uiRadiusFull);
+              background: var(--uiWarningIcon);
+            }
 
-              &.active .kernelLogo,
-              &:hover .kernelLogo,
-              &:focus-visible .kernelLogo {
-                opacity: 1;
-              }
+            &.active .kernelLogo,
+            &:hover .kernelLogo,
+            &:focus-visible .kernelLogo {
+              opacity: 1;
             }
           }
 
