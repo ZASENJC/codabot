@@ -9,16 +9,12 @@ mod askUser;
 mod biliEyes;
 mod browser;
 mod browserAgent;
-#[cfg(all(feature = "harness", any(target_os = "linux", target_os = "macos", windows)))]
-pub(crate) use browser::{normalizeHostResult as normalizeBrowserHostResult, parseBrowserArgs};
-#[cfg(any(
-    feature = "science",
-    all(feature = "harness", any(target_os = "linux", target_os = "macos", windows))
-))]
-pub(crate) use browser::{browserParameters, browserPrompt, browserToolDescription};
+#[cfg(feature = "science")]
+pub(crate) use crate::browserProtocol::{browserParameters, browserPrompt, browserToolDescription};
 #[cfg(feature = "science")]
 pub(crate) use browser::{BrowserTurnCall, callBrowser};
 mod canvas;
+pub(crate) use canvas::canvasOperations;
 mod exfilCard;
 pub mod ffmpeg;
 pub mod files;

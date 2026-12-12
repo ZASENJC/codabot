@@ -560,17 +560,45 @@ impl Control {
             .clone()
     }
 
+    // 每次调用均向当前实例申请准入。客户端可迟于工具包就绪，不缓存首次查询结果。
+    #[cfg(feature = "harness")]
+    fn toolkitPort(&self) -> impl Fn() -> Option<u16> + Send + Sync + 'static {
+        let host = Arc::downgrade(&self.desktopHost);
+        move || {
+            let active = host.upgrade()?.activeRoutes().ok()?;
+            let port = active.routes.control().remoteClient()?.localGatewayPort();
+            (port != 0).then_some(port)
+        }
+    }
+
     #[cfg(feature = "harness")]
     pub(crate) fn harnessToolkit(&self) -> Arc<crate::harnessToolkit::Toolkit> {
         self.harnessToolkit
-            .get_or_init(|| crate::harnessToolkit::Toolkit::new(self.data.clone(), self.desktopHost.clone()))
+            .get_or_init(|| {
+                let host = Arc::downgrade(&self.desktopHost);
+                crate::harnessToolkit::Toolkit::new(
+                    self.data.clone(),
+                    move || Some(host.upgrade()?.activeRoutes().ok()?.routes.control().harnessHub()),
+                    self.toolkitPort(),
+                )
+            })
             .clone()
     }
 
     #[cfg(all(feature = "harness", any(target_os = "linux", target_os = "macos", windows)))]
     pub(crate) fn browserToolkit(&self) -> Arc<crate::browserToolkit::BrowserToolkit> {
         self.browserToolkit
-            .get_or_init(|| crate::browserToolkit::BrowserToolkit::new(self.data.clone(), self.desktopHost.clone()))
+            .get_or_init(|| {
+                let host = Arc::downgrade(&self.desktopHost);
+                let owner = host.clone();
+                let data = self.data.clone();
+                crate::browserToolkit::BrowserToolkit::new(
+                    move || host.upgrade()?.activeRoutes().ok()?.routes.control().browserBridge(),
+                    move || owner.upgrade().is_some_and(|host| !host.isMobile())
+                        && crate::builtinTools::isEnabled(&data, "browser"),
+                    self.toolkitPort(),
+                )
+            })
             .clone()
     }
 

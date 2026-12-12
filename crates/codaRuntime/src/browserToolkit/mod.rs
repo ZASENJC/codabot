@@ -1,22 +1,20 @@
 //! Harness 受控浏览器工具包（`coda-browser`，仅桌面 + `harness` feature）：
-//! 复用宿主原生 `NativeBrowserBridge` 与 `builtinTools::browser` 参数校验/结果规范化，
+//! 复用宿主原生 `NativeBrowserBridge` 与 `browserProtocol` 参数校验/结果规范化，
 //! 在外部 ACP（`agy acp`）建会话与载入会话时经公开字段 `mcpServers` 注入随会话签发的 stdio MCP 条目（令牌前缀 `coda_brt_`），
 //! 会话结束、重装或断连时吊销授权并关闭该会话启动的受控浏览器进程；
 //! 网页内容即污点：调用浏览器读取/交互后自动标记该会话污点，使 `agy` 后续本机工具权限卡带 `tainted` 提示并去除「总是允许」。
 #![allow(non_snake_case, non_upper_case_globals)]
 
 use crate::{
-    builtinTools::{
-        browserParameters, browserPrompt, browserToolDescription, isDisabled, isRemoved,
-        normalizeBrowserHostResult, parseBrowserArgs,
+    browserProtocol::{
+        browserParameters, browserPrompt, browserToolDescription, normalizeHostResult, parseBrowserArgs,
     },
-    desktop::DesktopHost,
     executors::browser::{BrowserOwner, NativeBrowserBridge},
     mcpServer::{
         CallContext, SourceFuture, ToolSource,
         access::{GrantAdmission, GrantAuthority},
     },
-    plugins::installer::sha256Hex,
+    harnessAccess::hashToken,
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use coda_contracts::HostBrowserInputAction;
@@ -34,7 +32,6 @@ use rmcp::{
 use serde_json::{Map, Value, json};
 use std::{
     collections::HashMap,
-    path::PathBuf,
     sync::{
         Arc, Weak,
         atomic::{AtomicBool, Ordering},
@@ -71,18 +68,24 @@ impl BrowserGrant {
 }
 
 pub(crate) struct BrowserToolkit {
-    data: PathBuf,
-    desktop: Arc<DesktopHost>,
+    resolveBridge: Box<dyn Fn() -> Option<Arc<NativeBrowserBridge>> + Send + Sync>,
+    enabled: Box<dyn Fn() -> bool + Send + Sync>,
+    gatewayPort: Box<dyn Fn() -> Option<u16> + Send + Sync>,
     grants: Mutex<HashMap<String, Arc<BrowserGrant>>>,
     activitySinks: Mutex<Vec<BrowserActivitySink>>,
     me: Weak<BrowserToolkit>,
 }
 
 impl BrowserToolkit {
-    pub(crate) fn new(data: PathBuf, desktop: Arc<DesktopHost>) -> Arc<Self> {
+    pub(crate) fn new(
+        resolveBridge: impl Fn() -> Option<Arc<NativeBrowserBridge>> + Send + Sync + 'static,
+        enabled: impl Fn() -> bool + Send + Sync + 'static,
+        gatewayPort: impl Fn() -> Option<u16> + Send + Sync + 'static,
+    ) -> Arc<Self> {
         Arc::new_cyclic(|me| Self {
-            data,
-            desktop,
+            resolveBridge: Box::new(resolveBridge),
+            enabled: Box::new(enabled),
+            gatewayPort: Box::new(gatewayPort),
             grants: Mutex::new(HashMap::new()),
             activitySinks: Mutex::new(Vec::new()),
             me: me.clone(),
@@ -102,32 +105,9 @@ impl BrowserToolkit {
         }
     }
 
-    fn browserBridge(&self) -> Option<Arc<NativeBrowserBridge>> {
-        self.desktop
-            .activeRoutes().ok()?
-            .routes
-            .control()
-            .browserBridge()
-    }
-
-    fn gatewayPort(&self) -> Option<u16> {
-        let port = self
-            .desktop
-            .activeRoutes().ok()?
-            .routes
-            .control()
-            .remoteClient()?
-            .localGatewayPort();
-        (port != 0).then_some(port)
-    }
-
-    /// 桌面端、原生浏览器桥已装配且内置 `browser` 工具未被主人禁用或卸载时可用。
+    /// 新操作检查本机来源、实时开关和执行器。停用后仍要允许撤销旧会话并清理进程。
     pub(crate) fn isAvailable(&self) -> bool {
-        if self.desktop.isMobile() || self.browserBridge().is_none() {
-            return false;
-        }
-        matches!(isRemoved(&self.data, "browser"), Ok(false))
-            && matches!(isDisabled(&self.data, "browser"), Ok(false))
+        (self.enabled)() && (self.resolveBridge)().is_some()
     }
 
     /// 为 agy 会话签发 `coda-browser` 注入条目：返回 `(grantId, mcpServers 条目)`；浏览器不可用或入口未就绪时为 `None`。
@@ -135,7 +115,7 @@ impl BrowserToolkit {
         if !self.isAvailable() {
             return None;
         }
-        let port = self.gatewayPort()?;
+        let port = (self.gatewayPort)()?;
         let entry = crate::mcpServer::StdioEntry::currentExe()?;
         let token = generateToken()?;
         let grantId = format!("brt_{}", uuid::Uuid::new_v4().simple());
@@ -148,7 +128,7 @@ impl BrowserToolkit {
                 workspaceId: Some(workspaceDir),
                 ownerSessionId: format!("acp-browser:{grantId}"),
             },
-            tokenHash: sha256Hex(token.as_bytes()),
+            tokenHash: hashToken(&token),
             revoked: CancellationToken::new(),
             tainted: AtomicBool::new(false),
         });
@@ -181,7 +161,7 @@ impl BrowserToolkit {
         };
         grant.revoked.cancel();
         self.emitActivity(grantId, None);
-        if let Some(bridge) = self.browserBridge()
+        if let Some(bridge) = (self.resolveBridge)()
             && let Ok(handle) = tokio::runtime::Handle::try_current()
         {
             let owner = grant.owner.clone();
@@ -215,7 +195,7 @@ impl BrowserToolkit {
         if !token.starts_with(tokenPrefix) {
             return None;
         }
-        let digest = sha256Hex(token.as_bytes());
+        let digest = hashToken(token);
         self.grants
             .lock()
             .values()
@@ -307,7 +287,7 @@ impl ToolSource for BrowserMcpSource {
             if !self.toolkit.isAvailable() {
                 return Ok(errorResult("受控浏览器工具已在设置中禁用或当前不可用"));
             }
-            let Some(bridge) = self.toolkit.browserBridge() else {
+            let Some(bridge) = (self.toolkit.resolveBridge)() else {
                 return Ok(errorResult("本机受控浏览器尚未就绪"));
             };
             let input = match parseBrowserArgs(arguments) {
@@ -365,7 +345,7 @@ impl ToolSource for BrowserMcpSource {
             } else if let Some(sid) = extractRawBrowserSessionId(&raw).or(requestedSession) {
                 self.toolkit.emitActivity(&self.grant.grantId, Some(sid));
             }
-            let output = match normalizeBrowserHostResult(raw) {
+            let output = match normalizeHostResult(raw) {
                 Ok(output) => output,
                 Err(failure) => {
                     return Ok(errorResult(format!(
@@ -375,7 +355,7 @@ impl ToolSource for BrowserMcpSource {
                     )));
                 }
             };
-            let value = serde_json::to_value(crate::approval::redactResult(output.result))
+            let value = serde_json::to_value(crate::approval::redactResult(output))
                 .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
             Ok(crate::mcpServer::toMcpCallToolResult(value))
         })

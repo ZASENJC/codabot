@@ -8,6 +8,7 @@ pub mod activity;
 pub mod approval;
 pub(crate) mod bot;
 pub(crate) mod botIdentity;
+pub(crate) mod browserProtocol;
 pub mod builtinTools;
 pub mod context;
 pub mod delegation;

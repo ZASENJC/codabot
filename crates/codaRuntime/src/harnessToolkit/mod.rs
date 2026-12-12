@@ -7,7 +7,6 @@
 
 use crate::{
     builtinTools::{RemoteCaller, runExternal, toolkitInstructions, toolkitSpecs},
-    desktop::DesktopHost,
     harnessAccess::{Grant, GrantBook, GrantKind},
     mcpServer::{
         CallContext, SourceFuture, ToolSource,
@@ -39,15 +38,26 @@ const serverName: &str = "coda-remote";
 
 pub(crate) struct Toolkit {
     data: PathBuf,
-    desktop: Arc<DesktopHost>,
+    resolveHub: Box<dyn Fn() -> Option<Arc<RemoteHub>> + Send + Sync>,
+    gatewayPort: Box<dyn Fn() -> Option<u16> + Send + Sync>,
     grants: GrantBook,
     me: Weak<Toolkit>,
 }
 
 impl Toolkit {
-    pub(crate) fn new(data: PathBuf, desktop: Arc<DesktopHost>) -> Arc<Self> {
+    pub(crate) fn new(
+        data: PathBuf,
+        resolveHub: impl Fn() -> Option<Arc<RemoteHub>> + Send + Sync + 'static,
+        gatewayPort: impl Fn() -> Option<u16> + Send + Sync + 'static,
+    ) -> Arc<Self> {
         let grants = GrantBook::open(data.join("harness"));
-        Arc::new_cyclic(|me| Self { data, desktop, grants, me: me.clone() })
+        Arc::new_cyclic(|me| Self {
+            data,
+            resolveHub: Box::new(resolveHub),
+            gatewayPort: Box::new(gatewayPort),
+            grants,
+            me: me.clone(),
+        })
     }
 
     pub(crate) fn grants(&self) -> &GrantBook {
@@ -59,18 +69,12 @@ impl Toolkit {
         if !crate::productState::isHarnessEnabled(&self.data) {
             return None;
         }
-        Some(self.desktop.activeRoutes().ok()?.routes.control().harnessHub())
-    }
-
-    fn gatewayPort(&self) -> Option<u16> {
-        let active = self.desktop.activeRoutes().ok()?;
-        let port = active.routes.control().remoteClient()?.localGatewayPort();
-        (port != 0).then_some(port)
+        (self.resolveHub)()
     }
 
     /// 当前 `/mcp` 地址（公开入口尚未启动时为 `None`）。
     pub(crate) fn endpointUrl(&self) -> Option<String> {
-        self.gatewayPort().map(|port| format!("http://127.0.0.1:{port}/mcp"))
+        (self.gatewayPort)().map(|port| format!("http://127.0.0.1:{port}/mcp"))
     }
 
     fn runtimePath(&self) -> PathBuf {
@@ -137,7 +141,7 @@ impl McpInjector for Toolkit {
             return None;
         }
         self.hub()?;
-        let port = self.gatewayPort()?;
+        let port = (self.gatewayPort)()?;
         let (command, mut args) = stdioCommand()?;
         let (grant, token) = self.grants.issueAcp(Path::new(cwd))?;
         args.extend(["--url".to_owned(), format!("http://127.0.0.1:{port}/mcp"), "--token-env".to_owned(), tokenEnv.to_owned()]);
