@@ -24,7 +24,7 @@ const pageBytesMax: usize = 64 * 1024;
 /// 一次从远端读取的字节数。
 const chunkBytes: usize = 1024 * 1024;
 /// 核对用户消息时一次读取的字节数（整条消息可能很长）。
-const verifyChunk: usize = 4 * 1024 * 1024;
+pub(crate) const verifyChunk: usize = 4 * 1024 * 1024;
 /// `limit` 的缺省与上限（条目数）。
 const limitDefault: usize = 100;
 const limitMax: usize = 500;
@@ -347,6 +347,7 @@ pub(crate) struct Read {
 }
 
 /// 用户消息的原文（不截断），供发送后核对会话记录；`queued` 时另认 Claude Code 工作中排队的消息（`queue-operation` 的 `enqueue`，TV0 实测）。
+/// Claude Code 的 `isMeta` 注入（如 `/clear` 前的 `<local-command-caveat>`）不是用户输入，不计。
 pub(crate) fn submittedTexts(format: Format, line: &str, queued: bool) -> Vec<String> {
     let Ok(rec) = serde_json::from_str::<Value>(line) else { return Vec::new() };
     if queued && format == Format::Claude && rec.get("type").and_then(Value::as_str) == Some("queue-operation") && rec.get("operation").and_then(Value::as_str) == Some("enqueue") {
@@ -354,7 +355,7 @@ pub(crate) fn submittedTexts(format: Format, line: &str, queued: bool) -> Vec<St
     }
     match format {
         Format::Claude => {
-            let user = rec.get("type").and_then(Value::as_str) == Some("user") && rec.get("isSidechain").and_then(Value::as_bool) != Some(true);
+            let user = rec.get("type").and_then(Value::as_str) == Some("user") && rec.get("isSidechain").and_then(Value::as_bool) != Some(true) && rec.get("isMeta").and_then(Value::as_bool) != Some(true);
             let content = rec.pointer("/message/content").unwrap_or(&Value::Null);
             let blocks = !matches!(content, Value::Array(items) if items.iter().any(|i| i.get("type").and_then(Value::as_str) == Some("tool_result")));
             if user && blocks { vec![contentText(content)] } else { Vec::new() }
