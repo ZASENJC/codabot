@@ -7,7 +7,10 @@
 | 文件 | 职责与公开入口 |
 | --- | --- |
 | `mod.rs` | 共享契约类型（`RoutePolicy`、`MediaPath`、`SessionMode`、`VideoCodec`、`DisplayInfo`、`HostCapabilities`、`SelfHostedServer`、`IceServerConfig`、`IceCandidateWire`、`ViewportSpec`）及 `RemoteDesktopManager` 重导出 |
-| `manager.rs` | `RemoteDesktopManager` 控制面状态机与生命周期监管：权威 `hostDeviceId`（由装配处注入现有设备标识解析函数，同一宿主并发请求共用一次初始化，唤起窗口仅经回调）、账号限频、单待确认窗口（60 秒超时 + `ApprovingGuard` RAII 守卫防确认槽死锁）、单活跃会话与旧会话替换、先原子提交批准再落盘信任设备、确认后按需签发自建 TURN 短期凭据与定时刷新（确认前响应只下发 STUN）、无人值守 PIN 门禁挑战应答、仅查看 / 控制模式切换与宿主机立即暂停/恢复接管、关闭总开关无条件断开会话、查看端与宿主机两条 20 秒心跳 NDJSON 事件流、媒体工作进程异步监管与优雅停服 |
+| [manager.rs](./manager.rs) | 管理宿主标识、会话记录、双向心跳事件流、暂停恢复、工作进程生命周期与停服。关闭总开关时断开会话。 |
+| [admission.rs](./manager/admission.rs) | 处理会话申请、设备信息、限频及待确认窗口。 |
+| [confirmation.rs](./manager/confirmation.rs) | 处理确认、超时回收和旧会话替换，先提交批准，再按原顺序保存信任设置。 |
+| [messages.rs](./manager/messages.rs) | 按工作进程代号处理消息，分开状态更新、通知和资源回收。 |
 | `security.rs` | `SecurityStore` 安全存储与双向指纹固定：宿主机持久 ECDSA P-256 DTLS 证书（私钥仅存系统钥匙串 `coda_core::credentials::Vault::remoteDesktopDtls`，`<dataDir>/remoteDesktop/hostIdentity.json` 只留证书 DER、指纹、句柄、创建时间与 `notAfterMs`，超过 365 天有效期显式报错而不静默轮换）、自建 TURN 共享密钥钥匙串托管（`Vault::remoteDesktopTurn`）、无人值守 6–8 位 PIN（`ring::pbkdf2` 210,000 次迭代派生校验器存入 `Vault::remoteDesktopPin`，`ring::hmac` + `subtle` 恒定时间挑战应答，5 次连错锁 15 分钟 / 累计 10 次硬锁须本机解锁）、SDP 指纹单值 `sha-256` 严格校验、6 位核对短码、设备信任表及审计日志 |
 | `settings.rs` | `SettingsHandle` 持久化宿主机非机密设置（`<dataDir>/remoteDesktop/settings.json`：默认关闭的总开关、公共 STUN 开关、选路策略、信任天数、固定 UDP 端口、`selfHostedServer` 连接串地址端口元数据）；`coda-turn://` 连接串解析与 HMAC-SHA1 TURN REST 短期凭据签发（确认前只构建 STUN，确认后按需签发 TURN） |
 | `workerClient.rs` | 媒体面工作进程监管客户端（`WorkerSession`、`runProbe`、`HostToWorker`、`WorkerToHost`）：经 `current_exe()` + `env_clear()` + 匿名管道 + `coda_core::supervisor::processGroup` 隔离拉起 `--coda-remote-desktop-worker` 与 `--coda-remote-desktop-probe`；宿主机 DTLS 私钥仅随 stdin `Init` 帧一次性传入并立即清零 |
