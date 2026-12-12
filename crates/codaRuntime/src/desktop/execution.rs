@@ -1008,6 +1008,27 @@ impl Execution {
             && !self.host.isMobile()
             && !self.file.contains('/')
             && !self.host.isGroupBotFile(&self.file);
+        #[cfg(feature = "harness")]
+        {
+            // 目标续轮可能复用上一轮的 Profile。只接收本次桌面页面直接提交的普通工作区消息。
+            host.allowReadPair = host.tracksRecovery
+                && isWorkTopLevel
+                && resource.profile.hasHarnessShell()
+                && resource.profile.hasQuestion()
+                && ctx.localDesktopPage
+                && ctx.lease.as_deref().is_some_and(|id| !id.is_empty())
+                && opts.goalHandle.is_none()
+                && linkTurn.is_none()
+                && opts.request.is_some_and(|request| {
+                    request.entry == Entry::Work
+                        && request.background.is_none()
+                        && request.input.harness
+                        && request.input.linkMessageId.is_none()
+                        && request.input.goal.is_none()
+                        && request.input.resendFrom.is_none()
+                })
+                && crate::routes::workbench::isHarnessEnabled(&self.host.data);
+        }
         host.extraction = if isForkChild || opts.skipExtraction {
             None
         } else if let Some(qq) = resource.qqChat {

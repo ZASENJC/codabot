@@ -6,7 +6,7 @@ use crate::approval::TurnGuard;
 use coda_harness::remote::{LinkTurnOutcome, LinkTurnStart, RemoteHub};
 use std::collections::HashMap;
 
-/// 一个属于联调会话的回合（或一个普通回合：中枢里没有登记时结束只是空操作）。
+/// 一个已在中枢登记的联调回合。
 pub(super) struct LinkTurn {
     hub: Arc<RemoteHub>,
     runId: String,
@@ -48,6 +48,10 @@ pub(super) fn begin(
     let start = hub
         .linkTurnStarted(runId, &directory, name, messageId)
         .map_err(|e| TurnError::new(StatusCode::CONFLICT, e.message))?;
+    // 无来信时，只有联调会话的真人回合会登记；仅打开远程面板不影响其他会话。
+    if start.is_none() && !hub.isLinkTurn(runId) {
+        return Ok(None);
+    }
     Ok(Some(LinkTurn {
         hub,
         runId: runId.to_owned(),

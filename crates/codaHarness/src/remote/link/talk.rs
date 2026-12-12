@@ -421,6 +421,11 @@ impl RemoteHub {
         Ok(start)
     }
 
+    /// 同时覆盖联调会话里的主人回合和远端来信回合。
+    pub fn isLinkTurn(&self, runId: &str) -> bool {
+        self.link.turnRuns.lock().contains_key(runId)
+    }
+
     /// 远端来信回合的来源主机（回合里的 `vps*` 工具只能作用于它，设计 §9.2 限制第 1 项）。
     pub fn linkRunHost(&self, runId: &str) -> Option<String> {
         self.link.turnRuns.lock().get(runId).filter(|r| r.messageId.is_some()).map(|r| r.hostId.clone())

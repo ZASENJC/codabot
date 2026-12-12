@@ -33,6 +33,9 @@ pub trait LocaleService: Send + Sync {
 pub struct RequestContext {
     pub source: RequestSource,
     pub localOwner: bool,
+    /// 仅用于筛选本机桌面优化，不能授予页面或工具权限。
+    #[cfg_attr(not(feature = "harness"), allow(dead_code))]
+    pub(crate) localDesktopPage: bool,
     pub lease: Option<String>,
     pub language: Option<String>,
     locale: Arc<dyn LocaleService>,
@@ -42,6 +45,7 @@ impl RequestContext {
         Self {
             source: RequestSource::Local,
             localOwner: true,
+            localDesktopPage: false,
             lease,
             language: None,
             locale,
@@ -56,6 +60,7 @@ impl RequestContext {
         Self {
             source,
             localOwner,
+            localDesktopPage: false,
             lease,
             language: None,
             locale,
@@ -175,6 +180,10 @@ impl NativeDispatch {
                 RequestSource::Paired(_) => false,
             };
         let context = RequestContext {
+            localDesktopPage: matches!(source, RequestSource::Local)
+                && localOwner
+                && read("x-coda-desktop") == Some("1")
+                && !headers.contains_key("x-coda-agent-operation"),
             source,
             localOwner,
             lease: read("x-coda-lease").map(str::to_owned),
@@ -370,6 +379,7 @@ impl NativeDispatch {
         let context = RequestContext {
             source: RequestSource::Local,
             localOwner: false,
+            localDesktopPage: false,
             lease: None,
             language: None,
             locale: self.locale.clone(),

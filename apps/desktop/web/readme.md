@@ -22,6 +22,7 @@
 ## 模块边界
 
 - **Harness 会话指令**：内置会话输入框经 `AgentScope.slashActions` 取用当前页面操作，输入 `/` 可检索操作及工程技能。选择操作立即在页面执行，选择技能把 `/skill:<名称> ` 插入草稿。操作列表见 [Harness 模块说明](../../../packages/harness/readme.md)。
+- **Harness 本机检索**由 `conversation.vue` 在本机 Tauri 桌面直接发送普通消息时附上 `x-coda-desktop`。该标识只提示[原生运行时](../../../crates/codaRuntime/readme.md)筛选并行候选，不改变授权。
 
 - **调用与托管方**：默认构建产物（`build/web`）由 [apps/desktop/shell](../shell/readme.md) 与 [apps/desktop/mobile](../mobile/readme.md) 通过 Rust 宿主网关托管；`--mode web` 构建产物（`build/webWorkbench`）作为线上 Web 前端运行（仅保留 Coda Cloud 与接力入口，不打包 `@coda/workbench`、`@coda/harness`、`@coda/science` 与 `@coda/news`）；子路径 `@coda/web/browserCapabilities` 导出给移动端宿主及 `codaRuntime` 构建期内嵌做内核预检。
 - **依赖的内部包**：`@coda/asr`、`@coda/bot`、`@coda/contracts`、`@coda/tokens`（设计语义 Token 单一真值包，取值见 [`docs/designSystem.md`](../../../docs/designSystem.md) v3.0）、`@coda/harness`（仅桌面构建与按需下载，不随 `--mode web` 打包或提供；只经 `src/lib/harness.ts` 的 `loadHarness()` 加载公开入口，宿主在加载前注入 `HarnessHost`）、`@coda/science`（仅桌面构建与按需下载，不随 `--mode web` 打包或提供；只经 `src/lib/science.ts` 的 `loadScience()` 加载公开入口，宿主在加载前注入 `ScienceHost`）、`@coda/news`（N1 作为桌面 Coda Bot 内置模块打包，不随 `--mode web`、移动端与独立 App 构建打包或提供；只经 `src/lib/news.ts` 的 `loadNews()` 加载公开入口，宿主在加载前注入 `NewsHost`）、`@coda/i18n`、`@coda/identity`、`@coda/model-icons`、`@coda/music`、`@coda/node-shared`、`@coda/nodes-scaffold`、`@coda/tools-scaffold`（仅保留第三方自定义 v2 插件回退加载）、`@coda/workbench`（仅桌面开发打包与桌面按需下载，不随 `--mode web` 打包或提供；工作台只经 `src/lib/workbench.ts` 的 `loadWorkbench()` 加载公开入口，宿主在加载前注入 `WorkbenchHost`）。

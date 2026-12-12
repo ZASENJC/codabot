@@ -126,6 +126,7 @@ import actionButton from "@/components/ui/actionButton.vue";
 import { locale, translate } from "@coda/i18n/vue";
 import { computed, inject, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { runWorkbenchCall } from "@/lib/modeRoute";
+import { isDesktop, isMobile, isRemoteConnection, isTauriShell } from "@/lib/platform";
 import { clientId, confirmLeaseLost } from "@/lib/projectLease";
 import axios from "axios";
 import { toast } from "@/components/ui/toast";
@@ -339,7 +340,7 @@ function receiveEvent(event: AgentEvent) {
       dedupeKey: `q:${event.callId}`,
     });
   } else if (event.type === "done" && wasRunning && !(event as { cancelled?: boolean }).cancelled) {
-    const file = latestSessionFile ?? props.sessionFile;
+    const file = latestSessionFile.value ?? props.sessionFile;
     const botName = scope.kind === "bot" && file ? findBot(file)?.name : undefined;
     notifyAttention({
       kind: "done",
@@ -917,7 +918,11 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
     posted = true;
     const response = await fetch(scope.kind === "bot" ? "/api/bot" : "/api/agent", {
       method: "POST",
-      headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-coda-workspace": "1", "x-coda-lease": clientId() },
+      headers: {
+        "Accept-Language": locale.value, "Content-Type": "application/json", "x-coda-workspace": "1", "x-coda-lease": clientId(),
+        ...(scope.surface === "harness" && isTauriShell && isDesktop && !isMobile && !isRemoteConnection
+          && !goalRequest && !source && !resend ? { "x-coda-desktop": "1" } : {}),
+      },
       body: JSON.stringify({
         prompt, mentions, attachments: attachments.map(({ name, path, mimeType }) => ({ name, path, mimeType })),
         ...(scope.kind === "bot"
@@ -1051,7 +1056,7 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
     if (source && !accepted && !forwarded) throw new Error("服务端未确认重发，请重新打开对话后重试");
     finishStats("success");
     if (!forwarded) {
-      const file = latestSessionFile ?? props.sessionFile;
+      const file = latestSessionFile.value ?? props.sessionFile;
       const botName = scope.kind === "bot" && file ? findBot(file)?.name : undefined;
       notifyAttention({
         kind: "done",

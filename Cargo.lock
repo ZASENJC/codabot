@@ -1096,7 +1096,7 @@ dependencies = [
 [[package]]
 name = "coda"
 version = "0.2.0"
-source = "git+https://github.com/ZASENJC/NoHumanCode?rev=c4110f14de1daf4968206d3e04162fb06fcf4cdb#c4110f14de1daf4968206d3e04162fb06fcf4cdb"
+source = "git+https://github.com/Waitforw1nd/codacli?rev=2381563d8a675c12f0bf6eba01a55216acf8a7c0#2381563d8a675c12f0bf6eba01a55216acf8a7c0"
 dependencies = [
  "anyhow",
  "coda-protocol",
@@ -1366,7 +1366,7 @@ dependencies = [
 [[package]]
 name = "coda-protocol"
 version = "0.1.0"
-source = "git+https://github.com/ZASENJC/NoHumanCode?rev=c4110f14de1daf4968206d3e04162fb06fcf4cdb#c4110f14de1daf4968206d3e04162fb06fcf4cdb"
+source = "git+https://github.com/Waitforw1nd/codacli?rev=2381563d8a675c12f0bf6eba01a55216acf8a7c0#2381563d8a675c12f0bf6eba01a55216acf8a7c0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1532,7 +1532,7 @@ dependencies = [
 [[package]]
 name = "codacli-core"
 version = "0.1.0"
-source = "git+https://github.com/ZASENJC/NoHumanCode?rev=c4110f14de1daf4968206d3e04162fb06fcf4cdb#c4110f14de1daf4968206d3e04162fb06fcf4cdb"
+source = "git+https://github.com/Waitforw1nd/codacli?rev=2381563d8a675c12f0bf6eba01a55216acf8a7c0#2381563d8a675c12f0bf6eba01a55216acf8a7c0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

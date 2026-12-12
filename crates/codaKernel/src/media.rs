@@ -4,8 +4,8 @@
 //! 读回的会话历史（`Store::load`）。
 use crate::kernel::{KernelError, Result};
 use coda::embedded::{
-    Block, BoxFuture, CancellationToken, Content, Invocation, Message, ToolDefinition, ToolHost,
-    ToolResult,
+    Block, BoxFuture, CancellationToken, Content, Invocation, Message, ReadPair, ToolDefinition,
+    ToolHost, ToolResult,
     media_blocks::{core_block, core_content, format_media_placeholder, validate_media_path},
 };
 use coda_contracts::KernelContent;
@@ -336,6 +336,35 @@ impl ToolHost for CheckedTools {
         cancel: CancellationToken,
     ) -> BoxFuture<'a, anyhow::Result<bool>> {
         self.inner.review(call, cancel)
+    }
+    fn can_read_pair(&self, first: &Invocation, second: &Invocation) -> bool {
+        if self.record.lock().dispatch.is_some() {
+            return false;
+        }
+        self.inner.can_read_pair(first, second)
+    }
+    fn execute_read_pair<'a>(
+        &'a self,
+        first: &'a Invocation,
+        second: &'a Invocation,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'a, anyhow::Result<ReadPair<'a>>> {
+        Box::pin(async move {
+            if self.record.lock().dispatch.is_some() {
+                return Err(KernelError("TOOL_RECOVERY_REQUIRED").into());
+            }
+            let pair = self.inner.execute_read_pair(first, second, cancel).await?;
+            // 只读调用没有副作用派发凭据。按引擎取回结果的顺序逐项检查，不能提前轮询下一项。
+            Ok(
+                pair.map(|finish| -> BoxFuture<'a, anyhow::Result<ToolResult>> {
+                    Box::pin(async move {
+                        let result = finish.await?;
+                        checkContent(&self.workspace, &result.content)?;
+                        Ok(result)
+                    })
+                }),
+            )
+        })
     }
     fn execute<'a>(
         &'a self,

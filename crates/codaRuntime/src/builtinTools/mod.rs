@@ -230,7 +230,7 @@ impl BuiltinManageContext<'_> {
     }
 }
 
-pub trait BuiltinToolPlugin: Send + Sync + 'static {
+pub trait BuiltinToolPlugin: Send + Sync + std::any::Any {
     fn id(&self) -> &'static str;
     fn displayName(&self) -> &'static str;
     fn description(&self) -> &'static str;
@@ -634,6 +634,22 @@ pub(crate) struct BuiltinToolExecutor {
 
 #[async_trait]
 impl ApprovedExecutor for BuiltinToolExecutor {
+    fn fileSearch(&self, name: &str) -> Option<crate::driver::FileSearch> {
+        let plugin: &dyn std::any::Any = self.plugin;
+        if !matches!(name, "glob" | "grep")
+            || !plugin.is::<files::FilesBuiltinToolPlugin>()
+            || !self.context.isLocalDevice
+            || !self.context.isOwner
+            || self.context.restricted
+            || self.context.mobile
+        {
+            return None;
+        }
+        Some(crate::driver::FileSearch {
+            access: self.workspaceAccess.clone()?,
+            builtinTimeout: Some(self.plugin.executionTimeout(name)),
+        })
+    }
     fn effect(&self, name: &str) -> crate::driver::ToolEffect {
         use crate::driver::ToolEffect;
         match (self.plugin.id(), name) {

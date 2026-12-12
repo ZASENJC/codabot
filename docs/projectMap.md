@@ -134,7 +134,7 @@ flowchart BT
   shell -. product-bot .-> remoteDesktop
 ```
 
-`coda-kernel` 依赖 `https://github.com/ZASENJC/NoHumanCode` 固定提交 `c4110f14`（fork 的嵌入内核分支，上游合并后改回 `Waitforw1nd/codacli`）。
+`coda-kernel` 依赖 [Waitforw1nd/codacli](https://github.com/Waitforw1nd/codacli) 的固定提交，版本及嵌入接口见[内核说明](../crates/codaKernel/readme.md)。
 
 ### 3.2 各 crate
 

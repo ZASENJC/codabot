@@ -19,14 +19,101 @@ pub struct FileExecutor {
     pub policy: Arc<dyn Fn() -> Result<DriverFilePolicy> + Send + Sync>,
     pub image: ImageOptions,
 }
-fn finished(approved: &ApprovedCall, result: Result<Value>) -> Result<KernelToolResult> {
-    let result = result.unwrap_or_else(
+/// 只有受信的原生文件执行器能提供。检索一律按只读模式执行。
+pub struct FileSearch {
+    pub(crate) access: crate::plugins::WorkspaceAccess,
+    pub(crate) builtinTimeout: Option<std::time::Duration>,
+}
+pub(super) struct SearchTask {
+    pub(super) approved: ApprovedCall,
+    pub(super) search: FileSearch,
+    pub(super) policy: DriverFilePolicy,
+    pub(super) _guard: Option<Box<dyn Send + Sync>>,
+}
+impl SearchTask {
+    pub(super) fn check(&self) -> Result<()> {
+        self.approved.checkActive()?;
+        self.search.access.files.checkSearchLease()?;
+        Ok(())
+    }
+
+    fn read(&self, cancel: &CancellationToken) -> Result<KernelToolResult> {
+        // blocking 线程可能排队，真正访问文件前再检查一次。
+        self.check()?;
+        let result = self.search.access.files.execute(
+            self.approved.name(),
+            self.approved.params(),
+            &FilePolicy {
+                mode: WorkspaceMode::ReadOnly,
+                protectedPaths: &self.policy.protectedPaths,
+                openDocuments: &self.policy.openDocuments,
+                builtinSkills: &self.policy.builtinSkills,
+            },
+            &ImageOptions::default(),
+            cancel,
+        );
+        match result {
+            Ok(value) => toolResult(value),
+            Err(message) if self.search.builtinTimeout.is_some() => {
+                crate::builtinTools::hostFailureToResult(&crate::builtinTools::badRequest(message))
+            }
+            Err(message) => fileResult(Err(anyhow::Error::msg(message))),
+        }
+    }
+
+    pub(super) async fn run(
+        self: &Arc<Self>,
+        group: &CancellationToken,
+    ) -> Result<KernelToolResult> {
+        let task = self.clone();
+        let cancel = group.child_token();
+        let signal = cancel.clone();
+        let mut worker = tokio::task::spawn_blocking(move || task.read(&signal));
+        let joined = if let Some(timeout) = self.search.builtinTimeout {
+            match tokio::time::timeout(timeout, &mut worker).await {
+                Ok(value) => value,
+                Err(_) => {
+                    // 丢弃 JoinHandle 不会终止阻塞读取。超时只取消本项并等它退出。
+                    cancel.cancel();
+                    let _ = worker.await;
+                    return crate::builtinTools::hostFailureToResult(
+                        &crate::builtinTools::hostFailure(504, "TIMEOUT", "工具执行超时"),
+                    );
+                }
+            }
+        } else {
+            worker.await
+        };
+        let result = joined
+            .map_err(anyhow::Error::from)
+            .and_then(|result| result);
+        if result.is_err() {
+            group.cancel();
+        }
+        result
+    }
+}
+
+fn fileResult(result: Result<Value>) -> Result<KernelToolResult> {
+    toolResult(result.unwrap_or_else(
         |e| json!({"content":[{"type":"text","text":e.to_string()}],"isError":true}),
-    );
-    Ok(approved.finish(toolResult(result)?, false))
+    ))
+}
+fn finished(approved: &ApprovedCall, result: Result<Value>) -> Result<KernelToolResult> {
+    Ok(approved.finish(fileResult(result)?, false))
 }
 #[async_trait]
 impl ApprovedExecutor for FileExecutor {
+    fn fileSearch(&self, name: &str) -> Option<FileSearch> {
+        matches!(name, "glob" | "grep").then(|| FileSearch {
+            access: crate::plugins::WorkspaceAccess {
+                files: self.files.clone(),
+                policy: self.policy.clone(),
+                vision: self.image.vision,
+            },
+            builtinTimeout: None,
+        })
+    }
     fn effect(&self, name: &str) -> ToolEffect {
         ToolEffect::files(name)
     }

@@ -1,8 +1,9 @@
 use super::{FilePolicy, FileResult};
 use coda_core::{
     lease::Leases,
-    storage::{PathKey, ScopedFiles, StorageError},
+    storage::{PathKey, ScopedFiles, StorageError, glob::PathPattern},
 };
+use serde_json::Value;
 use std::path::{Component, Path, PathBuf};
 use unicode_normalization::UnicodeNormalization;
 
@@ -153,6 +154,31 @@ fn relative(root: &Path, path: &Path) -> Option<PathBuf> {
     Some(parts.as_path().to_owned())
 }
 
+// 根目录递归可能碰到大小写不同的会话目录和正在续期的租约。只接受结尾固定的源码模式，
+// 不用示例文件名猜测通配符、字符组或备选分支能否覆盖所有受管文件。
+fn sourceFilter(name: &str, args: &Value) -> bool {
+    let key = match name {
+        "glob" => "pattern",
+        "grep" => "include",
+        _ => return false,
+    };
+    let Some(pattern) = args.get(key).and_then(Value::as_str).map(str::trim) else {
+        return false;
+    };
+    let Some((_, extension)) = pattern.rsplit_once('.') else {
+        return false;
+    };
+    pattern.len() <= 1000
+        && pattern
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'/' | b'-' | b'_' | b'*'))
+        && matches!(
+            extension.to_ascii_lowercase().as_str(),
+            "rs" | "ts" | "tsx" | "js" | "jsx" | "vue" | "py" | "go"
+        )
+        && PathPattern::new(pattern).is_ok()
+}
+
 impl WorkspaceFiles {
     pub fn open(grant: FileGrant) -> FileResult<Self> {
         if grant
@@ -193,6 +219,41 @@ impl WorkspaceFiles {
         self.bound
             .as_ref()
             .map_or_else(|| self.botRoot(), |r| r.path.clone())
+    }
+
+    /// 这里只判定分组，不读目录。实际搜索仍逐层通过 ScopedFiles 检查符号链接和读锁。
+    pub(crate) fn independentSearch(&self, name: &str, args: &Value, second: bool) -> bool {
+        if self.grant.restricted || self.grant.botStoreId.is_some() || self.bound.is_some() {
+            return false;
+        }
+        let path = match args.get("path") {
+            Some(Value::String(path)) => path.trim(),
+            None => ".",
+            _ => return false,
+        };
+        if path.is_empty()
+            || Path::new(path)
+                .components()
+                .any(|p| p == Component::ParentDir)
+        {
+            return false;
+        }
+        let Ok(target) = self.resolve(path, false, false) else {
+            return false;
+        };
+        // 直接进入会话或租约目录可能观察到前一项的提交。Windows 短文件名也不能证明独立。
+        std::ptr::eq(target.scope, &self.workspace.scope)
+            && (!second || !target.relative.is_empty() || sourceFilter(name, args))
+            && !target.relative.split('/').any(|part| {
+                (cfg!(windows) && part.contains('~'))
+                    || [".agent", ".coda", ".coda.json", ".memory", ".git"]
+                        .iter()
+                        .any(|name| part.eq_ignore_ascii_case(name))
+            })
+    }
+
+    pub(crate) fn checkSearchLease(&self) -> Result<(), StorageError> {
+        Leases::assertWrite(&self.workspace.path, Some(&self.grant.clientId))
     }
 
     fn locate(&self, absolute: &Path) -> FileResult<Target<'_>> {

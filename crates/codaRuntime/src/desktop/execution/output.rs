@@ -18,6 +18,7 @@ pub(super) struct OutputHost {
     progress: Mutex<crate::policy::ProgressTrackerState>,
     pub(super) route: Option<Delegation>,
     pub(super) tracksRecovery: bool,
+    pub(super) allowReadPair: bool,
     pub(super) parentRecovery: Option<ParentRecovery>,
     pub(super) inheritedReplay: Option<Arc<crate::history::RecoveryGate>>,
     pub(super) history: OnceLock<DriverHistory>,
@@ -46,6 +47,7 @@ impl OutputHost {
             progress: Default::default(),
             route: None,
             tracksRecovery: false,
+            allowReadPair: false,
             parentRecovery: None,
             inheritedReplay: None,
             history: OnceLock::new(),
@@ -68,6 +70,10 @@ impl OutputHost {
 }
 #[async_trait]
 impl DriverHost for OutputHost {
+    fn allowReadPair(&self) -> bool {
+        self.allowReadPair
+    }
+
     fn tracksRecovery(&self) -> bool {
         self.tracksRecovery
     }

@@ -2,7 +2,7 @@
 
 Tauri 主进程通过本 crate 链接 codacli 的 `coda::EmbeddedEngine`。`Cargo.toml` 对 `coda` 和 `coda-protocol` 固定同一提交，`coda` 关闭默认特性。独立 CLI 的 SQLite、终端审批和凭据存储由独立产品使用。桌面宿主（`crates/codaRuntime`）负责模型选择、权限、存储与回合事件流。
 
-当前 Cargo 依赖从公开 fork `ZASENJC/NoHumanCode` 的 `feat/embedded-kernel-s6` 取得，固定于 `c4110f14de1daf4968206d3e04162fb06fcf4cdb`：上游 s6 集成线 `d8227c60`，加上嵌入线的 5 个提交（回合输入队列、逐请求工具声明、生成预检前的压缩决策、中止持久化与工具参数校验），再加上 `coda::media` 媒体引擎导出和 codaKernel/1.1 媒体引用块。[上游合并请求](https://github.com/Waitforw1nd/codacli/pull/1)仍是旧线 `b64bbbcc`，合并后，将两个依赖一起改回 `Waitforw1nd/codacli`（原名 NoHumanCode）并更新根锁文件。若上游采用 squash 合并，两者的 `rev` 都要改为合并后经验证的完整 SHA。
+当前 Cargo 依赖来自 [Waitforw1nd/codacli](https://github.com/Waitforw1nd/codacli) 的 `feat/embedded-read-pairs` 分支，固定于 `2381563d8a675c12f0bf6eba01a55216acf8a7c0`。该提交保留嵌入接口与 codaKernel/1.1 媒体引用块，并支持宿主按需并发执行成对的只读工具。升级时同步更新两个依赖的 `rev` 和根 `Cargo.lock`。
 
 ## 媒体引用块（codaKernel/1.1）
 
@@ -35,6 +35,7 @@ Tauri 主进程通过本 crate 链接 codacli 的 `coda::EmbeddedEngine`。`Carg
 - 宿主投影完毕后重新分配工具输出额度。仅摘录按唯一调用 ID 和名称配对的成功纯文本，保留首尾和省略量。结构化回执、错误、审批、签名和媒体引用均保留。额度规则见[记忆与上下文](../../docs/memoryAndContext.md)。实发前复核授权，同一份请求完成估算、协议校验与序列化，消息数组按所有权移入 JSON。其他直接使用模型传输的调用方不启用这项预算。
 - 保留供应商 `magpie` 通过 `kind: "magpie"` 绑定宿主读取的当前桥接快照（`coda_core::modelProxy::MagpieBridge`）。B4 仅接收 Rust 进程内扩展提供的桥接配置，并复核模型、协议、本机访问权限与 HTTP(S) 回环地址。请求沿用产品 User-Agent、取消、响应脱敏和禁止重定向规则。每次模型请求前复核快照，凭据只用于此次授权。
 - 桌面由 `crates/codaRuntime` 在进程内调用本 crate。每次对话出站前由宿主核对当前状态；宿主在活动历史上运行进度提示与裁剪投影（`crates/codaRuntime/src/context/projection.rs`），单次请求可按调用 ID 覆盖工具正文，覆盖目标须唯一且属于本次请求、C3 内容合法。原始工具输出和其他消息保持原样。模型先保存工具意图（`Store::complete` 仅审计媒体路径与工具名声明 `UNDECLARED_TOOL`），宿主在 `codaRuntime::driver::tools` 先校验参数 schema（不合规直接回传 `isError` 结果而不触发 `reviewToolCall` 或执行），再按会话、回合、调用 ID 审查并执行（`crates/codaRuntime/src/driver`），每个工具回报只对应本次请求。
+- `ToolHost` 默认串行。桌面本机主人发起的 Harness 顶层交互回合可为同批相邻的两项原生 `glob`、`grep` 启用 `can_read_pair`。任一项未通过参数校验时沿用串行错误回执。引擎按原序逐项审查，宿主在 `execute_read_pair` 中核对两项一次性许可、目录修订、路径和租约，只让文件检索并发。带污点、需交互、显式访问会话等内部目录或来源不明的调用保持串行。取消时等待读取线程退出。宿主按序调用 `finish` 登记指纹，经 `CheckedTools` 校验媒体后由引擎逐项保存并发布事件。前项保存失败时不结算下一项。已派发的调用不回退重跑。
 - `run_with_input` 为每个运行创建 `TurnInput`，宿主插话队列（`crates/codaRuntime/src/steering.rs`）经它追加插话、群聊发言与报告。`inputDelivered` 在 C3 批量追加成功后通知宿主；运行解绑时先经 `take_unconfirmed()` 核对未确认批次，再由 `take_remaining()` 交还余项。自定义消息以 `customMessage` 保存名称、正文、显示标志与可选的 `details.value`，模型只读取正文。`setTools` 更新宿主的声明快照；内核在下一次请求前读取，新调用仍经宿主逐项审查。
 - `abort(sessionId, runId)` 等待相应模型或工具收尾及存储提交。已提交用户消息的运行以 assistant 行保存中止内容，`metadata.kernel` 记录 `stopReason: "aborted"` 和 `runId`。历史回放使用内核生成的取消说明。工具批次先补齐已有调用 ID 的结果，再追加中止行。断开页面订阅由宿主处理（`crates/codaRuntime/src/turn`）。
 - 活动 run 的 `before_request` 向宿主询问阈值（`crates/codaRuntime/src/context`）。首轮 token 阈值由轮前检查负责，工具与插话续轮刷新当前分支，把已选批但尚未落盘的输入计入估算。启用压缩时，首轮与续轮生成请求达到 3,800 条消息就会触发压缩。仅已提交历史进入摘要，待提交输入在压缩后接回。摘要指令本身占一条，生成或摘要请求超过 4,000 条时返回 `MODEL_MESSAGE_LIMIT`，提示从较早消息分支继续或新建对话，保留原始历史。
