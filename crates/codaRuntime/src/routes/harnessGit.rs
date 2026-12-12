@@ -111,8 +111,10 @@ async fn runGitWithOptions(
     timeout: Duration,
     killOnStdoutCap: bool,
 ) -> Result<GitOutput, GitRunError> {
-    let safetyArgs = [
-        "--literal-pathspecs",
+    // `--literal-pathspecs` 经环境变量 GIT_LITERAL_PATHSPECS 传给子进程：`git switch` 会触发 post-checkout 等钩子，
+    // 钩子里的通配 pathspec 会因此静默失配，所以切换分支不加（switch 只带分支名参数，不需要字面路径）。
+    let literal = if args.first() == Some(&"switch") { None } else { Some("--literal-pathspecs") };
+    let safetyArgs = literal.into_iter().chain([
         "-c",
         "core.quotepath=false",
         "-c",
@@ -121,7 +123,7 @@ async fn runGitWithOptions(
         "core.pager=cat",
         "-c",
         "diff.external=",
-    ];
+    ]);
     let mut cmd = if let Some((distro, linuxPath)) = coda_core::path::parseWslUncPath(dir) {
         let mut wsl = Command::new("wsl.exe");
         // Linux 侧工作目录由 `--cd` 指定，隔离 Win32 CWD 避免占住安装目录。
@@ -1352,26 +1354,23 @@ async fn handleCheckout(
         Ok(out) => out,
         Err(GitRunError::NotFound) => return Err(TurnError::bad("未检测到 git 命令").into()),
         Err(GitRunError::Timeout) => {
-            if hasIndexLock(&root).await {
-                return Err(TurnError::new(
-                    StatusCode::CONFLICT,
-                    "检测到 Git 锁文件（.git/index.lock），可能有其他 Git 进程正在运行或上次操作异常中断；请确认无其他 Git 进程后手动删除该锁文件并重试",
-                )
-                .into());
-            }
-            return Err(TurnError::new(StatusCode::GATEWAY_TIMEOUT, "切换分支超时").into());
+            // 超时后 git switch 已被结束，它持有的 index.lock 多半残留在原地：先说清切换被中途中止，再给锁文件的恢复办法
+            let lockHint = if hasIndexLock(&root).await {
+                "；仓库里残留了 .git/index.lock，确认没有其他 Git 进程后删除它再重试"
+            } else {
+                ""
+            };
+            return Err(TurnError::new(
+                StatusCode::GATEWAY_TIMEOUT,
+                format!("切换分支超时，已中止；工作区可能停在两个分支之间，请先在终端用 git status 检查{lockHint}"),
+            )
+            .into());
         }
         Err(GitRunError::Failed) => return Err(super::unavailable()),
     };
 
+    // 失败原因只按 git 的报错判断（translateCheckoutError 已能识别 index.lock）：事后查锁文件会把真正的原因盖掉
     if switchOut.code != Some(0) {
-        if hasIndexLock(&root).await {
-            return Err(TurnError::new(
-                StatusCode::CONFLICT,
-                "检测到 Git 锁文件（.git/index.lock），可能有其他 Git 进程正在运行或上次操作异常中断；请确认无其他 Git 进程后手动删除该锁文件并重试",
-            )
-            .into());
-        }
         return Err(translateCheckoutError(&switchOut.stderr).into());
     }
 
