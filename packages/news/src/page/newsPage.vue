@@ -138,231 +138,234 @@
         @pointerdown="startResize('left', $event)"
         @keydown="resizeByKey('left', $event)" />
 
-      <!-- 中栏：主舞台（脉搏条 + 早晚报 / 实时快讯 / 收藏） -->
-      <section class="centerDockWrap" aria-label="资讯主舞台">
-        <div class="centerHeader">
-          <div class="headerLeft">
-            <component
-              :is="actionButton"
-              v-if="isNarrow || leftCollapsed"
-              variant="ghost"
-              size="compact"
-              iconOnly
-              aria-label="打开频道与订阅"
-              title="打开频道与订阅"
-              @click="isNarrow ? (narrowNavOpen = true) : (leftCollapsed = false)">
-              <icon-layout-sidebar-left-expand :size="16" aria-hidden="true" />
-            </component>
-            <h1 class="viewTitle">{{ viewHeading }}</h1>
-          </div>
-
-          <div class="headerControls">
-            <template v-if="store.state.activeView === 'edition'">
-              <div class="slotSwitch">
-                <button
-                  type="button"
-                  class="slotBtn"
-                  :class="{ active: store.state.activeEdition?.slot === 'am' }"
-                  @click="store.switchEditionSlot('am')">
-                  早报
-                </button>
-                <button
-                  type="button"
-                  class="slotBtn"
-                  :class="{ active: store.state.activeEdition?.slot === 'pm' }"
-                  @click="store.switchEditionSlot('pm')">
-                  晚报
-                </button>
-              </div>
-
+      <!-- 中栏与右栏共用一张底板（对齐 Harness / Science 的 D71 三栏）：中栏直接铺在底板上，右栏自带圆角分割底板 -->
+      <div class="workspacePlate">
+        <!-- 中栏：主舞台（脉搏条 + 早晚报 / 实时快讯 / 收藏） -->
+        <section class="centerDockWrap" aria-label="资讯主舞台">
+          <div class="centerHeader">
+            <div class="headerLeft">
               <component
-                :is="selectBox"
-                v-if="store.state.editionHistory.length > 0"
-                :modelValue="store.state.selectedEditionId"
-                size="small"
-                ariaLabel="切换历史早晚报"
-                class="historySelect"
-                @change="(id: string) => store.selectEdition(id)">
-                <component
-                  :is="selectOption"
-                  v-for="item in store.state.editionHistory"
-                  :key="item.id"
-                  :value="item.id"
-                  :label="`${item.slot === 'am' ? '早报' : '晚报'} · ${formatEditionTime(item.publishedAt)}`" />
+                :is="actionButton"
+                v-if="isNarrow || leftCollapsed"
+                variant="ghost"
+                size="compact"
+                iconOnly
+                aria-label="打开频道与订阅"
+                title="打开频道与订阅"
+                @click="isNarrow ? (narrowNavOpen = true) : (leftCollapsed = false)">
+                <icon-layout-sidebar-left-expand :size="16" aria-hidden="true" />
               </component>
-            </template>
+              <h1 class="viewTitle">{{ viewHeading }}</h1>
+            </div>
 
-            <template v-else-if="store.state.activeView === 'feed'">
-              <div class="searchBox">
+            <div class="headerControls">
+              <template v-if="store.state.activeView === 'edition'">
+                <div class="slotSwitch">
+                  <button
+                    type="button"
+                    class="slotBtn"
+                    :class="{ active: store.state.activeEdition?.slot === 'am' }"
+                    @click="store.switchEditionSlot('am')">
+                    早报
+                  </button>
+                  <button
+                    type="button"
+                    class="slotBtn"
+                    :class="{ active: store.state.activeEdition?.slot === 'pm' }"
+                    @click="store.switchEditionSlot('pm')">
+                    晚报
+                  </button>
+                </div>
+
                 <component
-                  :is="textInput"
-                  v-model="searchQuery"
-                  type="search"
+                  :is="selectBox"
+                  v-if="store.state.editionHistory.length > 0"
+                  :modelValue="store.state.selectedEditionId"
                   size="small"
-                  clearable
-                  placeholder="搜索标题或摘要…"
-                  @keydown.enter="store.loadFeed()" />
-              </div>
-              <component
-                :is="selectBox"
-                :modelValue="store.state.feedSort"
-                size="small"
-                ariaLabel="排序方式"
-                class="sortSelect"
-                @change="setFeedSort">
-                <component :is="selectOption" value="hot" label="按热度" />
-                <component :is="selectOption" value="latest" label="按最新" />
-              </component>
-              <button
-                type="button"
-                class="unreadChip"
-                :class="{ active: store.state.feedUnreadOnly }"
-                @click="toggleUnreadOnly">
-                仅未读
-              </button>
-            </template>
-
-            <template v-else>
-              <div class="slotSwitch">
-                <button
-                  type="button"
-                  class="slotBtn"
-                  :class="{ active: store.state.savedFilter === 'bookmarked' }"
-                  @click="setSavedFilter('bookmarked')">
-                  已收藏
-                </button>
-                <button
-                  type="button"
-                  class="slotBtn"
-                  :class="{ active: store.state.savedFilter === 'readLater' }"
-                  @click="setSavedFilter('readLater')">
-                  稍后看
-                </button>
-              </div>
-            </template>
-
-            <component
-              :is="actionButton"
-              variant="ghost"
-              size="compact"
-              iconOnly
-              :loading="store.state.refreshing"
-              aria-label="刷新资讯"
-              title="刷新资讯"
-              @click="store.refresh()">
-              <icon-refresh :size="16" aria-hidden="true" />
-            </component>
-          </div>
-        </div>
-
-        <div class="pulseContainer">
-          <agentPulseBar />
-        </div>
-
-        <div class="centerScroll">
-          <div v-if="store.state.bootstrapError && !store.state.bootstrapped" class="centerNotice" role="alert">
-            <span>{{ store.state.bootstrapError }}</span>
-            <component :is="actionButton" variant="secondary" size="small" @click="store.bootstrap(true)">重试</component>
-          </div>
-
-          <editionView
-            v-if="store.state.activeView === 'edition'"
-            :edition="store.state.activeEdition"
-            :selectedItemId="store.state.selectedItemId"
-            :loading="store.state.loadingBootstrap || store.state.editionLoading"
-            :offlineFallback="store.state.offlineFallback"
-            @select="selectArticle"
-            @toggleBookmark="toggleBookmark"
-            @toggleReadLater="toggleReadLater"
-            @dismiss="dismissItem"
-            @openExternal="openExternal"
-            @goFeed="selectAllFeed" />
-
-          <div v-else class="feedContainer">
-            <div v-if="store.state.feedLoading" class="centerNotice">
-              <component :is="spinnerIcon" :size="18" />
-              <span>正在加载资讯列表…</span>
-            </div>
-
-            <div v-else-if="store.state.feedError" class="centerNotice" role="alert">
-              <span>{{ store.state.feedError }}</span>
-              <component :is="actionButton" variant="secondary" size="small" @click="store.loadFeed()">重试</component>
-            </div>
-
-            <div v-else-if="store.state.feedItems.length === 0" class="centerNotice">
-              <icon-news :size="36" stroke-width="1.3" aria-hidden="true" />
-              <span>当前筛选下暂无资讯</span>
-            </div>
-
-            <div v-else class="feedList">
-              <feedCard
-                v-for="item in store.state.feedItems"
-                :key="item.id"
-                :item="item"
-                :selected="item.id === store.state.selectedItemId"
-                @select="selectArticle"
-                @toggleBookmark="toggleBookmark"
-                @toggleReadLater="toggleReadLater"
-                @dismiss="dismissItem"
-                @openExternal="openExternal" />
-              <div v-if="store.state.feedNextCursor" class="loadMoreBox">
-                <component
-                  :is="actionButton"
-                  variant="secondary"
-                  size="small"
-                  :loading="store.state.feedLoadingMore"
-                  @click="store.loadFeed({ append: true })">
-                  加载更多（已显示 {{ store.state.feedItems.length }} / {{ store.state.feedTotal }}）
+                  ariaLabel="切换历史早晚报"
+                  class="historySelect"
+                  @change="(id: string) => store.selectEdition(id)">
+                  <component
+                    :is="selectOption"
+                    v-for="item in store.state.editionHistory"
+                    :key="item.id"
+                    :value="item.id"
+                    :label="`${item.slot === 'am' ? '早报' : '晚报'} · ${formatEditionTime(item.publishedAt)}`" />
                 </component>
+              </template>
+
+              <template v-else-if="store.state.activeView === 'feed'">
+                <div class="searchBox">
+                  <component
+                    :is="textInput"
+                    v-model="searchQuery"
+                    type="search"
+                    size="small"
+                    clearable
+                    placeholder="搜索标题或摘要…"
+                    @keydown.enter="store.loadFeed()" />
+                </div>
+                <component
+                  :is="selectBox"
+                  :modelValue="store.state.feedSort"
+                  size="small"
+                  ariaLabel="排序方式"
+                  class="sortSelect"
+                  @change="setFeedSort">
+                  <component :is="selectOption" value="hot" label="按热度" />
+                  <component :is="selectOption" value="latest" label="按最新" />
+                </component>
+                <button
+                  type="button"
+                  class="unreadChip"
+                  :class="{ active: store.state.feedUnreadOnly }"
+                  @click="toggleUnreadOnly">
+                  仅未读
+                </button>
+              </template>
+
+              <template v-else>
+                <div class="slotSwitch">
+                  <button
+                    type="button"
+                    class="slotBtn"
+                    :class="{ active: store.state.savedFilter === 'bookmarked' }"
+                    @click="setSavedFilter('bookmarked')">
+                    已收藏
+                  </button>
+                  <button
+                    type="button"
+                    class="slotBtn"
+                    :class="{ active: store.state.savedFilter === 'readLater' }"
+                    @click="setSavedFilter('readLater')">
+                    稍后看
+                  </button>
+                </div>
+              </template>
+
+              <component
+                :is="actionButton"
+                variant="ghost"
+                size="compact"
+                iconOnly
+                :loading="store.state.refreshing"
+                aria-label="刷新资讯"
+                title="刷新资讯"
+                @click="store.refresh()">
+                <icon-refresh :size="16" aria-hidden="true" />
+              </component>
+            </div>
+          </div>
+
+          <div class="pulseContainer">
+            <agentPulseBar />
+          </div>
+
+          <div class="centerScroll">
+            <div v-if="store.state.bootstrapError && !store.state.bootstrapped" class="centerNotice" role="alert">
+              <span>{{ store.state.bootstrapError }}</span>
+              <component :is="actionButton" variant="secondary" size="small" @click="store.bootstrap(true)">重试</component>
+            </div>
+
+            <editionView
+              v-if="store.state.activeView === 'edition'"
+              :edition="store.state.activeEdition"
+              :selectedItemId="store.state.selectedItemId"
+              :loading="store.state.loadingBootstrap || store.state.editionLoading"
+              :offlineFallback="store.state.offlineFallback"
+              @select="selectArticle"
+              @toggleBookmark="toggleBookmark"
+              @toggleReadLater="toggleReadLater"
+              @dismiss="dismissItem"
+              @openExternal="openExternal"
+              @goFeed="selectAllFeed" />
+
+            <div v-else class="feedContainer">
+              <div v-if="store.state.feedLoading" class="centerNotice">
+                <component :is="spinnerIcon" :size="18" />
+                <span>正在加载资讯列表…</span>
+              </div>
+
+              <div v-else-if="store.state.feedError" class="centerNotice" role="alert">
+                <span>{{ store.state.feedError }}</span>
+                <component :is="actionButton" variant="secondary" size="small" @click="store.loadFeed()">重试</component>
+              </div>
+
+              <div v-else-if="store.state.feedItems.length === 0" class="centerNotice">
+                <icon-news :size="36" stroke-width="1.3" aria-hidden="true" />
+                <span>当前筛选下暂无资讯</span>
+              </div>
+
+              <div v-else class="feedList">
+                <feedCard
+                  v-for="item in store.state.feedItems"
+                  :key="item.id"
+                  :item="item"
+                  :selected="item.id === store.state.selectedItemId"
+                  @select="selectArticle"
+                  @toggleBookmark="toggleBookmark"
+                  @toggleReadLater="toggleReadLater"
+                  @dismiss="dismissItem"
+                  @openExternal="openExternal" />
+                <div v-if="store.state.feedNextCursor" class="loadMoreBox">
+                  <component
+                    :is="actionButton"
+                    variant="secondary"
+                    size="small"
+                    :loading="store.state.feedLoadingMore"
+                    @click="store.loadFeed({ append: true })">
+                    加载更多（已显示 {{ store.state.feedItems.length }} / {{ store.state.feedTotal }}）
+                  </component>
+                </div>
               </div>
             </div>
           </div>
-        </div>
-      </section>
+        </section>
 
-      <div
-        v-if="!isNarrow && !rightMaximized"
-        class="columnResizer right"
-        :class="{ active: draggingSide === 'right' }"
-        role="separator"
-        aria-orientation="vertical"
-        aria-label="调整右栏阅读区宽度"
-        tabindex="0"
-        @pointerdown="startResize('right', $event)"
-        @keydown="resizeByKey('right', $event)" />
+        <div
+          v-if="!isNarrow && !rightMaximized"
+          class="columnResizer right"
+          :class="{ active: draggingSide === 'right' }"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="调整右栏阅读区宽度"
+          tabindex="0"
+          @pointerdown="startResize('right', $event)"
+          @keydown="resizeByKey('right', $event)" />
 
-      <!-- 桌面端右栏（阅读、AI 锐评与伴读） -->
-      <aside
-        v-if="!isNarrow"
-        class="rightDockWrap"
-        :class="{ maximized: rightMaximized }"
-        :style="rightMaximized ? undefined : { '--dockWidth': `${rightWidth}px` }"
-        aria-label="正文阅读与 AI 伴读">
-        <div class="dockInner rightPane">
-          <div class="readerTopbar">
-            <span class="readerTopTitle">{{ selectedItem ? "深度伴读" : "阅读与锐评" }}</span>
-            <component
-              :is="actionButton"
-              variant="ghost"
-              size="compact"
-              iconOnly
-              :aria-label="rightMaximized ? '恢复三栏视图' : '放大阅读区'"
-              :title="`${rightMaximized ? '恢复三栏视图' : '放大阅读区'}${maximizeHint ? ` (${maximizeHint})` : ''}`"
-              @click="rightMaximized = !rightMaximized">
-              <icon-minimize v-if="rightMaximized" :size="15" aria-hidden="true" />
-              <icon-maximize v-else :size="15" aria-hidden="true" />
-            </component>
+        <!-- 桌面端右栏（阅读、AI 锐评与伴读） -->
+        <aside
+          v-if="!isNarrow"
+          class="rightDockWrap"
+          :class="{ maximized: rightMaximized }"
+          :style="rightMaximized ? undefined : { '--dockWidth': `${rightWidth}px` }"
+          aria-label="正文阅读与 AI 伴读">
+          <div class="dockInner rightPane rightSplitPlate">
+            <div class="readerTopbar">
+              <span class="readerTopTitle">{{ selectedItem ? "深度伴读" : "阅读与锐评" }}</span>
+              <component
+                :is="actionButton"
+                variant="ghost"
+                size="compact"
+                iconOnly
+                :aria-label="rightMaximized ? '恢复三栏视图' : '放大阅读区'"
+                :title="`${rightMaximized ? '恢复三栏视图' : '放大阅读区'}${maximizeHint ? ` (${maximizeHint})` : ''}`"
+                @click="rightMaximized = !rightMaximized">
+                <icon-minimize v-if="rightMaximized" :size="15" aria-hidden="true" />
+                <icon-maximize v-else :size="15" aria-hidden="true" />
+              </component>
+            </div>
+
+            <articleReader v-if="selectedItem" :item="selectedItem" />
+
+            <div v-else class="readerEmpty">
+              <icon-news :size="44" stroke-width="1.25" aria-hidden="true" />
+              <strong>选择任意一条资讯开始伴读</strong>
+              <p>支持原文清洗、双语对照、三口吻流式锐评，以及一键预填到 Coda 或 Harness。</p>
+            </div>
           </div>
-
-          <articleReader v-if="selectedItem" :item="selectedItem" />
-
-          <div v-else class="readerEmpty">
-            <icon-news :size="44" stroke-width="1.25" aria-hidden="true" />
-            <strong>选择任意一条资讯开始伴读</strong>
-            <p>支持原文清洗、双语对照、三口吻流式锐评，以及一键预填到 Coda 或 Harness。</p>
-          </div>
-        </div>
-      </aside>
+        </aside>
+      </div>
     </div>
 
     <!-- 窄屏左栏抽屉 -->
@@ -746,6 +749,9 @@ onBeforeUnmount(() => {
 @use "../motion.scss";
 
 .newsPage {
+  --newsRightPlateBg: var(--uiBgSplitPlate);
+  --newsRightPlateInset: var(--uiSpace6);
+
   position: relative;
   box-sizing: border-box;
   width: 100%;
@@ -777,14 +783,15 @@ onBeforeUnmount(() => {
     min-height: 0;
   }
 
+  // 左栏取消底色卡片，直接承接页面基底（浅/深画布或 macGlass 原生玻璃），对齐 Harness / Science。
   .leftDockWrap {
     order: 1;
     flex: 0 0 auto;
     width: var(--dockWidth);
     height: 100%;
     min-height: 0;
-    border-radius: var(--uiRadiusMd);
-    background: var(--uiBgSurface);
+    border-radius: 0;
+    background: transparent;
     box-shadow: none;
     contain: layout style;
     overflow: hidden;
@@ -1079,7 +1086,7 @@ onBeforeUnmount(() => {
     transition: width var(--uiDurationFold) var(--uiEaseOutExpo), opacity var(--uiDurationBase) var(--uiEaseOutExpo);
 
     &.left { order: 2; }
-    &.right { order: 4; }
+    &.right { order: 2; }
 
     &.isCollapsed {
       width: 0;
@@ -1122,14 +1129,35 @@ onBeforeUnmount(() => {
     }
   }
 
-  .centerDockWrap {
+  // 中栏与右栏共用一张 16px 圆角底板；中栏直接铺于底板上，右栏在底板内自成圆角分割底板。
+  .workspacePlate {
     order: 3;
     display: flex;
-    flex-direction: column;
-    flex: 1;
+    flex: 1 1 0%;
     min-width: 0;
     height: 100%;
     min-height: 0;
+    border-radius: var(--uiRadiusMd);
+    background: var(--uiBgSurface);
+    box-shadow: none;
+    contain: layout style paint;
+    overflow: hidden;
+  }
+
+  .centerDockWrap {
+    // 卡片铺在 bgSurface 底板上，改用填充色区分层级（侧抽屉等其他位置仍用默认底色）。
+    --newsCardBg: var(--uiFillSubtle);
+    --newsCardActiveBg: var(--uiFillDefault);
+
+    order: 1;
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    box-sizing: border-box;
+    min-width: 0;
+    height: 100%;
+    min-height: 0;
+    padding: var(--uiSpace6) 0 0 var(--uiSpace12);
     gap: var(--uiSpace12);
     contain: layout style;
   }
@@ -1145,7 +1173,7 @@ onBeforeUnmount(() => {
     flex-wrap: wrap;
     gap: var(--uiSpace10);
     min-height: 44px;
-    padding: 0 var(--uiSpace4);
+    padding: 0 var(--uiSpace12) 0 var(--uiSpace4);
     flex-shrink: 0;
   }
 
@@ -1241,6 +1269,7 @@ onBeforeUnmount(() => {
 
   .pulseContainer {
     flex-shrink: 0;
+    padding-right: var(--uiSpace12);
 
     &:empty {
       display: none;
@@ -1251,7 +1280,7 @@ onBeforeUnmount(() => {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding-right: var(--uiSpace4);
+    padding-right: var(--uiSpace8);
   }
 
   .centerNotice {
@@ -1262,7 +1291,7 @@ onBeforeUnmount(() => {
     gap: var(--uiSpace10);
     padding: var(--uiSpace32) var(--uiSpace16);
     border-radius: var(--uiRadiusMd);
-    background: var(--uiBgSurface);
+    background: var(--newsCardBg);
     color: var(--uiTextSecondary);
     font-size: var(--uiFontBodySm);
     text-align: center;
@@ -1284,31 +1313,38 @@ onBeforeUnmount(() => {
     padding-top: var(--uiSpace8);
   }
 
+  // 右栏在共用底板内留 6px 边距，自成 12px 圆角分割底板（--uiBgSplitPlate，含 10-bit / macGlass 适配）。
   .rightDockWrap {
-    order: 5;
+    order: 3;
+    display: flex;
     flex: 0 0 auto;
+    box-sizing: border-box;
     width: var(--dockWidth);
     height: 100%;
     min-height: 0;
-    border-radius: var(--uiRadiusMd);
-    background: var(--uiBgSurface);
-    box-shadow: none;
+    padding: var(--newsRightPlateInset) var(--newsRightPlateInset) var(--newsRightPlateInset) 0;
     contain: layout style;
     overflow: hidden;
 
     &.maximized {
       flex: 1;
       width: auto;
+      padding: var(--newsRightPlateInset);
     }
 
     > .dockInner {
       display: flex;
       flex-direction: column;
-      width: 100%;
+      flex: 1 1 auto;
+      min-width: 0;
       height: 100%;
       min-height: 0;
-      padding: var(--uiSpace8) var(--uiSpace16) var(--uiSpace12);
+      padding: var(--uiSpace6) var(--uiSpace12) var(--uiSpace10);
+      border-radius: var(--uiRadiusControl);
+      background: var(--newsRightPlateBg);
+      box-shadow: none;
       box-sizing: border-box;
+      overflow: hidden;
     }
   }
 

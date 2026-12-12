@@ -140,7 +140,7 @@ const isCompleted = computed(() =>
     gap: var(--uiSpace10);
     padding: var(--uiSpace32) var(--uiSpace16);
     border-radius: var(--uiRadiusMd);
-    background: var(--uiBgSurface);
+    background: var(--newsCardBg, var(--uiBgSurface));
     color: var(--uiTextSecondary);
     font-size: var(--uiFontBodySm);
     text-align: center;
@@ -156,7 +156,7 @@ const isCompleted = computed(() =>
     gap: var(--uiSpace8);
     padding: var(--uiSpace16);
     border-radius: var(--uiRadiusMd);
-    background: var(--uiBgSurface);
+    background: var(--newsCardBg, var(--uiBgSurface));
     box-shadow: none;
   }
 
