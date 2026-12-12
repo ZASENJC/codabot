@@ -18,13 +18,24 @@ use serde_json::{Map, Value};
 use std::{collections::HashSet, sync::Arc, time::Instant};
 use uuid::Uuid;
 
+/// 同一回合的追加输入共享首条用户消息的 UUID。独立保存，不受历史裁剪与回放替换影响。
+struct ActiveTurn {
+    id: Uuid,
+    startedAtMs: i64,
+    pending: usize,
+}
+
+pub(super) enum Settlement {
+    Stale,
+    Pending,
+    Finished { background: bool },
+}
+
 pub(super) struct SessionState {
     pub(super) sessionId: String,
     pub(super) directory: String,
     pub(super) title: String,
-    pub(super) running: bool,
-    pub(super) activePrompts: usize,
-    pub(super) startedAtMs: Option<i64>,
+    turn: Option<ActiveTurn>,
     pub(super) replaying: bool,
     /// 该会话是否已在对应工程的 `agy` 进程中创建或载入并保持活跃；该进程断开或重启时清零。
     pub(super) loaded: bool,
@@ -68,9 +79,7 @@ impl SessionState {
             sessionId,
             directory,
             title: String::new(),
-            running: false,
-            activePrompts: 0,
-            startedAtMs: None,
+            turn: None,
             replaying: false,
             loaded: false,
             conn: None,
@@ -96,10 +105,80 @@ impl SessionState {
         }
     }
 
+    pub(super) fn boundTo(&self, conn: &Arc<AcpConnection>) -> bool {
+        self.conn
+            .as_ref()
+            .is_some_and(|bound| Arc::ptr_eq(bound, conn))
+    }
+
+    pub(super) fn running(&self) -> bool {
+        self.turn.is_some()
+    }
+
+    pub(super) fn startedAtMs(&self) -> Option<i64> {
+        self.turn.as_ref().map(|turn| turn.startedAtMs)
+    }
+
+    pub(super) fn interruptTurn(&mut self) -> bool {
+        self.turn.take().is_some()
+    }
+
+    pub(super) fn beginPrompt(&mut self, messageId: Uuid, message: &AcpMessage) -> Uuid {
+        let turn = self.turn.get_or_insert_with(|| ActiveTurn {
+            id: messageId,
+            startedAtMs: i64::try_from(nowMs()).unwrap_or(i64::MAX),
+            pending: 0,
+        });
+        turn.pending += 1;
+        self.stopReason = None;
+        self.focus = None;
+        self.lastTouched = Instant::now();
+        // 未完成的后台命令继续跟踪，回合结束时再决定是否显示为后台运行。
+        self.autonomous = false;
+        self.background = false;
+        self.messages.push(message.clone());
+        turn.id
+    }
+
+    /// 同一连接上关闭、重开同名会话后，旧的成功和失败回执均不能触碰新回合。
+    pub(super) fn settlePrompt(
+        &mut self,
+        id: Uuid,
+        stopReason: Option<&str>,
+        usage: Option<&AcpUsage>,
+    ) -> Settlement {
+        let Some(turn) = self.turn.as_mut().filter(|turn| turn.id == id) else {
+            return Settlement::Stale;
+        };
+        if let Some(usage) = usage {
+            self.usage = Some(usage.clone());
+        }
+        turn.pending -= 1;
+        if turn.pending > 0 {
+            return Settlement::Pending;
+        }
+        self.turn = None;
+        if let Some(reason) = stopReason {
+            self.focus = None;
+            self.stopReason = Some(reason.to_owned());
+            if let Some(last) = self.messages.last_mut()
+                && last.role == "assistant"
+            {
+                last.createdAt = nowMs();
+            }
+        }
+        // 正常完成的非守护命令可继续在后台运行，失败或主动取消则撤下。
+        if stopReason.is_none() || stopReason == Some("cancelled") {
+            self.clearBackground();
+        }
+        self.background = self.backgroundNow();
+        Settlement::Finished {
+            background: self.background,
+        }
+    }
+
     pub(super) fn backgroundNow(&self) -> bool {
-        !self.running
-            && self.activePrompts == 0
-            && (!self.openCommands.is_empty() || self.autonomous)
+        !self.running() && (!self.openCommands.is_empty() || self.autonomous)
     }
 
     /// 取消、出错、断开或重新载入后 agy 那边已没有这些后台命令，清掉跟踪。
@@ -111,7 +190,7 @@ impl SessionState {
     /// 记下一次输出；没有进行中的回合时算 agy 自己接着输出，返回是否刚开始、需要起收尾计时。
     pub(super) fn noteActivity(&mut self) -> bool {
         self.lastActivity = Instant::now();
-        if self.running || self.activePrompts > 0 || self.autonomous {
+        if self.running() || self.autonomous {
             return false;
         }
         self.autonomous = true;
@@ -303,7 +382,7 @@ impl SessionState {
 
     /// 有回合、后台命令或历史消息就可读。已载入但仍为空则明确跳过，未载入才需要探测。
     pub(super) fn historyReadable(&self) -> Option<bool> {
-        if self.running || self.background || !self.messages.is_empty() {
+        if self.running() || self.background || !self.messages.is_empty() {
             Some(true)
         } else if self.loaded || self.replaying {
             Some(false)
@@ -318,7 +397,7 @@ impl SessionState {
             cwd: self.directory.clone(),
             title: self.title.clone(),
             updatedAt: String::new(),
-            running: self.running,
+            running: self.running(),
             background: self.background,
         }
     }
@@ -716,5 +795,28 @@ impl EarlySessionUpdates {
         {
             state.title = title;
         }
+    }
+}
+
+/// 开始与结束都清空上回合焦点。断连的后台状态单独通知，故允许省略。
+pub(super) fn turnEvent(
+    sessionId: String,
+    running: bool,
+    background: Option<bool>,
+    usage: Option<AcpUsage>,
+) -> AcpStreamEvent {
+    AcpStreamEvent::SessionUpdated {
+        sessionId,
+        title: None,
+        configOptions: None,
+        commands: None,
+        running: Some(running),
+        usage,
+        contextUsage: None,
+        plan: None,
+        focus: Some(String::new()),
+        background,
+        router: None,
+        browserSessionId: None,
     }
 }

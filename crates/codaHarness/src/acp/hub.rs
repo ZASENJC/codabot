@@ -2,7 +2,7 @@
 //! 子进程 `cwd` 绑定为各自工程目录），管理会话状态、历史回放、权限/提问挂起回执与单条多路复用事件流。
 
 mod session;
-use session::{EarlySessionUpdates, SessionState};
+use session::{EarlySessionUpdates, SessionState, Settlement, turnEvent};
 use super::AcpError;
 use super::inject::{InjectOptions, McpInjector};
 use super::vendor::{AcpVendor, AcpVendorId, LaunchSpec, VendorFeatures, VendorProbe, clientName};
@@ -443,9 +443,8 @@ pub struct AcpHub {
     meta: Mutex<RuntimeMeta>,
     conns: Mutex<ConnPool>,
     sessions: Mutex<HashMap<String, SessionState>>,
-    /// `dsh` 实时预览的排序锁：ACP 读取线程、实时分片（HTTP）与回合收尾都会改实时尾巴并广播，
-    /// 「算出事件 + 广播」须整体持有它，否则两条线程放开会话锁后的广播可能乱序（页面丢字或留下实时块）。
-    /// 总在会话锁之前获取，广播不再取它。
+    /// 回合开始、断连收尾、ACP 通知与实时分片共用一把排序锁，状态变更和广播保持同序。
+    /// 总在会话锁之前获取，释放会话锁后再广播，磁盘与进程操作留在排序锁外。
     liveOrder: Mutex<()>,
     /// 记录经 Coda Harness 创建/打开的会话归属目录（仅非机密索引）。
     sessionDirs: Mutex<HashMap<String, String>>,
@@ -613,7 +612,7 @@ impl AcpHub {
                 .values()
                 .filter(|s| {
                     s.loaded
-                        && !s.running
+                        && !s.running()
                         && !s.background
                         && !s.replaying
                         && s.browserSessionId.is_none()
@@ -920,72 +919,59 @@ impl AcpHub {
             .await;
         }
         self.cancelAllPending();
-        let (liveIds, runningIds, backgroundIds): (Vec<String>, Vec<String>, Vec<String>) = {
-            let mut sessions = self.sessions.lock();
-            let mut liveIds = Vec::new();
-            let mut runningIds = Vec::new();
-            let mut backgroundIds = Vec::new();
-            for (id, state) in sessions.iter_mut() {
-                if state.conn.is_some() || state.running || state.activePrompts > 0 {
-                    liveIds.push(id.clone());
-                }
-                if state.running || state.activePrompts > 0 {
-                    runningIds.push(id.clone());
-                }
-                state.running = false;
-                state.activePrompts = 0;
-                state.startedAtMs = None;
-                state.focus = None;
-                state.replaying = false;
-                state.loaded = false;
-                state.conn = None;
-                state.clearBackground();
-                if std::mem::take(&mut state.background) {
-                    backgroundIds.push(id.clone());
-                }
-            }
-            (liveIds, runningIds, backgroundIds)
-        };
-        self.revokeAllGrants();
+        self.disconnectSessions(None, &format!("{} 连接已断开", self.vendor.id().processLabel()));
         self.earlyUpdates.lock().clear();
         self.creatingConns.lock().clear();
-        self.finishLive(&liveIds);
-        for sid in backgroundIds {
-            self.broadcast(backgroundEvent(sid, false));
-        }
-        if !runningIds.is_empty() {
-            let message = format!("{} 连接已断开", self.vendor.id().processLabel());
-            for sid in runningIds {
-                self.broadcast(AcpStreamEvent::TurnError {
-                    sessionId: sid.clone(),
-                    message: message.clone(),
-                    code: Some("ACP_EXITED".to_owned()),
-                });
-                self.broadcast(AcpStreamEvent::SessionUpdated {
-                    sessionId: sid,
-                    title: None,
-                    configOptions: None,
-                    commands: None,
-                    running: Some(false),
-                    usage: None,
-                    contextUsage: None,
-                    plan: None,
-                    focus: Some(String::new()),
-                    background: None,
-                    router: None,
-                    browserSessionId: None,
-                });
-            }
-        }
     }
 
-    /// agy 已断开（主动断开或进程意外退出）：它拉起的 stdio 桥随之结束，各会话注入的授权一并吊销，
-    /// 取消在途调用、撤下待批卡片并交还接管。
-    fn revokeAllGrants(&self) {
-        let grants: Vec<String> = self.sessions.lock().values_mut().filter_map(|s| s.toolkitGrant.take()).collect();
+    /// 只清理目标连接的会话。全量断开时传 None。回合结束必须在下一次开始前发布。
+    fn disconnectSessions(&self, conn: Option<&Arc<AcpConnection>>, message: &str) -> bool {
+        let order = self.liveOrder.lock();
+        let mut events = Vec::new();
+        let mut grants = Vec::new();
+        let mut statusChanged = false;
+        {
+            let mut sessions = self.sessions.lock();
+            for (id, state) in sessions.iter_mut() {
+                if conn.is_some_and(|target| !state.boundTo(target)) {
+                    continue;
+                }
+                if state.conn.is_some() || state.running() {
+                    events.extend(state.live.finish(id));
+                }
+                state.conn = None;
+                state.loaded = false;
+                state.replaying = false;
+                if conn.is_none() {
+                    state.focus = None;
+                }
+                if let Some(grant) = state.toolkitGrant.take() {
+                    grants.push(grant);
+                }
+                state.clearBackground();
+                if std::mem::take(&mut state.background) {
+                    statusChanged = true;
+                    events.push(backgroundEvent(id.clone(), false));
+                }
+                if state.interruptTurn() {
+                    statusChanged = true;
+                    events.push(AcpStreamEvent::TurnError {
+                        sessionId: id.clone(),
+                        message: message.to_owned(),
+                        code: Some("ACP_EXITED".to_owned()),
+                    });
+                    events.push(turnEvent(id.clone(), false, None, None));
+                }
+            }
+        }
+        for event in events {
+            self.broadcast(event);
+        }
+        drop(order);
         for grant in grants {
             self.revokeGrant(Some(grant));
         }
+        statusChanged
     }
 
     fn cancelAllPending(&self) {
@@ -1817,7 +1803,7 @@ impl AcpHub {
     /// 先取实际运行态。页已满且没有内存条目时，命中的旧摘要不占额外探测名额。
     fn listedHistory(&self, item: &mut AcpSessionSummary, full: bool) -> Option<bool> {
         if let Some(state) = self.sessions.lock().get(&item.sessionId) {
-            item.running = state.running;
+            item.running = state.running();
             item.background = state.background;
             return state.historyReadable();
         }
@@ -1998,10 +1984,10 @@ impl AcpHub {
             sessions.get_mut(&sessionId).and_then(|entry| {
                 entry.lastTouched = Instant::now();
                 let ready = entry.conn.as_ref().is_some_and(|c| Arc::ptr_eq(c, &conn))
-                    && (entry.running || (entry.loaded && !entry.replaying && sameDirectory));
+                    && (entry.running() || (entry.loaded && !entry.replaying && sameDirectory));
                 ready.then(|| {
                     self.vendor.id() == AcpVendorId::Agy
-                        && !entry.running
+                        && !entry.running()
                         && entry.messages.iter().any(|m| m.createdAt == 0)
                 })
             })
@@ -2047,6 +2033,32 @@ impl AcpHub {
     ) -> Result<(), AcpError> {
         // 若后台列表正好在探测同一会话，先等其 `session/close` 收尾，避免通知路由交错。
         self.waitProbeFinished(sessionId).await;
+        // 新进程先就绪、旧进程 Closed 还没到时，先让旧回合结算一次。调用方持有此会话加载锁。
+        let (alreadyBound, stale, oldGrant) = {
+            let _order = self.liveOrder.lock();
+            let mut sessions = self.sessions.lock();
+            match sessions.get_mut(sessionId) {
+                Some(state) if state.boundTo(conn) => (true, false, None),
+                Some(state) => {
+                    // 先摘掉旧连接，防止读取日志期间仍有它排队的通知写回。
+                    state.conn = None;
+                    state.loaded = false;
+                    (false, state.interruptTurn(), state.toolkitGrant.take())
+                }
+                None => (false, false, None),
+            }
+        };
+        self.revokeGrant(oldGrant);
+        if stale {
+            self.cancelPendingForSession(sessionId);
+            self.finishLive(&[sessionId.to_owned()]);
+            self.broadcast(AcpStreamEvent::TurnError {
+                sessionId: sessionId.to_owned(),
+                message: format!("{} 连接已断开", self.vendor.id().processLabel()),
+                code: Some("ACP_EXITED".to_owned()),
+            });
+            self.broadcast(turnEvent(sessionId.to_owned(), false, None, None));
+        }
         let fromLog = self.features.historyLog;
         let method = if useResume || fromLog {
             "session/resume"
@@ -2056,13 +2068,7 @@ impl AcpHub {
 
         // `dsh` 对进程里已经活动的会话再 `session/resume` 会报 `session is already active`：本中枢认为它还绑在
         // 这条存活连接上（工具包开关变化后需要换注入的情形），先关掉再续接。
-        let activeHere = fromLog
-            && self.sessions.lock().get(sessionId).is_some_and(|s| {
-                s.conn
-                    .as_ref()
-                    .is_some_and(|bound| Arc::ptr_eq(bound, conn) && !bound.isClosed())
-            });
-        if activeHere {
+        if fromLog && alreadyBound && !conn.isClosed() {
             let _ = conn
                 .request(
                     "session/close",
@@ -2092,25 +2098,31 @@ impl AcpHub {
         // 准备接收 `session/load` 回放的历史通知（回放期间不向外广播增量）。
         // 重放前先记下内存里已有的非零消息时间，供 transcript 缺失或无法定位时回退补齐。
         let previousTurns = {
+            let _order = self.liveOrder.lock();
             let mut guard = self.sessions.lock();
+            if conn.isClosed() {
+                return Err(self.connectionReset());
+            }
             let entry = guard
                 .entry(sessionId.to_owned())
                 .or_insert_with(|| SessionState::new(sessionId.to_owned(), dirStr.to_owned()));
             let preserved = (self.vendor.id() == AcpVendorId::Agy)
                 .then(|| agyLog::TurnTimes::fromMessages(&entry.messages));
+            // 回放通知会先于载入回执到达，接收连接必须和回放状态一起设置。
+            entry.conn = Some(conn.clone());
             entry.directory = dirStr.to_owned();
             entry.loaded = false;
             // 走到这里说明会话不在当前 agy 进程里，之前的后台命令随旧进程结束了。
             entry.clearBackground();
             entry.background = false;
             entry.live.reset();
-            if !useResume && !fromLog {
+            entry.replaying = !useResume && !fromLog;
+            if entry.replaying {
                 entry.messages.clear();
                 entry.plan.clear();
                 entry.focus = None;
                 entry.contextUsage = None;
                 entry.stopReason = None;
-                entry.replaying = true;
             }
             preserved
         };
@@ -2129,11 +2141,16 @@ impl AcpHub {
         let res = match res {
             Ok(v) => v,
             Err(err) => {
-                self.revokeGrant(grant);
-                if let Some(entry) = self.sessions.lock().get_mut(sessionId) {
+                if let Some(entry) = self.sessions.lock().get_mut(sessionId)
+                    && entry.boundTo(conn)
+                {
                     entry.replaying = false;
                     entry.loaded = false;
+                    if !alreadyBound {
+                        entry.conn = None;
+                    }
                 }
+                self.revokeGrant(grant);
                 if self.authError(&err) {
                     self.meta.lock().authState = AcpAuthState::AuthRequired;
                     return Err(AcpError::authRequired("请先登录官方 Antigravity 账号"));
@@ -2142,39 +2159,20 @@ impl AcpHub {
             }
         };
 
-        let metaChanged = {
-            let mut meta = self.meta.lock();
-            let changed = meta.authState != AcpAuthState::Authenticated;
-            meta.authState = AcpAuthState::Authenticated;
-            changed
-        };
         let (configOptions, legacyModes) = self.sessionOptions(&res);
         let tier = parseTierInfo(&res);
-        let tierChanged = if tier.is_some() {
-            let mut meta = self.meta.lock();
-            let changed = meta.tier.as_ref().map(|t| (&t.id, &t.name))
-                != tier.as_ref().map(|t| (&t.id, &t.name));
-            meta.tier = tier.clone();
-            changed
-        } else {
-            false
-        };
-        if metaChanged || tierChanged {
-            self.broadcast(AcpStreamEvent::Status {
-                status: self.buildStatus(true),
-            });
-        }
-
         let (replaced, needAgyTimes) = {
             let mut guard = self.sessions.lock();
-            let entry = guard
-                .entry(sessionId.to_owned())
-                .or_insert_with(|| SessionState::new(sessionId.to_owned(), dirStr.to_owned()));
+            // 载入期间若已断连，迟到的成功回执也不能把会话重新标记为已就绪。
+            let Some(entry) = guard.get_mut(sessionId).filter(|entry| entry.boundTo(conn)) else {
+                drop(guard);
+                self.revokeGrant(grant);
+                return Err(self.connectionReset());
+            };
             entry.replaying = false;
             entry.loaded = true;
             entry.lastTouched = Instant::now();
             entry.browserSessionId = None;
-            entry.conn = Some(conn.clone());
             if let Some(history) = projected {
                 entry.messages = history.messages;
                 if !history.title.is_empty() {
@@ -2192,10 +2190,31 @@ impl AcpHub {
                 entry.presetMode = false;
             }
             if tier.is_some() {
-                entry.tier = tier;
+                entry.tier = tier.clone();
             }
             (replaced, needAgyTimes)
         };
+        let metaChanged = {
+            let mut meta = self.meta.lock();
+            let changed = meta.authState != AcpAuthState::Authenticated;
+            meta.authState = AcpAuthState::Authenticated;
+            changed
+        };
+        let tierChanged = if tier.is_some() {
+            let mut meta = self.meta.lock();
+            let changed = meta.tier.as_ref().map(|t| (&t.id, &t.name))
+                != tier.as_ref().map(|t| (&t.id, &t.name));
+            meta.tier = tier;
+            changed
+        } else {
+            false
+        };
+        if metaChanged || tierChanged {
+            self.broadcast(AcpStreamEvent::Status {
+                status: self.buildStatus(true),
+            });
+        }
+
         if needAgyTimes {
             self.fillReplayTimes(sessionId, previousTurns).await;
         }
@@ -2215,6 +2234,14 @@ impl AcpHub {
     ) -> Result<Arc<AcpConnection>, AcpError> {
         let loadLock = self.sessionLoadLocks.get(sessionId);
         let _loadGuard = loadLock.lock().await;
+        self.sessionConnection(sessionId).await
+    }
+
+    /// 调用方已持有该会话的加载锁。
+    async fn sessionConnection(
+        self: &Arc<Self>,
+        sessionId: &str,
+    ) -> Result<Arc<AcpConnection>, AcpError> {
         let (directory, boundConn, ready) = {
             let guard = self.sessions.lock();
             let Some(state) = guard.get(sessionId) else {
@@ -2227,7 +2254,7 @@ impl AcpHub {
                 ));
             };
             let alive = state.conn.as_ref().is_some_and(|c| !c.isClosed());
-            let ready = alive && (state.running || (state.loaded && !state.replaying));
+            let ready = alive && (state.running() || (state.loaded && !state.replaying));
             (state.directory.clone(), state.conn.clone(), ready)
         };
         if ready
@@ -2240,7 +2267,7 @@ impl AcpHub {
         let conn = self.ensureWorkspaceConnected(&directory).await?;
         let alreadyLoaded = self.sessions.lock().get(sessionId).is_some_and(|s| {
             s.conn.as_ref().is_some_and(|c| Arc::ptr_eq(c, &conn))
-                && (s.running || (s.loaded && !s.replaying))
+                && (s.running() || (s.loaded && !s.replaying))
         });
         if !alreadyLoaded {
             self.loadSessionOnConn(&conn, sessionId, &directory, false, false)
@@ -2804,6 +2831,49 @@ impl AcpHub {
         }
     }
 
+    /// 只处理当前批次的回执。旧回执和仍有在途追加输入的批次不清理卡片与实时片段。
+    fn finishPrompt(&self, sid: String, turnId: Uuid, response: Result<Value, JsonRpcError>) {
+        let usage = response.as_ref().ok().and_then(|val| val.get("usage")).and_then(parseUsage);
+        let response = response.map(|val| {
+            val.get("stopReason").and_then(Value::as_str).unwrap_or("end_turn").to_owned()
+        });
+        let settlement = {
+            let mut sessions = self.sessions.lock();
+            let Some(state) = sessions.get_mut(&sid) else { return; };
+            state.settlePrompt(turnId, response.as_deref().ok(), usage.as_ref())
+        };
+        if matches!(settlement, Settlement::Stale) {
+            return;
+        }
+        let authNeeded = response.as_ref().is_err_and(|error| self.authError(error));
+        if authNeeded {
+            self.meta.lock().authState = AcpAuthState::AuthRequired;
+        }
+        let Settlement::Finished { background } = settlement else { return; };
+
+        self.cancelPendingForSession(&sid);
+        self.finishLive(std::slice::from_ref(&sid));
+        let event = match response {
+            Ok(stopReason) => AcpStreamEvent::TurnDone {
+                sessionId: sid.clone(),
+                stopReason,
+                usage: usage.clone(),
+            },
+            Err(err) => {
+                let code = if authNeeded {
+                    Some("ACP_AUTH_REQUIRED".to_owned())
+                } else if err.code == -32099 {
+                    Some("ACP_EXITED".to_owned())
+                } else {
+                    None
+                };
+                AcpStreamEvent::TurnError {sessionId:sid.clone(),message:err.message,code}
+            }
+        };
+        self.broadcast(event);
+        self.broadcast(turnEvent(sid, false, Some(background), usage));
+    }
+
     pub async fn promptSession(
         self: &Arc<Self>,
         sessionId: &str,
@@ -2829,22 +2899,31 @@ impl AcpHub {
             return Err(AcpError::bad("ACP_EMPTY_PROMPT", "发送内容不能为空"));
         }
 
-        let conn = self.ensureSessionReady(sessionId).await?;
+        // 沿用载入锁，把开始与结算的短操作和同名会话的关闭、重开排成同一顺序。
+        let loadLock = self.sessionLoadLocks.get(sessionId);
+        let start = loadLock.lock().await;
+        let conn = self.sessionConnection(sessionId).await?;
+        let messageId = Uuid::new_v4();
         let userMessage = AcpMessage {
-            id: Uuid::new_v4().to_string(),
+            id: messageId.to_string(),
             role: "user".to_owned(),
-            text: request.text.clone(),
+            text: request.text,
             parts: Vec::new(),
             attachments: displayAttachments,
             createdAt: nowMs(),
         };
 
-        let steered = {
+        // 与断连共用排序锁，避免先发结束、后发迟到的开始。索引写盘和模型桥通知在锁外。
+        let order = self.liveOrder.lock();
+        let (turnId, steered) = {
             let mut guard = self.sessions.lock();
             let Some(state) = guard.get_mut(sessionId) else {
                 return Err(AcpError::notFound("ACP_SESSION_NOT_FOUND", "会话不存在"));
             };
-            let wasRunning = state.activePrompts > 0 || state.running;
+            if !state.boundTo(&conn) || conn.isClosed() {
+                return Err(self.connectionReset());
+            }
+            let wasRunning = state.running();
             // 不支持回合中追加输入的内核（`dsh`）：前端把这类输入排队等回合结束，这里是兜底。
             if wasRunning && !self.features.steering {
                 return Err(AcpError::conflict(
@@ -2852,21 +2931,17 @@ impl AcpHub {
                     "上一回合仍在进行，请等它结束后再发送",
                 ));
             }
-            state.activePrompts += 1;
-            state.running = true;
-            state.stopReason = None;
-            state.focus = None;
-            if !wasRunning {
-                state.startedAtMs = Some(i64::try_from(nowMs()).unwrap_or(i64::MAX));
-            }
-            state.conn = Some(conn.clone());
-            state.lastTouched = Instant::now();
-            // 回合开始后的输出都归这个回合；还在跑的后台命令照常跟踪，回合结束时再看。
-            state.autonomous = false;
-            state.background = false;
-            state.messages.push(userMessage.clone());
-            wasRunning
+            (state.beginPrompt(messageId, &userMessage), wasRunning)
         };
+        self.broadcast(AcpStreamEvent::TurnStart {
+            sessionId: sessionId.to_owned(),
+            userMessage: Some(userMessage),
+        });
+        if !steered {
+            self.broadcast(turnEvent(sessionId.to_owned(), true, Some(false), None));
+        }
+        drop(order);
+
         // 发提示词前让模型桥重算一次目录（不等结果，有变化才推送）。
         self.refreshCatalogFor(&conn);
         // 仅在用户真实发出请求后才登记到工作区会话索引，切换模式空草稿不落左栏。
@@ -2874,27 +2949,8 @@ impl AcpHub {
         self.historyProbes.lock().remove(sessionId);
         self.recordSessionDir(sessionId, &directory);
 
-        self.broadcast(AcpStreamEvent::TurnStart {
-            sessionId: sessionId.to_owned(),
-            userMessage: Some(userMessage),
-        });
-        if !steered {
-            self.broadcast(AcpStreamEvent::SessionUpdated {
-                sessionId: sessionId.to_owned(),
-                title: None,
-                configOptions: None,
-                commands: None,
-                running: Some(true),
-                usage: None,
-                contextUsage: None,
-                plan: None,
-                focus: Some(String::new()),
-                background: Some(false),
-                router: None,
-                browserSessionId: None,
-            });
-        }
-
+        // 等待远端回执期间不持锁，允许追加输入、关闭以及取消。
+        drop(start);
         let hub = self.clone();
         let sid = sessionId.to_owned();
         tokio::spawn(async move {
@@ -2909,127 +2965,8 @@ impl AcpHub {
                 )
                 .await;
 
-            match res {
-                Ok(val) => {
-                    let stopReason = val
-                        .get("stopReason")
-                        .and_then(Value::as_str)
-                        .unwrap_or("end_turn")
-                        .to_owned();
-                    let usage = val.get("usage").and_then(parseUsage);
-                    let mut background = false;
-                    let finished = {
-                        let mut guard = hub.sessions.lock();
-                        if let Some(state) = guard.get_mut(&sid) {
-                            let wasActive = state.activePrompts > 0;
-                            state.activePrompts = state.activePrompts.saturating_sub(1);
-                            if usage.is_some() {
-                                state.usage = usage.clone();
-                            }
-                            if wasActive && state.activePrompts == 0 {
-                                state.running = false;
-                                state.startedAtMs = None;
-                                state.focus = None;
-                                state.stopReason = Some(stopReason.clone());
-                                if let Some(last) = state.messages.last_mut()
-                                    && last.role == "assistant"
-                                {
-                                    last.createdAt = nowMs();
-                                }
-                                // 取消会让 agy 结束它的命令；正常结束时还没跑完的非守护命令转入后台运行态。
-                                if stopReason == "cancelled" {
-                                    state.clearBackground();
-                                }
-                                state.background = state.backgroundNow();
-                                background = state.background;
-                                true
-                            } else {
-                                false
-                            }
-                        } else {
-                            false
-                        }
-                    };
-                    if finished {
-                        hub.cancelPendingForSession(&sid);
-                        // 回合结束：没定稿的实时预览（失败或被取消的那次生成）撤回。
-                        hub.finishLive(std::slice::from_ref(&sid));
-                        hub.broadcast(AcpStreamEvent::TurnDone {
-                            sessionId: sid.clone(),
-                            stopReason,
-                            usage: usage.clone(),
-                        });
-                        hub.broadcast(AcpStreamEvent::SessionUpdated {
-                            sessionId: sid,
-                            title: None,
-                            configOptions: None,
-                            commands: None,
-                            running: Some(false),
-                            usage,
-                            contextUsage: None,
-                            plan: None,
-                            focus: Some(String::new()),
-                            background: Some(background),
-                            router: None,
-                            browserSessionId: None,
-                        });
-                    }
-                }
-                Err(err) => {
-                    let authNeeded = hub.authError(&err);
-                    if authNeeded {
-                        hub.meta.lock().authState = AcpAuthState::AuthRequired;
-                    }
-                    let finished = {
-                        let mut guard = hub.sessions.lock();
-                        if let Some(state) = guard.get_mut(&sid) {
-                            let wasActive = state.activePrompts > 0;
-                            state.activePrompts = state.activePrompts.saturating_sub(1);
-                            if wasActive && state.activePrompts == 0 {
-                                state.running = false;
-                                state.startedAtMs = None;
-                                state.clearBackground();
-                                state.background = false;
-                                true
-                            } else {
-                                false
-                            }
-                        } else {
-                            false
-                        }
-                    };
-                    if finished {
-                        let code = if authNeeded {
-                            Some("ACP_AUTH_REQUIRED".to_owned())
-                        } else if err.code == -32099 {
-                            Some("ACP_EXITED".to_owned())
-                        } else {
-                            None
-                        };
-                        hub.cancelPendingForSession(&sid);
-                        hub.finishLive(std::slice::from_ref(&sid));
-                        hub.broadcast(AcpStreamEvent::TurnError {
-                            sessionId: sid.clone(),
-                            message: err.message,
-                            code,
-                        });
-                        hub.broadcast(AcpStreamEvent::SessionUpdated {
-                            sessionId: sid,
-                            title: None,
-                            configOptions: None,
-                            commands: None,
-                            running: Some(false),
-                            usage: None,
-                            contextUsage: None,
-                            plan: None,
-                            focus: Some(String::new()),
-                            background: Some(false),
-                            router: None,
-                            browserSessionId: None,
-                        });
-                    }
-                }
-            }
+            let _finish = loadLock.lock().await;
+            hub.finishPrompt(sid, turnId, res);
         });
 
         Ok(AcpPromptResponse {
@@ -3054,7 +2991,7 @@ impl AcpHub {
         // 没有进行中的回合时停的是后台命令与 agy 自己接着的输出（agy 收到 session/cancel 会结束它的命令）：
         // 不会再有回合结束来收尾，这里直接收起后台运行态。
         if let Some(state) = self.sessions.lock().get_mut(sessionId)
-            && state.activePrompts == 0
+            && !state.running()
         {
             state.clearBackground();
         }
@@ -3259,12 +3196,12 @@ impl AcpHub {
 
         let running = sessions
             .values()
-            .filter(|s| s.running || s.activePrompts > 0)
+            .filter(|s| s.running())
             .map(|s| AcpPulseRunningSession {
                 sessionId: s.sessionId.clone(),
                 directory: s.directory.clone(),
                 title: s.title.clone(),
-                startedAtMs: s.startedAtMs,
+                startedAtMs: s.startedAtMs(),
             })
             .collect();
 
@@ -3407,7 +3344,7 @@ impl AcpHub {
             sessionId: state.sessionId.clone(),
             directory: state.directory.clone(),
             title: state.title.clone(),
-            running: state.running,
+            running: state.running(),
             background: state.background,
             configOptions: state.configOptions.clone(),
             commands: state.commands.clone(),
@@ -3519,76 +3456,14 @@ impl AcpHub {
                         }
                         hub.cancelPendingForConn(&conn);
 
-                        // 只清理绑定到这条已断开连接的会话与授权，不影响其他工程的活跃进程与会话。
-                        let mut runningIds = Vec::new();
-                        let mut backgroundIds = Vec::new();
-                        let mut revokedGrants = Vec::new();
-                        let mut connSessions = Vec::new();
-                        {
-                            let mut sessions = hub.sessions.lock();
-                            for (id, state) in sessions.iter_mut() {
-                                if !state
-                                    .conn
-                                    .as_ref()
-                                    .is_some_and(|c| Arc::ptr_eq(c, &conn))
-                                {
-                                    continue;
-                                }
-                                state.conn = None;
-                                state.loaded = false;
-                                state.replaying = false;
-                                connSessions.push(id.clone());
-                                if state.running || state.activePrompts > 0 {
-                                    state.running = false;
-                                    state.activePrompts = 0;
-                                    state.startedAtMs = None;
-                                    runningIds.push(id.clone());
-                                }
-                                // 后台命令随该工程的 agy 进程一起结束了。
-                                state.clearBackground();
-                                if std::mem::take(&mut state.background) {
-                                    backgroundIds.push(id.clone());
-                                }
-                                if let Some(grant) = state.toolkitGrant.take() {
-                                    revokedGrants.push(grant);
-                                }
-                            }
-                        }
-                        for grant in revokedGrants {
-                            hub.revokeGrant(Some(grant));
-                        }
-                        hub.finishLive(&connSessions);
-                        for sid in &backgroundIds {
-                            hub.broadcast(backgroundEvent(sid.clone(), false));
-                        }
                         let label = hub.vendor.id().processLabel();
                         let exitMsg = if stderr.is_empty() {
                             format!("{label} 进程意外断开")
                         } else {
                             format!("{label} 进程意外断开：{stderr}")
                         };
-                        for sid in &runningIds {
-                            hub.broadcast(AcpStreamEvent::TurnError {
-                                sessionId: sid.clone(),
-                                message: exitMsg.clone(),
-                                code: Some("ACP_EXITED".to_owned()),
-                            });
-                            hub.broadcast(AcpStreamEvent::SessionUpdated {
-                                sessionId: sid.clone(),
-                                title: None,
-                                configOptions: None,
-                                commands: None,
-                                running: Some(false),
-                                usage: None,
-                                contextUsage: None,
-                                plan: None,
-                                focus: Some(String::new()),
-                                background: None,
-                                router: None,
-                                browserSessionId: None,
-                            });
-                        }
-                        if stillTracked || !runningIds.is_empty() || !backgroundIds.is_empty() {
+                        let statusChanged = hub.disconnectSessions(Some(&conn), &exitMsg);
+                        if stillTracked || statusChanged {
                             let status = hub.buildStatus(anyConnected);
                             hub.broadcast(AcpStreamEvent::Status { status });
                         }
@@ -3763,6 +3638,10 @@ impl AcpHub {
                 self.bufferEarlyUpdate(conn, sessionId, kind, update);
                 return;
             };
+            // 同名会话可能已交给新进程。只看连接身份，不能按 loaded 过滤载入中的回放。
+            if !state.boundTo(conn) {
+                return;
+            }
             state.applyUpdate(kind, update)
         };
         for event in broadcastEvents {
