@@ -12,7 +12,7 @@ use super::{
     requireModelAuthority, resolveAuthorizedDir,
     roundtableLookup::{RoundtableChatClient, RoundtableLookupEnv},
     sendNdjsonEvent,
-    sessions::{loadOrCreateStoredSession, saveStoredSession, validateSessionId},
+    sessions::{persist, saveFollowUp, validateSessionId},
 };
 use crate::{
     routes::{Caller, Control, Fail, Out, invalidField, trimmed},
@@ -799,8 +799,11 @@ pub(super) async fn start(
             maxIterations,
             &taskCancel,
         );
-        if let Some(reply) = reply {
-            session.save(userCreatedAt, reply).await;
+        if let Some(reply) = reply
+            && let Err(event) = session.save(userCreatedAt, reply).await
+        {
+            sendNdjsonEvent(&tx, &event);
+            return;
         }
         sendNdjsonEvent(&tx, &terminal);
     });
@@ -982,26 +985,14 @@ pub(super) async fn followUp(
                     "content": record.content,
                     "createdAt": record.createdAt,
                 });
-                let _ = tokio::task::spawn_blocking(move || {
-                    let mut stored =
-                        loadOrCreateStoredSession(&dir, &sessionId, "圆桌研讨", "roundtable")?;
-                    for msg in stored.messages.iter_mut().rev() {
-                        if let Some(rt) = msg.get_mut("roundtable").and_then(Value::as_object_mut)
-                            && rt.get("roundId").and_then(Value::as_str) == Some(&roundId)
-                        {
-                            let list = rt
-                                .entry("followUps")
-                                .or_insert_with(|| json!([]))
-                                .as_array_mut();
-                            if let Some(arr) = list {
-                                arr.push(fuJson);
-                            }
-                            break;
-                        }
-                    }
-                    saveStoredSession(&dir, leaseOwned.as_deref(), &mut stored)
+                if let Err(event) = persist(move || {
+                    saveFollowUp(&dir, leaseOwned.as_deref(), &sessionId, &roundId, fuJson)
                 })
-                .await;
+                .await
+                {
+                    sendNdjsonEvent(&tx, &event);
+                    return;
+                }
                 sendNdjsonEvent(
                     &tx,
                     &json!({ "type": "done", "cancelled": false, "entryId": entryId }),

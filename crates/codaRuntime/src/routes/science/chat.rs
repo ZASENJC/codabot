@@ -14,7 +14,7 @@ use super::{
     parsePinnedRefs, parseThinkingLevelOpt, relayIdentityFor, requireAuthorizedWriteLease,
     requireDirectoryField, requireModelAuthority, resolveAuthorizedDir, sendNdjsonEvent,
     sessions::{
-        StoredScienceSession, loadOrCreateStoredSession, saveStoredSession, validateSessionId,
+        StoredScienceSession, appendTurn, loadOrCreateStoredSession, persist, validateSessionId,
     },
 };
 use crate::{
@@ -479,7 +479,7 @@ impl SessionTurn {
         })
     }
 
-    pub(super) async fn save(self, createdAt: String, reply: Value) {
+    pub(super) async fn save(self, createdAt: String, reply: Value) -> Result<(), Value> {
         let Self {
             dir,
             lease,
@@ -497,19 +497,15 @@ impl SessionTurn {
         {
             stored.session.title = deriveSessionTitle(&prompt, &quotes);
         }
-        stored.messages.push(json!({
+        let user = json!({
             "id": format!("u-{}", Uuid::new_v4()),
             "role": "user",
             "content": prompt,
             "pinnedRefs": (!pinnedUi.is_empty()).then_some(pinnedUi),
             "quotes": (!quotes.is_empty()).then_some(quotes),
             "createdAt": createdAt,
-        }));
-        stored.messages.push(reply);
-        let _ = tokio::task::spawn_blocking(move || {
-            saveStoredSession(&dir, lease.as_deref(), &mut stored)
-        })
-        .await;
+        });
+        persist(move || appendTurn(&dir, lease.as_deref(), stored, [user, reply])).await
     }
 
     pub(super) fn registration(
@@ -764,7 +760,10 @@ impl SingleChat {
         if !tools.is_empty() {
             reply["tools"] = Value::Array(tools);
         }
-        session.save(userCreatedAt, reply).await;
+        if let Err(event) = session.save(userCreatedAt, reply).await {
+            sendNdjsonEvent(&tx, &event);
+            return;
+        }
         if let Completion::Failed(message, code) = completion {
             sendNdjsonEvent(&tx, &json!({"type":"error","message":message,"code":code}));
             return;
