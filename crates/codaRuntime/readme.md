@@ -74,6 +74,10 @@ Work 工具包只保存查询协作空间的回调。装配层弱持有当前宿
 
 `bot/registry.rs` 是 `bots.json` 的单一写者。头像、角色卡与工作区文件解析由 `bot/` 下的共享实现负责，管理路由和协作工具共用相同的校验及大小限制。`routes::bot::registry` 继续导出登记类型。
 
+## QQ 会话记忆
+
+`qqChatMemory` 按白名单选择会话和受限快照。`desktop/memory/qq.rs` 通过 `ChatMemoryHost` 绑定主 Coda 目录、设置、会话库及群提炼请求，不让 QQ 记忆模块读取完整宿主对象。
+
 ## 宿主生命周期
 
 媒体服务在构造 `NativeServicesConfig` 和调用 `desktop::routesWithRegistry` 时显式注入，均来自当前宿主同一份引擎。无媒体服务时不能回退到其他实例。邮箱分派与 Android 后台活跃通知仅弱持有各自的宿主。

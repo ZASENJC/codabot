@@ -1,5 +1,7 @@
 mod consolidate;
 #[cfg(feature = "bot")]
+mod qq;
+#[cfg(feature = "bot")]
 pub(crate) use consolidate::ConsolidationModelInputs;
 pub use consolidate::{runConsolidation, runTargetConsolidation, tickIfDue};
 

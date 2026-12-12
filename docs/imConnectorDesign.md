@@ -290,10 +290,11 @@
 ### 7.6 实现
 
 - 模块 `crates/codaRuntime/src/qqChatMemory.rs`（`bot` 特性）：白名单与开关（`toolConfigs.qqOfficial.chatMemory`，最多 200 个会话，ID 只认 `[A-Za-z0-9_-]`，备注最多 40 字）、会话目录与信息文件（`.memory/chat.json`；目录名撞名时加 ID 摘要，拒绝符号链接）、回合接入、群聊攒批提炼、跨会话查询、定期整理目标与旧版迁移。记忆库层新增 `MemoryStore::openQqChat()`（库放在会话目录的 `.memory/`）、`MemoryContext::forQqChat()`（隔离上下文，作用域 `qq:chat`，档案目标 `ArchiveTarget::qqChat()`）；宿主按会话目录缓存打开的库，每次取用按「设置 → 记忆」与「向量检索」开关重新配置。
+- 宿主适配由 [desktop/memory/qq.rs](../crates/codaRuntime/src/desktop/memory/qq.rs) 实现。连接器记忆通过 `ChatMemoryHost` 取得主 Coda 目录、会话配置与缓存库。群聊攒批和白名单复查留在 QQ 模块，仅在取得受限快照后交给宿主绑定模型和执行提炼。
 - 回合接入（`desktop/resources.rs`）：白名单里的会话，主人回合且开了「记忆工具」时 `memory` 工具改读写本会话库；私聊开了「自动提取」时压缩摘要提炼进本会话库，群聊不走线程压缩；关了「临时记忆」时工具与提炼都不写临时记忆。会话记忆段落经 `qqGroupMemorySection` 进运行时上下文；私聊也带（新增 `QqMemory::CurrentChat`）。
 - 群聊提炼：群里的公开发言与 Coda 发到群里的回复在内存里按群攒批（最多留 120 条），满 30 条或最早一条等了 30 分钟且攒够 6 条时在后台提炼，单次最多 2 分钟；同一群同时只跑一批。
 - 跨会话查询：应用内主人回合与主人 QQ 私聊按问话匹配（白名单 ID、备注或已知名字，或「某群说了什么」一类问法），最多带 3 个会话，群聊另附还没整理的最近 15 条发言。
-- 定期整理：`consolidate::tickIfDue` 在主记忆库之后逐个处理开了「定期整理」的白名单会话，各自按自己的上次整理时间排期。
+- 定期整理：`desktop::memory::tickIfDue` 在主记忆库之后逐个处理开了「定期整理」的白名单会话，各自按自己的上次整理时间排期。
 - 设置面板：QQ 插件设置新增「QQ 会话记忆」分组（`chatMemorySection.vue`），从最近有消息的会话（插件 KV 里的消息记录）或手填 ID 加入白名单；会话列表经 `chatMemoryList` / `chatMemoryDelete` 管理动作读取与删除，记忆面板与「立即整理」走 `/api/settings/memory/*` 的 `kind: "qqChat"`（`directory` 为会话目录名）。Coda 代为保存 QQ 配置时不能改 `chatMemory`，代为调用的管理动作不能列出或删除会话记忆；保存或扫码连接时没带 `chatMemory` 沿用原值。
 - 迁移：QQ 插件自动启动时把 `.agent/qqMemories/qqOfficial-*.json`（`formatVersion` 1）导入对应群：群约定为 `rule`、群记忆为 `fact`（都是 A 级），最近摘要在会话摘要为空时写入；导入后改名为 `.migrated`，这些群加入白名单（备注取旧群名）。
 - 限制：攒批中的群聊发言只在内存里，重启后丢失；旁路提取（sidecar）不处理 QQ 会话；沉淀技能只经本会话的记忆检索出现，不复制到全局；群聊提炼用的模型不随 QQ 回合，模型不可用时这一批丢弃。
