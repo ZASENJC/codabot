@@ -1,5 +1,33 @@
 import UIKit
 
+/// 独立的系统菜单来源。实际按钮负责命中和高亮，弹出菜单只占用按钮上方的空间。
+class UpperMenuAnchor: UIButton {
+    var onClose: (() -> Void)?
+
+    init() {
+        super.init(frame: .zero)
+        configuration = .plain()
+        configuration?.contentInsets = .zero
+        isAccessibilityElement = false
+        preferredMenuElementOrder = .fixed
+        showsMenuAsPrimaryAction = true
+    }
+    required init?(coder: NSCoder) { nil }
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool { false }
+
+    override func menuAttachmentPoint(for configuration: UIContextMenuConfiguration) -> CGPoint {
+        CGPoint(x: bounds.midX, y: bounds.minY - bounds.height)
+    }
+
+    override func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
+                                         willEndFor configuration: UIContextMenuConfiguration,
+                                         animator: UIContextMenuInteractionAnimating?) {
+        super.contextMenuInteraction(interaction, willEndFor: configuration, animator: animator)
+        onClose?()
+    }
+}
+
 extension UIViewController {
     func showError(_ error: Error) {
         guard !(error is CancellationError) else { return }

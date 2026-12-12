@@ -100,6 +100,7 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
         }
         dock.frame = view.bounds
         dock.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        dock.presenter = self
         dock.select = { [weak self] product in self?.chooseModule(product) }
         view.addSubview(dock)
         display()
