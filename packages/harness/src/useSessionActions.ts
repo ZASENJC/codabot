@@ -108,7 +108,7 @@ export function useSessionActions(options: SessionActions) {
   const { currentDirectory, isGuidePreview, agentView, ccStore, preferences, projection, onSelectSession } = options;
   const { toast, confirmDialog, leaseClientId, useWorkspaceFiles } = useHost();
   const { prunePinnedSession, setArchivedExternalSession, forgetPreferences } = preferences;
-  const { sessionsByDirectory, displaySessionFile, sessionRunning, agentState, clearUnreadSession, parseAcpTarget, isCurrentSessionDraft } = projection;
+  const { beginSessionChange, displaySessionFile, sessionRunning, agentState, clearUnreadSession, parseAcpTarget, isCurrentSessionDraft } = projection;
   const archiveToasts = new Map<string, { close(): void }>();
 
   async function onRenameProjectSession(directory: string, file: string, name: string) {
@@ -119,6 +119,7 @@ export function useSessionActions(options: SessionActions) {
     }
     const nextName = name.trim();
     if (!nextName || nextName.length > 80) return;
+    const commit = beginSessionChange(directory, file);
     try {
       const headers: Record<string, string> = { "x-coda-workspace": "1" };
       const lease = leaseClientId?.();
@@ -129,11 +130,7 @@ export function useSessionActions(options: SessionActions) {
         { headers },
       );
       if (data.code !== 200) throw new Error(data.message || "重命名对话失败");
-      const list = sessionsByDirectory[directory];
-      if (list) {
-        const target = list.find(item => item.file === file);
-        if (target) target.name = data.data?.name ?? nextName;
-      }
+      commit({ name: data.data?.name ?? nextName });
     } catch (error) {
       toast.error(axios.isAxiosError(error)
         ? error.response?.data?.message || "重命名对话失败"
@@ -190,12 +187,6 @@ export function useSessionActions(options: SessionActions) {
     archiveToasts.set(key, handle);
   }
 
-  function updateCachedCodacliArchive(directory: string, file: string, archived: boolean) {
-    const list = sessionsByDirectory[directory];
-    if (!list || !list.some(item => item.file === file)) return;
-    sessionsByDirectory[directory] = list.map(item => (item.file === file ? { ...item, archived } : item));
-  }
-
   async function patchCodacliArchive(directory: string, file: string, archived: boolean) {
     const headers: Record<string, string> = { "x-coda-workspace": "1" };
     const lease = leaseClientId?.();
@@ -241,6 +232,7 @@ export function useSessionActions(options: SessionActions) {
       return;
     }
 
+    const commit = beginSessionChange(directory, file);
     const knownToAgent = directory === currentDirectory.value
       && (agentState.history.some(item => item.file === file)
         || agentState.sessionFile === file
@@ -248,10 +240,8 @@ export function useSessionActions(options: SessionActions) {
     if (knownToAgent && agentView.value?.archiveConversation) {
       dismissArchiveToast(directory, file);
       const ok = await agentView.value.archiveConversation(file, archived);
-      if (ok !== false) {
-        updateCachedCodacliArchive(directory, file, archived);
-        if (archived) clearUnreadSession(directory, file);
-      }
+      if (ok === false || !commit({ archived })) return;
+      if (archived) clearUnreadSession(directory, file);
       return;
     }
 
@@ -261,14 +251,14 @@ export function useSessionActions(options: SessionActions) {
     }
     try {
       const result = await patchCodacliArchive(directory, file, archived);
-      updateCachedCodacliArchive(directory, file, result.archived);
+      if (!commit({ archived: result.archived })) return;
       dismissArchiveToast(directory, file);
       if (result.archived) {
         clearUnreadSession(directory, file);
         showArchiveUndoToast(directory, file, async () => {
           try {
             const restored = await patchCodacliArchive(directory, file, false);
-            updateCachedCodacliArchive(directory, file, restored.archived);
+            if (!commit({ archived: restored.archived })) return;
             if (directory === currentDirectory.value) {
               void agentView.value?.loadHistory?.(false);
             }
@@ -323,6 +313,7 @@ export function useSessionActions(options: SessionActions) {
     } else if (acp) {
       if (!await acp.store.closeSession(acp.sessionId)) return;
     } else {
+      const commit = beginSessionChange(directory, file);
       if (directory === currentDirectory.value) {
         const view = agentView.value;
         if (!view?.removeConversation) {
@@ -344,8 +335,7 @@ export function useSessionActions(options: SessionActions) {
           return;
         }
       }
-      const list = sessionsByDirectory[directory];
-      if (list) sessionsByDirectory[directory] = list.filter(item => item.file !== file);
+      if (!commit(null)) return;
     }
     dismissArchiveToast(directory, file);
     prunePinnedSession(directory, file);
