@@ -21,6 +21,8 @@ pub(crate) mod grant;
 mod installed;
 pub mod installer;
 pub(crate) mod manifest;
+#[cfg_attr(not(feature = "work"), allow(dead_code))]
+pub(crate) mod metadata;
 pub mod routes;
 pub(crate) mod services;
 

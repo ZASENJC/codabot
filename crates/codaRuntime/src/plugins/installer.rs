@@ -7,7 +7,7 @@
 use super::{
     PluginRuntime, compiler,
     grant::{self, OwnerApproval},
-    manifest,
+    manifest, metadata,
     services::outbound,
 };
 use crate::settings::SettingsStore;
@@ -293,14 +293,8 @@ pub(crate) fn validSkillName(name: &str) -> bool {
 
 /// 严格 SemVer 2.0.0 解析。
 pub(crate) fn parseStrictSemver(raw: &str) -> Result<semver::Version, InstallerError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > 100 || trimmed != raw {
-        return Err(InstallerError::bad(
-            "版本号必须是严格 SemVer 2.0.0（例如 0.1.0）",
-        ));
-    }
-    semver::Version::parse(trimmed)
-        .map_err(|_| InstallerError::bad("版本号必须是严格 SemVer 2.0.0（例如 0.1.0）"))
+    metadata::strictSemver(raw)
+        .ok_or_else(|| InstallerError::bad("版本号必须是严格 SemVer 2.0.0（例如 0.1.0）"))
 }
 
 /// 非强制安装时必须严格高于现有版本，明确拒绝同版本覆盖与版本回退。
@@ -2370,8 +2364,8 @@ pub fn syncBundledNodes(targetDir: &Path, sourceDir: Option<&Path>, revision: Op
         targetDir,
         sourceDir,
         revision,
-        crate::routes::plugins::manifest::validCamelName,
-        crate::routes::plugins::manifest::parseNodeVersion,
+        metadata::validCamelName,
+        metadata::parseNodeVersion,
     );
 }
 
@@ -2381,8 +2375,8 @@ pub fn syncBundledExt(targetDir: &Path, sourceDir: Option<&Path>, revision: Opti
         targetDir,
         sourceDir,
         revision,
-        crate::routes::plugins::manifest::validExtName,
-        crate::routes::plugins::manifest::parseExtVersion,
+        metadata::validExtName,
+        metadata::parseExtVersion,
     );
 }
 
