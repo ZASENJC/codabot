@@ -152,7 +152,7 @@ flowchart TB
   - DSH 兼容层、`/api/modules/*` 与 `ModuleRuntime` 已退役，不得恢复；harness 统一使用基于 codacli 的内置能力。
   - 终端 CLI 形态（`coda`）已接入统一发布链路并支持组装 npm 包目录（首次 `npm publish` 暂不执行，7.5）。
   - 远程 VPS 侧边栏、远程工具包、远程联调与远程终端会话视图已合入并默认开放（`crates/codaHarness/src/remote/`、`packages/harness/src/{remote,cc,rows}/`；路由清单见 [`harnessRemoteDesign.md`](./harnessRemoteDesign.md)，系统钥匙串 `harnessSsh` 凭据作用域，可选远端助手 `crates/codaHarness/agent`）；原生工具组 `harnessRemote` 现有 24 个 `vps*` 工具，另经作用域授权开放给 agy 会话与主人签发的对外 MCP 客户端（见 [`harnessRemoteToolkitDesign.md`](./harnessRemoteToolkitDesign.md)）。首轮实机验收发现的 7 项缺陷已修复、待复验。
-  - 外部 ACP 内核（`agy` 与本机 DeepSeek Harness `dsh`）已合入并默认开放，按本机探测结果在顶栏切换条展示入口（7.12、7.14）。
+  - 外部 ACP 内核（`agy` 与本机 DeepSeek Harness `dsh`）已合入并默认开放，按本机探测结果在顶栏切换条展示入口（7.12、7.14）。本机 Codex 通过官方 app-server 接入，支持范围见[本机 Codex 设计](./harnessCodexDesign.md)。
   - 行为细节见 [`moduleBoundaries.md`](./moduleBoundaries.md)“独立 Harness 模块”。
 - **目标**：
   - 定位：面向专业开发者的编程 Agent，界面与易用性同时照顾 vibe coding 用户（D11）。

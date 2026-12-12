@@ -2,18 +2,22 @@
 //! `Coda` 本机模型桥通道），管理延迟草稿、历史回放、实时流式输出与 Steering、权限/提问挂起回执、账号额度、
 //! 工具包注入与单条多路复用 NDJSON 事件流；对外全部类型与 `AcpHub` 保持逐字段一致。
 
+mod actions;
+pub use actions::CodexAction;
+
 use super::binary::{
     CodexProbe, buildCodaLaunchSpec, buildNativeLaunchSpec, probeCodex, resolveCodexBinary,
 };
 use super::host::{CodexCodaCatalog, CodexModelHost};
 use super::mapper::{
-    CodexApprovalKind, CodexQuestionMeta, NativeModelEntry, buildApprovalReply, buildConfigOptions,
-    buildMcpServersConfig, buildRouterStatus, buildUserInputReply, codexAuthMethods, codexFeatures,
-    decodeModelValue, defaultEffortForModel, defaultPreset, effortChoicesForModel,
-    fullAccessPreset, isCodaRoute, isValidPreset, mapItemToToolCall, normalizeEffortForCodex,
-    parseAccountInfo, parseApprovalRequest, parseModelList, parsePlanUpdate, parseRateLimitsQuota,
-    parseSkillsCommands, parseTokenUsage, parseUserInputRequest, pickDefaultModel,
-    pickDefaultModelForLane, presetToCodexPolicy, replayTurns, unixSecToRfc3339,
+    CodexApprovalKind, CodexQuestionMeta, CodexSkill, NativeModelEntry, assistantText,
+    buildApprovalReply, buildConfigOptions, buildMcpServersConfig, buildRouterStatus,
+    buildUserInputReply, codexAuthMethods, codexFeatures, collaborationOption, decodeModelValue,
+    defaultEffortForModel, defaultPreset, effortChoicesForModel, fullAccessPreset, isCodaRoute,
+    isValidPreset, mapItemToToolCall, normalizeEffortForCodex, parseAccountInfo,
+    parseApprovalRequest, parseModelList, parsePlanUpdate, parseRateLimitsQuota, parseSkills,
+    parseTokenUsage, parseUserInputRequest, pickDefaultModel, pickDefaultModelForLane,
+    presetToCodexPolicy, replayTurns, skillInputs, unixSecToRfc3339,
 };
 use crate::acp::{
     AcpError, InjectOptions, McpInjector,
@@ -25,8 +29,8 @@ use crate::acp::{
         AcpPermissionReplyRequest, AcpPermissionRequest, AcpPlanEntry, AcpPromptAttachment,
         AcpPromptCapabilities, AcpPromptRequest, AcpPromptResponse, AcpSessionDetail,
         AcpSessionSummary, AcpSetConfigRequest, AcpSetConfigResponse, AcpSettings,
-        AcpSettingsUpdateRequest, AcpSlashCommand, AcpStatusResponse, AcpStreamEvent, AcpTierInfo,
-        AcpToolCall, AcpUsage,
+        AcpSettingsUpdateRequest, AcpStatusResponse, AcpStreamEvent, AcpTierInfo, AcpToolCall,
+        AcpUsage,
     },
     hub::{AcpEventStream, AcpPulsePendingItem, AcpPulseRunningSession, AcpPulseSnapshot, SessionLoadLocks},
     protocol::{AcpConnection, InboundMessage, JsonRpcError},
@@ -95,6 +99,7 @@ struct CodexMeta {
     agentName: Option<String>,
     agentVersion: Option<String>,
     nativeAuthenticated: bool,
+    supportsPlan: bool,
     nativeProviderId: String,
     nativeProviderLabel: String,
     knownProviders: Vec<String>,
@@ -115,6 +120,7 @@ impl Default for CodexMeta {
             agentName: Some("Codex".to_owned()),
             agentVersion: None,
             nativeAuthenticated: false,
+            supportsPlan: false,
             nativeProviderId: "openai".to_owned(),
             nativeProviderLabel: "Codex".to_owned(),
             knownProviders: vec!["openai".to_owned(), "coda".to_owned()],
@@ -139,13 +145,16 @@ struct SessionState {
     /// `thread/start` / `thread/resume` / `turn/start` 正在发起期间的并发互斥标记。
     starting: bool,
     activeTurnId: Option<String>,
+    goalActive: bool,
     startedAtMs: Option<i64>,
     lane: Option<Lane>,
     conn: Option<Arc<AcpConnection>>,
     modelValue: String,
     effortValue: String,
     preset: String,
-    commands: Vec<AcpSlashCommand>,
+    skills: Arc<[CodexSkill]>,
+    /// 未切换过的默认会话不覆盖 CLI 原有模式配置。
+    collaborationMode: Option<&'static str>,
     messages: Vec<AcpMessage>,
     /// 本回合已通过流式增量写入过的条目 ID（防止 `item/completed` 重复补写）。
     streamedTextItems: HashSet<String>,
@@ -165,7 +174,7 @@ struct SessionState {
 
 impl SessionState {
     fn buildConfigOptions(&self, meta: &CodexMeta) -> Vec<AcpConfigOption> {
-        buildConfigOptions(
+        let mut options = buildConfigOptions(
             &meta.nativeModels,
             meta.nativeAuthenticated,
             &meta.nativeProviderLabel,
@@ -173,7 +182,11 @@ impl SessionState {
             &self.modelValue,
             &self.effortValue,
             &self.preset,
-        )
+        );
+        if meta.supportsPlan || self.collaborationMode == Some("plan") {
+            options.push(collaborationOption(self.collaborationMode));
+        }
+        options
     }
 
     fn toDetail(&self, meta: &CodexMeta, hasModelHost: bool, pendingPerms: Vec<AcpPermissionRequest>, pendingElicits: Vec<AcpElicitRequest>) -> AcpSessionDetail {
@@ -184,7 +197,7 @@ impl SessionState {
             running: self.running,
             background: false,
             configOptions: self.buildConfigOptions(meta),
-            commands: self.commands.clone(),
+            commands: self.skills.iter().map(|s| s.command.clone()).collect(),
             tier: meta.tier.clone(),
             messages: self.messages.clone(),
             pendingPermissions: pendingPerms,
@@ -328,8 +341,24 @@ impl CodexHub {
         }
     }
 
-    pub fn closeStream(&self, streamId: &str) {
+    pub fn closeStream(self: &Arc<Self>, streamId: &str) {
         self.streams.lock().remove(streamId);
+        if self.streams.lock().is_empty() && self.sessions.lock().values().any(|s| s.goalActive) {
+            let hub = self.clone();
+            tokio::spawn(async move {
+                if hub.streams.lock().is_empty() {
+                    hub.pauseUnattendedGoals().await;
+                }
+            });
+        }
+    }
+
+    async fn pauseUnattendedGoals(&self) {
+        let ids: Vec<_> = self.sessions.lock().values().filter(|s| s.goalActive)
+            .map(|s| s.sessionId.clone()).collect();
+        for sid in ids {
+            let _ = self.pauseGoal(&sid, "automatic").await;
+        }
     }
 
     fn hasAliveNative(&self) -> bool {
@@ -389,7 +418,9 @@ impl CodexHub {
             preset: (!settings.preset.is_empty()).then_some(settings.preset),
             promptCapabilities: AcpPromptCapabilities {
                 image: true,
-                audio: false,
+                audio: meta.nativeModels.iter().any(|m| m.audio),
+                audioModels: meta.nativeModels.iter().filter(|m| m.audio)
+                    .map(|m| super::mapper::encodeModelValue("codex", &m.model)).collect(),
                 embeddedContext: true,
             },
             capabilities: AcpAgentCapabilities {
@@ -647,11 +678,12 @@ impl CodexHub {
     }
 
     async fn refreshNativeMetadata(&self, conn: &Arc<AcpConnection>) {
-        // 三项只读 RPC 互不依赖，共用一次超时窗口；响应按 JSON-RPC ID 分发。
-        let (account, config, models) = tokio::join!(
+        // 只读 RPC 并行。旧 CLI 不支持实验性模式查询时仍可正常对话。
+        let (account, config, models, modes) = tokio::join!(
             conn.request("account/read", json!({}), Some(rpcTimeout)),
             conn.request("config/read", json!({}), Some(rpcTimeout)),
             conn.request("model/list", json!({ "limit": 100 }), Some(rpcTimeout)),
+            conn.request("collaborationMode/list", json!({}), Some(rpcTimeout)),
         );
         let pool = self.conns.lock();
         if conn.isClosed() || !pool.values().any(|e| Arc::ptr_eq(&e.conn, conn)) {
@@ -659,6 +691,13 @@ impl CodexHub {
         }
         let mut meta = self.meta.lock();
         drop(pool);
+        if let Ok(resp) = modes {
+            meta.supportsPlan = resp["data"].as_array().is_some_and(|list| {
+                ["default", "plan"]
+                    .iter()
+                    .all(|mode| list.iter().any(|m| m["mode"] == *mode))
+            });
+        }
         if let Ok(acc) = account {
             let (authed, tier, authMethod) = parseAccountInfo(&acc);
             meta.nativeAuthenticated = authed;
@@ -666,6 +705,14 @@ impl CodexHub {
             meta.authMethod = authMethod;
         }
 
+        // 配置与目录共同确定实际模型，只刷新其中一项会把自定义模型换成内置默认值。
+        if (models.is_ok() && config.is_ok()) || meta.nativeModels.is_empty() {
+            let config = config
+                .as_ref()
+                .map(|cfg| &cfg["config"])
+                .unwrap_or(&Value::Null);
+            meta.nativeModels = parseModelList(models.as_ref().unwrap_or(&Value::Null), config);
+        }
         if let Ok(cfg) = config {
             let config = &cfg["config"];
             if let Some(mp) = config["model_provider"]
@@ -696,10 +743,6 @@ impl CodexHub {
             providers.sort();
             providers.dedup();
             meta.knownProviders = providers;
-        }
-
-        if let Ok(modelsRes) = models {
-            meta.nativeModels = parseModelList(&modelsRes);
         }
     }
 
@@ -980,13 +1023,7 @@ impl CodexHub {
             self.ensureConnection(Lane::Native, Some(&dirStr)),
         );
         let nativeConn = nativeConn?;
-        let commands = match nativeConn
-            .request("skills/list", json!({ "cwds": [&dirStr] }), Some(rpcTimeout))
-            .await
-        {
-            Ok(resp) => parseSkillsCommands(&resp),
-            Err(_) => Vec::new(),
-        };
+        let skills = loadSkills(&nativeConn, &dirStr, false).await;
 
         let meta = self.meta.lock().clone();
         let defaultModel = pickDefaultModel(
@@ -1017,13 +1054,15 @@ impl CodexHub {
             running: false,
             starting: false,
             activeTurnId: None,
+            goalActive: false,
             startedAtMs: None,
             lane: None,
             conn: None,
             modelValue: defaultModel,
             effortValue: defaultEffort,
             preset: rememberedPreset,
-            commands,
+            skills,
+            collaborationMode: None,
             messages: Vec::new(),
             streamedTextItems: HashSet::new(),
             streamedReasoningItems: HashSet::new(),
@@ -1157,13 +1196,7 @@ impl CodexHub {
             }
         };
 
-        let commands = match nativeConn
-            .request("skills/list", json!({ "cwds": [&dirStr] }), Some(rpcTimeout))
-            .await
-        {
-            Ok(resp) => parseSkillsCommands(&resp),
-            Err(_) => Vec::new(),
-        };
+        let skills = loadSkills(&nativeConn, &dirStr, false).await;
 
         let messages = replayTurns(
             resumeRes["thread"]["turns"].as_array().map(Vec::as_slice).unwrap_or(&[]),
@@ -1240,6 +1273,7 @@ impl CodexHub {
             running: false,
             starting: false,
             activeTurnId: None,
+            goalActive: false,
             startedAtMs: None,
             lane: Some(lane),
             writerBusy: conn.is_none(),
@@ -1247,7 +1281,8 @@ impl CodexHub {
             modelValue,
             effortValue,
             preset: rememberedPreset,
-            commands,
+            skills,
+            collaborationMode: (resumeRes["collaborationMode"]["mode"] == "plan").then_some("plan"),
             messages,
             streamedTextItems: HashSet::new(),
             streamedReasoningItems: HashSet::new(),
@@ -1291,6 +1326,7 @@ impl CodexHub {
         }
         let loadLock = self.sessionLoadLocks.get(sessionId);
         let _loadGuard = loadLock.lock().await;
+        self.pauseGoal(sessionId, "user").await?;
         let removed = self.sessions.lock().remove(sessionId);
         let persistedTid = removed.as_ref().and_then(|s| s.threadId.clone());
         let threadId = persistedTid
@@ -1327,6 +1363,47 @@ impl CodexHub {
         Ok(())
     }
 
+    /// 由权限切换和目标启动共用的会话锁保护。原生自动回合不经过 startTurn，
+    /// 必须先暂停并中断旧权限回合，再确认 CLI 已更新后续回合的沙盒。
+    async fn syncPreset(self: &Arc<Self>, sid: &str, preset: &str) -> Result<(), AcpError> {
+        if !isValidPreset(preset) {
+            return Err(AcpError::bad("ACP_CONFIG_FAILED", "无效的权限预设"));
+        }
+        let binding = {
+            let sessions = self.sessions.lock();
+            let sess = sessions.get(sid).ok_or_else(|| {
+                AcpError::notFound("ACP_SESSION_NOT_FOUND", "未找到该 Codex 会话")
+            })?;
+            if sess.preset == preset {
+                return Ok(());
+            }
+            sess.conn.clone().zip(sess.threadId.clone()).map(|(conn, id)| {
+                (conn, id, sess.goalActive, sess.preset == fullAccessPreset && sess.running)
+            })
+        };
+        let Some((conn, id, goalActive, revokeRunning)) = binding else {
+            return Ok(());
+        };
+        if conn.isClosed() {
+            return Ok(());
+        }
+        if goalActive || revokeRunning {
+            self.cancelSession(sid).await?;
+        }
+        let (_, approval, sandbox) = presetToCodexPolicy(preset);
+        let result = conn.request(
+            "thread/settings/update",
+            json!({ "threadId": id, "approvalPolicy": approval, "sandboxPolicy": sandbox }),
+            Some(rpcTimeout),
+        ).await;
+        match result {
+            Ok(_) => Ok(()),
+            // 未提供此方法的旧版本也不能经本面板启动原生目标，普通回合仍逐次传递权限。
+            Err(e) if e.code == -32601 && !goalActive => Ok(()),
+            Err(e) => Err(mapRpcError("ACP_CONFIG_FAILED", e)),
+        }
+    }
+
     pub async fn setConfigOption(
         self: &Arc<Self>,
         sessionId: &str,
@@ -1334,6 +1411,13 @@ impl CodexHub {
     ) -> Result<AcpSetConfigResponse, AcpError> {
         let configId = req.configId.trim();
         let value = req.value.trim();
+        let _permissionGuard = if configId == "mode" {
+            let guard = self.sessionLoadLocks.get(sessionId).lock_owned().await;
+            self.syncPreset(sessionId, value).await?;
+            Some(guard)
+        } else {
+            None
+        };
         let meta = self.meta.lock().clone();
 
         let options = {
@@ -1371,12 +1455,22 @@ impl CodexHub {
                 "reasoning_effort" | "thought_level" => {
                     sess.effortValue = value.to_owned();
                 }
-                "mode" => {
-                    if !isValidPreset(value) {
-                        return Err(AcpError::bad("ACP_CONFIG_FAILED", "无效的权限预设"));
+                "collaborationMode"
+                    if meta.supportsPlan || sess.collaborationMode == Some("plan") =>
+                {
+                    if sess.running || sess.starting {
+                        return Err(AcpError::conflict(
+                            "ACP_TURN_RUNNING",
+                            "请等待当前回合结束后再切换协作模式",
+                        ));
                     }
-                    sess.preset = value.to_owned();
+                    sess.collaborationMode = match value {
+                        "default" => meta.supportsPlan.then_some("default"),
+                        "plan" if meta.supportsPlan => Some("plan"),
+                        _ => return Err(AcpError::bad("ACP_CONFIG_FAILED", "无效的协作模式")),
+                    };
                 }
+                "mode" => sess.preset = value.to_owned(),
                 _ => {
                     return Err(AcpError::bad("ACP_CONFIG_FAILED", "不支持的配置项"));
                 }
@@ -1428,7 +1522,7 @@ impl CodexHub {
         self: &Arc<Self>,
         sessionId: &str,
     ) -> Result<AcpSessionDetail, AcpError> {
-        let (threadId, dirStr, lane, modelValue, effortValue, preset, commands) = {
+        let (threadId, dirStr, lane, modelValue, effortValue, preset, skills, collaborationMode) = {
             let sessions = self.sessions.lock();
             let sess = sessions
                 .get(sessionId)
@@ -1445,7 +1539,8 @@ impl CodexHub {
                 sess.modelValue.clone(),
                 sess.effortValue.clone(),
                 sess.preset.clone(),
-                sess.commands.clone(),
+                sess.skills.clone(),
+                sess.collaborationMode,
             )
         };
 
@@ -1524,13 +1619,15 @@ impl CodexHub {
             running: false,
             starting: false,
             activeTurnId: None,
+            goalActive: false,
             startedAtMs: None,
             lane: Some(lane),
             conn: Some(conn),
             modelValue,
             effortValue,
             preset: forkPreset,
-            commands,
+            skills,
+            collaborationMode,
             messages,
             streamedTextItems: HashSet::new(),
             streamedReasoningItems: HashSet::new(),
@@ -1560,6 +1657,15 @@ impl CodexHub {
         sessionId: &str,
         req: AcpPromptRequest,
     ) -> Result<AcpPromptResponse, AcpError> {
+        self.startTurn(sessionId, req, None).await
+    }
+
+    async fn startTurn(
+        self: &Arc<Self>,
+        sessionId: &str,
+        req: AcpPromptRequest,
+        native: Option<actions::NativeTurn>,
+    ) -> Result<AcpPromptResponse, AcpError> {
         let trimmedText = req.text.trim();
         if trimmedText.is_empty() && req.attachments.is_empty() {
             return Err(AcpError::bad("ACP_EMPTY_PROMPT", "消息内容不能为空"));
@@ -1582,13 +1688,30 @@ impl CodexHub {
             }
         }
 
-        let (dirStr, existingThread, existingTurn, existingConn, modelValue, effortValue, preset, _startGuard) = {
+        let (
+            dirStr,
+            existingThread,
+            existingTurn,
+            existingConn,
+            modelValue,
+            effortValue,
+            preset,
+            collaborationMode,
+            skills,
+            _startGuard,
+        ) = {
             let mut sessions = self.sessions.lock();
             let sess = sessions
                 .get_mut(sessionId)
                 .ok_or_else(|| AcpError::notFound("ACP_SESSION_NOT_FOUND", "未找到该 Codex 会话"))?;
             if sess.writerBusy {
                 return Err(AcpError::conflict("ACP_OPEN_FAILED", "请先重新连接被占用的 Codex 会话"));
+            }
+            if native.is_some() && (sess.running || sess.goalActive || sess.activeTurnId.is_some()) {
+                return Err(AcpError::conflict("ACP_TURN_RUNNING", "请等待当前回合结束"));
+            }
+            if matches!(native, Some(actions::NativeTurn::Compact)) && sess.threadId.is_none() {
+                return Err(AcpError::bad("ACP_SESSION_INVALID", "空草稿无需压缩"));
             }
             if sess.starting || (sess.running && sess.activeTurnId.is_none()) {
                 return Err(AcpError::conflict(
@@ -1613,6 +1736,8 @@ impl CodexHub {
                 sess.modelValue.clone(),
                 sess.effortValue.clone(),
                 sess.preset.clone(),
+                sess.collaborationMode,
+                skillInputs(&req.text, &sess.skills),
                 guard,
             )
         };
@@ -1629,13 +1754,25 @@ impl CodexHub {
             Lane::Native
         };
 
+        if req.attachments.iter().any(|att| matches!(att, AcpPromptAttachment::Audio { .. }))
+            && (targetLane != Lane::Native || !self.meta.lock().nativeModels.iter().any(|m| m.audio && m.model == modelId))
+        {
+            return Err(AcpError::bad("ATTACHMENT_INVALID", "当前模型未声明支持音频输入"));
+        }
         // 构建用户输入块与前端气泡展示附件。
-        let (inputBlocks, displayAttachments) = buildCodexInputs(&dirStr, &req.text, &req.attachments)?;
+        let (mut inputBlocks, displayAttachments) =
+            buildCodexInputs(&dirStr, &req.text, &req.attachments)?;
+        inputBlocks.extend(skills);
 
         // 已有线程若旧进程退出或重置，先在新进程上重签工具包并 thread/resume；
         // 延迟草稿首次发送则按所选模型通道 thread/start 并注入工具包。
-        let (conn, threadId) = if let Some(tid) = existingThread {
-            let conn = self.ensureConnection(targetLane, Some(&dirStr)).await?;
+        let conn = self.ensureConnection(targetLane, Some(&dirStr)).await?;
+        if collaborationMode == Some("plan") && !self.meta.lock().supportsPlan {
+            return Err(AcpError::unsupported(
+                "当前 Codex 未提供计划模式，请检查 CLI 版本或切回默认模式",
+            ));
+        }
+        let threadId = if let Some(tid) = existingThread {
             let sameLiveConn = existingConn
                 .as_ref()
                 .is_some_and(|c| !c.isClosed() && Arc::ptr_eq(c, &conn));
@@ -1683,9 +1820,8 @@ impl CodexHub {
                     }
                 }
             }
-            (conn, tid)
+            tid
         } else {
-            let conn = self.ensureConnection(targetLane, Some(&dirStr)).await?;
             let (grantId, mcpServers) = self.issueToolkits(&dirStr);
             let (sandbox, approvalPolicy, _) = presetToCodexPolicy(&preset);
             let mut startParams = json!({
@@ -1746,10 +1882,9 @@ impl CodexHub {
             self.threadToSession
                 .lock()
                 .insert(tid.clone(), sessionId.to_owned());
-            (conn, tid)
+            tid
         };
 
-        drop(loadGuard);
         let userMsg = AcpMessage {
             id: format!("u-{}", Uuid::new_v4().simple()),
             role: "user".to_owned(),
@@ -1761,6 +1896,7 @@ impl CodexHub {
 
         // 回合运行中：走 Codex 原生 `turn/steer`。
         if let Some(turnId) = existingTurn {
+            drop(loadGuard);
             conn.request(
                 "turn/steer",
                 json!({
@@ -1791,19 +1927,16 @@ impl CodexHub {
             });
         }
 
-        // 新回合：`turn/start`（显式附带当前 model、effort、approvalPolicy、sandboxPolicy）。
-        let (_, approvalPolicy, sandboxPolicy) = presetToCodexPolicy(&preset);
-        let mut turnParams = json!({
-            "threadId": threadId,
-            "model": modelId,
-            "approvalPolicy": approvalPolicy,
-            "sandboxPolicy": sandboxPolicy,
-            "input": inputBlocks,
-        });
-        if !effortValue.is_empty() {
-            turnParams["effort"] = json!(normalizeEffortForCodex(&effortValue));
-        }
-
+        let mut settings = actions::turnSettings(&threadId, &modelId, &preset, &effortValue, collaborationMode);
+        let (method, params) = if let Some(action) = &native {
+            // 审查与压缩本身不接受权限参数，先向已绑定线程同步当前选择。
+            actions::request(&conn, "thread/settings/update", settings).await?;
+            action.params(&threadId)
+        } else {
+            settings["input"] = Value::Array(inputBlocks);
+            ("turn/start", settings)
+        };
+        let message = (!matches!(native, Some(actions::NativeTurn::Compact))).then_some(userMsg);
         {
             let mut sessions = self.sessions.lock();
             let Some(sess) = sessions.get_mut(sessionId) else {
@@ -1815,17 +1948,17 @@ impl CodexHub {
             sess.pendingTurnError = None;
             sess.streamedTextItems.clear();
             sess.streamedReasoningItems.clear();
-            sess.messages.push(userMsg.clone());
+            sess.messages.extend(message.iter().cloned());
             sess.updatedAt = unixSecToRfc3339(nowSecs());
         }
         self.broadcast(AcpStreamEvent::TurnStart {
             sessionId: sessionId.to_owned(),
             promptId: req.promptId.filter(|id| Uuid::parse_str(id).is_ok()),
-            userMessage: Some(userMsg),
+            userMessage: message,
         });
 
         let turnRes = conn
-            .request("turn/start", turnParams, Some(rpcTimeout))
+            .request(method, params, Some(rpcTimeout))
             .await;
         match turnRes {
             Ok(v) => {
@@ -1866,6 +1999,7 @@ impl CodexHub {
     }
 
     pub async fn cancelSession(self: &Arc<Self>, sessionId: &str) -> Result<(), AcpError> {
+        let paused = self.pauseGoal(sessionId, "user").await;
         let (conn, threadId, turnId) = {
             let sessions = self.sessions.lock();
             let sess = sessions
@@ -1885,7 +2019,7 @@ impl CodexHub {
             .await
             .map_err(|err| mapRpcError("ACP_CANCEL_FAILED", err))?;
         }
-        Ok(())
+        paused
     }
 
     pub fn replyPermission(
@@ -2021,6 +2155,7 @@ impl CodexHub {
 
     async fn disconnectAll(&self) {
         self.connEpoch.fetch_add(1, Ordering::AcqRel);
+        let _ = tokio::time::timeout(Duration::from_secs(2), self.pauseUnattendedGoals()).await;
         let _guard = self.connectLock.lock().await;
         let entries: Vec<PoolEntry> = self.conns.lock().drain().map(|(_, e)| e).collect();
         *self.usageCache.lock() = None;
@@ -2168,6 +2303,46 @@ impl CodexHub {
             .then(|| threadId.to_owned())
     }
 
+    async fn refreshSkills(&self, conn: &AcpConnection, key: &str) {
+        let directory = self
+            .sessions
+            .lock()
+            .values()
+            .find(|s| workspaceKey(&s.directory) == key)
+            .map(|s| s.directory.clone());
+        let Some(directory) = directory else { return };
+        let skills = loadSkills(conn, &directory, true).await;
+        if conn.isClosed() {
+            return;
+        }
+        let ids: Vec<_> = self
+            .sessions
+            .lock()
+            .values_mut()
+            .filter(|s| pathsEqual(&s.directory, &directory))
+            .map(|s| {
+                s.skills = skills.clone();
+                s.sessionId.clone()
+            })
+            .collect();
+        for sessionId in ids {
+            self.broadcast(AcpStreamEvent::SessionUpdated {
+                sessionId,
+                commands: Some(skills.iter().map(|s| s.command.clone()).collect()),
+                title: None,
+                configOptions: None,
+                running: None,
+                usage: None,
+                contextUsage: None,
+                plan: None,
+                focus: None,
+                background: None,
+                router: None,
+                browserSessionId: None,
+            });
+        }
+    }
+
     async fn runInboundLoop(
         self: Arc<Self>,
         conn: Arc<AcpConnection>,
@@ -2176,10 +2351,25 @@ impl CodexHub {
         ticket: Option<String>,
         mut rx: mpsc::UnboundedReceiver<InboundMessage>,
     ) {
+        let mut skillRefresh: Option<tokio::task::JoinHandle<()>> = None;
         while let Some(msg) = rx.recv().await {
             match msg {
                 InboundMessage::Reply { waiter, result } => {
                     let _ = waiter.send(result);
+                }
+                InboundMessage::Notification { method, .. }
+                    if method == "skills/changed" && lane == Lane::Native && key != controlKey =>
+                {
+                    // 事件泵本身还要派发 skills/list 的回执，不能原地等待。
+                    if let Some(previous) = skillRefresh.take() {
+                        previous.abort();
+                    }
+                    let hub = self.clone();
+                    let conn = conn.clone();
+                    let key = key.clone();
+                    skillRefresh = Some(tokio::spawn(async move {
+                        hub.refreshSkills(&conn, &key).await;
+                    }));
                 }
                 InboundMessage::Notification { method, params } => {
                     self.handleNotification(&conn, lane, &method, &params);
@@ -2265,12 +2455,27 @@ impl CodexHub {
         };
 
         match method {
+            "thread/goal/updated" | "thread/goal/cleared" => {
+                self.updateGoal(&sessionId, conn, &params["goal"]);
+            }
             "turn/started" => {
                 let turnId = params["turn"]["id"]
                     .as_str()
                     .map(str::to_owned);
                 let mut sessions = self.sessions.lock();
                 if let Some(sess) = sessions.get_mut(&sessionId) {
+                    if !sess.running {
+                        // 原生目标可以由 CLI 启动下一回合，不经过页面的发送入口。
+                        sess.streamedTextItems.clear();
+                        sess.streamedReasoningItems.clear();
+                        sess.stopReason = None;
+                        sess.pendingTurnError = None;
+                        self.broadcast(AcpStreamEvent::TurnStart {
+                            sessionId: sessionId.clone(),
+                            userMessage: None,
+                            promptId: None,
+                        });
+                    }
                     sess.running = true;
                     if turnId.is_some() {
                         sess.activeTurnId = turnId;
@@ -2344,26 +2549,25 @@ impl CodexHub {
                 let item = &params["item"];
                 let itemType = item["type"].as_str().unwrap_or("");
                 let itemId = item["id"].as_str().unwrap_or("");
-                if (itemType == "agentMessage" || itemType == "plan") && method == "item/completed" {
-                    let text = item["text"].as_str().unwrap_or("");
-                    if !text.is_empty() {
-                        let alreadyStreamed = self
-                            .sessions
-                            .lock()
-                            .get(&sessionId)
-                            .is_some_and(|s| !itemId.is_empty() && s.streamedTextItems.contains(itemId));
-                        if !alreadyStreamed {
-                            {
-                                let mut sessions = self.sessions.lock();
-                                if let Some(sess) = sessions.get_mut(&sessionId) {
-                                    appendAssistantText(&mut sess.messages, text);
-                                }
+                if method == "item/completed"
+                    && let Some(text) = assistantText(item)
+                {
+                    let appended = self
+                        .sessions
+                        .lock()
+                        .get_mut(&sessionId)
+                        .is_some_and(|sess| {
+                            if !itemId.is_empty() && sess.streamedTextItems.contains(itemId) {
+                                return false;
                             }
-                            self.broadcast(AcpStreamEvent::TurnText {
-                                sessionId,
-                                delta: text.to_owned(),
-                            });
-                        }
+                            appendAssistantText(&mut sess.messages, text);
+                            true
+                        });
+                    if appended {
+                        self.broadcast(AcpStreamEvent::TurnText {
+                            sessionId,
+                            delta: text.to_owned(),
+                        });
                     }
                     return;
                 }
@@ -2406,7 +2610,7 @@ impl CodexHub {
                     }
                     return;
                 }
-                if let Some(mut tool) = mapItemToToolCall(item) {
+                if let Some(mut tool) = mapItemToToolCall(item, method == "item/completed") {
                     {
                         let mut sessions = self.sessions.lock();
                         if let Some(sess) = sessions.get_mut(&sessionId) {
@@ -2924,6 +3128,31 @@ fn appendToolOutput(
     None
 }
 
+async fn loadSkills(conn: &AcpConnection, directory: &str, forceReload: bool) -> Arc<[CodexSkill]> {
+    let Ok(resp) = conn
+        .request(
+            "skills/list",
+            json!({ "cwds": [directory], "forceReload": forceReload }),
+            Some(rpcTimeout),
+        )
+        .await
+    else {
+        return Arc::default();
+    };
+    resp["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|entry| {
+            entry["cwd"]
+                .as_str()
+                .is_some_and(|cwd| pathsEqual(cwd, directory))
+        })
+        .map(parseSkills)
+        .unwrap_or_default()
+        .into()
+}
+
 fn buildCodexInputs(
     workspaceDir: &str,
     text: &str,
@@ -2957,11 +3186,21 @@ fn buildCodexInputs(
                     mimeType: Some(mime.to_owned()),
                 });
             }
-            AcpPromptAttachment::Audio { .. } => {
-                return Err(AcpError::bad(
-                    "ATTACHMENT_INVALID",
-                    "Codex 暂不支持音频附件",
-                ));
+            AcpPromptAttachment::Audio { data, mimeType, name } => {
+                let mime = mimeType.trim();
+                if data.len() > 16 * 1024 * 1024 {
+                    return Err(AcpError::bad("ATTACHMENT_TOO_LARGE", "音频超过 12 MiB 上限"));
+                }
+                if !mime.starts_with("audio/") || mime.contains([',', ';']) || data.is_empty() {
+                    return Err(AcpError::bad("ATTACHMENT_INVALID", "无效的音频附件"));
+                }
+                blocks.push(json!({ "type": "audio", "url": format!("data:{mime};base64,{data}") }));
+                display.push(AcpMessageAttachment {
+                    kind: "audio".to_owned(),
+                    name: name.clone().unwrap_or_else(|| "音频".to_owned()),
+                    path: None,
+                    mimeType: Some(mime.to_owned()),
+                });
             }
             AcpPromptAttachment::File { path } => {
                 let raw = path.trim();

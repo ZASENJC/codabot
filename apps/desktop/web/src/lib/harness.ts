@@ -147,7 +147,7 @@ function acpRequestTimeoutMs(path: string): number {
   const clean = path.split("?", 1)[0] ?? "";
   if (clean === "/auth") return 330_000;
   // 冷启动可能串行等待初始化、目录、建线程与 turn/start，单轮合计可超过 110 秒。
-  if (clean.endsWith("/prompt")) return 150_000;
+  if (clean.endsWith("/prompt") || clean.endsWith("/codex")) return 150_000;
   if (
     clean === "/status"
     || clean === "/sessions/list"

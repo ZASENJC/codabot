@@ -211,12 +211,13 @@ sequenceDiagram
 | `POST /api/harness/acp/sessions/open` | 载入（`load`）或恢复（`resume`）既有 ACP 会话 |
 | `POST /api/harness/acp/sessions/close` | 关闭并释放指定 ACP 会话 |
 | `POST /api/harness/acp/sessions/:id/fork` | 调用官方 ACP `session/fork` 从当前会话分叉出新会话（需 `capabilities.fork`） |
+| `POST /api/harness/acp/sessions/:id/codex` | 仅 `vendor=codex`，本机对话操作和目标见[本机 Codex 设计](./harnessCodexDesign.md#23-本机-codex-功能覆盖) |
 | `POST /api/harness/acp/sessions/:id/config` | 切换该会话的配置项（Model、Thinking Level 或会话模式） |
 | `POST /api/harness/acp/sessions/:id/prompt` | 发送用户输入（文本、图片、音频或工作区文件引用，支持 PDF/音视频/图片等二进制附件经 `resource.blob` 传递）；回合运行中发送自动走 ACP Steering |
 | `POST /api/harness/acp/sessions/:id/cancel` | 中止正在运行的回合及所有待决权限/提问请求 |
 | `POST /api/harness/acp/sessions/:id/permission` | 提交用户对指定 `requestId` 的 Allow / Deny 决定 |
 | `POST /api/harness/acp/sessions/:id/elicit` | 提交用户对指定提问答复表单的回答或取消 |
-| `POST /api/harness/acp/sessions/:id/models/refresh` | 仅 `dsh`：要求模型桥重算该会话所在进程的 Coda 模型目录；`agy` 返回 `404 ACP_UNSUPPORTED` |
+| `POST /api/harness/acp/sessions/:id/models/refresh` | `dsh` 与 `codex` 重算该会话可用的模型目录；`agy` 返回 `404 ACP_UNSUPPORTED` |
 | `GET /api/harness/acp/events` | 单条多路复用 NDJSON 事件流 |
 
 ### 5.2 安全边界与既有功能协同

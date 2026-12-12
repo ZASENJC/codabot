@@ -212,9 +212,24 @@
       </div>
     </div>
 
-    <div v-if="session?.codexWriterBusy" class="acpStopNote" role="status">
+    <codexInline
+      v-if="isCodex && codexCommand && session?.sessionId === codexCommand.id"
+      :key="codexCommand.serial"
+      :store="store"
+      :sessionId="codexCommand.id"
+      :initial="codexCommand.name"
+      :seed="codexCommand.seed"
+      @close="codexCommand = undefined" />
+    <div v-if="session?.codexWriterBusy" class="codexGoalBar" role="status">
       <span>其他 Codex 进程正在使用此会话，当前仅可查看历史。释放占用后可重新连接。</span>
       <actionButton size="small" :disabled="store.loadingSession.value" @click="store.openSession(session.directory, session.sessionId)">重新连接</actionButton>
+    </div>
+    <div v-else-if="isCodex && goal && session && codexCommand?.name !== 'goal'" class="codexGoalBar">
+      <button type="button" :title="goal.objective" @click="openCodex('goal')">
+        <strong>目标 · {{ goalLabels[goal.status] }}</strong>
+        <span>{{ goal.objective }}</span>
+      </button>
+      <actionButton v-if="goal.status === 'active'" size="small" @click="pauseGoal">暂停目标</actionButton>
     </div>
 
     <!-- 原生任务清单（update_steps / ACP plan）与活跃子代理 / 后台任务停靠栏 -->
@@ -283,7 +298,7 @@
           @mouseenter="activeSlashKey = cmd.key"
           @mousedown.prevent
           @click="applySlashCommand(cmd)">
-          <span class="acpSlashName">/{{ cmd.name }}<template v-if="cmd.hint"> {{ cmd.hint }}</template></span>
+          <span class="acpSlashName">{{ commandPrefix(cmd) }}{{ cmd.name }}<template v-if="cmd.hint"> {{ cmd.hint }}</template></span>
           <span class="acpSlashDesc">{{ cmd.description }}</span>
           <span class="acpSlashSource">{{ cmd.action ? "桌面面板" : vendorLabel }}</span>
         </button>
@@ -399,12 +414,20 @@
                       <dropdownItem v-if="status?.promptCapabilities?.image" command="image" :icon="IconPhoto">
                         <span class="harnessPlusItemLabel">添加图片</span>
                       </dropdownItem>
-                      <dropdownItem v-if="status?.promptCapabilities?.audio" command="audio" :icon="IconMusic">
+                      <dropdownItem v-if="canAttachAudio" command="audio" :icon="IconMusic">
                         <span class="harnessPlusItemLabel">添加音频</span>
                       </dropdownItem>
                       <dropdownItem command="file" :icon="IconAt">
                         <span class="harnessPlusItemLabel">引用工作区文件</span>
                         <kbd class="harnessPlusShortcut" aria-hidden="true">@</kbd>
+                      </dropdownItem>
+                      <dropdownItem v-if="isCodex" command="review" :icon="IconCheck">
+                        <span class="harnessPlusItemLabel">审查代码</span>
+                        <kbd class="harnessPlusShortcut" aria-hidden="true">/review</kbd>
+                      </dropdownItem>
+                      <dropdownItem v-if="isCodex" command="goal" :icon="IconListCheck">
+                        <span class="harnessPlusItemLabel">会话目标</span>
+                        <kbd class="harnessPlusShortcut" aria-hidden="true">/goal</kbd>
                       </dropdownItem>
                       <dropdownItem v-if="showSlashEntry" command="slash" :icon="IconBook">
                         <span class="harnessPlusItemLabel">调用斜线命令</span>
@@ -567,7 +590,8 @@
                     <button
                       type="button"
                       class="acpThinkingTrigger"
-                      :disabled="store.loadingSession.value"
+                      :class="{ isExplicit: isCodex && extra.id === 'collaborationMode' && extra.currentValue === 'plan' }"
+                      :disabled="store.loadingSession.value || (isCodex && extra.id === 'collaborationMode' && (busy || switchingCollaboration))"
                       :title="`${extra.name}：${currentOptionLabel(extra)}`">
                       <span>{{ currentOptionLabel(extra) }}</span>
                     </button>
@@ -799,7 +823,7 @@
               :variant="busy && !hasSendableDraft ? 'brand' : 'ink'"
               iconOnly
               compactTouch
-              :disabled="slashMenuOrigin === 'empty' || (!busy && (store.loadingSession.value || Boolean(dshSendBlock)))"
+              :disabled="slashMenuOrigin === 'empty' || (!busy && (store.loadingSession.value || switchingCollaboration || Boolean(dshSendBlock)))"
               :aria-label="sendButtonLabel"
               :title="sendButtonLabel"
               @click="onSendClusterClick">
@@ -906,6 +930,8 @@ import { useHost, type HarnessQuoteItem } from "../host";
 import { acpVendorLabels, type AcpSessionStore } from "./acpSession";
 import { keepAcpDraft, keepAcpDraftIfEmpty, sameDraftSession, takeAcpDraft, type AcpDraftTarget } from "./acpDrafts";
 import acpModelMenu from "./acpModelMenu.vue";
+import codexInline from "./codexInline.vue";
+import { codexCommands, goalLabels, type CodexCommandName } from "./codexCommands";
 import acpPlanDock from "./acpPlanDock.vue";
 import acpQueueDock from "./acpQueueDock.vue";
 import sessionStart from "../sessionStart.vue";
@@ -1126,6 +1152,10 @@ const activeTierName = computed(() => session.value?.tier?.name || status.value?
 
 const configOptions = computed<AcpConfigOption[]>(() => session.value?.configOptions ?? []);
 const modelOption = computed(() => configOptions.value.find(opt => opt.id === "model" || opt.category === "model"));
+const canAttachAudio = computed(() => {
+  const caps = status.value?.promptCapabilities;
+  return caps?.audio && (!isCodex.value || caps.audioModels?.includes(modelOption.value?.currentValue ?? ""));
+});
 const thinkingOption = computed(() => configOptions.value.find(opt => opt.id === "thought_level" || opt.category === "thought_level"));
 const modeOption = computed(() => configOptions.value.find(opt => opt.id === "mode" || opt.category === "mode"));
 const extraConfigOptions = computed(() =>
@@ -1263,12 +1293,54 @@ const secondaryAuthMethods = computed(() =>
   primaryAuthMethods.value.filter(m => m.id !== primaryOauthMethod.value?.id),
 );
 
-type SlashOption = { key: string; name: string; description?: string; hint?: string; action?: SlashActionItem };
+let commandSerial = 0;
+const codexCommand = ref<{ serial: number; id: string; name: CodexCommandName; seed: string }>();
+const goal = computed(() => session.value && props.store.codexGoals[session.value.sessionId]);
+watch(() => [props.directory, session.value?.sessionId, session.value?.codexWriterBusy], () => {
+  codexCommand.value = undefined;
+  if (isCodex.value && session.value && !session.value.codexWriterBusy && !props.store.isDraft(session.value.sessionId)) {
+    void props.store.refreshGoal(session.value.sessionId);
+  }
+}, { immediate: true });
+
+async function pauseGoal() {
+  if (!session.value) return;
+  try {
+    await props.store.codexAction(session.value.sessionId, { action: "changeGoal", status: "paused" });
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : "未能暂停目标");
+  }
+}
+
+async function openCodex(name: CodexCommandName, seed = "") {
+  if (!isCodex.value || props.store.loadingSession.value) return;
+  const directory = props.directory;
+  const current = session.value ?? await props.store.createSession(directory);
+  if (!current || props.directory !== directory || current.sessionId !== props.store.activeSessionId.value) return;
+  await nextTick();
+  codexCommand.value = { serial: ++commandSerial, id: current.sessionId, name, seed };
+}
+
+const codexShortcuts = computed(() => {
+  const mode = extraConfigOptions.value.find(opt => opt.id === "collaborationMode");
+  return [
+    { name: "model", title: "切换模型", available: Boolean(modelOption.value), run: () => { modelPopOpen.value = true; } },
+    { name: "permissions", title: "调整权限", available: Boolean(modeOption.value), run: () => { modePopOpen.value = true; } },
+    { name: "status", title: "查看上下文用量", available: hasUsageInfo.value, run: () => { usagePopOpen.value = true; } },
+    { name: "fork", title: "分叉当前对话", available: Boolean(!busy.value && session.value?.messages.length && features.value.fork), run: () => onPlusCommand("fork") },
+    { name: "plan", title: "切换到计划模式", available: Boolean(mode && !busy.value), run: () => { void onChangeConfig("collaborationMode", "plan"); } },
+    { name: "default", title: "回到默认模式", available: Boolean(mode?.currentValue === "plan" && !busy.value), run: () => { void onChangeConfig("collaborationMode", "default"); } },
+  ].filter(item => item.available);
+});
+
+type SlashOption = { shortcut?: () => void; native?: CodexCommandName; key: string; name: string; description?: string; hint?: string; action?: SlashActionItem };
 const slashListId = useId();
 const slashDismissed = ref(false);
 // 从空输入框打开时，自动插入的 / 及其筛选词只用于菜单；Esc 回到进入前的空草稿。
 const slashMenuOrigin = ref<"empty" | "draft">();
 const bareSlash = /^\/([^\s/]*)$/;
+const bareSkill = /^\$([^\s/]*)$/;
+const commandPrefix = (cmd: SlashOption) => (isCodex.value && !cmd.action && !cmd.native && !cmd.shortcut ? "$" : "/");
 const activeSlashKey = ref("");
 function commandRank(name: string, query: string) {
   const lower = name.toLowerCase();
@@ -1277,16 +1349,23 @@ function commandRank(name: string, query: string) {
 }
 
 const matchingCommands = computed<SlashOption[]>(() => {
-  const match = bareSlash.exec(inputText.value);
+  const skill = isCodex.value && slashMenuOrigin.value !== "draft" && bareSkill.exec(inputText.value);
+  const match = skill || bareSlash.exec(inputText.value);
   if ((!match && !slashMenuOrigin.value) || slashDismissed.value || filePickerOpen.value) return [];
   const query = match?.[1]?.toLowerCase() ?? "";
   const commands = (session.value?.commands ?? [])
     .filter(cmd => cmd.name.toLowerCase().includes(query))
     .map(cmd => ({ ...cmd, key: `acp:${cmd.name}` }));
-  const actions = props.slashActions
+  const actions = (skill ? [] : props.slashActions)
     .filter(item => `${item.name} ${item.title} ${item.description} ${item.keywords}`.toLowerCase().includes(query))
     .map(action => ({ key: `action:${action.name}`, name: action.name, description: action.title, action }));
-  return [...commands, ...actions].sort((a, b) => commandRank(a.name, query) - commandRank(b.name, query));
+  const native = isCodex.value && !skill ? codexCommands
+    .filter(item => item.name.includes(query) || item.title.includes(query))
+    .map(item => ({ key: `codex:${item.name}`, name: item.name, description: item.title, native: item.name })) : [];
+  const shortcuts = isCodex.value && !skill ? codexShortcuts.value
+    .filter(item => item.name.includes(query) || item.title.includes(query))
+    .map(item => ({ key: `codex:${item.name}`, name: item.name, description: item.title, shortcut: item.run })) : [];
+  return [...native, ...shortcuts, ...commands, ...actions].sort((a, b) => commandRank(a.name, query) - commandRank(b.name, query));
 });
 const activeSlashIndex = computed(() => Math.max(0, matchingCommands.value.findIndex(item => item.key === activeSlashKey.value)));
 watch(inputText, value => {
@@ -1315,8 +1394,9 @@ const dshSendBlock = computed(() => {
   if (currentModelStale.value) return "所选模型已不可用，请重新选择模型";
   return "";
 });
+const switchingCollaboration = ref(false);
 const canSend = computed(() =>
-  Boolean(slashMenuOrigin.value !== "empty" && isReady.value && !props.store.loadingSession.value && hasSendableDraft.value && !dshSendBlock.value),
+  Boolean(slashMenuOrigin.value !== "empty" && isReady.value && !props.store.loadingSession.value && !switchingCollaboration.value && hasSendableDraft.value && !dshSendBlock.value),
 );
 
 const hasDraftContent = computed(() => Boolean(hasSendableDraft.value || draftQuotes.value.length));
@@ -1571,6 +1651,10 @@ async function pickConfigOption(configId: string, value: string, kind: string) {
 
 function onPlusCommand(command: string | number) {
   expandComposer(false);
+  if (isCodex.value && (command === "review" || command === "goal")) {
+    void openCodex(command);
+    return;
+  }
   if (command === "image") {
     imageInputRef.value?.click();
     return;
@@ -1814,14 +1898,16 @@ function formatTokens(n: number): string {
 function applySlashCommand(cmd: SlashOption) {
   const draft = slashMenuOrigin.value === "draft" ? inputText.value : "";
   slashMenuOrigin.value = undefined;
-  if (cmd.action) {
+  if (cmd.native || cmd.shortcut || cmd.action) {
     inputText.value = draft;
     slashDismissed.value = true;
-    cmd.action.run();
+    if (cmd.native) void openCodex(cmd.native);
+    else if (cmd.shortcut) cmd.shortcut();
+    else cmd.action?.run();
     return;
   }
   const args = bareSlash.test(draft) ? "" : draft;
-  const nextText = `/${cmd.name} ${args}`;
+  const nextText = `${commandPrefix(cmd)}${cmd.name} ${args}`;
   if (!replaceTextareaText(textareaRef.value, nextText)) inputText.value = nextText;
   textareaRef.value?.focus();
 }
@@ -1912,7 +1998,13 @@ function onPaste(event: ClipboardEvent) {
 
 async function onChangeConfig(configId: string, value: string) {
   if (!session.value) return;
-  await props.store.setConfig(session.value.sessionId, configId, value);
+  const collaboration = isCodex.value && configId === "collaborationMode";
+  if (collaboration) switchingCollaboration.value = true;
+  try {
+    await props.store.setConfig(session.value.sessionId, configId, value);
+  } finally {
+    if (collaboration) switchingCollaboration.value = false;
+  }
 }
 
 function onKeydown(event: KeyboardEvent) {
@@ -2021,6 +2113,23 @@ async function onSubmit() {
 }
 
 async function submitDraft() {
+  if (isCodex.value && !draftAttachments.value.length && !draftQuotes.value.length && slashMenuOrigin.value !== "empty") {
+    const original = inputText.value;
+    const match = /^\/([a-z]+)(?:\s+([\s\S]*))?$/.exec(inputText.value.trim());
+    const shortcut = match && !match[2] && codexShortcuts.value.find(c => c.name === match[1]);
+    if (shortcut && !props.store.loadingSession.value) {
+      inputText.value = "";
+      shortcut.run();
+      return;
+    }
+    const command = match && codexCommands.find(c => c.name === match[1]);
+    if (command && !props.store.loadingSession.value) {
+      const seed = match?.[2] ?? "";
+      await openCodex(command.name, seed);
+      if (codexCommand.value && inputText.value === original && (!seed || ["review", "rename", "resume", "goal"].includes(command.name))) inputText.value = "";
+      return;
+    }
+  }
   if (!canSend.value) {
     if (dshSendBlock.value && hasSendableDraft.value) {
       toast.warning(dshSendBlock.value);
@@ -2035,7 +2144,7 @@ async function submitDraft() {
   const rawText = inputText.value;
   const savedAttachments = draftAttachments.value.map(item => ({ ...item }));
   const savedQuotes = draftQuotes.value.map(item => ({ ...item }));
-  const text = formatQuotedPrompt(rawText, savedQuotes);
+  const text = formatQuotedPrompt(rawText, savedQuotes, isCodex.value && rawText.trimStart().startsWith("$"));
   const attachments = savedAttachments.map(item => item.payload);
 
   // 不支持回合内追加输入：回合进行中先排队，回合结束后自动发出（显示在输入浮岛上方）。
@@ -2107,6 +2216,30 @@ defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom });
 @use "../rows/composerStyle" as composer;
 
 .acpConversation {
+  .codexGoalBar {
+    display: flex;
+    gap: var(--uiSpace8);
+    align-items: center;
+    align-self: center;
+    width: min(100%, 840px);
+    border-radius: var(--uiRadiusSm);
+    background: var(--uiFillSubtle);
+    padding: var(--uiSpace8) var(--uiSpace12);
+    button:first-child {
+      display: flex;
+      flex: 1;
+      min-width: 0;
+      gap: var(--uiSpace8);
+      font: inherit;
+      font-size: var(--uiFontCaption);
+      color: var(--uiTextSecondary);
+      background: transparent;
+      border: 0;
+      cursor: pointer;
+      strong { white-space: nowrap; color: var(--uiBrandText); }
+      span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+    }
+  }
   display: flex;
   flex-direction: column;
   flex: 1;

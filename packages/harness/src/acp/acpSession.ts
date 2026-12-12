@@ -11,6 +11,7 @@ import type {
   AcpToolCall,
   AcpVendor,
   AcpVendorFeatures,
+  CodexActionResult,
   HarnessKernelId,
 } from "@coda/contracts/harnessAcp";
 import { tryUseHost, useHost, type HarnessAgentHistory } from "../host";
@@ -206,6 +207,15 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
   const { vendor } = options;
   const { toast } = useHost();
   const api = createAcpApi(vendor);
+  const codexGoals = reactive<Record<string, CodexActionResult["goal"]>>({});
+  async function refreshGoal(sessionId: string) {
+    if (vendor !== "codex") return;
+    const previous = codexGoals[sessionId];
+    try {
+      const data = await api.codexAction(sessionId, { action: "goal" });
+      if (openSessions[sessionId] && previous === codexGoals[sessionId]) codexGoals[sessionId] = data.goal;
+    } catch { /* 旧 CLI 可能不提供目标，允许继续普通对话。 */ }
+  }
   const label = acpVendorLabels[vendor];
   const kernel = acpKernelOf(vendor);
   const fileKey = (sessionId: string) => acpFileKey(vendor, sessionId);
@@ -552,6 +562,9 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
         }
         return;
       }
+      case "acp.codex.goal":
+        if (vendor === "codex" && openSessions[event.sessionId]) codexGoals[event.sessionId] = event.goal;
+        return;
       case "acp.turn.start": {
         if (event.promptId && pendingPrompts.get(event.promptId) === event.sessionId) {
           pendingPrompts.delete(event.promptId);
@@ -1188,6 +1201,11 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
       toast.error(error instanceof Error && error.message ? error.message : "移除会话失败");
       return false;
     }
+    return forgetSession(sessionId);
+  }
+
+  function forgetSession(sessionId: string) {
+    delete codexGoals[sessionId];
     // 关闭只撤销当时在途的请求。后续重开同一 ID 时，旧快照及其补载不能接管新会话。
     loads.delete(sessionId);
     noteListChange(sessionId, null);
@@ -1227,7 +1245,7 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
     const detail = openSessions[sessionId];
     const opt = detail?.configOptions.find(item => item.id === configId);
     const prevValue = opt?.currentValue;
-    if (opt) opt.currentValue = value;
+    if (opt && !(vendor === "codex" && configId === "mode")) opt.currentValue = value;
     const remember = opts.remember !== false;
     // 主人亲手选过，首条提示词前不再用记住的值覆盖。
     if (remember && opt && (isModelOption(opt) || isEffortOption(opt))) memoryApplied.add(sessionId);
@@ -1516,6 +1534,10 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
     prefetchSession,
     selectSession,
     closeSession,
+    forgetSession,
+    codexAction: api.codexAction,
+    codexGoals,
+    refreshGoal,
     setConfig,
     applyRememberedChoice,
     refreshCatalog,

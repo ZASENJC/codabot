@@ -125,6 +125,8 @@ pub struct AcpPromptCapabilities {
     pub image: bool,
     #[serde(default)]
     pub audio: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audioModels: Vec<String>,
     pub embeddedContext: bool,
 }
 
@@ -686,6 +688,8 @@ pub struct AcpLiveTail {
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "type")]
 pub enum AcpStreamEvent {
+    #[serde(rename = "acp.codex.goal", rename_all = "camelCase")]
+    CodexGoal { sessionId: String, goal: serde_json::Value },
     #[serde(rename = "hello", rename_all = "camelCase")]
     Hello { streamId: String },
     #[serde(rename = "acp.status", rename_all = "camelCase")]

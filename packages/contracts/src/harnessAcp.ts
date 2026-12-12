@@ -101,6 +101,7 @@ export type AcpTierInfo = {
 export type AcpPromptCapabilities = {
   image: boolean;
   audio?: boolean;
+  audioModels?: string[];
   embeddedContext: boolean;
 };
 
@@ -440,6 +441,7 @@ export type AcpStreamEvent =
       /** 受控浏览器会话 ID 变化（空串表示已关闭清空）。 */
       browserSessionId?: string;
     }
+  | { type: "acp.codex.goal"; sessionId: string; goal: CodexActionResult["goal"] }
   | { type: "acp.turn.start"; sessionId: string; promptId?: string; userMessage?: AcpMessage }
   | { type: "acp.turn.text"; sessionId: string; delta: string }
   | { type: "acp.turn.thinking"; sessionId: string; delta: string }
@@ -466,3 +468,47 @@ export type AcpStreamEvent =
   | { type: "acp.permission.resolved"; sessionId: string; requestId: string; optionId?: string; cancelled: boolean }
   | { type: "acp.elicit.requested"; elicit: AcpElicitRequest }
   | { type: "acp.elicit.resolved"; sessionId: string; requestId: string; action: string };
+
+export type CodexReviewTarget =
+  | { type: "uncommittedChanges" }
+  | { type: "baseBranch"; branch: string }
+  | { type: "commit"; sha: string }
+  | { type: "custom"; instructions: string };
+
+export type CodexAction =
+  | { action: "review"; target: CodexReviewTarget }
+  | { action: "compact" | "archive" | "turns" | "goal" | "clearGoal" | "plugins" | "hooks" | "reloadMcp" }
+  | { action: "mcp" | "processes"; cursor?: string }
+  | { action: "threads"; list: "history" | "archived" | "agents"; query?: string; cursor?: string }
+  | { action: "rename"; name: string }
+  | { action: "restore"; threadId: string }
+  | { action: "revert"; before: string; latest: string }
+  | { action: "setGoal"; objective: string; budget?: number }
+  | { action: "changeGoal"; status: "active" | "paused" | "complete" }
+  | { action: "terminate"; process: string };
+
+export type CodexItem = {
+  id?: string;
+  sessionId?: string;
+  name: string;
+  detail?: string;
+  model?: string;
+  installed?: boolean;
+  enabled?: boolean;
+  active?: boolean;
+  count?: number;
+};
+
+export type CodexActionResult = {
+  items?: CodexItem[];
+  nextCursor?: string | null;
+  latest?: string;
+  legacy?: boolean;
+  goal?: {
+    objective: string;
+    status: "active" | "paused" | "complete" | "blocked" | "usageLimited" | "budgetLimited";
+    tokenBudget?: number | null;
+    tokensUsed: number;
+    timeUsedSeconds: number;
+  } | null;
+};

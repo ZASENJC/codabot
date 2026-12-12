@@ -146,6 +146,18 @@ const exactToolLabels: Record<string, string> = {
   view_image: "查看图片",
   request_permissions: "申请权限",
   request_user_input: "提问",
+  spawnAgent: "启动子代理",
+  resumeAgent: "恢复子代理",
+  closeAgent: "关闭子代理",
+  interruptAgent: "中断子代理",
+  listAgents: "列出子代理",
+  sendInput: "追加输入",
+  sendMessage: "发送消息",
+  followupTask: "追加任务",
+  subAgentActivity: "子代理",
+  contextCompaction: "压缩上下文",
+  enteredReviewMode: "开始审查",
+  sleep: "等待",
 };
 
 // dsh 工具按名称给图标（类型是 other，按类型取不到）；`bash` 走终端判断，不在此列。
