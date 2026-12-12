@@ -1,6 +1,6 @@
 // 自构建链路：在固定的几台机器上构建同一提交，每个平台先真正启动一次，产物归回本机后交给 publishRelease.ts。
 // 默认在部分平台构建或启动检查失败时跳过失败平台、自动发布已通过的平台（传入 --strictAll 可恢复任一失败即中止）。
-// 用法：bun apps/desktop/shell/scripts/selfBuild.ts <版本号> [平台,...] [--initial] [--skipPublish] [--strictAll] [--prebuildModules]
+// 用法：bun apps/desktop/shell/scripts/selfBuild.ts <版本号> [平台,...] [--initial] [--skipPublish] [--strictAll] [--prebuildModules] [--ios]
 //   macOS ARM64 与 Android ARM64 在本机同时构建；Windows x64 与 Linux x64 在远端构建机（Linux 用原生 amd64 容器，不能用本机 Rosetta 模拟）。
 //   远端主机与目录经环境变量指定：CODA_SELF_BUILD_WINDOWS_HOST / _WINDOWS_HOME / _WINDOWS_REPO、CODA_SELF_BUILD_LINUX_HOST / _LINUX_REPO；
 //   Windows 签名证书须事先导入 Windows 构建机证书库，指纹写在 CODA_WINDOWS_SIGNING_THUMBPRINT。
@@ -9,6 +9,7 @@
 //   Android 发布构建默认关闭（即使平台列表里写了 androidArm64），设置 CODA_SELF_BUILD_ANDROID=1 才构建。
 // 前提：工作树干净且 HEAD 已打 v<版本号> 标签；本机已能免密 ssh 两台远端构建机；
 //   本机与 Windows 构建机的 bun 等于根 package.json 的 packageManager（Linux 容器镜像按它选取）。
+// Coda Bot 在 Mac 上可用 --ios 或 CODA_SELF_BUILD_IOS=1 同时构建 iOS。该产物不进公开发布目录。
 // 发布所需环境变量见 publishRelease.ts。
 import { $ } from "bun";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeAtomicSync } from "@coda/file";
@@ -26,7 +27,7 @@ import { findSigningCertificate } from "./windowsSigning";
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
-  options: { initial: { type: "boolean" }, skipPublish: { type: "boolean" }, strictAll: { type: "boolean" }, prebuildModules: { type: "boolean" } },
+  options: { ios: { type: "boolean" }, initial: { type: "boolean" }, skipPublish: { type: "boolean" }, strictAll: { type: "boolean" }, prebuildModules: { type: "boolean" } },
 });
 const profile = desktopConfig.app;
 const product = profile.product;
@@ -41,6 +42,10 @@ const androidEnabled = process.env.CODA_SELF_BUILD_ANDROID?.trim() === "1";
 const selected = androidEnabled ? requested : requested.filter(name => name !== "androidArm64");
 if (!selected.length) throw new Error("Android 发布构建默认关闭，本次没有可构建的平台；确认构建环境就绪后设置 CODA_SELF_BUILD_ANDROID=1 再运行。");
 if (selected.length < requested.length) console.warn("Android 发布构建默认关闭，本次跳过 androidArm64；需要时设置 CODA_SELF_BUILD_ANDROID=1。");
+const includeIos = values.ios || (process.env.CODA_SELF_BUILD_IOS === "1" && !isStandalone && selected.includes("macArm64"));
+if (includeIos && (process.platform !== "darwin" || isStandalone || !selected.includes("macArm64"))) {
+  throw new Error("iOS 随 Coda Bot 的 Mac 构建执行。单独构建使用 build:ios。");
+}
 const releaseMode = values.initial ? "--initial" : "--auto";
 // 各平台用同一个 bun 构建：以 packageManager 为准，本机在这里核对，Windows 构建机在构建前核对，Linux 直接用同版本镜像。
 const bunVersion = /^bun@(\d+\.\d+\.\d+)$/.exec(JSON.parse(readFileSync(join(projectDir, "package.json"), "utf8")).packageManager ?? "")?.[1];
@@ -425,7 +430,17 @@ async function prebuildPublishModules() {
 }
 // 各平台并行：本机的 macOS 与 Android 共用工作树但输出与 Cargo 目标目录互不重叠（见 buildAndroid），远端两台是后台作业；
 // 单个平台失败不阻断其他平台。
-await Promise.all([...selected.map(name => runTarget(name)), prebuildPublishModules()]);
+async function buildIos() {
+  if (!includeIos) return;
+  // 不加入公开 TargetName、版本清单、校验和或上传队列。签名和导出走独立的 Apple 材料。
+  await $`cargo run --locked -p coda-ios --bin iosRelease --`.cwd(projectDir).env({
+    ...buildEnvironment(),
+    appVersion: version,
+    CARGO_TARGET_DIR: process.env.CODA_IOS_CARGO_TARGET_DIR || join(projectDir, "target/ios"),
+  });
+}
+let iosFailure: unknown;
+await Promise.all([...selected.map(name => runTarget(name)), prebuildPublishModules(), buildIos().catch(error => { iosFailure = error; })]);
 const passedList = selected.filter(name => passed.has(name));
 const failedList = selected.filter(name => !passed.has(name));
 const failedLines = failedList.map(name => `${name}：${errors.get(name) ?? "未知错误"}`);
@@ -435,6 +450,7 @@ const publishPassedCommand = `${commandEnv} apps/desktop/shell/scripts/publishRe
 const publishFailedCommand = `${commandEnv} apps/desktop/shell/scripts/publishRelease.ts ${version} ${failedList.join(",")}`;
 rmSync(workDir, { recursive: true, force: true });
 
+if (iosFailure) throw new Error("iOS 本地构建失败，已保留其他平台产物，本次没有进入发布。", { cause: iosFailure });
 if (!passedList.length) {
   throw new Error([
     "全部选定平台构建或启动检查失败，未发布：", ...failedLines,

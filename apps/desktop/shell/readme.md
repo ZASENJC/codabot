@@ -1,5 +1,7 @@
 # Coda Bot Desktop Shell (`@coda/desktop`)
 
+当前原生 iOS 工程位于 [apps/ios](../../ios/readme.md)。本目录旧 iOS 外壳保留兼容用途。`scripts/selfBuild.ts` 中的 `--ios` 仅在 Coda Bot 的 Mac 构建中调用本机归档工具，参数见[原生 iOS 构建](../../../docs/development.md#原生-ios-构建)。
+
 桌面装配时向 `BackgroundPlugins::start` 注入 `BotScheduler::routineResumer`。批准后的例行补跑沿用原任务标识与账户核对，遇忙每 10 秒重试，最多 30 次，停服时中止等待。
 
 每次装配创建本实例的媒体引擎。控制面使用该引擎，原生工具、插件服务、回合目录和 MCP 共用相应的 `NativeMediaTasks`，不读取进程级默认服务。
