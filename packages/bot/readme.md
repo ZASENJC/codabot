@@ -34,6 +34,8 @@
 
 ## 常用命令
 
+在仓库根运行 `node packages/bot/exportBuiltinNames.ts` 同步工具、节点、扩展、技能和团队保留名，使用支持直接执行 TypeScript 的 Node。修改导出名或退役名时将 `data/builtinNames.json` 一起提交。此文件只描述名称占用，既不登记执行器也不授予能力。
+
 ```sh
 bun run --cwd packages/bot typecheck
 ```

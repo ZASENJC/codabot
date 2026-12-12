@@ -256,6 +256,18 @@ Section "Uninstall"
     IfErrors uninstallFailed
   ${EndIf}
   ClearErrors
+  ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${appName}"
+  IfErrors skipAutoStartCleanup
+  StrCpy $1 '$\"$INSTDIR\app\Resources\app\startupLauncher.exe$\"'
+  StrCpy $2 '$\"$INSTDIR\app\bin\launcher.exe$\"'
+  ${If} $0 == $1
+  ${OrIf} $0 == '$1 --start-hidden'
+  ${OrIf} $0 == $2
+  ${OrIf} $0 == '$2 --start-hidden'
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${appName}"
+  ${EndIf}
+skipAutoStartCleanup:
+  ClearErrors
   ; ACT: 清理成功后才移除卸载入口；文件被占用时保留入口供用户重试。
   Delete "$INSTDIR\UninstallNSIS.exe"
   IfErrors uninstallFailed

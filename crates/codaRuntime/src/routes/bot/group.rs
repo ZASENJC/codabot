@@ -51,11 +51,7 @@ pub(super) async fn send(
     let req: GroupSendRequest = serde_json::from_value(Value::Object(input.clone()))
         .map_err(|_| Fail::from(TurnError::bad("群聊发送参数无效")))?;
     let file = requireGroupFile(control, &req.sessionFile)?;
-    let room = control
-        .desktopHost
-        .groupRooms()
-        .getOrOpen(&file)
-        .map_err(Fail::from)?;
+    let room = control.desktopHost.openGroupRoom(&file).map_err(Fail::from)?;
     let (messageId, seq) = room
         .sendOwnerMessage(req, caller.source.clone(), caller.localClient)
         .map_err(Fail::from)?;
@@ -81,11 +77,7 @@ pub(super) async fn events(
         v.as_u64()
             .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
     });
-    let room = control
-        .desktopHost
-        .groupRooms()
-        .getOrOpen(&file)
-        .map_err(Fail::from)?;
+    let room = control.desktopHost.openGroupRoom(&file).map_err(Fail::from)?;
     Ok(Out::Raw(
         room.openEventStream(sinceSeq, caller.source.clone()),
     ))
@@ -100,11 +92,12 @@ pub(super) async fn stop(
     let req: GroupStopRequest = serde_json::from_value(Value::Object(input.clone()))
         .map_err(|_| Fail::from(TurnError::bad("群聊停止参数无效")))?;
     let file = requireGroupFile(control, &req.sessionFile)?;
-    let room = control
+    if let Some(room) = control
         .desktopHost
-        .groupRooms()
-        .getOrOpen(&file)
-        .map_err(Fail::from)?;
-    room.stop(req.memberFile.as_deref()).await;
+        .existingGroupRooms()
+        .and_then(|hub| hub.existing(&file))
+    {
+        room.stop(req.memberFile.as_deref()).await;
+    }
     Ok(Out::Data(json!({ "stopped": true })))
 }

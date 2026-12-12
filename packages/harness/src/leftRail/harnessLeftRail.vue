@@ -185,7 +185,7 @@
                 </li>
                 <li
                   v-for="sess in visibleSessionsForProject(project.directory)"
-                  :key="`${project.directory}::${sess.file}`"
+                  :key="sessionMenuKey(project.directory, sess.file)"
                   class="sessionFold"
                   :class="{ collapsed: !isProjectExpanded(project.directory) && !isCollapsedSessionKept(project.directory, sess.file) }"
                   :aria-hidden="(!isProjectExpanded(project.directory) && !isCollapsedSessionKept(project.directory, sess.file)) || undefined">
@@ -414,7 +414,7 @@
                 </li>
                 <li
                   v-for="sess in archivedSessionsForProject(project.directory)"
-                  :key="`${project.directory}::archived::${sess.file}`"
+                  :key="'archived:' + sessionMenuKey(project.directory, sess.file)"
                   class="sessionFold"
                   :class="{ collapsed: !(isProjectExpanded(project.directory) && isArchivedExpanded(project.directory)) && !isCollapsedSessionKept(project.directory, sess.file) }"
                   :aria-hidden="(!(isProjectExpanded(project.directory) && isArchivedExpanded(project.directory)) && !isCollapsedSessionKept(project.directory, sess.file)) || undefined">
@@ -682,8 +682,7 @@ import { useHost, type HarnessAgentHistory, type HarnessProject } from "../host"
 import antigravityLogo from "../acp/antigravityLogo.svg";
 import codexLogo from "../acp/codexLogo.svg";
 import deepseekLogo from "../acp/deepseekLogo.svg";
-import { isAcpFileKey, isAcpKernel } from "../acp/acpSession";
-import { parseTuiFileKey } from "../cc/ccSession";
+import { isAcpKernel } from "../acp/acpSession";
 import claudeCodeLogo from "../cc/claudeCodeLogo.svg";
 import terminalLiveIcon from "./terminalLiveIcon.vue";
 
@@ -720,8 +719,8 @@ const props = defineProps<{
   parentFile?: string;
   subAgents: readonly AgentSubAgent[];
   runningFiles: readonly string[];
-  /** 已结束但用户尚未切过去查看的会话键（`${directory}::${file}`）。 */
-  unreadSessionKeys?: readonly string[];
+  sessionRunning: (directory: string, file: string) => boolean;
+  sessionUnread: (directory: string, file: string) => boolean;
   loadingSessions?: boolean;
   initialized?: boolean;
   reserveLeft?: boolean;
@@ -1021,26 +1020,13 @@ function isProjectLoading(directory: string): boolean {
   return directory === props.currentDirectory && Boolean(props.loadingSessions) && !rawSessionsForProject(directory).length;
 }
 
-function isSessionRunning(file: string): boolean {
-  return props.runningFiles.includes(file);
-}
-
 function isProjectSessionRunning(directory: string, file: string): boolean {
-  if (!isSessionRunning(file)) return false;
-  // codacli 会话文件名相对当前工程存放且仅在当前工程运行；本机 ACP 与远程 TUI 带全局唯一键且切走工程后仍在后台推进。
-  if (directory === props.currentDirectory) return true;
-  return Boolean(isAcpFileKey(file) || parseTuiFileKey(file));
-}
-
-const unreadSessionKeySet = computed(() => new Set(props.unreadSessionKeys ?? []));
-
-function sessionKey(directory: string, file: string): string {
-  return `${directory}::${file}`;
+  return props.sessionRunning(directory, file);
 }
 
 function isProjectSessionUnread(directory: string, file: string): boolean {
   if (isProjectSessionActive(directory, file) || isProjectSessionRunning(directory, file)) return false;
-  return unreadSessionKeySet.value.has(sessionKey(directory, file));
+  return props.sessionUnread(directory, file);
 }
 
 function isProjectCollapsedUnread(directory: string): boolean {
@@ -1106,7 +1092,7 @@ function projectMenuKey(directory: string): string {
 }
 
 function sessionMenuKey(directory: string, file: string): string {
-  return `session::${directory}::${file}`;
+  return JSON.stringify([directory, file]);
 }
 
 function isProjectExpanded(directory: string): boolean {

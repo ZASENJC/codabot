@@ -53,8 +53,16 @@ impl DriverTools {
         });
         Ok(())
     }
+    pub(crate) fn isEmpty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub(crate) fn iterDescriptors(&self) -> impl Iterator<Item = &Value> {
+        self.entries.iter().map(|entry| &entry.descriptor)
+    }
+
     pub fn descriptors(&self) -> Vec<Value> {
-        self.entries.iter().map(|e| e.descriptor.clone()).collect()
+        self.iterDescriptors().cloned().collect()
     }
 }
 

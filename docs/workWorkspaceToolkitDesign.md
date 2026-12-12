@@ -127,7 +127,7 @@
 
 ## 4. 外部授权收件箱（`WT-D5`）
 
-- **后端**：`crates/codaRuntime/src/workspaceToolkit/inbox.rs::WorkspaceApprovals`，挂在 `WorkspaceHub` 上；同时最多 20 张待批（`TOO_MANY_APPROVALS` / 429），参数预览截断到 16 KiB；询问方被取消或授权被吊销时撤卡并广播 `approvalResolved`。
+- **后端**由 `WorkspaceHub` 持有一份 [WorkspaceApprovals](../crates/codaRuntime/src/workspaceCollab/inbox.rs)。工具包调用方、外部 MCP 与桌面订阅共用这份收件箱。同时最多 20 张待批（`TOO_MANY_APPROVALS` / 429），参数预览截断到 16 KiB。询问方被取消或授权被吊销时撤卡并广播 `approvalResolved`。
 - **主人在线**：以事件流订阅者计数判定；没有订阅时外部询问立即失败 `OWNER_UNAVAILABLE`（409），不挂起。
 - **路由**：`GET /api/workspace/toolkit/events`（SSE：首帧 `snapshot`，随后 `approval` / `approvalResolved`，20 秒心跳）、`/api/workspace/toolkit/approvals/list`、`/api/workspace/toolkit/approvals/answer`（选项必须是卡片列出的），全部 `isLocalClientOnly`。
 - **前端**：`apps/desktop/web/src/components/builtinTools/workspace/workspaceApprovalStack.vue` 挂在桌面 `App.vue` 根部并 `Teleport` 到 `body`，在本机桌面（`hostCapabilities.workspaceApprovals`）且已下载 Work 时订阅；无论当前在 Coda、Work、Harness 还是 Science 页面，卡片都在右下角弹出；断线按 2→30 秒退避重连，以快照为准。
@@ -156,7 +156,7 @@
 | 出口 | 认证 | 可见工具 | 授权卡 |
 | --- | --- | --- | --- |
 | Coda 回合（折叠组 `workspace`） | 本机主人会话 | 全部 35 个（`localOwner` 另需本机主人与 Work 启用） | 本回合提问通道 |
-| 本机 `/mcp` 全局令牌 | 设置 → MCP 的全局令牌 | 出口非 `botOnly` 的 32 个（`registry/mcpSource.rs::workspaceToolOnMcp` 以目录为准） | 外部授权收件箱 |
+| 本机 `/mcp` 全局令牌 | 设置 → MCP 的全局令牌 | 出口非 `botOnly` 的 32 个（`registry/discovery.rs::workspaceToolOnMcp` 以目录为准） | 外部授权收件箱 |
 | 本机 `/mcp` 授权会话（`coda_wst_`） | 作用域令牌；HTTP `Authorization: Bearer`，或 `--coda-mcp-stdio --runtime <数据目录>/workspace/toolkitRuntime.json --token-env CODA_WORKSPACE_TOKEN` | 授权子集内的工具，且只在授权空间内 | 外部授权收件箱 |
 | 远端 Worker `/mcp` | Agent Token `coda_ws_agent_`（scope 见下） | 出口为 `everywhere` 的 15 个 | 无（远端不提供任何需授权卡的工具） |
 

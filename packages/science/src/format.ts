@@ -22,7 +22,7 @@ export function createModelLabeler(models: readonly ScienceModelOption[]) {
   for (const model of models) labelCounts.set(model.label, (labelCounts.get(model.label) ?? 0) + 1);
   const byId = new Map(models.map(model => [model.id, model]));
   const groupOf = (model: ScienceModelOption) => {
-    const group = model.group?.trim();
+    const group = model.group?.trim() ? (model.category?.trim() || model.group.trim()) : "";
     return group && (labelCounts.get(model.label) ?? 0) > 1 ? group : "";
   };
   const describe = (modelId: string) => {

@@ -632,6 +632,85 @@ impl Shell for NativeShell {
     }
 }
 
+/// 正式版 Coda Bot 首次启动（`settings.deviceLink.autoStart` 尚未记录）时默认开启开机自动启动；
+/// 开发态、隔离测试、显式 `CODA_DATA_DIR` 覆盖、独立 App 与 macOS `AppTranslocation` 临时路径均跳过，
+/// 用户在应用内关闭（记录 `false`）或在系统设置手动停用（保留既有记录）后不再重新开启。
+fn ensureDefaultAutoStart(
+    settings: &SettingsStore,
+    spec: &autoStart::AutoStartSpec,
+    appProduct: &str,
+    isolatedVaultProfile: bool,
+) {
+    if cfg!(debug_assertions)
+        || spec.isDev
+        || spec.isSmoke
+        || isolatedVaultProfile
+        || appProduct != "bot"
+    {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    if std::env::current_exe()
+        .ok()
+        .and_then(|p| p.to_str().map(|s| s.contains("/AppTranslocation/")))
+        .unwrap_or(false)
+    {
+        return;
+    }
+    // 只在设置队列内初始化确实缺失的字段。已有选择、未知格式和其他设备设置都原样保留。
+    let mut created = false;
+    let writeResult = settings.updateIf(|root| {
+        let Some(settings) = root
+            .entry("settings")
+            .or_insert_with(|| serde_json::json!({}))
+            .as_object_mut()
+        else {
+            return Ok(((), false));
+        };
+        let Some(link) = settings
+            .entry("deviceLink")
+            .or_insert_with(|| serde_json::json!({}))
+            .as_object_mut()
+        else {
+            return Ok(((), false));
+        };
+        if link.contains_key("autoStart") {
+            return Ok(((), false));
+        }
+        let savedHidden = match link.get("startHidden") {
+            Some(serde_json::Value::Bool(value)) => Some(*value),
+            Some(_) => return Ok(((), false)),
+            None => None,
+        };
+        let previous = match autoStart::status(spec) {
+            Ok(state) if state.supported => state,
+            Ok(_) => return Ok(((), false)),
+            Err(err) => {
+                tracing::warn!("无法读取开机自启状态，跳过默认开启：{err}");
+                return Ok(((), false));
+            }
+        };
+        let hidden = savedHidden.unwrap_or(previous.startHidden);
+        match autoStart::apply(spec, true, hidden) {
+            Ok(state) if state.enabled => created = !previous.enabled,
+            Ok(_) => return Ok(((), false)),
+            Err(err) => {
+                tracing::warn!("首次启动默认开启开机自启失败：{err}");
+                return Ok(((), false));
+            }
+        }
+        link.insert("autoStart".into(), true.into());
+        link.insert("startHidden".into(), hidden.into());
+        Ok(((), true))
+    });
+    if let Err(err) = writeResult {
+        tracing::warn!("初始化开机自启设置失败：{}", err.message);
+        if created && let Err(err) = autoStart::apply(spec, false, false) {
+            tracing::warn!("回滚新建的开机自启项失败：{err}");
+        }
+    }
+}
+
 impl Native {
     pub fn start(
         app: &AppHandle,
@@ -761,12 +840,20 @@ impl Native {
             }),
             None,
         ));
+        // 插件、对话工具和 HTTP 路由共享当前宿主的媒体引擎，先于 MCP 监听装配。
+        let mediaEngine =
+            coda_runtime::media::MediaTaskEngine::new(account.clone(), providers.clone());
+        let mediaService = coda_runtime::media::NativeMediaTasks::new(
+            mediaEngine.clone(),
+            Some((roots.data.clone(), settings.clone())),
+        );
         let plugins = {
             let mut services = PluginServices::native(NativeServicesConfig {
                 dataRoot: roots.data.clone(),
                 account: account.clone(),
                 providers: Some(providers.clone()),
                 model: model.clone(),
+                media: Some(mediaService.clone()),
                 overlay: Some(Arc::new(crate::overlay::TauriOverlay::new(app.clone()))),
                 profile: vaultProfile.clone(),
             })
@@ -778,6 +865,7 @@ impl Native {
             coda_runtime::builtinTools::migrateLegacyWorkspaceToolToFiles(&roots.data, &roots.bots);
             let rt = PluginRuntime::new(
                 PluginRuntimeConfig {
+                    builtins: coda_runtime::builtinTools::catalog,
                     installDir: roots.data.join("toolsV2"),
                     productBundle: None,
                     builtinDir: None,
@@ -854,6 +942,7 @@ impl Native {
             mcpClients.clone(),
             plugins.clone(),
             pageControl.clone(),
+            Some(mediaService),
         )
         .map_err(io::Error::other)?;
         desktopHost.setVaultProfile(vaultProfile.clone());
@@ -891,6 +980,7 @@ impl Native {
             isDev: cfg!(debug_assertions),
             isSmoke: crate::desktop::isSmoke(),
         };
+        ensureDefaultAutoStart(&settings, &autoStartSpec, appProduct, isolatedVaultProfile);
         let shell: Arc<dyn Shell> = Arc::new(NativeShell {
             app: app.clone(),
             relay: relayAgent.clone(),
@@ -920,16 +1010,7 @@ impl Native {
         })?;
         // N3-B / N3-C / N5-B：桌面缺省经原生注册与 `NativeMcpSource` 提供对外 `/mcp`、独立监听与原生 stdio 桥接；
         // stdio 入口指向当前可执行文件的隐藏工作模式（`--coda-mcp-stdio`），不再依赖 Bun 与 `mcp/stdio.js`。
-        let mcp = if let Some(control) = pageControl.clone() {
-            let source = coda_runtime::registry::mcpSource::NativeMcpSource::new(
-                roots.data.clone(),
-                roots.bots.clone(),
-                None,
-                protected.clone(),
-                control.clone(),
-                plugins.clone(),
-                desktopHost.clone(),
-            );
+        let mcp = if let Some((source, control)) = desktopHost.mcpSource() {
             let selected = device.clone();
             let host = McpHost::startWithSource(
                 tauri::async_runtime::handle().inner(),
@@ -952,16 +1033,8 @@ impl Native {
             Some(mcp) => mcp.routes(routes.clone()),
             None => routes.clone(),
         };
-        // N4-E1：桌面缺省启用 10 条模型/媒体/用量原生路由与插件 MediaTasks 15 个持久化任务动作（唯一 `.coda/tasks.json` 写者）。
         // N4-G2：Coda Bot 档由 Rust 原生接管 Bot 本体管理路由与例行任务调度器；独立 App 不启用。
         let nativeBot = cfg!(feature = "product-bot");
-        let mediaEngine =
-            coda_runtime::media::MediaTaskEngine::new(account.clone(), providers.clone());
-        let mediaService = coda_runtime::media::NativeMediaTasks::new(
-            mediaEngine.clone(),
-            Some((roots.data.clone(), settings.clone())),
-        );
-        coda_runtime::media::installDefaultNativeMedia(mediaService);
         let controlCore = Control::new(
             roots.data.clone(),
             roots.bots.clone(),
@@ -978,8 +1051,6 @@ impl Native {
             desktopHost.clone(),
             nativeBot,
         );
-        let a2aControl = controlCore.clone();
-        remoteClient.setA2aShutdown(Arc::new(move || a2aControl.shutdownA2a()));
         controlCore.setTurns(routes.turns().clone());
         controlCore.setRemoteClient(remoteClient.clone());
         let lyricsRoot = std::env::var("CODA_LYRICS_ROOT")
@@ -1065,6 +1136,7 @@ impl Native {
                         pluginRuntime.clone(),
                         desktopHost.clone(),
                         routes.clone(),
+                        BotScheduler::routineResumer(&desktopHost, account.clone()),
                         settings.clone(),
                         account.clone(),
                         Arc::new(move || *devForBg.read() == ExecutionDevice::Local),

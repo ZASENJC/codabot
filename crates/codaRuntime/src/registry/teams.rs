@@ -5,7 +5,7 @@
 use crate::{
     delegation::team::{Member, Team},
     plugins::installer::{parseStrictSemver, requireNewerVersion, unpackZip},
-    routes::SettingsStore,
+    settings::{SettingsStore, StoreError},
 };
 use anyhow::{Context, Result};
 use coda_core::{
@@ -44,7 +44,6 @@ const commonManifestKeys: &[&str] = &[
     "readme",
     "environments",
 ];
-const staticBuiltinTeams: &[&str] = &["storyboardTeam"];
 
 #[derive(Debug, Clone)]
 pub struct TeamError {
@@ -1065,7 +1064,7 @@ fn buildTeam(manifest: &TeamManifest, files: &BTreeMap<String, Vec<u8>>) -> Resu
 }
 
 fn hasRemoteTeam(data: &Path, name: &str) -> bool {
-    crate::desktop::readJson(data, "settings.json")
+    crate::settings::readJson(data, "settings.json")
         .ok()
         .and_then(|conf| conf.get("remoteConnections")?.get(name).cloned())
         .is_some_and(|v| v.is_object())
@@ -1077,7 +1076,7 @@ pub fn isBuiltinTeam(
     bundleTools: Option<&Path>,
     protectedRoots: &[PathBuf],
 ) -> bool {
-    if staticBuiltinTeams
+    if crate::policy::reservedNames(crate::policy::BuiltinKind::Agent)
         .iter()
         .any(|builtin| builtin.eq_ignore_ascii_case(name))
     {
@@ -1145,7 +1144,7 @@ pub fn listEnabledTeams(data: &Path) -> Vec<Value> {
         }
         Ok(())
     });
-    if let Ok(conf) = crate::desktop::readJson(data, "settings.json")
+    if let Ok(conf) = crate::settings::readJson(data, "settings.json")
         && let Some(remotes) = conf["remoteConnections"].as_object()
     {
         for (key, record) in remotes {
@@ -1661,7 +1660,7 @@ pub fn saveRemoteTeam(
             }
             let obj = remotes.as_object_mut().expect("object");
             if obj.keys().any(|k| k.eq_ignore_ascii_case(name)) {
-                return Err(crate::routes::StoreError {
+                return Err(StoreError {
                     status: 409,
                     code: Some("EEXIST"),
                     message: "已存在同名团队或远端连接".into(),

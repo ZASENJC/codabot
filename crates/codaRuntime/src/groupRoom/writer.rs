@@ -205,12 +205,18 @@ impl OpenLog {
 /// `roomSync` 增量读取结果：`(latestSeq, 新消息, 全量存活 ID, 悬空未终结的 memberAck runId)`。
 pub type RoomSyncRead = (u64, Vec<RoomEntry>, HashSet<String>, HashSet<String>);
 
+#[derive(Default)]
+struct WriterState {
+    log: Option<OpenLog>,
+    retired: bool,
+}
+
 /// 每个 `GroupRoom` 唯一的单写者日志管理器。
 pub struct RoomLogWriter {
     botsHome: PathBuf,
     groupFile: String,
     sessionClient: String,
-    open: Mutex<Option<OpenLog>>,
+    open: Mutex<WriterState>,
     /// 本进程内分配过的最大 `seq`：关闭或删消息后重新打开时不回退，避免删尾后重用 seq 导致客户端按 `sinceSeq` 漏消息。
     seqHighWater: AtomicU64,
 }
@@ -221,14 +227,14 @@ impl RoomLogWriter {
             botsHome,
             groupFile,
             sessionClient,
-            open: Mutex::new(None),
+            open: Mutex::default(),
             seqHighWater: AtomicU64::new(0),
         }
     }
 
     /// 关闭当前打开的日志，先记下已分配到的最大 `seq`。
-    fn closeOpen(&self, guard: &mut Option<OpenLog>) {
-        if let Some(open) = guard.take() {
+    fn closeOpen(&self, guard: &mut WriterState) {
+        if let Some(open) = guard.log.take() {
             self.seqHighWater.fetch_max(open.latestSeq, Ordering::SeqCst);
         }
     }
@@ -240,8 +246,9 @@ impl RoomLogWriter {
         Ok(())
     }
 
-    fn ensureOpen<'a>(&self, guard: &'a mut Option<OpenLog>) -> Result<&'a mut OpenLog> {
-        if guard.is_none() {
+    fn ensureOpen<'a>(&self, guard: &'a mut WriterState) -> Result<&'a mut OpenLog> {
+        anyhow::ensure!(!guard.retired, "群聊已关闭");
+        if guard.log.is_none() {
             let dirStr = self
                 .botsHome
                 .to_str()
@@ -259,9 +266,9 @@ impl RoomLogWriter {
                 .latestSeq
                 .max(summarized)
                 .max(self.seqHighWater.load(Ordering::SeqCst));
-            *guard = Some(loaded);
+            guard.log = Some(loaded);
         }
-        let open = guard.as_mut().context("群聊日志未打开")?;
+        let open = guard.log.as_mut().context("群聊日志未打开")?;
         if open.lastClaimed.elapsed() >= leaseRenewInterval {
             self.claimLease()?;
             open.lastClaimed = Instant::now();
@@ -277,6 +284,7 @@ impl RoomLogWriter {
         }
         let mut guard = self.open.lock();
         if guard
+            .log
             .as_ref()
             .is_some_and(|open| open.lastUsed.elapsed() >= idleCloseTimeout)
         {
@@ -286,7 +294,14 @@ impl RoomLogWriter {
         false
     }
 
-    /// 供 `DELETE /api/bot/remove` 同步释放群聊写锁（调用方已确认群聊空闲）。
+    /// 停服或删除群聊后永久关闭，防止迟到的任务重新获取写锁。
+    pub(super) fn retire(&self) {
+        let mut guard = self.open.lock();
+        guard.retired = true;
+        self.closeOpen(&mut guard);
+    }
+
+    /// 历史变更时临时释放写锁，下次正常访问可以重新打开。
     pub fn forceClose(&self) {
         self.closeOpen(&mut self.open.lock());
     }

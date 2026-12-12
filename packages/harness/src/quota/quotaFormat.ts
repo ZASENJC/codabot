@@ -18,11 +18,21 @@ const bucketLabelMap: Record<string, string> = {
   "five hour limit remaining": "5 小时窗口",
   "weekly limit remaining": "每周限额",
   "current session": "5 小时窗口",
+  "current week": "每周限额",
   "current week (all models)": "每周限额（全部模型）",
   "current week (sonnet only)": "每周限额（Sonnet）",
   "current week (opus only)": "每周限额（Opus）",
   "extra usage": "额外用量",
 };
+
+const readableLabelRe = /[\p{L}\p{N}]/u;
+
+function fallbackWindowLabel(window: string): string {
+  if (window === "5h") return "5 小时窗口";
+  if (window === "weekly") return "每周限额";
+  if (window === "extra") return "额外用量";
+  return "额度窗口";
+}
 
 export function formatGroupName(name: string): string {
   const key = name.trim().toLowerCase();
@@ -30,13 +40,20 @@ export function formatGroupName(name: string): string {
 }
 
 export function formatBucketName(bucket: HarnessQuotaBucket): string {
-  const key = bucket.name.trim().toLowerCase();
+  const raw = bucket.name.trim();
+  const key = raw.toLowerCase();
   if (bucketLabelMap[key]) return bucketLabelMap[key];
-  if (/^current week\s*\((.+)\)$/i.test(bucket.name.trim())) {
-    const inner = bucket.name.trim().replace(/^current week\s*\((.+)\)$/i, "$1").trim();
+  if (/^current week\s*\((.+)\)$/i.test(raw)) {
+    const inner = raw
+      .replace(/^current week\s*\((.+)\)$/i, "$1")
+      .trim()
+      .replace(/\s+only$/i, "");
     return `每周限额（${inner}）`;
   }
-  return bucket.name;
+  if (!readableLabelRe.test(raw)) {
+    return fallbackWindowLabel(bucket.window);
+  }
+  return raw;
 }
 
 export function remainingPercentOf(bucket: HarnessQuotaBucket): number | null {
@@ -105,7 +122,7 @@ export function formatResetLabel(bucket: HarnessQuotaBucket, nowMs = Date.now())
     }
   }
   if (bucket.resetText) {
-    return bucket.resetText.replace(/^resets\s+/i, "重置于 ");
+    return bucket.resetText.replace(/^(?:resets|refreshes|renews)\s+/i, "重置于 ");
   }
   return "";
 }

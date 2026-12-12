@@ -1,12 +1,14 @@
 //! 三个回合入口共用的公开 NDJSON 流。回合跟踪独立于页面连接，断页策略由路由传入。
 #![allow(non_snake_case)]
 
+mod lane;
 mod mapping;
 mod result;
 pub mod snapshotStream;
 pub mod thinkingFilter;
 mod tracker;
 
+pub use lane::{nowEpochMs, toolTrajectoryLane};
 pub use mapping::{EventMapper, EventTarget};
 pub use snapshotStream::{SnapshotBus, StampedEvent, openSnapshotStream};
 pub use thinkingFilter::ThinkingStreamFilter;

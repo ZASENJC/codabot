@@ -60,6 +60,9 @@ export function toolMediaMarkdown(media: readonly ToolMedia[]) {
   }).join("\n\n");
 }
 
+/** 轨迹图中的真实活动轨道类别（由后端按工具真实语义分类并透传，供 Harness 与 Science 轨迹分流复用）。 */
+export type TrajectoryLane = "thinking" | "explore" | "search" | "edit" | "execute" | "delegate";
+
 export type ToolCall = {
   id: string;
   name: string;
@@ -68,6 +71,12 @@ export type ToolCall = {
   result?: string;
   media?: ToolMedia[];
   question?: QuestionRequest & { callId: string };
+  /** 后端分类的语义轨道类别。 */
+  lane?: TrajectoryLane;
+  /** 后端记录的开始时间戳（Unix ms）。 */
+  startedAt?: number;
+  /** 后端记录的执行耗时（ms）。 */
+  durationMs?: number;
 };
 
 // 与 Pi 工具执行结果的结构一致；只列出跨前后端传输的字段。

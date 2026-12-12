@@ -60,10 +60,7 @@ pub(super) struct RoundtableLookupEnv {
     pub(super) relayIdentity: Option<(Tenant, String)>,
     /// 已认证主人的本轮原话（圆桌提问或续答追问），非主人为空。
     pub(super) ownerWords: Vec<String>,
-    pub(super) dataRoot: PathBuf,
-    pub(super) botsRoot: PathBuf,
-    pub(super) bundleTools: Option<PathBuf>,
-    pub(super) protectedRoots: Vec<PathBuf>,
+    pub(super) roots: crate::desktop::catalog::Roots,
     pub(super) settings: Arc<SettingsStore>,
     /// 审查引擎没启动时为 `None`：圆桌照常运行，只是席位不查阅工作区。
     pub(super) policy: Option<Arc<BotPolicy>>,
@@ -119,7 +116,7 @@ impl RoundtableChatClient {
             .toolCtx
             .get_or_init(|| async {
                 buildScienceToolContext(ScienceContextParams {
-                    dataRoot: self.env.dataRoot.clone(),
+                    dataRoot: self.env.roots.data.clone(),
                     workspace: Some(self.env.workspace.clone()),
                     clientId: self.env.lease.clone(),
                     outbound: None,
@@ -148,10 +145,7 @@ impl RoundtableChatClient {
             host: Arc::new(ScienceChatApprovalHost {
                 toolNames: self.tools.iter().map(|t| t.name.clone()).collect(),
                 isOwner,
-                dataRoot: self.env.dataRoot.clone(),
-                botsRoot: self.env.botsRoot.clone(),
-                bundleTools: self.env.bundleTools.clone(),
-                protectedRoots: self.env.protectedRoots.clone(),
+                roots: self.env.roots.clone(),
                 settings: self.env.settings.clone(),
                 workspace: self.env.workspace.clone(),
                 chatClient: self.inner.clone(),

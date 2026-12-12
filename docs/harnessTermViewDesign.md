@@ -187,6 +187,8 @@ TV0 实测（§13）：CC 会把正在生成的正文逐行画到屏幕上，比
 - 内核标识新增 `tui:claudeCode`（`HarnessKernelId` 与 `HarnessAgentHistory.kernel`）；与 `agy` 一样单会话固定单内核，草稿态可切，已有会话不可切。
 - 顶栏账号额度胶囊：处于 `acp:agy`、`tui:agy` 或 `tui:claudeCode` 时，内核切换条旁展示同高 `26px` 紧凑额度胶囊，点击弹层按需查询账号剩余额度（不后台轮询、不落盘，严格零凭据读取）：`tui:agy` 经 `GET /api/harness/remote/hosts/:hostId/usage?adapter=agy` 通过 SSH `exec` 通道运行 `agy usage --json`（不干扰终端）；`tui:claudeCode` 经 `GET /api/harness/remote/hosts/:hostId/usage?adapter=claudeCode` 先以 `claude auth status --json` 读取非隐私订阅档位，再在空闲且输入框为空、由我控制的远端 CC 终端里按需执行 `/usage` 读屏解析并按 `Esc` 关闭（期间抑制中栏瞬时对话框提示；忙碌、未开终端或遇限流时回退该主机内存缓存并给出提示）。
 
+Claude Code 的 `/usage` 就绪判定与额度解析只读取当前面板正文，排除底部的单会话费用汇总。窄终端滚出标题时，从底栏向上跳过空行与底框，在当前区段内确认额度标记，避免把上方历史输出中的百分比或告警当作额度。周限额名称允许在括号前或括号内折行，剩余部分可与百分比同行。重置说明可跟在百分比后或单独显示。
+
 ### 6.2 新建与左栏（`TV-D11`）
 
 - **草稿态**：输入浮岛上方一行选执行位置：远程主机（带连接状态点）与远端目录。目录默认取当前工程在该主机上的同步绑定远端路径，没有就用主机的默认远端目录；可「浏览…」（复用 `dirTreePicker.vue`）。

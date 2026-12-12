@@ -25,7 +25,7 @@ Android 卡牌舞台 MVP（`mobileStage.vue` + 底部横向吸附 `cardRail.vue`
 | 位置 | 职责 |
 | --- | --- |
 | `packages/bot`（`@coda/bot`） | 宿主无关的核心：默认人设、角色卡纯函数解析与宏替换（`characterCard.ts`：PNG `tEXt`/`zTXt`/`iTXt` 的 `ccv3`/`chara` 块、Tavern V1/V2/V3 JSON 与 Markdown/纯文本角色卡）、bot 系统提示词模板（会话身份、专属角色人设、无主持群聊成员规则、协作规则）、默认 Coda 的名称、角色原始设计角色卡（`defaultCodaCard` / `defaultCodaPersona`）、固定开场推荐与产品指引、形象头像 id 与随机分配 `pickBotAvatar()`、工具名约定、发送者身份与工具权限规则、权限模式（`permissionModes`）、自动审查规则 `reviewToolCall()`（bash 命令的硬性禁止、危险判定与只读判定在 `shell.ts`）与授权选项、无状态进度追踪 `evaluateProgressNote()`、转达消息正文。不读写磁盘、不依赖任何 `apps/*` |
-| `crates/codaRuntime`（`src/{profile.rs,routes/bot,registry/collab,interactions,approval,policy,memory,delegation}`） | 桌面与安卓单 Rust 宿主实现（原 `apps/desktop/server` 已退役）：Coda 工作区、bot 登记 `bots.json`、默认 Coda 创建与自愈、启动推荐、在 Work 中打开工程、自动审查与授权（`TurnApproval`）、主人原话复核、`shell` 命令执行、读取其他 Agent 记忆、bot 间协作与例行任务调度、对话流与接口，见下文「接口」 |
+| `crates/codaRuntime`（`src/{profile.rs,bot,routes/bot,registry/collab,interactions,approval,policy,memory,delegation}`） | 桌面与安卓单 Rust 宿主实现（原 `apps/desktop/server` 已退役）：Coda 工作区、bot 登记 `bots.json`、默认 Coda 创建与自愈、启动推荐、在 Work 中打开工程、自动审查与授权（`TurnApproval`）、主人原话复核、`shell` 命令执行、读取其他 Agent 记忆、bot 间协作与例行任务调度、对话流与接口，见下文「接口」 |
 | `apps/desktop/web/src/components/bot` | 线上 Web 的 Coda Cloud（`liteCoda.vue`）、一级入口切换与过渡动画（`modeSwitch.vue`、`modeMotion.ts`）、bot 页面（对话区与底部卡牌栏）、正中头像新建 bot 与群聊、分组拖拽（`cardDrag.ts`）、例行任务、协作状态行、授权卡（`permissionCard.vue`）、生成前的模型选择卡（`modelChoiceCard.vue`）、输入框里的权限模式按钮（`permissionMode.vue`）、打开 Work 的卡片 |
 | `apps/desktop/web/src/lib/appMode.ts` | 当前一级入口、各模块安装与开关可用状态、Work/Harness 最后停留的页面、待打开的内置 Agent 会话 |
 | `apps/desktop/web/src/lib/modeRoute.ts` | 一级入口导航、Work/Harness 开关保存与离开守卫、后台工作区的去留、执行 Coda 的工作台调用 |

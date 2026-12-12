@@ -5,7 +5,7 @@
 
 use super::mention::RosterMember;
 use crate::{
-    dispatch::RequestSource,
+    request::RequestSource,
     history::roomMessage::{RoomReplyTo, RoomSpeaker},
 };
 use coda_kernel::embedded::CancellationToken;

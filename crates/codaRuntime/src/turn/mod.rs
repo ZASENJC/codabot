@@ -9,7 +9,7 @@ pub use paired::PairedRoots;
 pub mod single;
 
 use crate::{
-    dispatch::{RequestContext, RequestSource},
+    request::{RequestContext, RequestSource},
     events::{self, EventWriter, StreamKind},
 };
 use async_trait::async_trait;
@@ -35,41 +35,9 @@ pub enum Entry {
     Work,
 }
 
-#[derive(Clone, Debug)]
-pub struct TurnError {
-    pub status: StatusCode,
-    pub message: String,
-    pub code: Option<String>,
-}
-impl std::fmt::Display for TurnError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-impl std::error::Error for TurnError {}
+pub use crate::turnError::TurnError;
+
 impl TurnError {
-    pub fn new(status: StatusCode, message: impl Into<String>) -> Self {
-        Self {
-            status,
-            message: message.into(),
-            code: None,
-        }
-    }
-    pub(crate) fn bad(message: &str) -> Self {
-        Self::new(StatusCode::BAD_REQUEST, message)
-    }
-    pub(crate) fn forbidden(message: &str) -> Self {
-        Self::new(StatusCode::FORBIDDEN, message)
-    }
-    fn busy(message: &str) -> Self {
-        Self::new(StatusCode::CONFLICT, message)
-    }
-    pub(crate) fn ended() -> Self {
-        Self {
-            code: Some("ENDED".into()),
-            ..Self::busy("当前回复已结束，请重新发送")
-        }
-    }
     pub(crate) fn response(self) -> Response {
         let data = self.code.as_ref().map(|code| json!({"code":code}));
         let mut response = (

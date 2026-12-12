@@ -1,7 +1,8 @@
 //! 官方 Antigravity CLI（`agy`）探测与合规参数白名单构造（`C-1`、`C-2`、`C-3`、`C-6`）。
 
 use super::AcpError;
-use super::api::AcpSettings;
+use super::api::{AcpSettings, AcpSettingsUpdateRequest};
+use serde_json::{Value, json};
 use super::process::runQuickCommand;
 use super::vendor::{
     AcpVendor, AcpVendorId, BoxFuture, LaunchSpec, VendorFeatures, VendorProbe, isExecutableFile,
@@ -234,6 +235,11 @@ pub fn fetchAgyUsage(binary: &Path, tier: Option<String>) -> Result<AccountQuota
 /// 官方 Antigravity CLI 供应商：探测、白名单参数与额度查询沿用本文件的函数，ACP 协议与会话管理由中枢统一处理。
 pub struct AgyVendor;
 
+/// 注入 `coda-browser` 时经 ACP `_meta.antigravity.systemPrompt.append` 附加的静态策略（零动态字段，不破坏前缀缓存）：
+/// 引导主会话把网页浏览/多步交互委派给 `Model: "flash"` 子代理（`gemini-4-hydrogen`）执行，避免重型主模型直接吞入大段 DOM 快照与截图；
+/// 子代理自身直接调用 `coda-browser` 而不递归。
+const agyBrowserDelegationAppend: &str = "When web browsing or interactive page inspection via the `coda-browser` MCP server (`browser` tool) is needed: if you are the main agent, delegate the browsing task using `invoke_subagent` with `TypeName: \"self\"`, `Role: \"Browser Operator\"`, and `Model: \"flash\"` (which runs on the fast `gemini-4-hydrogen` model), passing the target URL, goal, and any existing `browserSessionId`, and instructing the subagent to call `coda-browser` directly and return concise findings plus the `browserSessionId` (leave the browser open unless closing is requested). If you are already running as a delegated Browser Operator subagent, call the `coda-browser` `browser` tool directly and do NOT invoke another subagent. For a single quick `close` action, you may call `coda-browser` directly.";
+
 impl AcpVendor for AgyVendor {
     fn id(&self) -> AcpVendorId {
         AcpVendorId::Agy
@@ -285,6 +291,22 @@ impl AcpVendor for AgyVendor {
                 workDir: None,
             })
         })
+    }
+
+    fn applyVendorSettings(&self, settings: &mut AcpSettings, patch: &AcpSettingsUpdateRequest) {
+        if let Some(path) = &patch.agyPath {
+            settings.agyPath = path.trim().to_owned();
+        }
+        if let Some(sandbox) = patch.sandbox {
+            settings.sandbox = sandbox;
+        }
+    }
+
+    fn sessionMeta(&self, mcpServers: &[Value]) -> Option<Value> {
+        mcpServers
+            .iter()
+            .any(|item| item.get("name").and_then(Value::as_str) == Some("coda-browser"))
+            .then(|| json!({ "antigravity": { "systemPrompt": { "append": agyBrowserDelegationAppend } } }))
     }
 
     fn configuredPath<'a>(&self, settings: &'a AcpSettings) -> &'a str {

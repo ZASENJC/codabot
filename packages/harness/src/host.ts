@@ -160,6 +160,8 @@ export type HarnessAgentScope = {
   kind: "project";
   surface?: "harness" | "work";
   directory(): string | undefined;
+  beginHistoryRead?(directory: string): (listed: HarnessAgentHistory[]) => HarnessAgentHistory[] | undefined;
+  beginRename?(directory: string, file: string): (name: string) => boolean;
   slashActions?(): readonly SlashActionItem[];
   openBrowserInSidebar?(sessionId?: string): boolean;
 };
@@ -345,6 +347,8 @@ export type HarnessHost = {
     browserPane?: Component;
     // 会话内嵌的受控浏览器实时小窗（供外部 ACP 会话调用 Coda `browser` 工具时复用）。
     browserPreview?: Component;
+    // 多轨分流执行轨迹图（Harness 与 Science 共用，运行中自动展开限高窗、结束后自动折叠）。
+    trajectoryGraph?: Component;
   };
 };
 

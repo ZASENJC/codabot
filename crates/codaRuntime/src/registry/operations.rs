@@ -8,9 +8,9 @@
 use super::{control::PageControl, tools::broadcastResourceRefresh};
 use crate::{
     approval::{ApprovedCall, redactSecrets},
-    desktop::OperationRouter,
-    dispatch::RequestSource,
     driver::{ApprovedExecutor, UpdateSink, toolResult},
+    operationBinding::OperationRouter,
+    request::RequestSource,
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use async_trait::async_trait;
@@ -249,7 +249,8 @@ async fn dispatchNative(
     let req = builder
         .body(Body::from(body))
         .context("构造原生应用操作请求失败")?;
-    let resp = router.control().handleVerified(req, source, true).await;
+    let active = router.enter()?;
+    let resp = active.target.invoke(req, source).await;
     let status = resp.status();
     let bytes = to_bytes(resp.into_body(), maxResponseBytes)
         .await

@@ -24,7 +24,12 @@
 ## 边缘 Cloudflare Worker 统一约定
 
 - **生产安全与观测基线**：线上常驻 Worker（`coda-site`、`coda-relay`、`coda-news`、`coda-telemetry`、`coda-feedback`）统一在 `wrangler.jsonc` 关闭 `workers_dev` 与 `preview_urls`（仅经自定义域名提供服务），开启 `observability`（Logs 与 Traces，全量采样），并显式设置 `limits.cpu_ms`（API / 官网 / 接力 `10000`，含 Cron 批处理的统计 / 资讯 / 反馈 `30000`）。
-- **Workers Builds（Monorepo）接入说明**：`ZASENJC/codabot` 仓库已具备 Cloudflare GitHub App 授权，但因单仓结构与公开仓脱敏红线，不同 Worker 需按目录分别配置并仅跟踪发布分支 `main`（不自动部署 `dev`、关闭 Preview URLs）：
-  - `apps/relay`：零外部依赖且无 D1 占位符，可直接设置 Root Directory `/apps/relay`、Watch Paths `apps/relay/**`、部署命令 `npx wrangler@4 deploy`。
-  - `apps/site`：依赖工作区包 `@coda/tokens`，需将 Root Directory 设为 `/`、Watch Paths 设为 `apps/site/**` 与 `packages/tokens/**`，构建命令 `bun install --frozen-lockfile && bun run --cwd apps/site build`，部署命令 `bunx wrangler@4 deploy --cwd apps/site`。
-  - `apps/telemetry`、`apps/news`、`apps/feedback`：公开仓 `wrangler.jsonc` 按规范保留全零 `database_id` 占位，若接入 Workers Builds，须在构建环境变量中配置加密的 `D1_DATABASE_ID` 并在部署命令中生成临时配置替换占位后再执行 `wrangler d1 migrations apply --remote -y` 与 `wrangler deploy`（待相关改动合入 `main` 后按需启用）。
+- **Workers Builds（Monorepo）接入配置**：五个常驻 Worker 的 Cloudflare Workers Builds 跟踪公开仓 `ZASENJC/codabot` 的 `main` 分支，不自动部署 `dev`，统一关闭 Preview URLs。
+  - `apps/relay`（`coda-relay`）：零外部依赖且无 D1 占位符；Root Directory `/apps/relay`、Watch Paths `apps/relay/**`、部署命令 `npx wrangler@4 deploy`。
+  - `apps/site`（`coda-site`）：依赖工作区包 `@coda/tokens`；Root Directory `/`、Watch Paths `apps/site/**` 与 `packages/tokens/**`、构建命令 `bun install --frozen-lockfile && bun run --cwd apps/site build`、部署命令 `bunx wrangler@4 deploy --cwd apps/site`。
+  - `apps/telemetry`、`apps/news`、`apps/feedback` 各自监听 `apps/<app>/**`。公开仓的 `wrangler.jsonc` 保留全零 `database_id` 占位。构建容器在对应 Worker 目录用加密环境变量 `D1_DATABASE_ID` 替换占位，生成仅供本次构建使用的 `wrangler.deploy.jsonc`。迁移和部署显式使用同一份临时配置，仅在迁移成功后部署。
+
+    ```sh
+    wrangler d1 migrations apply DB --remote --config wrangler.deploy.jsonc &&
+      wrangler deploy --config wrangler.deploy.jsonc
+    ```

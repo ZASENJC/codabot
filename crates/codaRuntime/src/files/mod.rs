@@ -12,7 +12,10 @@ pub use paths::{FileGrant, WorkspaceFiles, checkProtectedPathKey, checkProtected
 use paths::{Target, error};
 use ring::digest::{SHA256, digest};
 use serde_json::{Value, json};
-use std::{path::PathBuf, sync::LazyLock};
+use std::{
+    path::PathBuf,
+    sync::{Arc, LazyLock},
+};
 use tokio_util::sync::CancellationToken;
 use unicode_normalization::UnicodeNormalization;
 
@@ -26,7 +29,27 @@ pub enum WorkspaceMode {
     ReadWrite,
 }
 
-/// 由宿主在每次执行时重新提供，含所有已打开页面和运行时内置资源。
+/// 宿主在每次执行前获取新快照。跨线程传递快照，执行文件操作时只借用其中的列表。
+pub type FilePolicyProvider = Arc<dyn Fn() -> anyhow::Result<FilePolicySnapshot> + Send + Sync>;
+
+pub struct FilePolicySnapshot {
+    pub mode: WorkspaceMode,
+    pub protectedPaths: Vec<PathBuf>,
+    pub openDocuments: Vec<PathBuf>,
+    pub builtinSkills: Vec<String>,
+}
+
+impl FilePolicySnapshot {
+    pub fn asPolicy(&self) -> FilePolicy<'_> {
+        FilePolicy {
+            mode: self.mode,
+            protectedPaths: &self.protectedPaths,
+            openDocuments: &self.openDocuments,
+            builtinSkills: &self.builtinSkills,
+        }
+    }
+}
+
 pub struct FilePolicy<'a> {
     pub mode: WorkspaceMode,
     pub protectedPaths: &'a [PathBuf],

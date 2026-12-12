@@ -7,7 +7,7 @@ mod run;
 pub use run::{SingleAction, SingleRun};
 
 use super::shutdown::Shutdown;
-use crate::dispatch::{RequestContext, RequestSource};
+use crate::request::{RequestContext, RequestSource};
 use crate::events::{StreamKind, channelUntil};
 use async_trait::async_trait;
 use axum::{
@@ -196,7 +196,7 @@ impl SingleSessions {
                         && match (ws.as_deref(), workspaceId) {
                             (None, None) => true,
                             (Some(a), Some(b)) => {
-                                crate::registry::control::sameDirectory(Some(a), b)
+                                crate::request::sameDirectory(Some(a), b)
                             }
                             _ => false,
                         }

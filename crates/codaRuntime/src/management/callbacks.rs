@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    dispatch::RequestSource,
+    request::RequestSource,
     interactions::{PageKind, parseAnswerBody, validUuid},
 };
 

@@ -12,10 +12,10 @@ use crate::{
 use axum::http::StatusCode;
 use coda_core::storage::WriteMode;
 use coda_science::{
-    error::ScienceResult,
+    error::{ScienceError, ScienceResult},
     roundtable::{RoundtableSession, loadRoundtableSession},
     workspace::{
-        ensureWorkspaceDirs, maxJsonReadBytes, nowIsoUtc, readWorkspaceText, removeWorkspaceFile,
+        ensureWorkspaceDirs, maxJsonReadBytes, nowIsoUtc, readWorkspaceText, removeWorkspaceFile, sha256Bytes,
         validateSlug, writeWorkspaceText,
     },
 };
@@ -47,6 +47,9 @@ fn defaultSingleMode() -> String {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct StoredScienceSession {
+    // 只用于本次提交的原始文件版本，不写入已有 JSON 格式。
+    #[serde(skip)]
+    revision: Option<[u8; 32]>,
     pub session: ScienceSessionSummaryRecord,
     #[serde(default)]
     pub messages: Vec<Value>,
@@ -102,12 +105,17 @@ pub(super) fn loadStoredSession(
 ) -> ScienceResult<StoredScienceSession> {
     let rel = sessionRelPath(sessionId);
     match readWorkspaceText(dir, &rel, maxJsonReadBytes) {
-        Ok(raw) => Ok(serde_json::from_str(&raw)?),
-        Err(err) if err.code == "NOT_FOUND" => {
-            if let Ok(rt) = loadRoundtableSession(dir, sessionId) {
-                return Ok(convertLegacyRoundtableSession(rt));
+        Ok(raw) => {
+            let mut stored: StoredScienceSession = serde_json::from_str(&raw)?;
+            if stored.session.sessionId != sessionId {
+                return Err(ScienceError::bad("研讨会话标识与文件不匹配"));
             }
-            Err(err)
+            stored.revision = Some(sha256Bytes(raw.as_bytes()));
+            Ok(stored)
+        }
+        // 旧文件也必须明确不存在，才能允许调用方创建空会话。
+        Err(err) if err.code == "NOT_FOUND" => {
+            loadRoundtableSession(dir, sessionId).map(convertLegacyRoundtableSession)
         }
         Err(err) => Err(err),
     }
@@ -120,11 +128,19 @@ fn writeStoredSession(
 ) -> ScienceResult<()> {
     ensureWorkspaceDirs(dir, lease, &[".coda/sessions"])?;
     let rel = sessionRelPath(&stored.session.sessionId);
-    let text = serde_json::to_string_pretty(stored)?;
-    writeWorkspaceText(dir, lease, &rel, &text, WriteMode::Atomic, None)
+    let text = serde_json::to_string(stored)?;
+    if text.len() > maxJsonReadBytes {
+        return Err(ScienceError::tooLarge("研讨会话已达容量上限，请新建会话"));
+    }
+    let mode = if stored.revision.is_some() {
+        WriteMode::Atomic
+    } else {
+        WriteMode::Exclusive
+    };
+    writeWorkspaceText(dir, lease, &rel, &text, mode, stored.revision.as_ref())
 }
 
-pub(super) fn saveStoredSession(
+fn saveStoredSession(
     dir: &Path,
     lease: Option<&str>,
     stored: &mut StoredScienceSession,
@@ -134,6 +150,149 @@ pub(super) fn saveStoredSession(
     stored.session.archived = false;
     stored.session.archivedAt = None;
     writeStoredSession(dir, lease, stored)
+}
+
+/// 后台回合只提交新消息。文件已变化时仅允许在历史前缀完整保留的会话上接续一次。
+pub(super) fn appendTurn(
+    dir: &Path,
+    lease: Option<&str>,
+    mut stored: StoredScienceSession,
+    messages: [Value; 2],
+) -> ScienceResult<()> {
+    let offset = stored.messages.len();
+    stored.messages.extend(messages);
+    match saveStoredSession(dir, lease, &mut stored) {
+        Err(err) if matches!(err.code, "ESTALE" | "EEXIST") => (),
+        result => return result,
+    }
+
+    let mut current = loadStoredSession(dir, &stored.session.sessionId)?;
+    if current.revision.is_none()
+        || current.session.archived
+        || !current.messages.starts_with(&stored.messages[..offset])
+    {
+        return Err(ScienceError::conflict(
+            "ESTALE",
+            "研讨会话已更改，请刷新后核对本轮记录",
+        ));
+    }
+    let additions = &stored.messages[offset..];
+    if !mergePublishedRound(
+        &mut current.messages[offset..],
+        &additions[0],
+        &additions[1],
+    )? {
+        current.messages.extend(stored.messages.drain(offset..));
+    }
+    saveStoredSession(dir, lease, &mut current)
+}
+
+/// 核心圆桌文件可能先于统一历史落盘。若另一写者已经迁移了本轮，只补齐界面引用。
+fn mergePublishedRound(rows: &mut [Value], user: &Value, reply: &Value) -> ScienceResult<bool> {
+    let Some(id) = reply["roundtable"]["roundId"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(false);
+    };
+    let Some(index) = rows
+        .iter()
+        .position(|row| row["roundtable"]["roundId"] == id)
+    else {
+        return Ok(false);
+    };
+    let (prior, rest) = rows.split_at_mut(index);
+    let prompt = prior
+        .last_mut()
+        .filter(|row| row["role"] == "user")
+        .ok_or_else(|| ScienceError::conflict("ESTALE", "已保存的圆桌轮次缺少对应提问"))?;
+    // 旧投影的正文可能包含圆桌内部拼接的上下文，使用用户实际提交的提问。
+    if prompt["id"] == format!("u-{id}") {
+        prompt["content"] = user["content"].clone();
+    }
+    for (saved, incoming) in [(prompt, user), (&mut rest[0], reply)] {
+        for field in ["quotes", "pinnedRefs"] {
+            if saved[field].is_null() && !incoming[field].is_null() {
+                saved[field] = incoming[field].clone();
+            }
+        }
+    }
+    Ok(true)
+}
+
+fn followUpEntries<'a>(
+    stored: &'a mut StoredScienceSession,
+    roundId: &str,
+) -> ScienceResult<&'a mut Vec<Value>> {
+    let round = stored
+        .messages
+        .iter_mut()
+        .rev()
+        .filter_map(|msg| msg.get_mut("roundtable").and_then(Value::as_object_mut))
+        .find(|round| round.get("roundId").and_then(Value::as_str) == Some(roundId))
+        .ok_or_else(|| ScienceError::notFound("目标圆桌轮次不存在"))?;
+    round
+        .entry("followUps")
+        .or_insert_with(|| json!([]))
+        .as_array_mut()
+        .ok_or_else(|| ScienceError::bad("圆桌追问记录格式无效"))
+}
+
+/// 先确认可接续的轮次，保留生成开始时的版本。此时不恢复归档，也不写文件。
+pub(super) fn loadFollowUpSession(
+    dir: &Path,
+    sessionId: &str,
+    roundId: &str,
+) -> ScienceResult<StoredScienceSession> {
+    let mut stored = loadStoredSession(dir, sessionId)?;
+    followUpEntries(&mut stored, roundId)?;
+    Ok(stored)
+}
+
+pub(super) fn saveFollowUp(
+    dir: &Path,
+    lease: Option<&str>,
+    mut stored: StoredScienceSession,
+    roundId: &str,
+    followUp: Value,
+) -> ScienceResult<()> {
+    let save = |session: &mut StoredScienceSession| {
+        let entries = followUpEntries(session, roundId)?;
+        if let Some(item) = entries.iter_mut().find(|item| item["id"] == followUp["id"]) {
+            item.clone_from(&followUp);
+        } else {
+            entries.push(followUp.clone());
+        }
+        saveStoredSession(dir, lease, session)
+    };
+
+    // 与新回合一致，原本已归档的会话随回复一次写回并恢复。生成期间的新归档不能被覆盖。
+    if stored.revision.is_some() {
+        match save(&mut stored) {
+            Err(err) if err.code == "ESTALE" => (),
+            result => return result,
+        }
+    }
+
+    // 只有旧圆桌时，核心层已先记下本条追问。重新投影后按 ID 补齐引用，保留同时追加的记录。
+    let mut current = loadStoredSession(dir, &stored.session.sessionId)?;
+    if current.session.archived || (stored.revision.is_some() && current.revision.is_none()) {
+        return Err(ScienceError::conflict("ESTALE", "研讨会话已更改，请刷新后核对本轮记录"));
+    }
+    save(&mut current)
+}
+
+/// 流已开始，保存失败须通过原有错误事件返回，不能再发送成功终态。
+pub(super) async fn persist(
+    write: impl FnOnce() -> ScienceResult<()> + Send + 'static,
+) -> Result<(), Value> {
+    let message = match tokio::task::spawn_blocking(write).await {
+        Ok(Ok(())) => return Ok(()),
+        Ok(Err(err)) if err.status == 413 => "研讨会话已达容量上限，本轮未保存，请新建会话",
+        Ok(Err(err)) if err.code == "ESTALE" => "研讨会话已更改，本轮未保存，请刷新后核对记录",
+        _ => "本轮研讨未能保存，请检查工作区占用及磁盘状态",
+    };
+    Err(json!({"type": "error", "code": "SESSION_SAVE_FAILED", "message": message}))
 }
 
 pub(super) fn loadOrCreateStoredSession(
@@ -152,6 +311,7 @@ pub(super) fn loadOrCreateStoredSession(
                 defaultTitle.trim().chars().take(48).collect()
             };
             Ok(StoredScienceSession {
+                revision: None,
                 session: ScienceSessionSummaryRecord {
                     sessionId: sessionId.to_owned(),
                     title,
@@ -189,6 +349,7 @@ fn convertLegacyRoundtableSession(rt: RoundtableSession) -> StoredScienceSession
         .unwrap_or_else(|| "圆桌研讨".to_owned());
     let messageCount = messages.len();
     StoredScienceSession {
+        revision: None,
         session: ScienceSessionSummaryRecord {
             sessionId: rt.sessionId,
             title,
@@ -287,6 +448,7 @@ pub(super) async fn create(
         let sessionId = Uuid::new_v4().to_string();
         let now = nowIsoUtc();
         let mut stored = StoredScienceSession {
+            revision: None,
             session: ScienceSessionSummaryRecord {
                 sessionId,
                 title,
@@ -305,6 +467,30 @@ pub(super) async fn create(
     .map_err(|_| unavailable())?
 }
 
+/// 正文和思考各自用两个换行拼接，工具按出现顺序单独保存。只在返回历史时还原交错块。
+fn expandParts(message: &Value, mut layout: Vec<Value>) -> Option<Vec<Value>> {
+    let mut text = message.get("content")?.as_str()?;
+    let mut thinking = message.get("thinking").and_then(Value::as_str).unwrap_or_default();
+    let mut tools = message.get("tools").and_then(Value::as_array).into_iter().flatten();
+    for part in &mut layout {
+        let obj = part.as_object_mut()?;
+        let remaining = match obj.get("type")?.as_str()? {
+            "text" => &mut text,
+            "thinking" => &mut thinking,
+            "tool" => {
+                obj.insert("tool".into(), tools.next()?.clone());
+                continue;
+            }
+            _ => return None,
+        };
+        let len = usize::try_from(obj.remove("byteLength")?.as_u64()?).ok()?;
+        let (content, rest) = remaining.split_at_checked(len)?;
+        obj.insert("content".into(), Value::String(content.to_owned()));
+        *remaining = if rest.is_empty() { rest } else { rest.strip_prefix("\n\n")? };
+    }
+    (text.is_empty() && thinking.is_empty() && tools.next().is_none()).then_some(layout)
+}
+
 pub(super) async fn history(
     control: &Control,
     caller: &Caller,
@@ -316,7 +502,14 @@ pub(super) async fn history(
     let dir = resolveAuthorizedDir(control, caller, rawDir)?;
 
     tokio::task::spawn_blocking(move || -> Result<Value, Fail> {
-        let stored = loadStoredSession(&dir, &sessionId).map_err(mapScienceError)?;
+        let mut stored = loadStoredSession(&dir, &sessionId).map_err(mapScienceError)?;
+        for message in &mut stored.messages {
+            if let Some(Value::Array(layout)) = message.as_object_mut().and_then(|obj| obj.remove("partLayout"))
+                && let Some(parts) = expandParts(message, layout)
+            {
+                message["parts"] = Value::Array(parts);
+            }
+        }
         Ok(serde_json::to_value(stored).unwrap_or_else(|_| json!({})))
     })
     .await

@@ -6,27 +6,42 @@ use crate::{
 };
 use tokio_util::sync::CancellationToken;
 
+/// 驱动会经回调和审批持有委派，只能弱引用发起它的执行。
+/// 独立团队没有外层驱动，需自行保留执行上下文，供等待输入后续跑。
+pub(super) enum Parent {
+    Turn(Weak<Execution>),
+    Team(Arc<Execution>),
+}
+
 pub(super) struct Children {
-    exec: Arc<Execution>,
+    parent: Parent,
     context: RequestContext,
     modelId: String,
     thinking: Option<String>,
 }
 impl Children {
     pub(super) fn new(
-        exec: Arc<Execution>,
+        parent: Parent,
         context: RequestContext,
         modelId: String,
         thinking: Option<String>,
     ) -> Self {
         Self {
-            exec,
+            parent,
             context,
             modelId,
             thinking,
         }
     }
+
+    fn execution(&self) -> Result<Arc<Execution>> {
+        match &self.parent {
+            Parent::Turn(exec) => exec.upgrade().context("会话已结束"),
+            Parent::Team(exec) => Ok(exec.clone()),
+        }
+    }
 }
+
 #[async_trait]
 impl DelegationHost for Children {
     async fn run(&self, history: History, child: ChildTurn) -> Result<(History, ChildReply)> {
@@ -48,12 +63,13 @@ impl DelegationHost for Children {
             .as_str()
             .map(str::to_owned)
             .or_else(|| self.thinking.clone());
-        self.exec
+        self.execution()?
             .child(&self.context, &modelId, thinking.as_deref(), history, child)
             .await
     }
     async fn parent(&self, file: &str, row: Value, event: Value) -> Result<()> {
-        if let Some(active) = self.exec.host.active(&self.exec.workspace, file) {
+        let exec = self.execution()?;
+        if let Some(active) = exec.host.runs.get(&exec.workspace, file) {
             if row["customType"] == "subAgentReport"
                 && let Some(queue) = active.steering()
             {
@@ -68,10 +84,9 @@ impl DelegationHost for Children {
             active.writer().context("父回合尚未就绪")?.append(row)?;
             active.send(event)?;
         } else {
-            let dir = self
-                .exec
+            let dir = exec
                 .host
-                .history(&self.exec.workspace, ".agent/sessions", &self.context)
+                .history(&exec.workspace, ".agent/sessions", &self.context)
                 .map_err(|e| anyhow::anyhow!(e.message))?;
             dir.take(file, Selection::Last)?.appendHost(row)?;
         }
@@ -79,7 +94,7 @@ impl DelegationHost for Children {
     }
     async fn team(&self, name: &str, cancel: &CancellationToken) -> Result<Option<Team>> {
         ensure!(!cancel.is_cancelled(), "任务已取消");
-        let data = self.exec.host.data.clone();
+        let data = self.execution()?.host.data.clone();
         let teamName = name.to_owned();
         tokio::task::spawn_blocking(move || crate::registry::teams::openLocalTeam(&data, &teamName))
             .await?
@@ -92,9 +107,10 @@ impl DelegationHost for Children {
         cancel: &CancellationToken,
     ) -> Result<Value> {
         ensure!(!cancel.is_cancelled(), "任务已取消");
-        let data = self.exec.host.data.clone();
-        let bundleTools = self.exec.host.bundleTools.clone();
-        let protectedRoots = self.exec.host.protectedRoots.clone();
+        let exec = self.execution()?;
+        let data = exec.host.data.clone();
+        let bundleTools = exec.host.bundleTools.clone();
+        let protectedRoots = exec.host.protectedRoots.clone();
         let teamName = team.to_owned();
         let memberName = member.to_owned();
         let args = args.clone();
@@ -115,21 +131,9 @@ impl DelegationHost for Children {
         let prompt = task["task"].as_str().context("缺少远端团队任务")?;
         let taskId = task.get("taskId").and_then(Value::as_str);
         let contextId = task.get("contextId").and_then(Value::as_str);
-        let router = self
-            .exec
-            .host
-            .operationRouter()
-            .context("桌面团队运行时尚未就绪")?;
-        let control = router.control().control();
-        crate::routes::teams::runRemoteTeam(
-            control.settings(),
-            control.vaultProfile(),
-            name,
-            prompt,
-            taskId,
-            contextId,
-            cancel,
-        )
-        .await
+        let call = self.execution()?.host.activeTeam()?.target.prepare(
+            name, prompt, taskId, contextId, cancel,
+        );
+        call.await
     }
 }

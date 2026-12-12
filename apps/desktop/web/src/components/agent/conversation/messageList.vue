@@ -133,122 +133,27 @@
                             @copy="emit('copy', $event)" />
                         </div>
                       </div>
-                      <div v-else-if="block.kind === 'harnessProcess'" class="harnessTimeline" :data-status="block.summary.status">
-                        <button
-                          type="button"
-                          class="harnessTimelineToggle"
-                          data-quote-skip="1"
-                          :aria-expanded="isTimelineExpanded(block.key)"
-                          @click="toggleTimeline(block.key, $event)">
-                          <span class="timelineLeading">
-                            <span v-if="block.summary.status === 'running'" class="timelinePulseDot" aria-hidden="true" />
-                            <icon-alert-circle v-else-if="block.summary.status === 'error'" class="timelineStatusIcon error" :size="15" aria-hidden="true" />
-                            <icon-atom v-else-if="block.summary.toolCount === 0" class="timelineStatusIcon done" :size="15" aria-hidden="true" />
-                            <icon-circle-check v-else class="timelineStatusIcon done" :size="15" aria-hidden="true" />
-                            <span class="processTickerViewport">
-                              <transition name="processStatusRoll">
-                                <span :key="block.summary.tickerKey" class="processTickerLine">
-                                  <span class="timelineTitle" :class="{ shimmer: block.summary.status === 'running' }">
-                                    {{ block.summary.headline }}
-                                  </span>
-                                  <span
-                                    v-if="!isTimelineExpanded(block.key) && block.summary.detail"
-                                    class="timelineLatest"
-                                    :class="{ proseSnippet: !block.summary.detailMono }"
-                                    :title="block.summary.detail">
-                                    {{ block.summary.detail }}
-                                  </span>
-                                </span>
-                              </transition>
-                            </span>
-                          </span>
-                          <span class="timelineStats">
-                            <span v-if="block.summary.stepCountLabel" class="timelineDuration">{{ block.summary.stepCountLabel }}</span>
-                            <span v-if="block.summary.hasDiff" class="timelineDiffStats">
-                              <span v-if="block.summary.added > 0" class="diffAdded">+{{ block.summary.added }}</span>
-                              <span v-if="block.summary.removed > 0" class="diffRemoved">-{{ block.summary.removed }}</span>
-                            </span>
-                            <span v-if="block.summary.durationLabel" class="timelineDuration">{{ block.summary.durationLabel }}</span>
-                            <icon-chevron-right class="timelineChevron" :class="{ open: isTimelineExpanded(block.key) }" :size="14" aria-hidden="true" />
-                          </span>
-                        </button>
-                        <div v-if="isTimelineExpanded(block.key)" class="harnessTimelineSteps">
-                          <template v-if="block.items.length === 1">
-                            <div v-if="block.items[0]!.kind === 'thinking'" class="processSingleThinking">
-                              <messageMarkdown :content="block.items[0]!.part.content" :streaming="!!item.streaming" :directory="directory" />
+                      <trajectoryGraph
+                        v-else-if="block.kind === 'harnessProcess'"
+                        :steps="block.trajectorySteps"
+                        :summary="block.trajectorySummary"
+                        @layoutChange="remeasureMessageRow(item.id)">
+                        <template #stepDetail="{ index }">
+                          <template v-if="block.items[index]">
+                            <div v-if="block.items[index]!.kind === 'thinking'" class="processSingleThinking">
+                              <messageMarkdown :content="block.items[index]!.part.content" :streaming="!!item.streaming" :directory="directory" />
                             </div>
                             <div v-else class="processSingleTool">
                               <toolMessage
-                                :tool="block.items[0]!.part.tool"
-                                :durationMs="block.items[0]!.part.durationMs"
+                                :tool="block.items[index]!.part.tool"
+                                :durationMs="block.items[index]!.part.durationMs"
                                 :directory="directory"
                                 inTimeline
                                 @copy="emit('copy', $event)" />
                             </div>
                           </template>
-                          <template v-else>
-                            <div
-                              v-for="step in block.items"
-                              :key="step.key"
-                              class="harnessTimelineStep"
-                              :data-status="step.kind === 'tool' ? step.part.tool.status : (step.live ? 'running' : 'done')">
-                              <template v-if="step.kind === 'thinking'">
-                                <button
-                                  type="button"
-                                  class="timelineStepToggle"
-                                  data-quote-skip="1"
-                                  :aria-expanded="!(step.part.collapsed ?? true)"
-                                  @click="toggleProcessPart(step.part, $event)">
-                                  <span v-if="step.live" class="stepPulse" role="img" aria-label="正在思考" />
-                                  <icon-atom v-else class="stepIcon" :size="14" aria-hidden="true" />
-                                  <span class="stepName">{{ step.live ? "正在思考" : "思考" }}</span>
-                                  <span v-if="(step.part.collapsed ?? true) && step.snippet" class="stepTarget proseSnippet" :title="step.snippet">{{ step.snippet }}</span>
-                                  <span class="stepMeta">
-                                    <span v-if="step.durationLabel" class="timelineDuration">{{ step.durationLabel }}</span>
-                                    <icon-chevron-right class="stepChevron" :class="{ open: !(step.part.collapsed ?? true) }" :size="14" aria-hidden="true" />
-                                  </span>
-                                </button>
-                                <div v-if="!(step.part.collapsed ?? true)" class="timelineStepBody processThinkingBody">
-                                  <messageMarkdown :content="step.part.content" :streaming="!!item.streaming" :directory="directory" />
-                                </div>
-                              </template>
-                              <template v-else>
-                                <button
-                                  type="button"
-                                  class="timelineStepToggle"
-                                  data-quote-skip="1"
-                                  :aria-expanded="!(step.part.collapsed ?? true)"
-                                  @click="toggleProcessPart(step.part, $event)">
-                                  <span v-if="step.part.tool.status === 'running'" class="stepPulse" role="img" aria-label="执行中" />
-                                  <component :is="timelineStepIcon(step.part.tool.name)" v-else class="stepIcon" :size="14" aria-hidden="true" />
-                                  <span class="stepName">{{ step.part.tool.name || "工具调用" }}</span>
-                                  <span v-if="step.target" class="stepTarget" :title="step.target">{{ step.target }}</span>
-                                  <span class="stepMeta">
-                                    <span v-if="step.diffCounts" class="timelineDiffStats">
-                                      <span v-if="step.diffCounts.added > 0" class="diffAdded">+{{ step.diffCounts.added }}</span>
-                                      <span v-if="step.diffCounts.removed > 0" class="diffRemoved">-{{ step.diffCounts.removed }}</span>
-                                    </span>
-                                    <span v-if="step.durationLabel" class="timelineDuration">{{ step.durationLabel }}</span>
-                                    <span v-if="step.part.tool.status === 'error' || step.part.tool.status === 'interrupted'" class="stepStatus" :data-status="step.part.tool.status">
-                                      {{ step.part.tool.status === 'error' ? '失败' : '已中断' }}
-                                    </span>
-                                    <icon-chevron-right class="stepChevron" :class="{ open: !(step.part.collapsed ?? true) }" :size="14" aria-hidden="true" />
-                                  </span>
-                                </button>
-                                <div v-if="!(step.part.collapsed ?? true)" class="timelineStepBody">
-                                  <toolMessage
-                                    v-model:collapsed="step.part.collapsed"
-                                    :tool="step.part.tool"
-                                    :durationMs="step.part.durationMs"
-                                    :directory="directory"
-                                    inTimeline
-                                    @copy="emit('copy', $event)" />
-                                </div>
-                              </template>
-                            </div>
-                          </template>
-                        </div>
-                      </div>
+                        </template>
+                      </trajectoryGraph>
                       <messageMarkdown
                         v-else-if="block.kind === 'textBubble'"
                         class="botReplyBubble"
@@ -400,7 +305,7 @@ const motionLimitMs = 3000;
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, watch, type ComponentPublicInstance } from "vue";
 import { defaultRangeExtractor, measureElement, observeElementRect, useVirtualizer, type VirtualItem } from "@tanstack/vue-virtual";
-import { IconAlertCircle, IconArrowBackUp, IconArrowDown, IconArrowUpRight, IconAt, IconAtom, IconChevronDown, IconChevronRight, IconChevronUp, IconCircleCheck, IconClock, IconCopy, IconCornerDownRight, IconFileDiff, IconGitFork, IconMessageForward, IconMovie, IconPencil, IconPhoto, IconPlugConnected, IconRefresh, IconRepeat, IconTerminal2, IconTool, IconTrash, IconUsersGroup, IconVector, IconX } from "@tabler/icons-vue";
+import { IconArrowBackUp, IconArrowDown, IconArrowUpRight, IconAt, IconAtom, IconChevronDown, IconChevronRight, IconChevronUp, IconClock, IconCopy, IconCornerDownRight, IconGitFork, IconMessageForward, IconMovie, IconPencil, IconPhoto, IconPlugConnected, IconRefresh, IconRepeat, IconTerminal2, IconTrash, IconUsersGroup, IconVector, IconX } from "@tabler/icons-vue";
 import { botTools, harnessTools, readToolTodoPlan, type TodoPlanPayload } from "@coda/bot";
 import { isBrowserTool, parseBrowserToolSession } from "@/components/builtinTools/browser/browserClient";
 import { mentionAssetType } from "@coda/contracts/agent/mentionSources";
@@ -409,6 +314,9 @@ import messageMarkdown from "@/components/messageMarkdown.vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import { isActiveImageGenTool } from "@/components/ui/imageGenMeta";
 import thinkingOrb from "@/components/ui/thinkingOrb.vue";
+import trajectoryGraph from "@/components/ui/trajectoryGraph/trajectoryGraph.vue";
+import { resolveToolLane } from "@/components/ui/trajectoryGraph/classify";
+import type { TrajectoryStep, TrajectorySummary } from "@/components/ui/trajectoryGraph/types";
 import { isMobile } from "@/lib/platform";
 import attachmentList from "../attachmentList.vue";
 import mentionContent from "../mentionContent.vue";
@@ -423,7 +331,7 @@ import { findBot, findBotByRef, formatBotTime } from "@/components/bot/botState"
 import { splitBotReplyBubbles } from "@/components/bot/botReplyBubbles";
 import { toolActionFromArgs, toolLabel } from "@/components/bot/botToolLabels";
 import { useMessageMotion } from "./messageMotion";
-import { extractDiffCounts, extractThinkingSnippet, formatDurationMs, formatHarnessMessageTime, formatToolStepTarget, isDiffTool, isTerminalTool } from "../harnessToolMeta";
+import { extractDiffCounts, extractThinkingSnippet, formatDurationMs, formatHarnessMessageTime, formatToolStepTarget } from "../harnessToolMeta";
 import { isLongQuoteText, splitLeadingQuotes } from "./quoteReply";
 
 const browserPanel = defineAsyncComponent(() => import("@/components/builtinTools/browser/browserPanel.vue"));
@@ -571,7 +479,14 @@ type VisibleMessageBlock =
   | { kind: "single"; key: string; part: AgentMessagePart; todoPlan?: TodoPlanPayload; messageStreaming?: boolean }
   | { kind: "textBubble"; key: string; partId: string; content: string; streaming: boolean; bubbleIndex: number; enterDelayMs: number; livePop: boolean }
   | { kind: "noticeGroup"; key: string; parts: ToolPart[] }
-  | { kind: "harnessProcess"; key: string; items: HarnessProcessItem[]; summary: HarnessProcessSummary }
+  | {
+    kind: "harnessProcess";
+    key: string;
+    items: HarnessProcessItem[];
+    summary: HarnessProcessSummary;
+    trajectorySteps: TrajectoryStep[];
+    trajectorySummary: TrajectorySummary;
+  }
   | { kind: "browserPreview"; key: string };
 
 type BubblePopState = { delay: number; done: boolean };
@@ -618,7 +533,6 @@ function settleAllPoppingBubbles() {
 
 const centeredNoticeCollapseLimit = 3;
 const expandedNoticeGroups = reactive(new Set<string>());
-const expandedTimelines = reactive(new Set<string>());
 const expandedUserQuotes = reactive(new Set<string>());
 
 function userQuoteParts(message: AgentMessage) {
@@ -843,11 +757,69 @@ function buildVisibleBlocks(message: AgentMessage): VisibleMessageBlock[] {
         durationLabel: formatDurationMs(part.durationMs),
       };
     });
+    const summary = buildProcessSummary(items, trailingLive);
+    const trajectorySteps: TrajectoryStep[] = items.map(item => {
+      if (item.kind === "thinking") {
+        const startedAt = item.part.startedAt;
+        const durationMs = item.part.durationMs ?? (item.part.duration !== undefined ? Math.round(item.part.duration * 1000) : undefined);
+        return {
+          key: item.key,
+          lane: "thinking",
+          kind: "thinking",
+          status: item.live ? "running" : "done",
+          label: item.live ? "正在思考" : "思考",
+          target: item.snippet || undefined,
+          targetMono: false,
+          duration: item.durationLabel || undefined,
+          durationMs,
+          startedAt,
+          endedAt: startedAt !== undefined && durationMs !== undefined && !item.live ? startedAt + durationMs : undefined,
+        };
+      }
+      const { tool } = item.part;
+      const action = toolActionFromArgs(tool.name, tool.args);
+      const startedAt = item.part.startedAt ?? tool.startedAt;
+      const durationMs = item.part.durationMs ?? tool.durationMs;
+      const status = tool.status === "running"
+        ? "running"
+        : tool.status === "error"
+          ? "error"
+          : tool.status === "interrupted"
+            ? "interrupted"
+            : "done";
+      return {
+        key: item.key,
+        lane: resolveToolLane(tool),
+        kind: "tool",
+        status,
+        label: toolLabel(tool.name, status === "running" ? "running" : "done", action) || tool.name || "工具调用",
+        target: item.target || undefined,
+        targetMono: true,
+        diff: item.diffCounts,
+        duration: item.durationLabel || undefined,
+        durationMs,
+        startedAt,
+        endedAt: startedAt !== undefined && durationMs !== undefined && status !== "running" ? startedAt + durationMs : undefined,
+      };
+    });
+    const trajectorySummary: TrajectorySummary = {
+      status: summary.status,
+      tickerKey: summary.tickerKey,
+      headline: summary.headline,
+      detail: summary.detail || undefined,
+      detailMono: summary.detailMono,
+      stepCountLabel: summary.stepCountLabel || undefined,
+      toolCount: summary.toolCount,
+      duration: summary.durationLabel || undefined,
+      diff: summary.hasDiff ? { added: summary.added, removed: summary.removed } : undefined,
+    };
     blocks.push({
       kind: "harnessProcess",
       key: `${message.id}:process:${processBuffer[0]!.id}`,
       items,
-      summary: buildProcessSummary(items, trailingLive),
+      summary,
+      trajectorySteps,
+      trajectorySummary,
     });
     processBuffer = [];
   };
@@ -943,36 +915,22 @@ function buildVisibleBlocks(message: AgentMessage): VisibleMessageBlock[] {
   return blocks;
 }
 
-function isTimelineExpanded(key: string): boolean {
-  return expandedTimelines.has(key);
-}
-
-function toggleTimeline(key: string, event: MouseEvent) {
-  if (expandedTimelines.has(key)) expandedTimelines.delete(key);
-  else expandedTimelines.add(key);
-  const rowEl = (event.currentTarget as HTMLElement | null)?.closest<HTMLDivElement>(".messageRow");
+function remeasureMessageRow(messageId: string) {
   void nextTick(() => {
-    if (rowEl) messageVirtualizer.value.measureElement(rowEl);
-  });
-}
-
-function toggleProcessPart(part: ThinkingPart | ToolPart, event: MouseEvent) {
-  part.collapsed = !(part.collapsed ?? true);
-  const rowEl = (event.currentTarget as HTMLElement | null)?.closest<HTMLDivElement>(".messageRow");
-  void nextTick(() => {
-    if (rowEl) messageVirtualizer.value.measureElement(rowEl);
+    const track = messageTrack.value;
+    if (!track) return;
+    for (const child of track.children) {
+      if (child instanceof HTMLDivElement && child.dataset.messageId === messageId) {
+        messageVirtualizer.value.measureElement(child);
+        break;
+      }
+    }
   });
 }
 
 // 思考仍在流式输出：它是这条回复的最后一段。
 function isThinkingLive(message: AgentMessage, partId: string): boolean {
   return Boolean(message.streaming) && message.parts?.at(-1)?.id === partId;
-}
-
-function timelineStepIcon(name: string) {
-  if (isDiffTool(name)) return IconFileDiff;
-  if (isTerminalTool(name)) return IconTerminal2;
-  return IconTool;
 }
 
 function buildProcessSummary(items: readonly HarnessProcessItem[], trailingLive: boolean): HarnessProcessSummary {
@@ -984,11 +942,13 @@ function buildProcessSummary(items: readonly HarnessProcessItem[], trailingLive:
   let added = 0;
   let removed = 0;
   let hasDiff = false;
+  let runningCount = 0;
   let runningTool: Extract<HarnessProcessItem, { kind: "tool" }> | undefined;
 
   for (const item of items) {
     if (item.kind === "thinking") {
       thinkingCount += 1;
+      if (item.live) runningCount += 1;
       if (item.part.duration !== undefined) {
         totalDurationMs += item.part.duration * 1000;
         hasDuration = true;
@@ -996,8 +956,12 @@ function buildProcessSummary(items: readonly HarnessProcessItem[], trailingLive:
       continue;
     }
     toolCount += 1;
-    if (item.part.tool.status === "running") runningTool = item;
-    else if (item.part.tool.status === "error" || item.part.tool.status === "interrupted") hasError = true;
+    if (item.part.tool.status === "running") {
+      runningCount += 1;
+      runningTool = item;
+    } else if (item.part.tool.status === "error" || item.part.tool.status === "interrupted") {
+      hasError = true;
+    }
     if (item.part.durationMs !== undefined) {
       totalDurationMs += item.part.durationMs;
       hasDuration = true;
@@ -1013,10 +977,11 @@ function buildProcessSummary(items: readonly HarnessProcessItem[], trailingLive:
 
   if (runningTool) {
     const action = toolActionFromArgs(runningTool.part.tool.name, runningTool.part.tool.args);
+    const parallel = runningCount >= 2;
     return {
       status: "running",
-      tickerKey: `tool:${runningTool.part.tool.id || runningTool.key}`,
-      headline: toolLabel(runningTool.part.tool.name, "running", action),
+      tickerKey: parallel ? `parallel:${runningCount}:${toolCount}` : `tool:${runningTool.part.tool.id || runningTool.key}`,
+      headline: parallel ? `并行执行 ${runningCount} 项` : toolLabel(runningTool.part.tool.name, "running", action),
       detail: runningTool.target,
       detailMono: true,
       stepCountLabel: toolCount > 0 ? `${toolCount} 步` : "",
@@ -2349,285 +2314,17 @@ const welcomeSuggestions = [
         }
       }
 
-      // Harness 执行时间线（§11.11）：与思考、单个工具同一种行——无底板，悬停才铺 fillSubtle；左侧 14px 图标位，
-      // 尾部是 tabular-nums 的增删行数、耗时与展开箭头；展开的步骤挂在图标中线的 1.5px 竖轨上。
-      .harnessTimeline {
-        display: flex;
-        flex-direction: column;
-        gap: var(--uiSpace2);
+      .processSingleThinking {
         min-width: 0;
+        padding: var(--uiSpace2) 0 var(--uiSpace4) var(--uiSpace6);
+        color: var(--uiTextSecondary);
+        font-size: var(--uiFontBodySm);
+        line-height: var(--uiLineBodySm);
+      }
 
-        .harnessTimelineToggle,
-        .timelineStepToggle {
-          display: flex;
-          align-items: center;
-          gap: var(--uiSpace8);
-          width: 100%;
-          min-width: 0;
-          min-height: 30px;
-          padding: var(--uiSpace4) var(--uiSpace8);
-          border: none;
-          border-radius: var(--uiRadiusSm);
-          background: transparent;
-          color: var(--uiTextSecondary);
-          font: inherit;
-          font-size: var(--uiFontBodySm);
-          line-height: var(--uiLineBodySm);
-          text-align: left;
-          cursor: pointer;
-          transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
-
-          &:hover {
-            background: var(--uiFillSubtle);
-            color: var(--uiTextPrimary);
-          }
-
-          &:focus-visible {
-            outline: none;
-            background: var(--uiFocusPlate);
-            color: var(--uiTextPrimary);
-          }
-        }
-
-        .harnessTimelineToggle {
-          .timelineLeading {
-            display: flex;
-            flex: 1;
-            align-items: center;
-            gap: var(--uiSpace8);
-            min-width: 0;
-          }
-
-          .timelinePulseDot {
-            position: relative;
-            flex-shrink: 0;
-            width: 6px;
-            height: 6px;
-            margin-inline: 4px;
-            border-radius: var(--uiRadiusFull);
-            background: var(--uiBrand);
-            animation: aiPulseCore var(--uiDurationPulse) var(--uiEaseInOut) infinite;
-
-            &::after {
-              content: "";
-              position: absolute;
-              inset: 0;
-              border-radius: inherit;
-              background: color-mix(in oklch, var(--uiBrand) 34%, transparent);
-              animation: aiPulseHalo var(--uiDurationPulse) var(--uiEaseOutExpo) infinite;
-            }
-          }
-
-          .timelineStatusIcon {
-            flex-shrink: 0;
-            width: 14px;
-            height: 14px;
-
-            &.done { color: var(--uiTextTertiary); }
-            &.error { color: var(--uiDangerIcon); }
-          }
-
-          .timelineTitle {
-            flex-shrink: 0;
-            font-weight: 500;
-            font-variant-numeric: tabular-nums;
-            white-space: nowrap;
-
-            &.shimmer {
-              background: linear-gradient(
-                90deg,
-                var(--uiTextSecondary) 0%,
-                var(--uiTextSecondary) 36%,
-                var(--uiTextPrimary) 50%,
-                var(--uiTextSecondary) 64%,
-                var(--uiTextSecondary) 100%
-              );
-              background-size: 220% 100%;
-              -webkit-background-clip: text;
-              background-clip: text;
-              -webkit-text-fill-color: transparent;
-              animation: aiThinkingShimmer var(--uiDurationShimmer) linear infinite;
-            }
-          }
-
-          .processTickerViewport {
-            position: relative;
-            flex: 1;
-            min-width: 0;
-            height: var(--uiLineBodySm);
-            overflow: hidden;
-          }
-
-          .processTickerLine {
-            position: absolute;
-            inset: 0;
-            display: flex;
-            align-items: center;
-            gap: var(--uiSpace8);
-            min-width: 0;
-          }
-
-          .timelineLatest {
-            min-width: 0;
-            overflow: hidden;
-            color: var(--uiTextTertiary);
-            font-family: var(--uiFontMono);
-            font-size: var(--uiFontLabel);
-            text-overflow: ellipsis;
-            white-space: nowrap;
-
-            &.proseSnippet {
-              font-family: var(--uiFontSans);
-            }
-          }
-
-          .timelineStats {
-            display: flex;
-            flex-shrink: 0;
-            align-items: center;
-            gap: var(--uiSpace8);
-            white-space: nowrap;
-          }
-        }
-
-        .timelineChevron,
-        .stepChevron {
-          flex-shrink: 0;
-          color: var(--uiTextTertiary);
-          transition: transform var(--uiDurationFast) var(--uiEaseStandard);
-
-          &.open { transform: rotate(90deg); }
-        }
-
-        .timelineDiffStats {
-          display: inline-flex;
-          align-items: center;
-          gap: var(--uiSpace4);
-          font-family: var(--uiFontMono);
-          font-size: var(--uiFontCaption);
-          line-height: var(--uiLineCaption);
-          font-weight: 600;
-          font-variant-numeric: tabular-nums;
-
-          .diffAdded { color: var(--uiDiffAddText); }
-          .diffRemoved { color: var(--uiDiffDelText); }
-        }
-
-        .timelineDuration {
-          flex-shrink: 0;
-          color: var(--uiTextTertiary);
-          font-size: var(--uiFontCaption);
-          line-height: var(--uiLineCaption);
-          font-variant-numeric: tabular-nums;
-        }
-
-        // 竖轨落在 14px 图标位的中线上（行内边距 8 + 图标半宽 7 - 线宽一半）。
-        .harnessTimelineSteps {
-          display: flex;
-          flex-direction: column;
-          gap: var(--uiSpace2);
-          margin-left: calc(var(--uiSpace8) + 7px - 0.75px);
-          padding-left: var(--uiSpace6);
-          border-left: 1.5px solid var(--uiBorderDefault);
-          animation: messageFade var(--uiDurationBase) var(--uiEaseOutExpo) both;
-        }
-
-        .harnessTimelineStep {
-          display: flex;
-          flex-direction: column;
-          gap: var(--uiSpace4);
-          min-width: 0;
-
-          .timelineStepToggle {
-            .stepIcon {
-              flex-shrink: 0;
-              color: var(--uiTextTertiary);
-            }
-
-            .stepName {
-              flex-shrink: 0;
-              max-width: 40%;
-              overflow: hidden;
-              font-weight: 500;
-              text-overflow: ellipsis;
-              white-space: nowrap;
-            }
-
-            .stepTarget {
-              flex: 1;
-              min-width: 0;
-              overflow: hidden;
-              color: var(--uiTextTertiary);
-              font-family: var(--uiFontMono);
-              font-size: var(--uiFontLabel);
-              text-overflow: ellipsis;
-              white-space: nowrap;
-
-              &.proseSnippet {
-                font-family: var(--uiFontSans);
-              }
-            }
-
-            .stepMeta {
-              display: flex;
-              flex-shrink: 0;
-              align-items: center;
-              gap: var(--uiSpace8);
-              margin-left: auto;
-              white-space: nowrap;
-            }
-
-            .stepStatus {
-              font-size: var(--uiFontCaption);
-              line-height: var(--uiLineCaption);
-              color: var(--uiDangerText);
-            }
-          }
-
-          &[data-status="error"] .timelineStepToggle .stepIcon,
-          &[data-status="interrupted"] .timelineStepToggle .stepIcon { color: var(--uiDangerIcon); }
-
-          .timelineStepBody {
-            min-width: 0;
-            padding: 0 0 var(--uiSpace6) var(--uiSpace8);
-
-            &.processThinkingBody {
-              color: var(--uiTextSecondary);
-              font-size: var(--uiFontBodySm);
-              line-height: var(--uiLineBodySm);
-            }
-          }
-        }
-
-        .processSingleThinking {
-          min-width: 0;
-          padding: var(--uiSpace2) 0 var(--uiSpace4) var(--uiSpace6);
-          color: var(--uiTextSecondary);
-          font-size: var(--uiFontBodySm);
-          line-height: var(--uiLineBodySm);
-        }
-
-        .processSingleTool {
-          min-width: 0;
-          padding: var(--uiSpace2) 0 var(--uiSpace4) var(--uiSpace4);
-        }
-
-        .processStatusRoll-enter-active,
-        .processStatusRoll-leave-active {
-          transition:
-            transform var(--uiDurationBase) var(--uiEaseOutExpo),
-            opacity var(--uiDurationFast) var(--uiEaseStandard);
-        }
-
-        .processStatusRoll-enter-from {
-          opacity: 0;
-          transform: translateY(100%);
-        }
-
-        .processStatusRoll-leave-to {
-          opacity: 0;
-          transform: translateY(-100%);
-        }
+      .processSingleTool {
+        min-width: 0;
+        padding: var(--uiSpace2) 0 var(--uiSpace4) var(--uiSpace4);
       }
     }
   }
@@ -2828,24 +2525,6 @@ const welcomeSuggestions = [
         background: none;
         -webkit-text-fill-color: currentColor;
         color: var(--uiTextSecondary);
-      }
-    }
-
-    .harnessTimeline .harnessTimelineToggle {
-      .timelinePulseDot,
-      .timelinePulseDot::after { animation: none; }
-      .timelinePulseDot::after { opacity: 0; }
-
-      .timelineTitle.shimmer {
-        animation: none;
-        background: none;
-        -webkit-text-fill-color: currentColor;
-        color: var(--uiTextPrimary);
-      }
-
-      .processStatusRoll-enter-active,
-      .processStatusRoll-leave-active {
-        transition: none;
       }
     }
   }

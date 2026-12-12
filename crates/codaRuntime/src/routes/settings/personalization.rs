@@ -352,7 +352,7 @@ pub(super) async fn embeddingModels(control: &Control, caller: &Caller) -> Reply
     guard::appRequest(caller)?;
     // 顺带触发原生单飞后台向量补齐（不阻塞响应；接力请求不触发本机离线自定义向量供应商）。
     if let Some(ref model) = control.model {
-        model.spawnIndexMemories(control.memory.clone(), caller.allowLocalCustom());
+        control.memory.spawnIndexMemories(model, caller.allowLocalCustom(), None);
     }
 
     let relayOnly = matches!(caller.source, RequestSource::Relay(_));

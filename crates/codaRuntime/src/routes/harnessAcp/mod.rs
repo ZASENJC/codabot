@@ -5,6 +5,9 @@
 //! 所有路由接受可选查询参数 `vendor=agy|dsh|codex`（缺省 `agy`，非法值 `400 ACP_VENDOR_INVALID`）选中对应供应商的中枢，
 //! 事件流也按供应商分开。
 
+mod kernels;
+pub(super) use kernels::Kernels;
+
 use super::{Caller, Control, Fail, Out, guard};
 use crate::{
     events::{self, StreamKind},
@@ -15,7 +18,7 @@ use axum::{
     http::{Method, StatusCode, header, request::Parts},
 };
 use coda_harness::acp::{
-    AcpError, AcpVendorId, KernelHub,
+    AcpError, AcpVendorId,
     api::{
         AcpAuthRequest, AcpCloseSessionRequest, AcpCreateSessionRequest, AcpElicitReplyRequest,
         AcpListSessionsRequest, AcpOpenSessionRequest, AcpPermissionReplyRequest, AcpPromptRequest,
@@ -215,11 +218,6 @@ fn vendorFromQuery(parts: &Parts) -> Result<AcpVendorId, Fail> {
     }
 }
 
-/// 选中供应商对应的中枢。
-fn selectHub(control: &Control, parts: &Parts) -> Result<KernelHub, Fail> {
-    Ok(control.acpHub(vendorFromQuery(parts)?))
-}
-
 pub(super) async fn handle(
     op: Op,
     control: &Control,
@@ -228,7 +226,12 @@ pub(super) async fn handle(
     body: Body,
 ) -> Result<Out, Fail> {
     guard::strictLocal(caller)?;
-    let hub = selectHub(control, parts)?;
+    let hub = control.kernels.hub(
+        vendorFromQuery(parts)?,
+        &control.data,
+        control.model.as_ref(),
+        &control.toolkits,
+    );
     match op {
         Op::Status => {
             let probeConnect = queryFlag(parts, "connect") != Some("0");

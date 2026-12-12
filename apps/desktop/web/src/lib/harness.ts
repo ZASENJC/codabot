@@ -35,6 +35,7 @@ import glowField from "@/components/ui/glowField.vue";
 import imageEditor from "@/components/ui/imageEditor/index.vue";
 import imageGenCard from "@/components/ui/imageGenCard.vue";
 import spinnerIcon from "@/components/ui/spinnerIcon.vue";
+import trajectoryGraph from "@/components/ui/trajectoryGraph/trajectoryGraph.vue";
 import dropdownMenu from "@/components/ui/dropdownMenu.vue";
 import dropdownItem from "@/components/ui/dropdownItem.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
@@ -141,18 +142,50 @@ const remote: HarnessRemoteBridge = {
   startFileDrag: async paths => { await remoteRequest("POST", "/stages/drag", { paths }); },
 };
 
+// ACP 单次请求的客户端兜底超时：覆盖后端冷启动、模型目录拉取与 RPC 耗时，同时防止连接异常时界面无限转圈。
+function acpRequestTimeoutMs(path: string): number {
+  const clean = path.split("?", 1)[0] ?? "";
+  if (clean === "/auth") return 330_000;
+  // 冷启动可能串行等待初始化、目录、建线程与 turn/start，单轮合计可超过 110 秒。
+  if (clean.endsWith("/prompt")) return 150_000;
+  if (
+    clean === "/status"
+    || clean === "/sessions/list"
+    || clean === "/sessions/create"
+    || clean === "/sessions/open"
+    || clean.endsWith("/fork")
+  ) {
+    return 90_000;
+  }
+  return 45_000;
+}
+
 const acp: HarnessAcpBridge = {
   async request<T>(method: "GET" | "POST" | "PATCH" | "DELETE", path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
     const headers: Record<string, string> = remoteHeaders();
     if (body !== undefined) headers["Content-Type"] = "application/json";
+    const timeoutSignal = AbortSignal.timeout(acpRequestTimeoutMs(path));
+    const requestSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
     let response: Response;
     try {
-      response = await fetch(`${harnessAcpApiBase}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal });
+      response = await fetch(`${harnessAcpApiBase}${path}`, {
+        method,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: requestSignal,
+      });
     } catch (error) {
       if (signal?.aborted) throw error;
+      if (timeoutSignal.aborted) {
+        throw Object.assign(new Error("请求本机服务超时，请稍后重试"), { status: 0, code: "TIMEOUT" }) as HarnessAcpRequestError;
+      }
       throw Object.assign(new Error("无法连接本机服务，请稍后重试"), { status: 0, code: "" }) as HarnessAcpRequestError;
     }
     const result = await response.json().catch(() => null) as { code?: unknown; data?: T; message?: unknown } | null;
+    if (signal?.aborted) throw signal.reason;
+    if (timeoutSignal.aborted) {
+      throw Object.assign(new Error("请求本机服务超时，请稍后重试"), { status: 0, code: "TIMEOUT" }) as HarnessAcpRequestError;
+    }
     if (!response.ok) {
       const message = typeof result?.message === "string" && result.message ? result.message : `ACP 请求失败（${response.status}）`;
       throw Object.assign(new Error(message), { status: response.status, code: envelopeCode(result) }) as HarnessAcpRequestError;
@@ -278,6 +311,7 @@ function createHarnessHost(): HarnessHost {
       messageMarkdown,
       browserPane: defineAsyncComponent(() => import("@/components/builtinTools/browser/browserSidebarPane.vue")),
       browserPreview: defineAsyncComponent(() => import("@/components/builtinTools/browser/browserPanel.vue")),
+      trajectoryGraph,
     },
   };
 }

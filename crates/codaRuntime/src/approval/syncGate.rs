@@ -20,10 +20,10 @@ pub struct GateTicket {
 /// 信任门的数据面，由宿主按 Harness 中枢实现；未启用 `harness` 的构建没有实现，信任门即为空操作。
 #[async_trait]
 pub trait SyncGate: Send + Sync {
-    /// 工作区所属绑定是否有待审项（纯内存，无 I/O）。
-    fn hasPending(&self, workspace: &str) -> bool;
+    /// 宿主不可用时必须返回错误，不能将未知状态解释为没有待审项。
+    fn hasPending(&self, workspace: &str) -> Result<bool, String>;
     /// 拼出授权卡；没有待审项返回 `None`。
-    async fn card(&self, workspace: &str) -> Option<GateTicket>;
+    async fn card(&self, workspace: &str) -> Result<Option<GateTicket>, String>;
     /// 主人确认后把卡上的待审项标为已审；期间出现变化时返回原因。
     async fn approve(&self, ticket: &GateTicket) -> Result<(), String>;
 }
@@ -51,13 +51,13 @@ impl TurnApproval {
         let Some(gate) = self.host.syncGate() else {
             return Ok(());
         };
-        if !gate.hasPending(workspace) {
+        if !gate.hasPending(workspace).map_err(super::denied)? {
             return Ok(());
         }
         // 并行调用只弹一张卡：后到者等前者确认后再复查。
         let serial = serialOf(&self.state);
         let _turn = serial.lock().await;
-        let Some(ticket) = gate.card(workspace).await else {
+        let Some(ticket) = gate.card(workspace).await.map_err(super::denied)? else {
             return Ok(());
         };
         let Some(question) = &self.question else {

@@ -327,7 +327,7 @@ impl Operation {
                 }
                 if event["type"] == "stats" && self.target != EventTarget::Single {
                     let (work, leaf) = self.handles.history.view()?;
-                    event["stats"] = work.detail("", leaf.as_deref())?["stats"].clone();
+                    event["stats"] = crate::history::work::branchStats(&work.branch(leaf.as_deref())?);
                 }
                 self.host.emit(event).await?;
             }

@@ -123,25 +123,13 @@ impl TemporaryDriver for DesktopHost {
         &self,
         _: &RequestContext,
         s: &TemporarySession,
-        cancel: &CancellationToken,
+        _: &CancellationToken,
     ) -> SingleResult<Vec<ToolDescriptor>> {
-        let policy = Arc::new(BotPolicy::start().map_err(|e| public(e.into()))?);
         catalog::singleDescriptors(
-            catalog::SingleProbe {
-                data: self.data.clone(),
-                bots: self.bots.clone(),
-                bundleTools: self.bundleTools.clone(),
-                protectedRoots: self.protectedRoots.clone(),
-                profile: s.profile.clone(),
-                policy,
-                target: RunTarget {
-                    sessionId: s.historyId.clone(),
-                    runId: s.id.to_string(),
-                },
-                plugins: self.plugins.clone(),
-            },
+            self.catalogRoots(),
+            s.profile.clone(),
+            self.plugins.clone(),
             &s.references,
-            cancel,
         )
         .await
         .map_err(public)
@@ -192,19 +180,10 @@ impl TemporaryDriver for DesktopHost {
         }
         let policy = Arc::new(BotPolicy::start().map_err(|e| public(e.into()))?);
         let page = Arc::new(Page(run.clone()));
-        let accountScope = if self.plugins.is_some() {
-            crate::plugins::currentAccountScope(self.account().map(Arc::as_ref)).await
-        } else {
-            None
-        };
         let input = catalog::CatalogInput {
             standing: None,
-            data: self.data.clone(),
-            bots: self.bots.clone(),
+            scope: catalog::Scope::capture(self, None).await,
             file: None,
-            bundleTools: self.bundleTools.clone(),
-            protectedRoots: self.protectedRoots.clone(),
-            openDocuments: self.openDocuments(),
             profile: s.profile.clone(),
             target: RunTarget {
                 sessionId: s.historyId.clone(),
@@ -226,24 +205,12 @@ impl TemporaryDriver for DesktopHost {
                 singleQuestion: Some(page.clone()),
                 ..Default::default()
             }),
-            canvas: None,
-            connectionId: None,
             ownerWords: vec![],
             loadedGroups: vec![],
             delegation: None,
-            mcp: None,
             allowedTools: None,
             collab: None,
-            plugins: self.plugins.clone(),
-            pageControl: None,
-            resolveDirectory: None,
-            checkWorkbench: None,
-            checkScience: None,
             pinnedWorkPage: None,
-            accountScope,
-            host: None,
-            source: context.source.clone(),
-            lease: context.lease.clone(),
             initialGuard: Default::default(),
             goal: None,
             services: None,
@@ -262,7 +229,15 @@ impl TemporaryDriver for DesktopHost {
         let opened = catalog::single(input, &s.references, clients, Some(page), &cancel)
             .await
             .map_err(public)?;
-        let descriptors:Vec<Value>=opened.descriptors.iter().map(|d|json!({"name":d["name"],"description":d["description"],"parameters":d["parameters"]})).collect();
+        let descriptors = opened
+            .tools
+            .iterDescriptors()
+            .map(|d| json!({
+                "name": d["name"],
+                "description": d["description"],
+                "parameters": d["parameters"]
+            }))
+            .collect();
         if serde_json::to_value(expected).map_err(|e| public(e.into()))?
             != Value::Array(descriptors)
         {

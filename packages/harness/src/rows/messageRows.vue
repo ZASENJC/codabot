@@ -90,8 +90,40 @@
     <template v-else>
       <div class="convAssistantBody">
         <template v-for="block in assistantBlocks(msg)" :key="block.key">
-          <!-- 思考与执行过程：默认全部折叠，标题纵向滚动显示当前思考/执行状态，点击展开完整步骤 -->
-          <div v-if="block.kind === 'process'" class="convProcess">
+          <!-- 思考与执行过程：宿主提供多轨轨迹图时按内容样式分流串联（运行中自动展开限高窗、结束后自动折叠），旧宿主回退单轨列表 -->
+          <component
+            :is="trajectoryGraph"
+            v-if="block.kind === 'process' && trajectoryGraph"
+            :steps="block.trajectorySteps"
+            :summary="block.trajectorySummary">
+            <template #stepDetail="{ index }">
+              <template v-if="block.items[index]">
+                <div
+                  v-if="block.items[index]!.kind === 'thinking'"
+                  class="convProcessSingleThinking"
+                  :class="{ plain: !messageMarkdown }">
+                  <component
+                    :is="messageMarkdown"
+                    v-if="messageMarkdown"
+                    :content="block.items[index]!.text"
+                    :streaming="block.items[index]!.live"
+                    :directory="directory"
+                    :remoteImages="false" />
+                  <template v-else>{{ block.items[index]!.text }}</template>
+                </div>
+                <toolStep
+                  v-else
+                  :tool="block.items[index]!.tool"
+                  :directory="directory"
+                  inTimeline
+                  bodyOnly
+                  open
+                  @openFile="emit('openFile', $event)"
+                  @openImage="openImagePreview($event.src, $event.title)" />
+              </template>
+            </template>
+          </component>
+          <div v-else-if="block.kind === 'process'" class="convProcess">
             <button type="button" class="convRow" data-quote-skip="1" :aria-expanded="isBlockOpen(block.key)" @click="toggleBlock(block.key)">
               <span v-if="block.summary.status === 'running'" class="rowPulse" aria-hidden="true" />
               <icon-alert-circle v-else-if="block.summary.status === 'failed'" class="rowIcon error" :size="14" aria-hidden="true" />
@@ -325,7 +357,7 @@ const emit = defineEmits<{
   delete: [msg: RowMessage];
 }>();
 
-const { appMode, pane, remote, toast, components: { actionButton, messageMarkdown, imageEditor, browserPreview } } = useHost();
+const { appMode, pane, remote, toast, components: { actionButton, messageMarkdown, imageEditor, browserPreview, trajectoryGraph } } = useHost();
 // 分屏时 Harness 在非活动分区里仍在屏上，浏览器小窗照常刷新。
 const browserPreviewActive = computed(() => pane?.isVisible() ?? appMode.value === "harness");
 // 思考、工具与过程块的展开状态（按块的 key）；默认全部折叠，点击后再展开。
@@ -600,7 +632,7 @@ function messageContentFingerprint(msg: RowMessage): string {
       out += `k${part.text.length}:${part.text.slice(-16)}:${part.startedAt ?? 0}:${part.endedAt ?? 0}:${part.live ?? ""};`;
     } else if (part.type === "tool") {
       const t = part.tool;
-      out += `u${t.toolCallId}:${t.name}:${t.title}:${t.status}:${toolArgsFingerprint(t.args)}:${t.output?.length ?? 0}:${t.diffs?.length ?? 0}:${t.locations?.length ?? 0}:${t.locationDetails?.length ?? 0}:${t.media?.length ?? 0}:${t.resourceLinks?.length ?? 0}:${part.live ?? ""};`;
+      out += `u${t.toolCallId}:${t.name}:${t.title}:${t.status}:${t.lane ?? ""}:${t.startedAt ?? 0}:${t.endedAt ?? 0}:${toolArgsFingerprint(t.args)}:${t.output?.length ?? 0}:${t.diffs?.length ?? 0}:${t.locations?.length ?? 0}:${t.locationDetails?.length ?? 0}:${t.media?.length ?? 0}:${t.resourceLinks?.length ?? 0}:${part.live ?? ""};`;
     } else if (part.type === "media") {
       out += `m${part.media.kind}:${part.media.data.length};`;
     } else {

@@ -6,8 +6,8 @@ mod servers;
 
 use super::{Caller, Control, Fail, Out, Reply, guard, unavailable};
 use crate::{
-    dispatch::{LocaleService, RequestSource},
-    registry::control::handleControlRoute,
+    mcpServer::control::handleControlRoute,
+    request::{LocaleService, RequestSource},
     turn::TurnError,
 };
 use axum::{

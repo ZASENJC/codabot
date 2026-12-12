@@ -1,22 +1,19 @@
 use super::*;
 use crate::{
     approval::ApprovedCall,
-    files::{FilePolicy, ImageOptions, WorkspaceFiles, WorkspaceMode},
+    files::{FilePolicyProvider, ImageOptions, WorkspaceFiles},
     memory::{MemoryContext, MemoryEmbedder, MemoryStore},
     shell::{ShellMode, ShellRequest, runShell, services},
 };
 use coda_contracts::KernelToolResult;
 use std::path::PathBuf;
 
-pub struct DriverFilePolicy {
-    pub mode: WorkspaceMode,
-    pub protectedPaths: Vec<PathBuf>,
-    pub openDocuments: Vec<PathBuf>,
-    pub builtinSkills: Vec<String>,
-}
+// 保留已有的驱动侧导出路径。
+pub use crate::files::FilePolicySnapshot as DriverFilePolicy;
+
 pub struct FileExecutor {
     pub files: Arc<WorkspaceFiles>,
-    pub policy: Arc<dyn Fn() -> Result<DriverFilePolicy> + Send + Sync>,
+    pub policy: FilePolicyProvider,
     pub image: ImageOptions,
 }
 fn finished(approved: &ApprovedCall, result: Result<Value>) -> Result<KernelToolResult> {
@@ -43,12 +40,7 @@ impl ApprovedExecutor for FileExecutor {
                 .execute(
                     approved.name(),
                     approved.params(),
-                    &FilePolicy {
-                        mode: current.mode,
-                        protectedPaths: &current.protectedPaths,
-                        openDocuments: &current.openDocuments,
-                        builtinSkills: &current.builtinSkills,
-                    },
+                    &current.asPolicy(),
                     &image,
                     &cancel,
                 )

@@ -476,18 +476,98 @@ fn isDividerLine(line: &str) -> bool {
 fn isBarGlyph(c: char) -> bool {
     matches!(
         c,
-        '█' | '▓' | '▒' | '░' | '▉' | '▊' | '▋' | '▌' | '▍' | '▎' | '▏' | '▆' | '▇' | '▅' | '▄' | '▃' | '▂' | '▁' | '━' | '─' | '╸' | '╺' | '■' | '□' | '▪' | '▫'
+        '\u{2500}'..='\u{257F}'
+            | '\u{2580}'..='\u{259F}'
+            | '\u{2800}'..='\u{28FF}'
+            | '\u{1FB00}'..='\u{1FB9F}'
+            | '|'
+            | '｜'
+            | '¦'
+            | '‖'
+            | '■'
+            | '□'
+            | '▪'
+            | '▫'
+            | '▬'
+            | '▭'
+            | '▮'
+            | '▯'
+            | '▰'
+            | '▱'
+            | '●'
+            | '○'
+            | '◉'
+            | '◎'
+            | '•'
+            | '◦'
+            | '·'
+            | '∙'
+            | '⋅'
+            | '◆'
+            | '◇'
+            | '▲'
+            | '△'
+            | '▴'
+            | '▸'
+            | '▼'
+            | '▽'
+            | '▾'
+            | '⬛'
+            | '⬜'
     )
+}
+
+fn hasLabelText(text: &str) -> bool {
+    text.chars().any(char::is_alphanumeric)
 }
 
 fn isBarOnlyLine(line: &str) -> bool {
     let trimmed = line.trim();
-    !trimmed.is_empty() && trimmed.chars().all(|c| isBarGlyph(c) || c.is_whitespace())
+    !trimmed.is_empty()
+        && trimmed
+            .chars()
+            .all(|c| isBarGlyph(c) || c.is_whitespace() || matches!(c, '[' | ']'))
 }
 
-/// 解析一行里的百分比表达：`24% used`、`67% remaining`、`67% left`（可前导进度条字符或标签）。
-/// 返回 `(前缀标签（如有）, 百分比数值, 是否为剩余语义)`。
-fn parsePercentLine(line: &str) -> Option<(Option<String>, f64, bool)> {
+fn cleanInlineLabel(raw: &str) -> Option<String> {
+    let mut s = raw.trim_matches(|c: char| c.is_whitespace() || isBarGlyph(c));
+    // 剥离尾部可能包裹进度条的方括号片段（如 `Current session [████|███]`）
+    loop {
+        let trimmedEnd = s.trim_end_matches(|c: char| c.is_whitespace() || isBarGlyph(c));
+        if let Some(beforeClose) = trimmedEnd.strip_suffix(']')
+            && let Some(openIdx) = beforeClose.rfind('[')
+            && !hasLabelText(&beforeClose[openIdx + 1..])
+        {
+            s = beforeClose[..openIdx].trim_matches(|c: char| c.is_whitespace() || isBarGlyph(c));
+            continue;
+        }
+        s = trimmedEnd;
+        break;
+    }
+    hasLabelText(s).then(|| clipChars(&redactEmails(s), 80))
+}
+
+fn matchKeywordPrefix<'a>(text: &'a str, keyword: &str) -> Option<&'a str> {
+    let head = text.get(..keyword.len())?;
+    if !head.eq_ignore_ascii_case(keyword) {
+        return None;
+    }
+    let rest = &text[keyword.len()..];
+    if rest.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) {
+        return None;
+    }
+    Some(rest)
+}
+
+struct ParsedPercentLine<'a> {
+    inlineLabel: Option<String>,
+    percent: f64,
+    isRemaining: bool,
+    inlineTail: &'a str,
+}
+
+/// 解析一行里的百分比表达：`24% used`、`67% remaining`、`67% left`（可前导进度条字符或标签，尾部可附重置说明）。
+fn parsePercentLine(line: &str) -> Option<ParsedPercentLine<'_>> {
     let bytes = line.as_bytes();
     let mut pos = 0;
     while let Some(rel) = line[pos..].find('%') {
@@ -499,22 +579,19 @@ fn parsePercentLine(line: &str) -> Option<(Option<String>, f64, bool)> {
             .map_or(0, |i| i + trimmedBefore[i..].chars().next().map_or(1, char::len_utf8));
         let numStr = &trimmedBefore[numStart..];
         let after = line[pctIdx + 1..].trim_start();
-        let afterLower = after.to_ascii_lowercase();
-        let kind = if afterLower.starts_with("used") {
-            Some(false)
-        } else if afterLower.starts_with("left") || afterLower.starts_with("remaining") {
-            Some(true)
-        } else {
-            None
-        };
-        if let (Some(isRemaining), Ok(val)) = (kind, numStr.parse::<f64>())
+        let matched = matchKeywordPrefix(after, "used")
+            .map(|rest| (false, rest))
+            .or_else(|| matchKeywordPrefix(after, "left").map(|rest| (true, rest)))
+            .or_else(|| matchKeywordPrefix(after, "remaining").map(|rest| (true, rest)));
+        if let (Some((isRemaining, rest)), Ok(val)) = (matched, numStr.parse::<f64>())
             && (0.0..=100.0).contains(&val)
         {
-            let prefix = trimmedBefore[..numStart]
-                .trim_matches(|c: char| c.is_whitespace() || isBarGlyph(c))
-                .trim();
-            let inlineLabel = (!prefix.is_empty()).then(|| prefix.to_owned());
-            return Some((inlineLabel, val, isRemaining));
+            return Some(ParsedPercentLine {
+                inlineLabel: cleanInlineLabel(&trimmedBefore[..numStart]),
+                percent: val,
+                isRemaining,
+                inlineTail: rest,
+            });
         }
         pos = pctIdx + 1;
         if pos >= bytes.len() {
@@ -524,36 +601,100 @@ fn parsePercentLine(line: &str) -> Option<(Option<String>, f64, bool)> {
     None
 }
 
-/// 切出 Claude Code `/usage` 面板的正文行区间。
-fn extractUsageBody(contents: &str) -> Option<Vec<&str>> {
-    let lines: Vec<&str> = contents.split('\n').collect();
-    let headerIdx = lines.iter().position(|line| isTabHeaderLine(line));
-    let footerIdx = lines.iter().rposition(|line| isUsageFooterLine(line));
+fn isResetPhrase(lower: &str) -> bool {
+    lower.contains("reset") || lower.starts_with("refreshes ") || lower.starts_with("renews ")
+}
 
-    let start = match headerIdx {
-        Some(idx) => idx + 1,
-        None => {
-            // 窄终端可能折行或滚出标签行：有底栏 + 明显 usage 内容时兜底
-            let footer = footerIdx?;
-            let hasMarker = lines[..footer].iter().any(|l| {
-                let lower = l.to_ascii_lowercase();
-                lower.contains("current session")
-                    || lower.contains("current week")
-                    || lower.contains("the usage page")
-                    || lower.contains("loading usage")
-                    || lower.contains("extra usage")
-            });
-            if !hasMarker {
-                return None;
+fn applySubLine(sub: &str, resetText: &mut Option<String>, description: &mut Option<String>) -> bool {
+    let mut cleaned = sub
+        .trim_start_matches(|c: char| {
+            c.is_whitespace() || isBarGlyph(c) || matches!(c, '-' | '–' | '—' | ',' | ';' | ':')
+        })
+        .trim_end_matches(|c: char| c.is_whitespace() || isBarGlyph(c));
+    if let Some(inner) = cleaned.strip_prefix('(').and_then(|t| t.strip_suffix(')')) {
+        cleaned = inner.trim();
+    }
+    if cleaned.is_empty() {
+        return false;
+    }
+    let lower = cleaned.to_ascii_lowercase();
+    if !(isResetPhrase(&lower) || lower.contains("spent") || cleaned.contains('$')) {
+        return false;
+    }
+    if let Some((left, right)) = cleaned.split_once('·') {
+        let left = left.trim();
+        let right = right.trim();
+        let leftLower = left.to_ascii_lowercase();
+        let rightLower = right.to_ascii_lowercase();
+        if isResetPhrase(&rightLower) {
+            if !left.is_empty() {
+                *description = Some(redactEmails(left));
             }
-            lines[..footer]
-                .iter()
-                .rposition(|l| isDividerLine(l))
-                .map_or(0, |d| d + 1)
+            *resetText = Some(redactEmails(right));
+        } else if isResetPhrase(&leftLower) {
+            *resetText = Some(redactEmails(left));
+            if !right.is_empty() {
+                *description = Some(redactEmails(right));
+            }
+        } else {
+            *resetText = Some(redactEmails(cleaned));
         }
+    } else if isResetPhrase(&lower) {
+        *resetText = Some(redactEmails(cleaned));
+    } else {
+        *description = Some(redactEmails(cleaned));
+    }
+    true
+}
+
+fn isUsageMarker(line: &str) -> bool {
+    let trimmed = line.trim_start_matches(|c: char| c.is_whitespace() || isBarGlyph(c));
+    let lower = trimmed.to_ascii_lowercase();
+    lower.starts_with("current session")
+        || lower.starts_with("current week")
+        || lower.starts_with("extra usage")
+        || lower.contains("the usage page")
+        || lower.contains("loading usage")
+        || lower.contains("fetching usage")
+        || lower.contains("loading rate limit")
+}
+
+/// 就绪判定和额度解析共用同一段正文，排除底部 Session 费用汇总。
+fn extractUsageBody(contents: &str) -> Option<Vec<&str>> {
+    let lines: Vec<_> = contents.lines().collect();
+    let edge = lines
+        .iter()
+        .rposition(|line| isUsageFooterLine(line) || isTabHeaderLine(line))?;
+    let hasFooter = isUsageFooterLine(lines[edge]);
+    let mut panel = if hasFooter {
+        lines[..edge].rsplit(|line| isUsageFooterLine(line)).next()?
+    } else {
+        &lines[edge..]
     };
-    let end = footerIdx.filter(|&f| f >= start).unwrap_or(lines.len());
-    Some(lines[start..end].to_vec())
+    let lastMarker = panel.iter().rposition(|line| isUsageMarker(line)).unwrap_or(0);
+    if let Some(stats) = (lastMarker..panel.len()).find(|&i| isSessionStatsHeader(panel, i)) {
+        panel = &panel[..stats];
+    }
+    // 先跳过底框，再从底部确定正文的上边界。旧对话中也可能出现类似标题的 Usage status。
+    let last = panel.iter().rposition(|line| !line.trim().is_empty() && !isDividerLine(line))?;
+    let start = panel[..last]
+        .iter()
+        .rposition(|line| isDividerLine(line))
+        .map_or(0, |i| i + 1);
+    let section = &panel[start..=last];
+    if let Some(title) = section.iter().rposition(|line| isTabHeaderLine(line)) {
+        return Some(section[title + 1..].to_vec());
+    }
+    // 标题与正文之间也可能有横线。只接受紧邻的标题，不跨过其他文字。
+    let preceding = panel[..start].iter().rfind(|line| !line.trim().is_empty() && !isDividerLine(line));
+    if preceding.is_some_and(|line| isTabHeaderLine(line)) {
+        return Some(section.to_vec());
+    }
+    if !hasFooter {
+        return None;
+    }
+    let marker = section.iter().position(|line| isUsageMarker(line))?;
+    Some(section[marker..].to_vec())
 }
 
 /// 判断当前屏幕上的 Claude Code `/usage` 面板是否已打开、加载中或已稳定。
@@ -562,12 +703,7 @@ pub fn inspectClaudeUsageScreen(contents: &str) -> ClaudeUsageScreenState {
     let Some(body) = extractUsageBody(contents) else {
         return ClaudeUsageScreenState::Closed;
     };
-    let quotaEnd = (0..body.len())
-        .find(|&idx| isSessionStatsHeader(&body, idx))
-        .unwrap_or(body.len());
-    let slice = &body[..quotaEnd];
-
-    if slice
+    if body
         .iter()
         .any(|line| parsePercentLine(line).is_some() || isNoticeLine(line))
     {
@@ -587,11 +723,7 @@ pub fn parseClaudeUsageScreen(
     let mut buckets: Vec<QuotaBucket> = Vec::new();
     let mut rawLines: Vec<String> = Vec::new();
 
-    // 截掉底部的单会话本地费用汇总（`Session / Estimated cost: ...`），它不是账号额度
-    let quotaEnd = (0..body.len())
-        .find(|&idx| isSessionStatsHeader(&body, idx))
-        .unwrap_or(body.len());
-    let slice = &body[..quotaEnd];
+    let slice = body.as_slice();
 
     for line in slice {
         let trimmed = line.trim();
@@ -611,50 +743,40 @@ pub fn parseClaudeUsageScreen(
     let mut i = 0;
     while i < slice.len() {
         let line = slice[i];
-        if let Some((inlineLabel, pct, isRemaining)) = parsePercentLine(line) {
-            let label = inlineLabel.or_else(|| findBucketLabel(slice, i)).unwrap_or_else(|| {
-                format!("额度窗口 {}", buckets.len() + 1)
-            });
-            let (remainingFraction, usedPercent) = if isRemaining {
-                let rem = (pct / 100.0).clamp(0.0, 1.0);
+        if let Some(parsed) = parsePercentLine(line) {
+            let label = findBucketLabel(&slice[..i], parsed.inlineLabel)
+                .unwrap_or_else(|| format!("额度窗口 {}", buckets.len() + 1));
+            let (remainingFraction, usedPercent) = if parsed.isRemaining {
+                let rem = (parsed.percent / 100.0).clamp(0.0, 1.0);
                 (Some(rem), Some(((1.0 - rem) * 100.0).clamp(0.0, 100.0)))
             } else {
-                let used = pct.clamp(0.0, 100.0);
+                let used = parsed.percent.clamp(0.0, 100.0);
                 (Some((1.0 - used / 100.0).clamp(0.0, 1.0)), Some(used))
             };
             let window = normalizeWindow("", &label);
 
             let mut resetText: Option<String> = None;
             let mut description: Option<String> = None;
+            applySubLine(parsed.inlineTail, &mut resetText, &mut description);
             let mut nextIdx = i + 1;
-            while nextIdx < slice.len() && nextIdx <= i + 2 {
+            while nextIdx < slice.len() && nextIdx <= i + 3 {
                 let sub = slice[nextIdx].trim();
                 if sub.is_empty() || isDividerLine(sub) || isNoticeLine(sub) || parsePercentLine(sub).is_some() {
                     break;
                 }
-                let lower = sub.to_ascii_lowercase();
-                if lower.contains("reset") || lower.contains("spent") || sub.contains('$') {
-                    if let Some((left, right)) = sub.split_once('·') {
-                        let left = left.trim();
-                        let right = right.trim();
-                        if right.to_ascii_lowercase().contains("reset") {
-                            if !left.is_empty() {
-                                description = Some(redactEmails(left));
-                            }
-                            resetText = Some(redactEmails(right));
-                        } else if left.to_ascii_lowercase().contains("reset") {
-                            resetText = Some(redactEmails(left));
-                            if !right.is_empty() {
-                                description = Some(redactEmails(right));
-                            }
-                        } else {
-                            resetText = Some(redactEmails(sub));
-                        }
-                    } else if lower.contains("reset") {
-                        resetText = Some(redactEmails(sub));
-                    } else {
-                        description = Some(redactEmails(sub));
-                    }
+                if isBarOnlyLine(sub) || !hasLabelText(sub) {
+                    nextIdx += 1;
+                    continue;
+                }
+                if applySubLine(sub, &mut resetText, &mut description) {
+                    nextIdx += 1;
+                } else if let Some(existing) = resetText.as_mut()
+                    && sub.starts_with('(')
+                    && sub.ends_with(')')
+                    && !sub.contains('%')
+                {
+                    existing.push(' ');
+                    existing.push_str(&redactEmails(sub));
                     nextIdx += 1;
                 } else {
                     break;
@@ -716,27 +838,38 @@ pub fn parseClaudeUsageScreen(
     }
 }
 
-fn findBucketLabel(lines: &[&str], percentIdx: usize) -> Option<String> {
-    let mut j = percentIdx;
-    let mut steps = 0usize;
-    while j > 0 && steps < 3 {
-        j -= 1;
-        steps += 1;
-        let trimmed = lines[j].trim();
-        if trimmed.is_empty() || isDividerLine(trimmed) || isBarOnlyLine(trimmed) {
-            continue;
+fn findBucketLabel(lines: &[&str], inlineLabel: Option<String>) -> Option<String> {
+    // 百分比同行与独占一行的标签走同一条折行路径，不跨过上一个额度窗口。
+    let mut above = lines
+        .iter()
+        .rev()
+        .take(6)
+        .filter(|line| hasLabelText(line))
+        .map_while(|line| {
+            let lower = line.trim().to_ascii_lowercase();
+            if isTabHeaderLine(line)
+                || isNoticeLine(line)
+                || isResetPhrase(&lower)
+                || lower.contains("spent")
+                || parsePercentLine(line).is_some()
+            {
+                return None;
+            }
+            cleanInlineLabel(line)
+        });
+    let label = inlineLabel.or_else(|| above.next())?;
+    if label.ends_with(')')
+        && let Some(prev) = above.next()
+    {
+        // Current week / (all models) 或 Current week (all / models)
+        let splitBefore = label.starts_with('(') && prev.eq_ignore_ascii_case("current week");
+        let splitInside = !label.contains('(') && prev.contains('(') && !prev.contains(')');
+        if splitBefore || splitInside {
+            let space = if prev.ends_with('(') { "" } else { " " };
+            return Some(clipChars(&format!("{prev}{space}{label}"), 80));
         }
-        let lower = trimmed.to_ascii_lowercase();
-        if isNoticeLine(trimmed)
-            || lower.contains("reset")
-            || lower.contains("spent")
-            || parsePercentLine(trimmed).is_some()
-        {
-            return None;
-        }
-        return Some(clipChars(&redactEmails(trimmed), 80));
     }
-    None
+    Some(label)
 }
 
 fn redactEmails(text: &str) -> String {

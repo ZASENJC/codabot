@@ -2,25 +2,22 @@
 //! 同一个原生执行器（`coda_work::executeWorkspaceTool`）经三个出口使用——内嵌 codacli 回合（Coda Bot / Work 浮窗 / Harness 回合）、
 //! 外部 ACP 内核（agy，`mcpServers` 按需注入）与对外 MCP（本机 `/mcp` 全局令牌或 `coda_wst_` 作用域授权 + stdio 桥）。
 //! - [`WorkspaceToolkit`]：授权登记（[`grants`]）、`/mcp` 授权令牌认证（[`GrantAuthority`]）、ACP 注入条目与运行信息文件；
-//! - [`inbox`]：外部来源的主人授权卡只在 Coda 桌面弹出；
+//! - 外部来源的主人授权卡复用 [`WorkspaceHub`] 持有的收件箱，只在 Coda 桌面弹出；
 //! - [`caller`]：执行器认的调用方；
 //! - [`WorkspaceMcpSource`]：授权会话的 MCP 工具来源，只列授权子集内的工具。
 #![allow(non_snake_case, non_upper_case_globals)]
 
 pub(crate) mod caller;
 pub(crate) mod grants;
-pub(crate) mod inbox;
 
 pub(crate) use caller::WorkspaceCaller;
 pub(crate) use grants::{ClientGrantSpec, Grant, GrantBook, GrantKind, GrantView};
 
 use crate::{
-    desktop::DesktopHost,
     mcpServer::{
         CallContext, SourceFuture, ToolSource,
         access::{GrantAdmission, GrantAuthority},
     },
-    profile::Workbench,
     workspaceCollab::WorkspaceHub,
 };
 use coda_work::{
@@ -50,16 +47,25 @@ pub(crate) const opsKbSkillUri: &str = "coda://workspace/ops-kb-skill";
 
 pub(crate) struct WorkspaceToolkit {
     data: PathBuf,
-    desktop: Arc<DesktopHost>,
+    resolveHub: Box<dyn Fn() -> Option<Arc<WorkspaceHub>> + Send + Sync>,
     grants: GrantBook,
     port: AtomicU16,
     me: Weak<WorkspaceToolkit>,
 }
 
 impl WorkspaceToolkit {
-    pub(crate) fn new(data: PathBuf, desktop: Arc<DesktopHost>) -> Arc<Self> {
+    pub(crate) fn new(
+        data: PathBuf,
+        resolveHub: impl Fn() -> Option<Arc<WorkspaceHub>> + Send + Sync + 'static,
+    ) -> Arc<Self> {
         let grants = GrantBook::open(data.join("workspace"));
-        Arc::new_cyclic(|me| Self { data, desktop, grants, port: AtomicU16::new(0), me: me.clone() })
+        Arc::new_cyclic(|me| Self {
+            data,
+            resolveHub: Box::new(resolveHub),
+            grants,
+            port: AtomicU16::new(0),
+            me: me.clone(),
+        })
     }
 
     pub(crate) fn grants(&self) -> &GrantBook {
@@ -68,10 +74,7 @@ impl WorkspaceToolkit {
 
     /// Work 模块已下载、非移动端且协作空间枢纽可用时返回与 Work 界面同一个枢纽。
     pub(crate) fn hub(&self) -> Option<Arc<WorkspaceHub>> {
-        if self.desktop.isMobile() || self.desktop.workbench().ok()? == Workbench::Missing {
-            return None;
-        }
-        self.desktop.workspaceHub().ok()
+        (self.resolveHub)()
     }
 
     pub(crate) fn endpointUrl(&self) -> Option<String> {
@@ -104,7 +107,7 @@ impl WorkspaceToolkit {
         let info = json!({ "pid": std::process::id(), "url": format!("http://127.0.0.1:{port}/mcp"), "token": "" });
         if let Ok(bytes) = serde_json::to_vec(&info) {
             let _ = std::fs::create_dir_all(self.data.join("workspace"));
-            let _ = crate::plugins::installer::writeAtomicFile(&self.runtimePath(), &bytes);
+            let _ = crate::privateFile::writeAtomicFile(&self.runtimePath(), &bytes);
         }
     }
 
@@ -271,7 +274,7 @@ impl ToolSource for WorkspaceMcpSource {
                 caller: Some(Arc::new(caller)),
             };
             match executeWorkspaceTool(&workCtx, WorkspaceToolCatalogMode::LocalMcp, &name, &Value::Object(arguments), &cancel).await {
-                Ok(value) => Ok(crate::registry::mcpSource::toMcpCallToolResult(toolPayload(value))),
+                Ok(value) => Ok(crate::mcpServer::toMcpCallToolResult(toolPayload(value))),
                 Err(err) => Ok(errorResult(format!("{} ({})", err.message, err.code))),
             }
         })

@@ -1757,6 +1757,7 @@ impl CodexHub {
             }
             self.broadcast(AcpStreamEvent::TurnStart {
                 sessionId: sessionId.to_owned(),
+                promptId: req.promptId.filter(|id| Uuid::parse_str(id).is_ok()),
                 userMessage: Some(userMsg),
             });
             return Ok(AcpPromptResponse {
@@ -1794,6 +1795,7 @@ impl CodexHub {
         }
         self.broadcast(AcpStreamEvent::TurnStart {
             sessionId: sessionId.to_owned(),
+            promptId: req.promptId.filter(|id| Uuid::parse_str(id).is_ok()),
             userMessage: Some(userMsg),
         });
 
@@ -2817,11 +2819,13 @@ fn appendAssistantText(messages: &mut Vec<AcpMessage>, delta: &str) {
 
 fn appendAssistantThinking(messages: &mut Vec<AcpMessage>, delta: &str) {
     let msg = ensureAssistantMessage(messages);
-    if let Some(AcpMessagePart::Thinking { text }) = msg.parts.last_mut() {
+    if let Some(AcpMessagePart::Thinking { text, .. }) = msg.parts.last_mut() {
         text.push_str(delta);
     } else {
         msg.parts.push(AcpMessagePart::Thinking {
             text: delta.to_owned(),
+            startedAt: Some(nowMs()),
+            endedAt: None,
         });
     }
 }
@@ -2858,6 +2862,12 @@ fn upsertToolCall(messages: &mut Vec<AcpMessage>, incoming: AcpToolCall) -> AcpT
                 if !incoming.locations.is_empty() {
                     tool.locations = incoming.locations;
                     tool.locationDetails = incoming.locationDetails;
+                }
+                if incoming.startedAt.is_some() {
+                    tool.startedAt = incoming.startedAt;
+                }
+                if incoming.endedAt.is_some() {
+                    tool.endedAt = incoming.endedAt;
                 }
                 return (**tool).clone();
             }

@@ -1,6 +1,6 @@
 // 远程 Claude Code 会话记录的展示级条目 → 消息列表（设计 harnessTermViewDesign §4.2、§6.4）：用户消息、斜杠命令与分界各成一项，
 // 两条用户消息之间的正文、思考与工具调用合成一条助手消息，工具结果按 `toolUseId` 配回调用，与 `agy` 共用 `rows/messageRows.vue`。
-import type { AcpDiffBlock, AcpToolCall } from "@coda/contracts/harnessAcp";
+import type { AcpDiffBlock, AcpToolCall, TrajectoryLane } from "@coda/contracts/harnessAcp";
 import type { HarnessConvEntry, HarnessConvLiveTask } from "@coda/contracts/harnessRemote";
 import type { RowMessage } from "../rows/toolMeta";
 
@@ -92,17 +92,37 @@ function toolTitle(name: string, input: Record<string, unknown>): string {
   return text(input.toolSummary) || name;
 }
 
+function ccToolLane(name: string, kind: string, hasDiffs: boolean): TrajectoryLane {
+  if (
+    name === "Task" || name === "Agent" || name === "invoke_subagent"
+    || name === "define_subagent" || name === "manage_subagents" || name === "send_message"
+  ) {
+    return "delegate";
+  }
+  if (hasDiffs || kind === "edit") return "edit";
+  if (kind === "execute") return "execute";
+  if (kind === "search" || kind === "fetch") return "search";
+  if (kind === "read") return "explore";
+  return "delegate";
+}
+
 export function toolCallOf(entry: EntryOf<"toolUse">): AcpToolCall {
   const input = record(entry.input);
   const isQuestion = entry.name === "AskUserQuestion";
+  const kind = toolKinds[entry.name] ?? (entry.name.startsWith("mcp__") || entry.name.startsWith("mcp_") ? "fetch" : "other");
+  const diffs = toolDiffs(entry.name, input);
+  const parsedAt = entry.at ? Date.parse(entry.at) : NaN;
+  const startedAt = Number.isFinite(parsedAt) && parsedAt > 0 ? parsedAt : undefined;
   return {
     toolCallId: entry.toolUseId,
     name: entry.name,
     title: toolTitle(entry.name, input),
-    kind: toolKinds[entry.name] ?? (entry.name.startsWith("mcp__") || entry.name.startsWith("mcp_") ? "fetch" : "other"),
+    kind,
     status: "in_progress",
     args: isQuestion ? questionArgs(input) : entry.input,
-    diffs: toolDiffs(entry.name, input),
+    diffs,
+    lane: ccToolLane(entry.name, kind, Boolean(diffs?.length)),
+    ...(startedAt !== undefined ? { startedAt } : {}),
   };
 }
 
@@ -401,9 +421,11 @@ export function buildCcMessages(entries: readonly HarnessConvEntry[]): CcConvers
       }
       case "toolResult": {
         const tool = tools.get(entry.toolUseId);
+        const resultAt = at(entry);
         if (tool) {
           tool.status = entry.isError ? "failed" : "completed";
           tool.output = resultOutput(entry);
+          if (resultAt > 0) tool.endedAt = resultAt;
         }
         const extra = record(entry.extra);
         const now = at(entry);

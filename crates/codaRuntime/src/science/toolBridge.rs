@@ -9,8 +9,9 @@ use crate::{
     driver::{ApprovedExecutor, UpdateSink, toolResult},
     memory::MemoryStore,
     model::ModelAuthority,
+    pageControl::PageControl,
     profile::ScienceState,
-    registry::{control::PageControl, tools::ResolveDirectory},
+    request::ResolveDirectory,
 };
 use anyhow::{Result, ensure};
 use async_trait::async_trait;

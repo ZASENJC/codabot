@@ -6,7 +6,7 @@
 //! - `PUT /api/nodes/setEnabled`
 //! - `DELETE /api/nodes/uninstall`
 //!
-//! 节点删除时经 `SettingsStore::cleanNodeMenu` 清理节点菜单，
+//! 节点删除时经 `SettingsStore::removeNodeSettings` 在同一事务中清理节点菜单及配置，
 //! 节点配置读写经 `SettingsStore` 单一写者，不另写 `settings.json`。
 use super::{
     badRequest, forbidden,
@@ -589,28 +589,13 @@ pub(super) async fn handleUninstall(
         // 释放节点文件写锁后再清理节点菜单（其内部经独立 scope 列出 nodes 目录）。
         drop(guard);
 
-        // 节点菜单清理经 SettingsStore 单一写者，不另写 settings.json。
-        settings.cleanNodeMenu().map_err(|e| {
+        // 菜单和节点配置基于同一份锁内快照，只提交一次。
+        settings.removeNodeSettings(&nameOwned).map_err(|e| {
             fail(
                 StatusCode::from_u16(e.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
                 e.message,
             )
         })?;
-        let keyName = nameOwned.clone();
-        settings
-            .updateIf(|map| {
-                let changed = map
-                    .get_mut("nodeConfigs")
-                    .and_then(Value::as_object_mut)
-                    .is_some_and(|configs| configs.remove(&keyName).is_some());
-                Ok(((), changed))
-            })
-            .map_err(|e| {
-                fail(
-                    StatusCode::from_u16(e.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-                    e.message,
-                )
-            })?;
         Ok(())
     })
     .await

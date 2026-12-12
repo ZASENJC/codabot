@@ -1,14 +1,7 @@
 use super::*;
+#[cfg(any(feature = "work", feature = "science"))]
+use serde::Deserialize;
 use serde_json::{Value, json};
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct ToolGroup {
-    pub name: String,
-    pub label: String,
-    pub description: String,
-    pub tools: Vec<String>,
-}
 
 fn loadTool(groups: &[ToolGroup]) -> Result<Registration> {
     let names: Vec<_> = groups.iter().map(|g| g.name.as_str()).collect();

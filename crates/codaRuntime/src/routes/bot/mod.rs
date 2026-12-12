@@ -1,4 +1,4 @@
-//! N4-G2：Bot 本体管理路由、单一注册表写者与例行任务调度器。
+//! Bot 管理路由与例行任务入口，登记和写入共用 Bot 领域的单一注册表。
 //!
 //! 覆盖 14 条管理路由（另 4 条 `POST /api/bot`、`GET /api/bot/{list,state}`、
 //! `POST /api/bot/workbenchResult` 已由 N1 `NativeDispatch` 原生接管并复用同一 `BotRegistryStore`）：
@@ -7,8 +7,6 @@
 #![allow(non_snake_case, non_upper_case_globals)]
 
 #[cfg_attr(not(feature = "bot"), allow(dead_code))]
-pub(crate) mod avatar;
-#[cfg_attr(not(feature = "bot"), allow(dead_code))]
 pub(crate) mod crud;
 #[cfg(feature = "bot")]
 mod group;
@@ -16,8 +14,8 @@ mod group;
 mod intro;
 #[cfg(feature = "bot")]
 mod memory;
-#[cfg_attr(not(feature = "bot"), allow(dead_code))]
-pub mod registry;
+// 保留现有 Rust 宿主对登记类型的公开导入路径。
+pub use crate::bot::registry;
 pub mod scheduler;
 
 pub use registry::{BotRegistry, BotRegistryStore};

@@ -1,8 +1,27 @@
 use super::prompt::{PromptInput, PromptOutput, Sender, SenderTool, WorkPromptInput};
 use super::review::{ReviewDecision, ReviewInput};
-use crate::tools::BotToolPolicy;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolGroup {
+    pub name: String,
+    pub label: String,
+    pub description: String,
+    pub tools: Vec<String>,
+}
+
+#[derive(Clone, Default, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct BotToolPolicy {
+    pub botToolGroups: Vec<ToolGroup>,
+    pub builtinToolPlugins: BTreeMap<String, Vec<String>>,
+    pub connectorBotToolPlugins: Vec<String>,
+    pub coreBotToolPlugins: Vec<String>,
+    pub readOnlyTools: Vec<String>,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]

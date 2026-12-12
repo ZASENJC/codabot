@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use std::{
     collections::HashSet,
     sync::{
-        Arc, OnceLock,
+        Arc, OnceLock, Weak,
         atomic::{AtomicUsize, Ordering},
     },
     time::Duration,
@@ -101,9 +101,17 @@ pub struct GroupRoomToolContext {
     pub memberStoreId: String,
     pub runId: String,
     pub trigger: QueuedTrigger,
-    pub ownEntryIds: Arc<Mutex<HashSet<String>>>,
-    pub midReplyCount: Arc<AtomicUsize>,
-    pub approval: OnceLock<Arc<TurnApproval>>,
+    pub ownEntryIds: Mutex<HashSet<String>>,
+    pub midReplyCount: AtomicUsize,
+    // 审批持有活动工具目录，目录又持有本执行器。回指只能是弱引用。
+    pub approval: OnceLock<Weak<TurnApproval>>,
+}
+
+impl GroupRoomToolContext {
+    pub(super) fn isTainted(&self) -> bool {
+        self.trigger.tainted
+            || self.approval.get().and_then(Weak::upgrade).is_none_or(|a| a.isTainted())
+    }
 }
 
 pub struct GroupRoomToolExecutor {
@@ -204,12 +212,7 @@ impl GroupRoomToolExecutor {
             }
         };
 
-        let tainted = self
-            .ctx
-            .approval
-            .get()
-            .is_some_and(|a| a.isTainted())
-            || self.ctx.trigger.tainted;
+        let tainted = self.ctx.isTainted();
         let mentions = self
             .ctx
             .room
@@ -301,12 +304,7 @@ impl GroupRoomToolExecutor {
             }
         };
 
-        let callerTainted = self
-            .ctx
-            .approval
-            .get()
-            .is_some_and(|a| a.isTainted())
-            || self.ctx.trigger.tainted;
+        let callerTainted = self.ctx.isTainted();
         let nextDepth = self.ctx.trigger.cascadeDepth.saturating_add(1);
 
         let callerSpeaker = RoomSpeaker {
@@ -345,8 +343,8 @@ impl GroupRoomToolExecutor {
         let permPendingRun = seenRunId.filter(|runId| {
             self.ctx
                 .room
-                .host
-                .interactions()
+                .services
+                .interactions
                 .hasPermissionPending(&self.ctx.room.memberSessionId(&target.file, runId), runId)
         });
 
@@ -545,8 +543,8 @@ impl GroupRoomToolExecutor {
                 let permNow = self
                     .ctx
                     .room
-                    .host
-                    .interactions()
+                    .services
+                    .interactions
                     .hasPermissionPending(&activeSessionId, &activeRunId);
                 {
                     let mut st = self.ctx.room.state.lock();
@@ -589,8 +587,8 @@ impl GroupRoomToolExecutor {
                 if let Some(cancel) = cancelToFire {
                     self.ctx
                         .room
-                        .host
-                        .interactions()
+                        .services
+                        .interactions
                         .interruptNonPermissionQuestions(
                             &activeSessionId,
                             &activeRunId,
