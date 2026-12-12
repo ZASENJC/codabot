@@ -24,7 +24,7 @@
 [内置会话组件](./src/components/agent/index.vue) 在发出历史列表和改名请求前读取 [AgentScope](./src/components/agent/scope.ts) 中的可选回调。Harness 借此协调宿主与左栏回执，未提供回调的页面保留本地处理。
 
 - **Bot 文档预览**由 `botDocPreviewDrawer.vue` 承载，`docQuestion.vue` 管理提问和引用。单聊草稿、跨文档引用定位、修订请求与并排阅读见[文档引擎总纲 §5.1](../../../docs/codaDocsDesign.md#51-在-bot-预览中提问)。
-- [安装版模块加载器](./src/lib/moduleBundleInstalled.ts) 为同一窗口复用宿主依赖。Work、Science 按需提供文档引擎，并行加载 Harness 不替换已就绪的编辑器。
+- [安装版模块加载器](./src/lib/moduleBundleInstalled.ts) 为同一窗口复用宿主依赖。Work、Science 按需提供文档引擎，并行加载 Harness 不替换已就绪的编辑器。编辑器载入失败时清理本次模块请求，下次打开可重试。
 
 - **Harness 会话指令**：内置会话输入框经 `AgentScope.slashActions` 取用当前页面操作，输入 `/` 可检索操作及工程技能。选择操作立即在页面执行，选择技能把 `/skill:<名称> ` 插入草稿。操作列表见 [Harness 模块说明](../../../packages/harness/readme.md)。
 - **Harness 本机检索**由 `conversation.vue` 在本机 Tauri 桌面直接发送普通消息时附上 `x-coda-desktop`。该标识只提示[原生运行时](../../../crates/codaRuntime/readme.md)筛选并行候选，不改变授权。

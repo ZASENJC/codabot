@@ -44,7 +44,7 @@ export function loadInstalledModuleBundle<T>(options: {
       const [{ elementPlus, ElFocusTrap }, docEditors] = await Promise.all([
         ensureElementPlus(),
         options.globalKey === "codaWorkbench" || options.globalKey === "codaScience"
-          ? ensureDocEditors().catch(() => undefined)
+          ? ensureDocEditors()
           : Promise.resolve(undefined),
       ]);
       if (styleFailed) await styleReady;
