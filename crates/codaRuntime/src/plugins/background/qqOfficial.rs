@@ -1,17 +1,14 @@
 //! N2-B2：`qqOfficial` 原生后台实例（旧凭证迁移与原 `appId` 绑定核对、设置自启、
-//! 官方 WebSocket 网关心跳/重连、入站消息转发至原生 `NativeDispatch::background` 回合）。
+//! 官方 WebSocket 网关心跳/重连、经宿主注入的入口启动入站回合）。
 //!
 //! `appSecret` 与 `QQBot <access_token>` 仅存于 `coda_core::credentials::Vault`，
 //! 经 `Vault::exchangeQqAppToken`、`Vault::fetchPlugin` 与 `Vault::buildSocketAuthFrame` 使用，
 //! 明文密钥与访问令牌绝不进入 Bun、QuickJS、KV 或日志。
 use crate::{
-    delegation::background::{
-        BackgroundRequest, BackgroundTurn, ConnectorTurn, Relay, RelayKind, Sender,
-    },
-    desktop::DesktopHost,
-    dispatch::NativeDispatch,
-    history::HistoryDirectory,
+    delegation::background::{BackgroundTurn, ConnectorTurn, Relay, RelayKind, Sender},
+    permissionConnector::PermissionContext,
     plugins::{PluginRuntime, currentAccountScope, openPluginKv, services::outbound},
+    qqChatMemory::ChatMemoryHost,
     settings::SettingsStore,
 };
 use axum::body::to_bytes;
@@ -24,11 +21,10 @@ use coda_core::{
         VaultError,
     },
     desktopAccount::DesktopAccountAuthority,
-    lease::Leases,
     storage::{FileKind, ScopedFiles, WriteMode},
 };
 use coda_host::ServiceContext;
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{SinkExt, StreamExt, future::BoxFuture};
 use http_body_util::BodyExt;
 use parking_lot::Mutex;
 use ring::{
@@ -265,12 +261,41 @@ fn isClaimCodeShape(text: &str) -> bool {
     code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit())
 }
 
+/// 第一项为接收 Coda，之后是同次登记快照里的备选 Coda。仅在实际回退时才读相应会话。
+pub(crate) type SessionModels = Box<dyn Iterator<Item = (Option<String>, Option<String>)> + Send>;
+
+pub(crate) struct InboundThread {
+    pub(crate) botFile: String,
+    pub(crate) threadFile: String,
+    pub(crate) models: SessionModels,
+}
+
+#[async_trait::async_trait]
+pub(crate) trait QqSessions: Send + Sync {
+    fn legacyConfigDir(&self) -> Option<PathBuf>;
+    fn prepareThread(
+        self: Arc<Self>,
+        configuredId: &str,
+        resumeFile: Option<&str>,
+        threadKey: u64,
+    ) -> Option<InboundThread>;
+    async fn textModels(&self) -> Vec<Value>;
+}
+
+pub(crate) struct QqInbound {
+    pub(crate) sessions: Arc<dyn QqSessions>,
+    pub(crate) memory: Arc<dyn ChatMemoryHost>,
+    pub(crate) runTurn: Box<
+        dyn Fn(BackgroundTurn) -> BoxFuture<'static, axum::response::Response> + Send + Sync,
+    >,
+}
+
 pub(crate) struct QqOfficialBackground {
     dataRoot: PathBuf,
     profile: String,
     runtime: Arc<PluginRuntime>,
-    desktopHost: Arc<DesktopHost>,
-    dispatch: Arc<NativeDispatch>,
+    inbound: QqInbound,
+    permissions: PermissionContext,
     settings: Arc<SettingsStore>,
     account: Option<Arc<DesktopAccountAuthority>>,
     isLocal: Arc<dyn Fn() -> bool + Send + Sync>,
@@ -484,14 +509,11 @@ fn deterministicUuid(parts: &[&str]) -> Uuid {
     Uuid::from_bytes(bytes)
 }
 
-fn shortHash16(input: &str) -> String {
+fn threadKey(input: &str) -> u64 {
     let digest = Sha256::digest(input.as_bytes());
-    let mut out = String::with_capacity(16);
-    for byte in &digest[..8] {
-        use std::fmt::Write as _;
-        let _ = write!(out, "{byte:02x}");
-    }
-    out
+    let mut bytes = [0; 8];
+    bytes.copy_from_slice(&digest[..8]);
+    u64::from_be_bytes(bytes)
 }
 
 fn stripThinking(raw: &str) -> String {
@@ -708,109 +730,6 @@ fn extractAttachmentNotes(d: &Value) -> Vec<String> {
         }
     }
     notes
-}
-
-fn parseSessionModelField(model: &Value) -> Option<String> {
-    if let Some(id) = model.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-        return Some(id.to_owned());
-    }
-    let id = model["modelId"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())?;
-    let key = match model["customProviderId"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(provider) => format!("custom:{provider}:{id}"),
-        None => id.to_owned(),
-    };
-    Some(key)
-}
-
-fn readSessionLastModel(home: &Path, botFile: &str) -> (Option<String>, Option<String>) {
-    let path = home.join(".agent").join("sessions").join(botFile);
-    let Ok(raw) = std::fs::read_to_string(&path) else {
-        return (None, None);
-    };
-    let mut modelId: Option<String> = None;
-    let mut fallbackModelId: Option<String> = None;
-    let mut thinkingLevel: Option<String> = None;
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let Ok(row) = serde_json::from_str::<Value>(trimmed) else {
-            continue;
-        };
-        match row["type"].as_str() {
-            Some("model") => {
-                if let Some(id) = parseSessionModelField(&row["model"]) {
-                    modelId = Some(id);
-                }
-            }
-            Some("model_change") => {
-                if let Some(id) = row["modelId"]
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    modelId = Some(id.to_owned());
-                }
-            }
-            Some("usage") => {
-                if let Some(id) = parseSessionModelField(&row["model"]) {
-                    fallbackModelId = Some(id);
-                }
-            }
-            Some("message") => {
-                if row["message"]["role"].as_str() == Some("assistant")
-                    && let Some(id) = row["message"]["model"]
-                        .as_str()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                {
-                    fallbackModelId = Some(id.to_owned());
-                }
-            }
-            Some("custom") if row["name"].as_str() == Some("codaReasoning") => {
-                thinkingLevel = row["data"]["value"]["thinkingLevel"]
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned);
-            }
-            Some("custom") if row["customType"].as_str() == Some("codaReasoning") => {
-                thinkingLevel = row["data"]["thinkingLevel"]
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned);
-            }
-            Some("thinkingLevel") => {
-                if let Some(level) = row["level"]
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    thinkingLevel = Some(level.to_owned());
-                }
-            }
-            Some("thinking_level_change") => {
-                if let Some(level) = row["thinkingLevel"]
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    thinkingLevel = Some(level.to_owned());
-                }
-            }
-            _ => {}
-        }
-    }
-    (modelId.or(fallbackModelId), thinkingLevel)
 }
 
 fn isKnownNativeReasoningModel(modelId: &str) -> bool {
@@ -1267,8 +1186,8 @@ impl QqOfficialBackground {
         dataRoot: PathBuf,
         profile: String,
         runtime: Arc<PluginRuntime>,
-        desktopHost: Arc<DesktopHost>,
-        dispatch: Arc<NativeDispatch>,
+        inbound: QqInbound,
+        permissions: PermissionContext,
         settings: Arc<SettingsStore>,
         account: Option<Arc<DesktopAccountAuthority>>,
         isLocal: Arc<dyn Fn() -> bool + Send + Sync>,
@@ -1277,8 +1196,8 @@ impl QqOfficialBackground {
             dataRoot,
             profile,
             runtime,
-            desktopHost,
-            dispatch,
+            inbound,
+            permissions,
             settings,
             account,
             isLocal,
@@ -2145,10 +2064,10 @@ impl QqOfficialBackground {
 
         let primary = readLegacyCredentialsFile(&self.toolDataDir());
         let fallback = self
-            .desktopHost
-            .ensureBotHome()
-            .ok()
-            .and_then(|home| readLegacyCredentialsFile(&home.join(".agent").join("qqOfficial")));
+            .inbound
+            .sessions
+            .legacyConfigDir()
+            .and_then(|dir| readLegacyCredentialsFile(&dir));
         let legacy = match (primary, fallback) {
             (Some(a), Some(b)) => Some(if b.updatedAt > a.updatedAt { b } else { a }),
             (Some(a), None) => Some(a),
@@ -2470,8 +2389,8 @@ impl QqOfficialBackground {
         self.buildStatusPayload(&cfg, meta.as_ref(), accountScope, None)
     }
 
-    pub(crate) fn desktopHost(&self) -> &Arc<DesktopHost> {
-        &self.desktopHost
+    pub(crate) fn readChatMemory(&self, targetId: &str, query: &str) -> anyhow::Result<Value> {
+        crate::qqChatMemory::readForTool(self.inbound.memory.as_ref(), targetId, query)
     }
 
     /// 旧版 `.agent/qqMemories/` 群记忆迁入各群独立记忆库（每个进程只跑一次），迁入的群自动加入记忆白名单。
@@ -2482,10 +2401,12 @@ impl QqOfficialBackground {
         }
         let this = self.clone();
         tokio::spawn(async move {
-            let host = this.desktopHost.clone();
-            let migrated = tokio::task::spawn_blocking(move || crate::qqChatMemory::migrateLegacy(&host))
-                .await
-                .unwrap_or_default();
+            let memory = this.inbound.memory.clone();
+            let migrated = tokio::task::spawn_blocking(move || {
+                crate::qqChatMemory::migrateLegacy(memory.as_ref())
+            })
+            .await
+            .unwrap_or_default();
             if migrated.is_empty() {
                 return;
             }
@@ -3351,15 +3272,17 @@ impl QqOfficialBackground {
             // QQ 会话记忆（docs/imConnectorDesign.md §7）：设置面板的会话列表与删除。
             "chatMemoryList" => {
                 let recent = self.recentChats(accountScope.as_deref()).await;
-                let host = self.desktopHost.clone();
-                tokio::task::spawn_blocking(move || crate::qqChatMemory::listForPanel(&host, &recent))
-                    .await
-                    .map_err(|_| fail(503, "UNAVAILABLE", "读取 QQ 会话记忆失败"))?
-                    .map_err(|err| fail(500, "MEMORY_UNAVAILABLE", format!("{err:#}")))
+                let memory = self.inbound.memory.clone();
+                tokio::task::spawn_blocking(move || {
+                    crate::qqChatMemory::listForPanel(memory.as_ref(), &recent)
+                })
+                .await
+                .map_err(|_| fail(503, "UNAVAILABLE", "读取 QQ 会话记忆失败"))?
+                .map_err(|err| fail(500, "MEMORY_UNAVAILABLE", format!("{err:#}")))
             }
             "chatMemoryDelete" => {
                 let dir = input.get("dir").and_then(Value::as_str).unwrap_or_default();
-                crate::qqChatMemory::deleteChat(&self.desktopHost, dir)
+                crate::qqChatMemory::deleteSharedChat(self.inbound.memory.clone(), dir)
                     .await
                     .map_err(|err| fail(400, "INVALID_INPUT", format!("{err:#}")))?;
                 Ok(json!({ "deleted": true }))
@@ -4404,7 +4327,7 @@ impl QqOfficialBackground {
             .as_str()
             .unwrap_or_default()
             .to_owned();
-        crate::qqChatMemory::noteGroupLine(&self.desktopHost, &settings, targetId, line, &modelHint);
+        crate::qqChatMemory::noteGroupLine(&self.inbound.memory, &settings, targetId, line, &modelHint);
     }
 
     async fn handleDispatchEvent(
@@ -4672,7 +4595,7 @@ impl QqOfficialBackground {
                 && isClaimCodeShape(&text)
             {
                 use crate::permissionConnector::ClaimOutcome;
-                let permissions = self.desktopHost.permissionContext();
+                let permissions = self.permissions.clone();
                 let owner = if !cfg.ownerOpenid.is_empty() {
                     cfg.ownerOpenid.clone()
                 } else {
@@ -4781,7 +4704,7 @@ impl QqOfficialBackground {
             if chatType == "c2c"
                 && let Some(union) = unionId
             {
-                let permissions = self.desktopHost.permissionContext();
+                let permissions = self.permissions.clone();
                 let owner = effectiveOwner.to_owned();
                 let _ = tokio::task::spawn_blocking(move || {
                     crate::permissionConnector::recordOwnerUnion(&permissions, "qqOfficial", &owner, &union);
@@ -4793,7 +4716,7 @@ impl QqOfficialBackground {
         if chatType != "group" || senderId.is_empty() {
             return false;
         }
-        let permissions = self.desktopHost.permissionContext();
+        let permissions = self.permissions.clone();
         let (owner, group, member) = (
             effectiveOwner.to_owned(),
             targetId.to_owned(),
@@ -5019,10 +4942,7 @@ impl QqOfficialBackground {
                 routineId: None,
             };
 
-            let response = self
-                .dispatch
-                .background(BackgroundRequest::Run(Box::new(bgTurn)))
-                .await;
+            let response = (self.inbound.runTurn)(bgTurn).await;
             let status = response.status();
             if !status.is_success() {
                 let bytes = to_bytes(response.into_body(), 1024 * 1024)
@@ -5279,22 +5199,18 @@ impl QqOfficialBackground {
 
     async fn resolveInboundModel(
         &self,
-        home: &Path,
-        botFile: &str,
-        fallbackFiles: &[String],
+        mut models: SessionModels,
         cfg: &QqRuntimeConfig,
         requireToolCalls: bool,
     ) -> Option<ResolvedInboundModel> {
-        let catalog: Vec<Value> = match self.desktopHost.model() {
-            Some(authority) => authority
-                .listTextCatalog(true, None, false)
-                .await
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|item| item["streaming"].as_bool() != Some(false))
-                .collect(),
-            None => Vec::new(),
-        };
+        let catalog: Vec<Value> = self
+            .inbound
+            .sessions
+            .textModels()
+            .await
+            .into_iter()
+            .filter(|item| item["streaming"].as_bool() != Some(false))
+            .collect();
 
         let configured = cfg.modelId.trim();
         if !configured.is_empty() {
@@ -5346,16 +5262,8 @@ impl QqOfficialBackground {
             .filter_map(|item| item["modelId"].as_str().map(str::to_owned))
             .collect();
 
-        let host = self.desktopHost.clone();
-        let homeOwned = home.to_path_buf();
-        let botFileOwned = botFile.to_owned();
-        let fallbacksOwned = fallbackFiles.to_vec();
         let settings = self.settings.clone();
         let (matchedCandidate, firstRecorded) = tokio::task::spawn_blocking(move || {
-            let readSession = |file: &str| {
-                host.readSessionLastModelSync(&homeOwned, file)
-                    .unwrap_or_else(|| readSessionLastModel(&homeOwned, file))
-            };
             let readBotLastModel = || -> (Option<String>, Option<String>) {
                 let Ok(root) = settings.read() else {
                     return (None, None);
@@ -5392,18 +5300,14 @@ impl QqOfficialBackground {
                 None
             };
 
-            if let Some(hit) = consider(readSession(&botFileOwned)) {
+            // 依次跟随接收 Coda、设置里的最近模型、其他单聊会话。
+            if let Some(hit) = models.next().and_then(&mut consider) {
                 return (Some(hit), first);
             }
             if let Some(hit) = consider(readBotLastModel()) {
                 return (Some(hit), first);
             }
-            for file in &fallbacksOwned {
-                if let Some(hit) = consider(readSession(file)) {
-                    return (Some(hit), first);
-                }
-            }
-            (None, first)
+            (models.find_map(consider), first)
         })
         .await
         .ok()
@@ -5457,43 +5361,23 @@ impl QqOfficialBackground {
         guest: bool,
         preferFile: Option<&str>,
     ) -> Option<(String, String, ResolvedInboundModel)> {
-        let host = self.desktopHost.clone();
-        let chatTypeOwned = chatType.to_owned();
-        let targetOwned = targetId.to_owned();
+        let sessions = self.inbound.sessions.clone();
+        let hashKey = if guest {
+            format!("qqOfficial:{chatType}:{targetId}:guest")
+        } else {
+            format!("qqOfficial:{chatType}:{targetId}")
+        };
         let inboundCoda = cfg.inboundCoda.clone();
         let preferFile = preferFile.map(str::to_owned);
-        let (home, botFile, fallbackFiles, threadPath) = tokio::task::spawn_blocking(move || {
-            let home = host.ensureBotHome().ok()?;
-            let reg = host.botRegistry().read().ok()?;
-            let (botFile, fallbackFiles) = reg.inboundTarget(&inboundCoda, preferFile.as_deref())?;
-            let stem = botFile.strip_suffix(".jsonl")?;
-            let hashKey = if guest {
-                format!("qqOfficial:{chatTypeOwned}:{targetOwned}:guest")
-            } else {
-                format!("qqOfficial:{chatTypeOwned}:{targetOwned}")
-            };
-            let hash = shortHash16(&hashKey);
-            let fileName = format!("qqOfficial-{hash}.jsonl");
-            let threadPath = format!("qq/{stem}/{fileName}");
-            let sessionSubdir = format!(".agent/sessions/qq/{stem}");
-            let _ = std::fs::create_dir_all(home.join(&sessionSubdir));
-            let client = host.internalClient();
-            if Leases::open(&home, client).and_then(|l| l.claim()).is_ok()
-                && let Ok(dir) = HistoryDirectory::open(home.to_str()?, &sessionSubdir, client)
-                && !home.join(&sessionSubdir).join(&fileName).exists()
-            {
-                let _ = dir.create(&fileName, None, &[]);
-            }
-            Some((home, botFile, fallbackFiles, threadPath))
+        let target = tokio::task::spawn_blocking(move || {
+            sessions.prepareThread(&inboundCoda, preferFile.as_deref(), threadKey(&hashKey))
         })
         .await
         .ok()
         .flatten()?;
 
-        let resolved = self
-            .resolveInboundModel(&home, &botFile, &fallbackFiles, cfg, !guest)
-            .await?;
-        Some((botFile, threadPath, resolved))
+        let resolved = self.resolveInboundModel(target.models, cfg, !guest).await?;
+        Some((target.botFile, target.threadFile, resolved))
     }
 
     async fn sendQqReply(

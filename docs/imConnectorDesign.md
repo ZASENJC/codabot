@@ -57,7 +57,7 @@
 ### 3.2 收：只交给接收 Coda
 
 - QQ 插件设置新增 `inboundCoda`（存 Coda 的 `storeId`，改名不受影响），留空表示主 Coda。指定的 Coda 被删除或变成群聊时回退到主 Coda，设置面板给出提示。
-- `plugins/background/qqOfficial.rs` 的 `prepareInboundTarget()` 只按 `inboundCoda` 选目标，没有其他回退链。
+- `prepareInboundTarget()` 经 [桌面适配器](../crates/codaRuntime/src/desktop/background.rs) 使用[同一份登记快照](../crates/codaRuntime/src/bot/inbound.rs)。新消息按指定接收者、默认私聊、首个私聊的顺序选择。续跑只能回原接收者，原会话失效时终止。备选会话仅提供模型选择，不会收到消息。
 - 「在 QQ 内使用的模型」留空时跟随接收 Coda 的会话模型。
 - 后台线程在 `.agent/sessions/qq/<接收 Coda>/` 下，换接收 Coda 后从新线程开始，旧线程保留。会话记忆固定放在主 Coda 里（§7.2），不随接收 Coda 变化。`tmp/` 与 `表情包/` 跟随接收 Coda 的专属文件夹。
 - 「QQ 触发了对话」提示条（`codaNotice`）写进接收 Coda 的主会话。

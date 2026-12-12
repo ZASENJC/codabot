@@ -6,10 +6,7 @@ use super::{
     common::{badRequest, failure, forbidden},
     schema::{optional, parse, required, trimmed},
 };
-use crate::{
-    desktop::DesktopHost,
-    history::Selection,
-};
+use crate::history::History;
 use coda_contracts::HostFailure;
 use coda_host::ServiceContext;
 use serde_json::{Map, Value, json};
@@ -96,47 +93,21 @@ fn hasMailNotice(jsonl: &[u8], mailId: &str) -> bool {
     false
 }
 
+/// 只允许取得当前主 Coda 的独占写入句柄。阻塞工作线程内检查目标和忙碌状态。
+pub(crate) trait MailboxDelivery: Send + Sync {
+    fn takeMainSession(&self, expectedFile: Option<&str>) -> Result<History, HostFailure>;
+}
+
 /// 将新邮件提醒直接投递进主 Coda 会话（带去重与会话忙碌保护）。
 pub(crate) async fn deliverToMainCoda(
-    host: &Arc<DesktopHost>,
+    host: &Arc<dyn MailboxDelivery>,
     expectedFile: Option<&str>,
     request: DeliveryRequest,
 ) -> Result<Value, HostFailure> {
     let host = host.clone();
     let expected = expectedFile.map(str::to_owned);
     tokio::task::spawn_blocking(move || {
-        let home = host
-            .ensureBotHome()
-            .map_err(|e| failure(503, "SERVICE_UNAVAILABLE", e.message))?;
-        let registry = host
-            .botRegistry()
-            .read()
-            .map_err(|e| failure(503, "SERVICE_UNAVAILABLE", e.message))?;
-        let defaultEntry = registry
-            .bots
-            .iter()
-            .find(|(_, meta)| meta.isDefault == Some(true) && meta.members.is_none());
-        let Some((file, _)) = defaultEntry else {
-            return Err(failure(404, "NOT_FOUND", "主 Coda 会话不存在"));
-        };
-        if let Some(ref want) = expected
-            && want != file
-        {
-            return Err(forbidden("邮箱仅供本机主 Coda 私聊使用"));
-        }
-        if host.isSessionActive(&home, file) {
-            return Err(failure(409, "EBUSY", "主 Coda 会话正在回复"));
-        }
-        let dir = host
-            .openSessionsDirectorySync(&home)
-            .map_err(|e| failure(i64::from(e.status.as_u16()), "STORAGE_UNAVAILABLE", e.message))?;
-        let mut history = dir.take(file, Selection::Last).map_err(|e| {
-            if e.0 == "EBUSY" || e.0 == "SESSION_BUSY" {
-                failure(409, "EBUSY", "主 Coda 会话正在回复")
-            } else {
-                failure(404, "NOT_FOUND", "主 Coda 会话不存在")
-            }
-        })?;
+        let mut history = host.takeMainSession(expected.as_deref())?;
         let bytes = history
             .bytes()
             .map_err(|_| failure(503, "STORAGE_UNAVAILABLE", "无法读取主 Coda 会话历史"))?;
@@ -164,7 +135,7 @@ pub(crate) async fn deliverToMainCoda(
 
 /// 供 `NativeServices::dispatch` 处理 `HostServiceInputService::MailboxDelivery`。
 pub(crate) async fn handleServiceCall(
-    host: Option<&Arc<DesktopHost>>,
+    host: Option<&Arc<dyn MailboxDelivery>>,
     context: &ServiceContext,
     action: &str,
     args: Map<String, Value>,

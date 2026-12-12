@@ -282,9 +282,12 @@ impl PluginRuntime {
     }
 
     #[cfg(feature = "bot")]
-    pub fn attachDesktopHost(&self, host: Arc<crate::desktop::DesktopHost>) {
+    pub(crate) fn attachMailboxDelivery(
+        &self,
+        delivery: &Arc<dyn services::mailbox::MailboxDelivery>,
+    ) {
         if let Some(native) = &self.services.native {
-            native.attachDesktopHost(host);
+            native.attachMailboxDelivery(delivery);
         }
     }
 

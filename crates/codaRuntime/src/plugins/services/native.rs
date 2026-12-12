@@ -17,8 +17,6 @@ use super::{
 };
 #[cfg(feature = "bot")]
 use super::{companion::CompanionActionHandler, mailbox};
-#[cfg(feature = "bot")]
-use crate::desktop::DesktopHost;
 use crate::{
     media::NativeMediaTasks,
     model::ModelAuthority,
@@ -53,7 +51,7 @@ pub struct NativeServices {
     routes: Arc<LoopbackRouteManager>,
     // 后台宿主拥有插件运行时，邮箱只能在调用时临时升级弱引用。
     #[cfg(feature = "bot")]
-    desktopHost: parking_lot::RwLock<Option<std::sync::Weak<dyn std::any::Any + Send + Sync>>>,
+    delivery: parking_lot::RwLock<Option<std::sync::Weak<dyn mailbox::MailboxDelivery>>>,
     pub(crate) media: Option<Arc<NativeMediaTasks>>,
 }
 
@@ -66,16 +64,14 @@ impl NativeServices {
             companion: Companion::new(config.dataRoot.clone(), config.overlay.clone()),
             routes,
             #[cfg(feature = "bot")]
-            desktopHost: parking_lot::RwLock::new(None),
+            delivery: parking_lot::RwLock::new(None),
             media: config.media.clone(),
         })
     }
 
-    /// N2-B2：注入桌面宿主供 `mailboxDelivery` 写入主 Coda 会话。
     #[cfg(feature = "bot")]
-    pub fn attachDesktopHost(&self, host: Arc<DesktopHost>) {
-        let erased: Arc<dyn std::any::Any + Send + Sync> = host;
-        *self.desktopHost.write() = Some(Arc::downgrade(&erased));
+    pub(crate) fn attachMailboxDelivery(&self, delivery: &Arc<dyn mailbox::MailboxDelivery>) {
+        *self.delivery.write() = Some(Arc::downgrade(delivery));
     }
 
     /// N2-B2：绑定悬浮页互动（摸头/投喂/休息）到插件实例入站执行。
@@ -128,13 +124,8 @@ impl NativeServices {
             HostServiceInputService::MailboxDelivery => {
                 #[cfg(feature = "bot")]
                 {
-                    let host = self
-                        .desktopHost
-                        .read()
-                        .as_ref()
-                        .and_then(std::sync::Weak::upgrade)
-                        .and_then(|h| h.downcast::<DesktopHost>().ok());
-                    mailbox::handleServiceCall(host.as_ref(), context, &action, args).await
+                    let delivery = self.delivery.read().as_ref().and_then(std::sync::Weak::upgrade);
+                    mailbox::handleServiceCall(delivery.as_ref(), context, &action, args).await
                 }
                 #[cfg(not(feature = "bot"))]
                 {

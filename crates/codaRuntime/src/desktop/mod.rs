@@ -1,5 +1,7 @@
 //! 桌面组合根。公开入口、私有后台投递与回合查询共享同一个宿主注册表。
 #![allow(non_snake_case, non_upper_case_globals)]
+#[cfg(feature = "bot")]
+mod background;
 pub(crate) mod catalog;
 pub use crate::policy::protectedPaths;
 mod children;
@@ -10,6 +12,8 @@ mod history;
 pub(crate) mod inputs;
 mod locale;
 pub(crate) use locale::Language;
+#[cfg(feature = "bot")]
+mod mailbox;
 mod mcpRun;
 pub(crate) mod operations;
 pub mod memory;

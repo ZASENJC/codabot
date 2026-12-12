@@ -67,7 +67,7 @@ pub(crate) mod sealed {
 }
 
 #[async_trait::async_trait]
-pub trait ChatMemoryHost: sealed::Sealed + Clone + Send + Sync + 'static {
+pub trait ChatMemoryHost: sealed::Sealed + Send + Sync + 'static {
     fn mainStore(&self) -> Result<(PathBuf, String)>;
     fn chatSettings(&self) -> Result<ChatSettings>;
     fn openChatStore(&self, dir: &Path, vector: bool) -> Result<Arc<MemoryStore>>;
@@ -268,7 +268,7 @@ fn isLink(path: &Path) -> bool {
 }
 
 /// 主 Coda 的 QQ 记忆根目录 `<Coda 主目录>/<主 Coda 文件夹>/QQ记忆`；换接收 Coda 不影响。
-pub fn rootDir(host: &impl ChatMemoryHost) -> Result<PathBuf> {
+pub fn rootDir(host: &(impl ChatMemoryHost + ?Sized)) -> Result<PathBuf> {
     let (home, storeId) = host.mainStore()?;
     checkedRoot(&home, &storeId)
 }
@@ -657,7 +657,7 @@ pub fn crossQuerySection(
 }
 
 /// `qqOfficial` 工具的 `readGroupMemory`：只读白名单里的会话，按 ID、备注或已知名字过滤。
-pub fn readForTool(host: &impl ChatMemoryHost, targetId: &str, query: &str) -> Result<Value> {
+pub fn readForTool(host: &(impl ChatMemoryHost + ?Sized), targetId: &str, query: &str) -> Result<Value> {
     let ChatSettings { config, memoryEnabled, .. } = host.chatSettings()?;
     if !memoryEnabled {
         return Ok(json!({ "enabled": false, "chats": [] }));
@@ -732,7 +732,13 @@ fn pendingGroupLines(targetId: &str, limit: usize) -> Vec<String> {
 }
 
 /// 记一条群里的公开发言；白名单外、关了自动提取或记忆关闭时什么也不做。攒够一批就在后台提炼。
-pub fn noteGroupLine(host: &Arc<impl ChatMemoryHost>, settings: &Value, targetId: &str, line: String, modelHint: &str) {
+pub fn noteGroupLine(
+    host: &Arc<impl ChatMemoryHost + ?Sized>,
+    settings: &Value,
+    targetId: &str,
+    line: String,
+    modelHint: &str,
+) {
     if !crate::memory::parseSettingsConfig(settings).enabled {
         return;
     }
@@ -784,7 +790,12 @@ pub fn noteGroupLine(host: &Arc<impl ChatMemoryHost>, settings: &Value, targetId
     });
 }
 
-async fn extractGroupBatch(host: Arc<impl ChatMemoryHost>, targetId: &str, lines: &[String], hint: &str) -> Result<()> {
+async fn extractGroupBatch(
+    host: Arc<impl ChatMemoryHost + ?Sized>,
+    targetId: &str,
+    lines: &[String],
+    hint: &str,
+) -> Result<()> {
     let hostForPrep = host.clone();
     let target = targetId.to_owned();
     let material = lines.join("\n");
@@ -857,7 +868,10 @@ pub fn consolidationTargets(host: &impl ChatMemoryHost) -> Vec<(Arc<MemoryStore>
 // ---------------------------------------------------------------------------
 
 /// 会话列表：白名单与所有已有记忆的会话，带条目数与最近更新。
-pub fn listForPanel(host: &impl ChatMemoryHost, recent: &[(ChatType, String, String, i64)]) -> Result<Value> {
+pub fn listForPanel(
+    host: &(impl ChatMemoryHost + ?Sized),
+    recent: &[(ChatType, String, String, i64)],
+) -> Result<Value> {
     let ChatSettings { config, memoryEnabled, .. } = host.chatSettings()?;
     let root = rootDir(host)?;
     let mut rows: BTreeMap<(ChatType, String), Value> = BTreeMap::new();
@@ -913,13 +927,17 @@ pub fn listForPanel(host: &impl ChatMemoryHost, recent: &[(ChatType, String, Str
 }
 
 /// 删除某个会话的全部记忆（整个会话目录）；先关掉缓存里的库。
-pub async fn deleteChat(host: &impl ChatMemoryHost, dirName: &str) -> Result<()> {
+pub async fn deleteChat(host: &(impl ChatMemoryHost + Clone), dirName: &str) -> Result<()> {
+    deleteSharedChat(Arc::new(host.clone()), dirName).await
+}
+
+pub(crate) async fn deleteSharedChat(host: Arc<dyn ChatMemoryHost>, dirName: &str) -> Result<()> {
     if !validDirName(dirName) {
         bail!("无效的 QQ 会话");
     }
     let root = {
         let host = host.clone();
-        tokio::task::spawn_blocking(move || rootDir(&host)).await??
+        tokio::task::spawn_blocking(move || rootDir(host.as_ref())).await??
     };
     let dir = root.join(dirName);
     if readMeta(&dir).is_none() {
@@ -961,7 +979,7 @@ struct LegacyGroup {
 
 /// 把 `<Coda 主目录>/.agent/qqMemories/*.json` 导入对应群的新记忆库，旧文件改名为 `.migrated`。
 /// 返回迁入的群 ID（调用方把它们加入记忆白名单）。主 Coda 不存在或记忆库打不开时保留旧文件，下次再试。
-pub fn migrateLegacy(host: &impl ChatMemoryHost) -> Vec<(String, String)> {
+pub fn migrateLegacy(host: &(impl ChatMemoryHost + ?Sized)) -> Vec<(String, String)> {
     let Ok((home, storeId)) = host.mainStore() else {
         return Vec::new();
     };

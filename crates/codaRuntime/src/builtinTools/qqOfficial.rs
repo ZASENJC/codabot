@@ -1371,10 +1371,10 @@ impl BuiltinToolPlugin for QqOfficialPlugin {
                     let Some(bg) = background::forDataRoot(ctx.dataRoot) else {
                         return Err(fail(503, "UNAVAILABLE", "QQ 官方机器人后台还没就绪"));
                     };
-                    let host = bg.qqOfficial().desktopHost().clone();
+                    let qq = bg.qqOfficial().clone();
                     // QQ 会话记忆只读白名单里的会话（docs/imConnectorDesign.md §7.1、§7.3）。
                     tokio::task::spawn_blocking(move || {
-                        crate::qqChatMemory::readForTool(&host, &targetId, &groupQuery)
+                        qq.readChatMemory(&targetId, &groupQuery)
                     })
                     .await
                     .map_err(|_| fail(503, "UNAVAILABLE", "读取 QQ 会话记忆失败"))?

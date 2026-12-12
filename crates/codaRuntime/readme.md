@@ -60,6 +60,8 @@ Bot 专属目录的生成与校验共用 `botIdentity.rs`，保留旧文件名�
 
 例行任务批准后的补跑复用 `BotScheduler::routineResumer`。插件只传递已处理的请求和批准说明，调度器复核目标、账号与停用状态。QQ 接收者和备选模型来自同一登记快照，补跑时原接收者失效则终止。
 
+`desktop/background.rs` 向后台注入 QQ 线程查询、记忆、入站回合与邮箱投递能力。`desktop/mailbox.rs` 核对主会话与忙碌状态，服务端在同一写锁内去重、追加。`NativeServices` 只保留投递接口的弱引用。
+
 ### 权限连接器
 
 `DesktopHost::permissionContext()` 提供同一实例的状态目录、记忆库、登记表和实时开关校验。审批层不再持有完整桌面宿主。待批卡写入使用既有停服守卫，等待重试期间不占用守卫。
