@@ -1,5 +1,7 @@
 # Coda Harness 外部 ACP 内核接入设计（Antigravity / `agy` 与多供应商框架）
 
+> 本文所述本机守卫约束原始内核、终端与配置路由。经电脑逐台批准的交互会话使用[可信接力专用接口](./iosNativeDesign.md)，不直接访问上述路由。
+
 > 状态：A1–A3 与 `A-D11`～`A-D14` 均已合入 `dev`，正式构建按本机 `agy` 探测结果默认开放（无预览开关）。已验证：macOS arm64 真实 `agy` 端到端闭环、Windows 双工程进程隔离与无残留停服、远程工具包注入与污点权限卡（macOS）；待验收：Windows / Linux 上的 `--process-per-session` 与浏览器子代理委派、`A-D12` / `A-D13` 与界面交互的双平台实机复验。
 > 多供应商：同一组 `/api/harness/acp/*` 路由经 `KernelHub` 以 `?vendor=agy|dsh|codex` 区分（缺省 `agy`），每个供应商各自独立维护中枢、连接池、会话、设置与持久化文件（`agy` 用 `acp*.json`，`dsh` 用 `dsh*.json`，`codex` 用 `codexSettings.json` / `codexHiddenSessions.json`）。其中 `agy` 与 `dsh` 共用 `crates/codaHarness/src/acp/`（`dsh` 适配、模型路由插件与本机模型桥以 [`harnessDshDesign.md`](./harnessDshDesign.md) 为准），本机 Codex CLI（`codex app-server --stdio`）由 `crates/codaHarness/src/codex/`（`CodexHub`）与 `crates/codaRuntime/src/modelBridge/codex.rs`（OpenAI Responses `/codex/v1/responses`）承载，详见 [`crates/codaHarness/readme.md`](../crates/codaHarness/readme.md) 与 [`crates/codaRuntime/readme.md`](../crates/codaRuntime/readme.md)；本文的 `agy` 合规红线 `C-1`～`C-6` 与「不接入模型代理」不变。
 > 本机 Codex 的进程与模型通道、恢复顺序、性能边界及分期验收见[本机 Codex CLI 接入与会话性能优化](./harnessCodexDesign.md)。

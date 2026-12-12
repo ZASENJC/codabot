@@ -78,6 +78,8 @@ pub(super) async fn handle(
                     ..
                 }
             ) {
+                #[cfg(feature = "harness")]
+                control.harnessRelay.reset();
                 control.shell.activateWindow();
                 control.shell.accountChanged().await;
                 if let Some(rc) = control.remoteClient() {
@@ -87,6 +89,8 @@ pub(super) async fn handle(
             view(&outcome)?
         }
         Op::Logout => {
+            #[cfg(feature = "harness")]
+            control.harnessRelay.reset();
             let result = account.logout().await;
             control.shell.accountChanged().await;
             if let Some(rc) = control.remoteClient() {

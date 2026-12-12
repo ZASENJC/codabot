@@ -3323,6 +3323,11 @@ impl AcpHub {
     }
 
     /// 仅在前端需要完整详情时复制一次可见消息，重连和配置同步无需构造详情。
+    pub(super) fn relayView(&self, sessionId: &str) -> Result<(AcpSessionDetail, bool), AcpError> {
+        let fullAccess = self.settings.lock().fullAccess;
+        Ok((self.buildSessionDetail(sessionId)?, fullAccess))
+    }
+
     fn buildSessionDetail(&self, sessionId: &str) -> Result<AcpSessionDetail, AcpError> {
         let pendingPermissions = self
             .pendingPermissions

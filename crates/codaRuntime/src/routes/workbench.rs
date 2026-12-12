@@ -232,6 +232,22 @@ pub(crate) fn resolveScienceState(control: &Control) -> crate::profile::ScienceS
     }
 }
 
+#[cfg(feature = "harness")]
+pub(super) fn relayHarnessAvailable(control: &Control) -> bool {
+    isBundleEnabled(&control.data, BundleKind::Harness) && harnessInstalled(control)
+}
+
+#[cfg(feature = "harness")]
+pub(super) fn harnessInstalled(control: &Control) -> bool {
+    match control.shell.harnessSource() {
+        WorkbenchSource::Unavailable => false,
+        WorkbenchSource::Bundled => true,
+        WorkbenchSource::Installed => !removedPath(&control.data, BundleKind::Harness).exists()
+            && readInstalled(&control.harness, &control.data, BundleKind::Harness,
+                &control.shell.updateInfo().version).is_some()
+    }
+}
+
 fn isBundleEnabled(data: &Path, kind: BundleKind) -> bool {
     crate::productState::enabled(data, kind.settingsPointer())
 }
@@ -967,7 +983,12 @@ pub(super) async fn handle(
             if !caller.localOwner {
                 return Err(TurnError::new(StatusCode::FORBIDDEN, format!("请在电脑本机删除{label}")).into());
             }
-            Ok(Out::Data(handleRemove(control, kind).await?))
+            let status = handleRemove(control, kind).await?;
+            #[cfg(feature = "harness")]
+            if matches!(kind, BundleKind::Harness) {
+                control.harnessRelay.reset();
+            }
+            Ok(Out::Data(status))
         }
         Op::Files(_) => handleFiles(control, kind, parts).await,
     }

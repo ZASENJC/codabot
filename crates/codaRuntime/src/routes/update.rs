@@ -324,6 +324,17 @@ fn notesForLanguage(raw: &str, language: &str) -> String {
     part.trim().to_owned()
 }
 
+/// 只读当前安装版本的公共说明，不接受客户端传入 URL、版本或签名信息。
+pub(super) async fn currentNotes(control: &Control, caller: &Caller) -> super::Reply {
+    guard::strictLocalWith(caller, "请在当前设备查看更新说明")?;
+    let version = control.shell.updateInfo().version;
+    if !coda_core::update::validVersion(&version) {return Err(invalidField("version"));}
+    let url = Url::parse(&format!("https://dl.codabot.app/desktop/coda-{version}-notes.md"))
+        .map_err(|_|super::unavailable())?;
+    let text = fetchReleaseNotes(url).await.ok_or_else(|| TurnError::new(StatusCode::NOT_FOUND,"暂时无法获取此版本的更新说明"))?;
+    Ok((json!(coda_contracts::ClientReleaseNotes {version,content:notesForLanguage(&text,&caller.language)}),"成功"))
+}
+
 fn validAttemptField(value: Option<&Value>) -> Option<String> {
     let text = value?.as_str()?;
     let units = text.encode_utf16().count();

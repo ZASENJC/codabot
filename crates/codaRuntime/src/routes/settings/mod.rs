@@ -28,6 +28,9 @@ use axum::http::{HeaderMap, StatusCode};
 use serde_json::{Map, Value, json};
 use std::sync::LazyLock;
 
+// 对应 Harness 的独立持久化键，只有本机主人能改变可信接力可见的工程范围。
+pub(super) const harnessProjectKey: &str = "coda.harness.projectList";
+
 static defaultWorkPrompt: LazyLock<String> = LazyLock::new(|| {
     serde_json::from_str(include_str!(concat!(env!("OUT_DIR"), "/workPrompt.json")))
         .expect("内置默认系统提示词无效")
@@ -169,6 +172,11 @@ async fn getSettings(control: &Control, caller: &Caller) -> Reply {
         redactSecrets(&Value::Object(settings))
     };
     if let Some(obj) = view.as_object_mut() {
+        if !caller.allowLocalCustom()
+            && let Some(stores) = obj.get_mut("stores").and_then(Value::as_object_mut)
+        {
+            stores.remove(harnessProjectKey);
+        }
         let modelId = obj
             .get("botLastModel")
             .and_then(Value::as_object)
@@ -190,6 +198,7 @@ async fn saveSettings(
     guard::appRequest(caller)?;
     let incoming = validate::validateSettingsSave(input, &caller.language, locale)?.clone();
     let source = caller.source.clone();
+    let localOwner = caller.allowLocalCustom();
     let store = control.settings.clone();
     let memory = control.memory.clone();
 
@@ -266,6 +275,22 @@ async fn saveSettings(
                 .cloned()
                 .unwrap_or(Value::Null);
 
+            if !localOwner {
+                if let Some(stores) = next.get_mut("stores").and_then(Value::as_object_mut) {
+                    stores.remove(harnessProjectKey);
+                }
+                if let Some(value) = currentStored.get("stores").and_then(|s| s.get(harnessProjectKey)) {
+                    let stores = next.entry("stores").or_insert_with(|| json!({}));
+                    let fields = stores.as_object_mut().ok_or_else(|| StoreError::forbidden("工程列表只能在电脑上修改"))?;
+                    fields.insert(harnessProjectKey.to_owned(), value.clone());
+                }
+                for key in ["harness", "botPermissionMode"] {
+                    if let Some(value) = currentStored.get(key) {
+                        next.insert(key.to_owned(), value.clone());
+                    } else { next.remove(key); }
+                }
+            }
+
             // 后台常驻与自启设置只经本机 `POST /api/desktop/startup` 写入：通用保存（含配对与接力）一律忽略传入值、保留磁盘原值，
             // 不按传入值报 403，免得远端页面带着加载时的旧快照保存其他设置时被拒。
             match currentStored.get("deviceLink") {
@@ -295,6 +320,10 @@ async fn saveSettings(
         .map_err(|_| super::unavailable())?
         .map_err(storeFail)?;
     let (nodeMenu, savedMemoryConfig) = nodeMenu;
+    #[cfg(feature = "harness")]
+    if !super::workbench::relayHarnessAvailable(control) {
+        control.harnessRelay.reset();
+    }
     let scienceStores = control
         .desktopHost
         .refreshScienceMemoryStores(&savedMemoryConfig);

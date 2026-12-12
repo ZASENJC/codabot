@@ -24,6 +24,8 @@ pub trait LocaleService: Send + Sync {
 pub struct RequestContext {
     pub source: RequestSource,
     pub localOwner: bool,
+    // 只能由验签并持有当前会话控制权的入口写入，绝不从页面、接力头或请求体读取。
+    pub(crate) harnessEpoch: Option<uuid::Uuid>,
     pub lease: Option<String>,
     pub language: Option<String>,
     locale: Arc<dyn LocaleService>,
@@ -34,6 +36,7 @@ impl RequestContext {
             source: RequestSource::Local,
             localOwner: true,
             lease,
+            harnessEpoch: None,
             language: None,
             locale,
         }
@@ -48,6 +51,7 @@ impl RequestContext {
             source,
             localOwner,
             lease,
+            harnessEpoch: None,
             language: None,
             locale,
         }

@@ -100,7 +100,12 @@ impl Route {
     }
 }
 
+#[cfg(feature = "harness")]
+pub(crate) type CheckHandoff = Box<dyn Fn(&RequestSource, &Value, bool) -> Result<(), TurnError> + Send + Sync>;
+
 pub struct NativeDispatch {
+    #[cfg(feature = "harness")]
+    pub(crate) handoff: std::sync::OnceLock<CheckHandoff>,
     turns: Turns,
     single: SingleSessions,
     management: Option<Arc<dyn ManagementHost>>,
@@ -114,6 +119,8 @@ impl NativeDispatch {
             turns,
             single,
             management: None,
+            #[cfg(feature = "harness")]
+            handoff: std::sync::OnceLock::new(),
             host: None,
             locale,
         }
@@ -217,6 +224,14 @@ impl NativeDispatch {
             } else {
                 tokio::select! {biased; _=self.turns.shutdown.stopped.cancelled()=>Err(crate::turn::shutdown::Shutdown::error()), result=jsonInput(request)=>result}
             };
+            #[cfg(feature = "harness")]
+            let input = input.and_then(|body| {
+                if let Some(check) = self.handoff.get()
+                    && matches!(route, Route::Persistent(Entry::Work) | Route::Management(WorkAction::Answer)) {
+                    check(&context.source, &body, matches!(route, Route::Management(WorkAction::Answer)))?;
+                }
+                Ok(body)
+            });
             match input {
                 Ok(body) => match route {
                     Route::Read(_) => unreachable!(),

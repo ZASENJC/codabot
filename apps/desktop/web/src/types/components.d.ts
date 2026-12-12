@@ -84,6 +84,7 @@ declare module 'vue' {
     HarnessMark: typeof import('./../components/bot/harnessMark.vue')['default']
     HarnessMarkdown: typeof import('./../components/harnessMarkdown.vue')['default']
     HarnessMarkdownImage: typeof import('./../components/harnessMarkdownImage.vue')['default']
+    HarnessRelay: typeof import('./../components/harnessRelay.vue')['default']
     HarnessTaskCard: typeof import('./../components/bot/harnessTaskCard.vue')['default']
     HostActiveBanner: typeof import('./../components/remoteDesktop/hostActiveBanner.vue')['default']
     HostConfirmModal: typeof import('./../components/remoteDesktop/hostConfirmModal.vue')['default']

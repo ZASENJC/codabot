@@ -106,6 +106,7 @@
       </template>
     </modalDialog>
     <hostActiveBanner v-if="isRemoteDesktopHostClient" />
+    <harnessRelay v-if="isRemoteDesktopHostClient && !isModuleWindow" />
     <hostConfirmModal v-if="isRemoteDesktopHostClient" />
   </template>
   <browserStatusDock v-if="canMonitorBrowser" />
@@ -197,6 +198,7 @@ const ffmpegRequired = defineAsyncComponent(() => import("@/components/settings/
 const updateBox = defineAsyncComponent(() => import("@/components/updateBox.vue"));
 const desktopUpdateDialog = defineAsyncComponent(() => import("@/components/desktopUpdateDialog.vue"));
 const webLogin = defineAsyncComponent(() => import("@/components/webLogin.vue"));
+const harnessRelay = defineAsyncComponent(() => import("@/components/harnessRelay.vue"));
 const hostActiveBanner = defineAsyncComponent(() => import("@/components/remoteDesktop/hostActiveBanner.vue"));
 const hostConfirmModal = defineAsyncComponent(() => import("@/components/remoteDesktop/hostConfirmModal.vue"));
 const remoteDesktopViewer = defineAsyncComponent(() => import("@/components/remoteDesktop/remoteDesktopViewer.vue"));

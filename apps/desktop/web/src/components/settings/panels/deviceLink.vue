@@ -211,6 +211,7 @@
       </template>
 
       <template v-if="isDesktop && !isStandaloneApp">
+        <harnessRelay settings />
         <div class="settingSubTitle">远程控制 · 基础</div>
 
         <inlineAlert
@@ -950,6 +951,7 @@
 </template>
 
 <script setup lang="ts">
+import { clientApi } from "@coda/contracts/clientApi";
 import axios from "axios";
 import { locale, msg, translate, type MessageDescriptor } from "@coda/i18n/vue";
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
@@ -968,6 +970,7 @@ import qrCode from "@/components/qrCode.vue";
 import { IconChevronRight, IconFolderPlus, IconQrcode, IconRefresh, IconRotateClockwise, IconScreenShare, IconTrash, IconX } from "@tabler/icons-vue";
 import { useWorkspaceStore } from "@/stores/workspace";
 import workspacePicker from "@/components/workspacePicker.vue";
+import harnessRelay from "@/components/harnessRelay.vue";
 import { writeClipboardText } from "@/lib/clipboard";
 import {
   changeDeviceConnection,
@@ -1211,7 +1214,7 @@ async function clearSavedDirectRecord() {
   saving.value = true;
   error.value = "";
   try {
-    await axios.post("/api/connection/disconnect", { clearSavedDirect: true }, { headers: { "x-coda-workspace": "1" } });
+    await axios.post(clientApi.connectionDisconnect.path, { clearSavedDirect: true }, { headers: { "x-coda-workspace": "1" } });
     mobileConnection.value = { ...mobileConnection.value, pairedConnection: null };
     toast.success("已清除配对记录，登录后默认使用账号接力");
   } catch (cause) {
