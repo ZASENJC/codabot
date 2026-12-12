@@ -1,12 +1,12 @@
 # Coda 架构优化与解耦实施方案
 
-2026-12-12 · 第四批已在立项分支实现，待实机验收 · 立项分支 `plan/runtimeDecoupling` · [Runtime 依赖索引与源码位置](./codaRuntimeDependencies.md)
+2026-12-12 · 第五批已在立项分支实现，待实机验收 · 立项分支 `plan/runtimeDecoupling` · [Runtime 依赖索引与源码位置](./codaRuntimeDependencies.md)
 
-**建议保留现有单进程宿主和产品拆分，先把对象由谁释放、一次操作由谁提交、工具能力由谁授予这三件事固定下来。** 第一批优先处理宿主回收和工程切换。第二批继续拆分页面、外部内核、模型、设置、插件与媒体服务。
+**五批改动后，Runtime 顶层模块间的显式依赖已经可以按单向顺序排列。** 保留单进程宿主和产品拆分。后续验收重点是关停时能否释放对象、重试时能否避免重复提交，以及工具是否只获得当前调用需要的能力。
 
 | 要做的决定 | 建议 | 验收依据 |
 |---|---|---|
-| 先改哪里 | 宿主所有权和 Harness 导航可并行。双读优化单独收口 | 同进程重启没有旧任务回写，连续点项目不串会话，工具回执顺序不变 |
+| 优先验收 | 宿主所有权和 Harness 导航可并行验证。双读优化单独收口 | 同进程重启没有旧任务回写，连续点项目不串会话，工具回执顺序不变 |
 | 何时拆 crate | 先在 `codaRuntime` 内划清依赖。独立编译确有收益再搬出 | 候选模块不引用上层对象，已有两个独立使用者或明确构建收益 |
 | 保留哪些设计 | 产品 feature、前端宿主注入、内嵌 codacli、C1–C4、项目租约和单一写队列 | 独立产品可编译，旧会话、插件、工程能直接使用 |
 | 暂缓什么 | 大规模目录搬迁、通用事件总线、统一服务容器、整仓异步框架改造 | 每次变更能说清删掉了哪个反向依赖或哪个重复写入点 |
@@ -34,9 +34,49 @@
 
 **合流前注意**　K1 对应的双读实现仍在 [另一立项分支](https://github.com/ZASENJC/codabot/tree/plan/kernelReadPairs)，尚未纳入本分支。与双读分支合流时需把 `localDesktopPage` 放在请求类型中，普通构造和后台请求保持 false，仅在已验证的桌面入口按原条件赋值。此标志不赋予权限。
 
+### 第五批　拆开群聊、桌面、工具、插件和注册表
+
+以同步 dev 后的 [4bddaa35](https://github.com/ZASENJC/codabot/commit/4bddaa35e5ef538766f9eb2cb76c48fac3de4957) 为起点，代码截至 [15323060](https://github.com/ZASENJC/codabot/commit/1532306036840cd804466d2d98fd1683b5498b94)。在 `codaRuntime/src` 的 56 个顶层模块中，五对双向引用已全部转为单向，最大强连通分量从 5 降至 1。词法扫描和 Rust 语法树复核对 456 个文件给出相同的 284 条显式引用。按[拓扑顺序](./codaRuntimeDependencies.md#拓扑顺序)逐条检查，间接路径也没有跨顶层模块的环。
+
+下图只画本批改动涉及的主要引用。箭头指向提供类型或实现的一方。桌面在构造时传入回调，实际运行时可以从房间调用宿主。
+
+```mermaid
+flowchart LR
+  desktop --> groupRoom
+  desktop --> registry
+  desktop --> builtinTools
+  desktop --> plugins
+  registry --> builtinTools
+  registry --> plugins
+  builtinTools --> plugins
+  desktop --> operationBinding
+  registry --> operationBinding
+  routes --> operationBinding
+```
+
+| 顺序 | 责任边界 | 回归时先核对 |
+|---|---|---|
+| [29439e3f](https://github.com/ZASENJC/codabot/commit/29439e3ff3798284462b7aa82e3e6cec09850faf) | [操作准入](../crates/codaRuntime/src/operationBinding.rs) 与 [协作会话](../crates/codaRuntime/src/desktop/catalog/collab.rs) 分开。设置读取和路径保护分别共用实现 | 停服后拒收、身份不符、改名失败回滚、非法设置 |
+| [4156fa9e](https://github.com/ZASENJC/codabot/commit/4156fa9ebd8cf450a3887136cc3bff52a29b6aa6) | [群聊](../crates/codaRuntime/src/groupRoom/host.rs) 保留队列、窗口、级联和终态。[桌面](../crates/codaRuntime/src/desktop/groupMember.rs) 在出队后为当前成员准备资源。工具回指审批、内核回调回指插话时只存弱引用 | 快照、成员打断、问题卡、写者关闭，审批持续到终态写入 |
+| [76758df4](https://github.com/ZASENJC/codabot/commit/76758df468fad70a1457f7e9330057bddec29038) | [后台服务](../crates/codaRuntime/src/desktop/background.rs) 按当前实例取得 QQ 线程、记忆和入站回合。邮箱仅取得主会话写入句柄 | 续跑不改投、备选模型选择顺序、忙碌重试和写锁内去重 |
+| [cdd739a4](https://github.com/ZASENJC/codabot/commit/cdd739a4680113023b21e841837f1a0eb5f75153) | [插件宿主](../crates/codaRuntime/src/plugins/builtin.rs) 定义契约，[产品注册表](../crates/codaRuntime/src/builtinTools/mod.rs) 提供当前构建的实现。设置页一次请求最多读一次发行名集合 | 保留名与发行身份分开，启停和卸载在操作时重新核对 |
+| [15323060](https://github.com/ZASENJC/codabot/commit/1532306036840cd804466d2d98fd1683b5498b94) | 桌面和对外 MCP 共用[插件发现](../crates/codaRuntime/src/registry/discovery.rs)。对外清单保留独立管理工具的优先级，多个声明共用同一 v2 实例 | Work 和 Science 三态、文件只读、故障回退、调用时的页面和租约复查 |
+
+**Rust 接入变化**　`PluginRuntimeConfig` 新增 `builtins`。安装入口使用 `ToolInstallation` 绑定目录和运行时，离线时显式传入内置目录。对外 MCP 通过 `DesktopHost::mcpSource()` 取得来源和配对的页面控制。群聊与后台由宿主装配，原生工具的调用上下文只提供当前构建支持的宿主操作。仓库内调用方已同步。C1–C4 和网络协议未调整。
+
+**验证记录**　Windows 上逐笔检查五个代码快照。最终工作区按规范排除 Linux 专用助手，另检查最小 Runtime、仅 Bot 特性和 Harness、Work、Science 独立桌面构建。契约清单覆盖 525 条路由，协作空间的 35 个工具和 63 条路由一致。Runtime 与桌面 Clippy 均完成，Runtime 仍有 16 条警告。
+
+- 在独立临时目录中分别链接本批起点和最终运行时，按数组原顺序比较 9 组 MCP 工具清单。只归一化 JSON 对象键序，名称、描述、参数表和操作结果一致。初始 91 项，停用文件工具后 84 项，重启用后 91 项。卸载搜索后 90 项，重装后 91 项。损坏标记、后台只读、缺失设置、无插件运行时分别为 21、86、91、30 项。结果取决于构建档及服务装配，不是产品固定工具数。
+- 同一进程做 10 轮双实例隔离，分别改变文件工具启停和移动端标志，关闭一侧后在原目录重开。加上无页面控制场景，共创建 31 个宿主。释放后，所检查的宿主、分派器、插件运行时和记忆库的弱引用均未再升级成功。
+- 上述检查没有连接真实账号、外部 MCP 客户端、浏览器、邮箱或 QQ。仍需验证群聊在途打断、真实模型回执、跨设备租约、移动端和其他桌面平台。弱引用结果只覆盖本次装配的对象。
+
+**维护成本**　`groupRoom/worker.rs` 从 2,054 行减到 1,518 行，`desktop` 目录净增 1,614 行，其中 [MCP 来源](../crates/codaRuntime/src/desktop/mcpSource.rs) 占 1,030 行。整个 Runtime 源目录本批净增 584 行。后续应把新增业务判断留在对应模块，避免桌面装配再次积累策略。[QQ 后台](../crates/codaRuntime/src/plugins/background/qqOfficial.rs) 仍有 5,495 行，连接生命周期、配置和消息处理值得在相关业务改动时继续拆分。尚无证据表明整机内存或端到端延迟下降。
+
+**回退**　完整回退本批时按表中提交逆序操作，保留同步 dev 的合并提交。只回退第五项时，恢复第四项中的 MCP 构造和配置读取路径，继续使用注入的内置目录。先前第四批的 `8f5a16a5` 与 `1b44eb1b` 需要一起挑选或回退，前者导出的画布声明在后者定义。
+
 ### 第四批　分离 Bot 业务、桌面宿主和控制路由
 
-本批以 `682c8c79` 为起点，代码截至 [babc2ee1](https://github.com/ZASENJC/codabot/commit/babc2ee15d3057e5423b3112a942daaa779f31a6)。Runtime 的直接双向引用由 13 对降到 5 对，最大强连通分量从 11 个模块降到 5 个。共扫描 442 个 Rust 文件，删除 18 条旧引用，新增 15 条引用。按该口径只剩移动端装配入口直接引用顶层 `routes`。控制调用仍执行原有路由权限检查。[全部 287 条引用与源码位置](./codaRuntimeDependencies.md) 可按模块核对。
+本批以 `682c8c79` 为起点，代码截至 [babc2ee1](https://github.com/ZASENJC/codabot/commit/babc2ee15d3057e5423b3112a942daaa779f31a6)。Runtime 的直接双向引用由 13 对降到 5 对，最大强连通分量从 11 个模块降到 5 个。共扫描 442 个 Rust 文件，删除 18 条旧引用，新增 15 条引用。按该口径只剩移动端装配入口直接引用顶层 `routes`。控制调用仍执行原有路由权限检查。[当时的 287 条引用与源码位置](https://github.com/ZASENJC/codabot/blob/cb35833e8f6f60da2891b36b0b361ede4bbd363a/docs/codaRuntimeDependencies.md) 可按模块核对。
 
 | 变更 | 责任与兼容边界 |
 |---|---|
@@ -51,11 +91,9 @@
 
 **验证范围**　Windows 工作区锁定检查按规范排除 Linux 专用助手，另检查最小 Runtime、独立 Work、Harness 和 Science。Runtime Clippy 仍有 16 个警告。接口清单校验覆盖 525 条路由与 35 个协作工具。隔离重放覆盖 QQ 接收者选取、过期会话不改投、浏览器动作集合及任务步数。没有在真实浏览器、账号、远端终端、Android 或外部 IM 上做端到端验收。
 
-**剩余重点**　`desktop`、`builtinTools`、`plugins`、`registry`、`groupRoom` 仍互相可达。优先核对群聊成员工作线程真正需要的能力，以及内置工具与插件在发现和执行阶段分别需要的上下文。避免将整套宿主复制到新接口。该指标不说明运行速度或内存变化。
-
 ### 第三批　从执行器和路由中分离共享职责
 
-本批基线为 `3669c700`，实现截至 `47c25ea4`。同一口径下，Runtime 的双向引用由 30 对降到 13 对，最大强连通分量从 31 个模块减至 11 个。总引用从 289 条增至 290 条。新增依赖主要指向共享状态、错误类型和各自的接口。[依赖索引](./codaRuntimeDependencies.md) 列出全部 290 条关系的首个源码位置。
+本批基线为 `3669c700`，实现截至 `47c25ea4`。同一口径下，Runtime 的双向引用由 30 对降到 13 对，最大强连通分量从 31 个模块减至 11 个。总引用从 289 条增至 290 条。新增依赖主要指向共享状态、错误类型和各自的接口。[第三批依赖索引](https://github.com/ZASENJC/codabot/blob/682c8c799d55a9552199a418d2e4254cce8574c0/docs/codaRuntimeDependencies.md) 列出当时 290 条关系的首个源码位置。
 
 | 变更 | 实现与约束 |
 |---|---|
@@ -296,7 +334,7 @@ flowchart TD
 | D4 设置 | [SettingsStore](https://github.com/ZASENJC/codabot/blob/219a923126a3b989bb5c694279333ff4cf87cd67/crates/codaRuntime/src/routes/settings/store.rs#L172) 和 StoreError 移到实例设置模块。将 `cleanNodeMenu` 的业务调用留在适配器，用现有 `updateIf` 在锁内应用。设备保密与受限字段仍在请求校验处处理 | 全仓只有一份 settings 写者。插件配置与普通设置交错保存都保留，不在锁外读出整份旧配置重写 |
 | D5 远控 | [manager.rs](https://github.com/ZASENJC/codabot/blob/219a923126a3b989bb5c694279333ff4cf87cd67/crates/codaRuntime/src/remoteDesktop/manager.rs#L595) 只用 Shell 激活窗口，传入窄回调。设备 ID 复用唯一[解析实现](https://github.com/ZASENJC/codabot/blob/219a923126a3b989bb5c694279333ff4cf87cd67/crates/codaRuntime/src/routes/mobileLink/identity.rs#L186)，从装配端注入，保留阻塞线程与懒缓存 | `remoteDesktop` 不引用 routes。原设备 ID 稳定，窗口激活时机、批准、取消及关闭顺序不变。独立产品不引入远控依赖 |
 | D6 模型与记忆 | [model/embedding.rs](https://github.com/ZASENJC/codabot/blob/219a923126a3b989bb5c694279333ff4cf87cd67/crates/codaRuntime/src/model/embedding.rs#L20) 把记忆库配置读取、失败降级和后台索引调度交回记忆侧。模型侧只接收已选模型和输入，返回向量或模型错误。由记忆侧适配现有 `MemoryEmbedder`，不公开凭据或内部 provider 对象 | `model` 不再引用 memory。远端不能改用本机自定义向量服务，索引前后核对租约，旧整理结果不覆盖新记忆。Science 的向量调用不受影响 |
-| D7 插件元数据 | [installer](https://github.com/ZASENJC/codabot/blob/219a923126a3b989bb5c694279333ff4cf87cd67/crates/codaRuntime/src/plugins/installer.rs#L2373) 依赖路由 manifest 的命名和版本函数。提取解析与校验到插件模块，原版严格解析仍共用同一实现，路由负责把错误转成响应 | 不再从安装器导入路由 parser。有效包、非法版本、旧包、退役名的结果一致。后台插件调用调度器的剩余依赖单列跟踪 |
+| D7 插件元数据 | [installer](https://github.com/ZASENJC/codabot/blob/219a923126a3b989bb5c694279333ff4cf87cd67/crates/codaRuntime/src/plugins/installer.rs#L2373) 依赖路由 manifest 的命名和版本函数。提取解析与校验到插件模块，原版严格解析仍共用同一实现，路由负责把错误转成响应 | 不再从安装器导入路由 parser。有效包、非法版本、旧包、退役名的结果一致。后台插件的续跑和入站接口在第四、五批拆分 |
 
 **D3 的隐藏依赖**　用量账本还调用 [media/validation 的价格判断](https://github.com/ZASENJC/codabot/blob/219a923126a3b989bb5c694279333ff4cf87cd67/crates/codaRuntime/src/media/validation.rs#L333) 和 [media/storage 的原子写](https://github.com/ZASENJC/codabot/blob/219a923126a3b989bb5c694279333ff4cf87cd67/crates/codaRuntime/src/media/storage.rs#L545)。前者可抽共享价格判断。后者先确认能复用 codaCore 已有写入原语，特别注意持有 WriteQueue 后不能再次申请同一把互斥锁。无法等价复用时保留薄适配，单列该依赖。不能只把 `model → routes` 改成 `model → usage → media → routes` 就宣布完成。
 
@@ -306,7 +344,7 @@ flowchart TD
 
 ### 分批交付
 
-A、B、K、D 对应宿主、Harness、内核与工具、Runtime 业务四个方向。交付先后以这张表为准。
+A、B、K、D 对应宿主、Harness、内核与工具、Runtime 业务四个方向。下表记录立项时的依赖顺序，分支实现与验收进度见上方各批记录。
 
 | 顺序 | 独立交付项 | 前置关系与冲突范围 |
 |---|---|---|
