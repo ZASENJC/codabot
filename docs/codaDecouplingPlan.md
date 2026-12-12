@@ -1,6 +1,6 @@
 # Coda 架构优化与解耦实施方案
 
-2026-12-13 · 已同步 dev 并复测，待审查和实机验收 · 立项分支 `plan/runtimeDecoupling` · [Runtime 依赖索引与源码位置](./codaRuntimeDependencies.md)
+2026-12-13 · 已合入 dev，待实机验收 · 立项分支 `plan/runtimeDecoupling` · [Runtime 依赖索引与源码位置](./codaRuntimeDependencies.md)
 
 **分支累计收益集中在会话列表、历史定位和工具列举。** [开发分支与计划分支对照](#开发分支与计划分支对照) 使用同步后的同一开发基线。第八批修复回合收尾、会话乱序和研讨保存问题，单批影响见[列表计算](#列表计算)和[本批性能对照](#本批性能对照)。启动与内存按各自的基线解读。
 
@@ -13,7 +13,7 @@
 
 ### 当前进度
 
-[PR #110](https://github.com/ZASENJC/codabot/pull/110) 将 `plan/runtimeDecoupling` 提交到 `dev` 审查，尚未合入。下表列出分项提交和待验收的产品行为。
+[PR #110](https://github.com/ZASENJC/codabot/pull/110) 已通过 [51c10bcb](https://github.com/ZASENJC/codabot/commit/51c10bcb65114279d99f7184fcf3c358ff29aefd) 合入 `dev`。合入前修正了[归档圆桌追问](https://github.com/ZASENJC/codabot/commit/7693f2b7a9dae9615a06f603a527a7ff117c2a3c)、[初次载入时创建草稿](https://github.com/ZASENJC/codabot/commit/60ad25cb95e88ee6fd8edfef98d245d432b69d9c)、[列表失败后的单独打开](https://github.com/ZASENJC/codabot/commit/aba3ac47de7ba36ecc0c81ad481ce9a7278571e5)和[终端续接后会话号变化](https://github.com/ZASENJC/codabot/commit/972627caaa6e687e5ff352804b271e4d85528c64)。四项均已定向复审，下文的性能数据仍对应各自标明的提交。
 
 | 项目 | 分支上的实现 | 仍需验收 |
 |---|---|---|
