@@ -411,6 +411,10 @@ impl Control {
         self.a2aServer.shutdown();
     }
 
+    pub async fn shutdownMedia(&self) {
+        self.media.shutdown().await
+    }
+
     /// 优雅关闭远程 VPS 终端/连接与外部 ACP 子进程；未启用 Harness 或中枢尚未创建时无事可做。
     pub async fn shutdownHarness(&self) {
         // 等最后一次端口发布完成，再删除工具包运行文件。

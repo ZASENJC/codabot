@@ -223,15 +223,18 @@ impl Drop for PendingMusicGuard {
 struct WorkspaceState {
     tasks: AsyncMutex<HashMap<String, LocalDesktopTask>>,
     /// 同一工作区的落盘严格串行，持锁后再拍当前最新快照，防止并发保存旧快照覆盖新快照。
-    saveLock: AsyncMutex<()>,
+    saveLock: Arc<AsyncMutex<()>>,
 }
 
 type WorkspaceTaskMap = Arc<WorkspaceState>;
+type WritePermit = Arc<tokio::sync::OwnedRwLockReadGuard<()>>;
 
 pub struct MediaTaskEngine {
     account: Option<Arc<DesktopAccountAuthority>>,
     providers: Arc<OfflineProviderStore>,
     background: Arc<BackgroundActivity>,
+    stopped: CancellationToken,
+    writes: Arc<tokio::sync::RwLock<()>>,
     workspaces: AsyncMutex<HashMap<PathBuf, WorkspaceTaskMap>>,
     activeTasks: Mutex<HashMap<(PathBuf, String), ActiveTask>>,
     pendingMusic: Mutex<HashSet<(PathBuf, String)>>,
@@ -599,9 +602,6 @@ fn regularFile(path: &Path) -> Result<bool, MediaFailure> {
 fn readWorkspaceTasksSync(directory: &Path) -> Result<HashMap<String, LocalDesktopTask>, MediaFailure> {
     let mut map = HashMap::new();
     let target = resolveSafePath(directory, ".coda/tasks.json", true)?;
-    if !regularFile(&target)? {
-        return Ok(map);
-    }
     let _guard = WriteQueue::global()
         .acquireLocal(
             &[PathKey::resolve(&target).map_err(|_| MediaFailure::unavailable("文件队列不可用"))?],
@@ -611,6 +611,10 @@ fn readWorkspaceTasksSync(directory: &Path) -> Result<HashMap<String, LocalDeskt
             None,
         )
         .map_err(|_| MediaFailure::conflict("媒体任务记录正在被占用"))?;
+    // 首次落盘期间也要等写者释放，不能把尚未完成替换的文件当成空账本。
+    if !regularFile(&target)? {
+        return Ok(map);
+    }
     let raw = fs::read_to_string(&target)
         .map_err(|_| MediaFailure::conflict("媒体任务记录无法读取，已保留原文件"))?;
     let parsed: Value = serde_json::from_str(&raw)
@@ -823,6 +827,8 @@ impl MediaTaskEngine {
             account,
             providers,
             background: Arc::new(BackgroundActivity::default()),
+            stopped: CancellationToken::new(),
+            writes: Arc::new(tokio::sync::RwLock::new(())),
             workspaces: AsyncMutex::new(HashMap::new()),
             activeTasks: Mutex::new(HashMap::new()),
             pendingMusic: Mutex::new(HashSet::new()),
@@ -851,7 +857,55 @@ impl MediaTaskEngine {
         self.background.pendingCount() + self.countActiveTasks()
     }
 
+    /// 先封住写入与新预留，再取消本实例的上游等待。只等待已进入磁盘的工作，不等待网络。
+    pub(crate) async fn shutdown(&self) {
+        self.stopped.cancel();
+        let tokens: Vec<_> = self.activeTasks.lock().values().map(|t| t.token.clone()).collect();
+        for token in tokens {
+            token.cancel();
+        }
+        let drain = self.writes.write();
+        tokio::pin!(drain);
+        if tokio::time::timeout(Duration::from_secs(3), &mut drain).await.is_err() {
+            tracing::warn!("媒体任务写入仍在排空，继续等待磁盘事务结束");
+            drop(drain.await);
+        }
+    }
+
+    /// 一次本地提交或素材批次只领取一次，停服后仅允许已经受理的事务完成或回滚。
+    fn writePermit(&self) -> Result<WritePermit, MediaFailure> {
+        let guard = self.writes.clone().try_read_owned()
+            .map_err(|_| MediaFailure::unavailable("媒体任务宿主正在停止"))?;
+        if self.stopped.is_cancelled() {
+            return Err(MediaFailure::unavailable("媒体任务宿主正在停止"));
+        }
+        Ok(Arc::new(guard))
+    }
+
+    async fn writeBlocking<T: Send + 'static>(
+        &self,
+        write: impl FnOnce() -> Result<T, MediaFailure> + Send + 'static,
+    ) -> Result<T, MediaFailure> {
+        Self::writeAdmitted(self.writePermit()?, write).await
+    }
+
+    /// 守卫随磁盘工作移动，调用方取消也不会提前让下一任宿主接管写入。
+    async fn writeAdmitted<T: Send + 'static>(
+        permit: WritePermit,
+        write: impl FnOnce() -> Result<T, MediaFailure> + Send + 'static,
+    ) -> Result<T, MediaFailure> {
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            write()
+        })
+        .await
+        .map_err(|_| MediaFailure::unavailable("服务暂时不可用，请稍后再试"))?
+    }
+
     async fn workspaceState(&self, directory: &Path) -> Result<WorkspaceTaskMap, MediaFailure> {
+        if self.stopped.is_cancelled() {
+            return Err(MediaFailure::unavailable("媒体任务宿主正在停止"));
+        }
         let key = canonicalDir(directory)?;
         let mut outer = self.workspaces.lock().await;
         if let Some(existing) = outer.get(&key) {
@@ -863,7 +917,7 @@ impl MediaTaskEngine {
             .map_err(|_| MediaFailure::unavailable("服务暂时不可用，请稍后再试"))??;
         let arc = Arc::new(WorkspaceState {
             tasks: AsyncMutex::new(loaded),
-            saveLock: AsyncMutex::new(()),
+            saveLock: Arc::new(AsyncMutex::new(())),
         });
         outer.insert(key, Arc::clone(&arc));
         Ok(arc)
@@ -878,11 +932,21 @@ impl MediaTaskEngine {
         let Some(state) = state else {
             return Ok(());
         };
-        let _saveGuard = state.saveLock.lock().await;
+        Self::saveSnapshot(key, state, self.writePermit()?).await
+    }
+
+    async fn saveSnapshot(
+        key: PathBuf,
+        state: WorkspaceTaskMap,
+        permit: WritePermit,
+    ) -> Result<(), MediaFailure> {
+        let saveGuard = state.saveLock.clone().lock_owned().await;
         let snapshot = state.tasks.lock().await.clone();
-        tokio::task::spawn_blocking(move || saveWorkspaceTasksSync(&key, &snapshot))
-            .await
-            .map_err(|_| MediaFailure::unavailable("服务暂时不可用，请稍后再试"))?
+        Self::writeAdmitted(permit, move || {
+            let _saveGuard = saveGuard;
+            saveWorkspaceTasksSync(&key, &snapshot)
+        })
+        .await
     }
 
     async fn listCustomMediaModels(&self) -> Vec<Value> {
@@ -1087,6 +1151,9 @@ impl MediaTaskEngine {
         let key = (dir.to_path_buf(), requestId.to_owned());
         let reservation = {
             let mut guard = self.activeTasks.lock();
+            if self.stopped.is_cancelled() {
+                return Err(MediaFailure::unavailable("媒体任务宿主正在停止"));
+            }
             if guard.contains_key(&key) {
                 return Err(MediaFailure::conflict("任务正在处理中，请稍后再查询"));
             }
@@ -1126,6 +1193,9 @@ impl MediaTaskEngine {
         if let Some(entry) = guard.get_mut(&key)
             && entry.id == reservation.id
         {
+            if self.stopped.is_cancelled() || entry.token.is_cancelled() {
+                newToken.cancel();
+            }
             entry.token = newToken.clone();
             reservation.token = newToken;
         }
@@ -1169,6 +1239,9 @@ impl MediaTaskEngine {
         reservation.disarm();
         tokio::spawn(async move {
             let _reservationGuard = bgReservation;
+            if engine.stopped.is_cancelled() {
+                return;
+            }
             let bgGuard = match engine.background.enter().await {
                 Ok(guard) => Some(guard),
                 Err(err) => {
@@ -1200,6 +1273,10 @@ impl MediaTaskEngine {
         outcome: Result<(Value, bool), MediaFailure>,
         cancel: &CancellationToken,
     ) -> Result<(), MediaFailure> {
+        // 宿主关闭不是用户撤销，保留最近的队列/上游记录，下次只按原标识查询结果。
+        if self.stopped.is_cancelled() {
+            return Ok(());
+        }
         let ws = self.workspaceState(directory).await?;
         let isMusic;
         let hasUpstream;
@@ -1253,7 +1330,7 @@ impl MediaTaskEngine {
                     }
                 }
             };
-            let _ = tokio::task::spawn_blocking(move || {
+            let _ = self.writeBlocking(move || {
                 updateMusicRecordSync(&dirClone, &reqId, &recordUpdate.0, recordUpdate.1)
             })
             .await;
@@ -1442,14 +1519,17 @@ impl MediaTaskEngine {
         let reportDir = directory.to_path_buf();
         let reportReqId = requestId.to_owned();
         let reportUpstream = Arc::clone(&sharedUpstream);
+        let reportWorkspace = ws.clone();
         let reportTask: ReportTaskFn = Arc::new(move |tid: String| {
-            let eng = Arc::clone(&reportEngine);
+            // 收到上游标识时即登记本地提交。等待同工作区前一笔落盘不丢失此次标识。
+            let permit = reportEngine.writePermit();
+            let ws = reportWorkspace.clone();
             let dir = reportDir.clone();
             let rid = reportReqId.clone();
             let up = Arc::clone(&reportUpstream);
             Box::pin(async move {
+                let permit = permit?;
                 *up.lock() = Some(tid.clone());
-                let ws = eng.workspaceState(&dir).await?;
                 {
                     let mut map = ws.tasks.lock().await;
                     if let Some(t) = map.get_mut(&rid) {
@@ -1457,7 +1537,7 @@ impl MediaTaskEngine {
                         t.updatedAt = nowMillis();
                     }
                 }
-                eng.saveWorkspace(&dir).await
+                Self::saveSnapshot(dir, ws, permit).await
             })
         });
 
@@ -1712,43 +1792,48 @@ impl MediaTaskEngine {
         let pid = project.projectId.clone();
         let cloud = project.origin == "cloud";
         let bound = project.boundSiteId.map(|t| t.asStr().to_owned());
+        // 同一批素材的保存与补偿共享资格。网络等待可撤销，已经启动的磁盘保存必须等到结束。
+        let batch = self.writePermit()?;
         let output = Arc::new(AsyncMutex::new(
-            tokio::task::spawn_blocking(move || WorkspaceOutput::prepare(dirClone, pid, cloud, bound))
-                .await
-                .map_err(|_| MediaFailure::unavailable("服务暂时不可用，请稍后再试"))??,
+            Self::writeAdmitted(batch.clone(), move || WorkspaceOutput::prepare(dirClone, pid, cloud, bound))
+                .await?,
         ));
         let mut results = Vec::with_capacity(assets.len());
+        let checkAccount = || async {
+            if checkSession
+                && let (Some(acc), Some(snap)) = (&self.account, onlineSnapshot)
+            {
+                tokio::select! {
+                    biased;
+                    _ = self.stopped.cancelled() => return Err(MediaFailure::new(499, "任务已取消")),
+                    _ = cancel.cancelled() => return Err(MediaFailure::new(499, "任务已取消")),
+                    result = acc.assertAccountSnapshot(snap) => result.map_err(|_| {
+                        MediaFailure::conflict("提交任务的账号已切换，请切回原账号后查询")
+                    })?,
+                };
+            }
+            Ok::<(), MediaFailure>(())
+        };
         let saveStep: Result<(), MediaFailure> = async {
             for asset in assets {
-                if cancel.is_cancelled() {
-                    return Err(MediaFailure::new(499, "任务已取消"));
-                }
                 let expectedType = fixedMediaType.unwrap_or_else(|| asset.mediaType());
-                let decoded = decodeMediaAsset(asset, expectedType, maxMediaSize, fetcher).await?;
-                if cancel.is_cancelled() {
+                let decoded = tokio::select! {
+                    biased;
+                    _ = self.stopped.cancelled() => return Err(MediaFailure::new(499, "任务已取消")),
+                    _ = cancel.cancelled() => return Err(MediaFailure::new(499, "任务已取消")),
+                    result = decodeMediaAsset(asset, expectedType, maxMediaSize, fetcher) => result?,
+                };
+                checkAccount().await?;
+                if self.stopped.is_cancelled() || cancel.is_cancelled() {
                     return Err(MediaFailure::new(499, "任务已取消"));
-                }
-                if checkSession
-                    && let (Some(acc), Some(snap)) = (&self.account, onlineSnapshot)
-                {
-                    acc.assertAccountSnapshot(snap).await.map_err(|_| {
-                        MediaFailure::conflict("提交任务的账号已切换，请切回原账号后查询")
-                    })?;
                 }
                 let outClone = Arc::clone(&output);
-                let saved = tokio::task::spawn_blocking(move || {
+                let saved = Self::writeAdmitted(batch.clone(), move || {
                     let mut guard = outClone.blocking_lock();
                     guard.save(&decoded)
                 })
-                .await
-                .map_err(|_| MediaFailure::unavailable("服务暂时不可用，请稍后再试"))??;
-                if checkSession
-                    && let (Some(acc), Some(snap)) = (&self.account, onlineSnapshot)
-                {
-                    acc.assertAccountSnapshot(snap).await.map_err(|_| {
-                        MediaFailure::conflict("提交任务的账号已切换，请切回原账号后查询")
-                    })?;
-                }
+                .await?;
+                checkAccount().await?;
                 let mut obj = Map::new();
                 obj.insert("path".into(), json!(saved.relativePath));
                 obj.insert("mimeType".into(), json!(saved.mimeType));
@@ -1758,7 +1843,7 @@ impl MediaTaskEngine {
                 }
                 results.push(Value::Object(obj));
             }
-            if cancel.is_cancelled() {
+            if self.stopped.is_cancelled() || cancel.is_cancelled() {
                 return Err(MediaFailure::new(499, "任务已取消"));
             }
             Ok(())
@@ -1766,9 +1851,10 @@ impl MediaTaskEngine {
         .await;
         if let Err(err) = saveStep {
             let outClone = Arc::clone(&output);
-            let _ = tokio::task::spawn_blocking(move || {
+            let _ = Self::writeAdmitted(batch, move || {
                 let mut guard = outClone.blocking_lock();
                 guard.rollback();
+                Ok(())
             })
             .await;
             return Err(err);
@@ -2039,9 +2125,8 @@ impl MediaTaskEngine {
         let op = musicInput["op"].as_str().unwrap_or_default().to_owned();
         if !matches!(op.as_str(), "lyrics" | "boost_style") {
             let dirProbe = dir.clone();
-            tokio::task::spawn_blocking(move || probeWritableMusicDirs(&dirProbe))
-                .await
-                .map_err(|_| MediaFailure::unavailable("服务暂时不可用，请稍后再试"))??;
+            self.writeBlocking(move || probeWritableMusicDirs(&dirProbe))
+                .await?;
         }
         if callerCancel.is_cancelled() || taskToken.is_cancelled() {
             return Err(MediaFailure::new(499, "任务已取消"));
@@ -2049,11 +2134,10 @@ impl MediaTaskEngine {
         let dirRec = dir.clone();
         let reqIdRec = requestId.to_owned();
         let inputRec = musicInput.clone();
-        tokio::task::spawn_blocking(move || {
+        self.writeBlocking(move || {
             persistMusicSubmissionSync(&dirRec, &reqIdRec, &inputRec)
         })
-        .await
-        .map_err(|_| MediaFailure::unavailable("服务暂时不可用，请稍后再试"))??;
+        .await?;
 
         let modelId = musicInput["modelId"].as_str().unwrap_or_default().to_owned();
         let selected = match self
@@ -2066,7 +2150,7 @@ impl MediaTaskEngine {
                 let ridFail = requestId.to_owned();
                 let code = cause.status.clamp(400, 599);
                 let msg = cause.clientMessage().to_owned();
-                let _ = tokio::task::spawn_blocking(move || {
+                let _ = self.writeBlocking(move || {
                     updateMusicRecordSync(&dirFail, &ridFail, "failed", Some((code, msg)))
                 })
                 .await;
@@ -2079,7 +2163,7 @@ impl MediaTaskEngine {
         if !model["music"].is_object() {
             let dirFail = dir.clone();
             let ridFail = requestId.to_owned();
-            let _ = tokio::task::spawn_blocking(move || {
+            let _ = self.writeBlocking(move || {
                 updateMusicRecordSync(
                     &dirFail,
                     &ridFail,
@@ -2103,7 +2187,7 @@ impl MediaTaskEngine {
             let dirFail = dir.clone();
             let ridFail = requestId.to_owned();
             let msg = valErr.clientMessage().to_owned();
-            let _ = tokio::task::spawn_blocking(move || {
+            let _ = self.writeBlocking(move || {
                 updateMusicRecordSync(&dirFail, &ridFail, "failed", Some((400, msg)))
             })
             .await;
@@ -2135,7 +2219,7 @@ impl MediaTaskEngine {
         if callerCancel.is_cancelled() || taskToken.is_cancelled() {
             let dirFail = dir.clone();
             let ridFail = requestId.to_owned();
-            let _ = tokio::task::spawn_blocking(move || {
+            let _ = self.writeBlocking(move || {
                 updateMusicRecordSync(
                     &dirFail,
                     &ridFail,
@@ -2199,7 +2283,7 @@ impl MediaTaskEngine {
         }
         let dirRun = dir.clone();
         let ridRun = requestId.to_owned();
-        let _ = tokio::task::spawn_blocking(move || {
+        let _ = self.writeBlocking(move || {
             updateMusicRecordSync(&dirRun, &ridRun, "running", None)
         })
         .await;
@@ -2439,7 +2523,7 @@ impl MediaTaskEngine {
                         let d2 = dir.clone();
                         let t2 = tid.clone();
                         let ns = nextState.to_owned();
-                        let _ = tokio::task::spawn_blocking(move || {
+                        let _ = self.writeBlocking(move || {
                             updateMusicRecordSync(&d2, &t2, &ns, None)
                         })
                         .await;
@@ -2465,7 +2549,7 @@ impl MediaTaskEngine {
             if let Some(st) = status["state"].as_str().map(str::to_owned) {
                 let d2 = dir.clone();
                 let t2 = tid.clone();
-                let _ = tokio::task::spawn_blocking(move || {
+                let _ = self.writeBlocking(move || {
                     updateMusicRecordSync(&d2, &t2, &st, None)
                 })
                 .await;
@@ -2512,11 +2596,10 @@ impl MediaTaskEngine {
             let prevUpdated = task.updatedAt;
             let dirRec = dir.clone();
             let ridRec = requestId.to_owned();
-            tokio::task::spawn_blocking(move || {
+            self.writeBlocking(move || {
                 updateMusicRecordSync(&dirRec, &ridRec, "recovering", None)
             })
-            .await
-            .map_err(|_| MediaFailure::unavailable("服务暂时不可用，请稍后再试"))??;
+            .await?;
             {
                 let mut map = mapArc.lock().await;
                 if let Some(t) = map.get_mut(requestId) {
@@ -2541,7 +2624,7 @@ impl MediaTaskEngine {
                 } else {
                     "unknown"
                 };
-                let _ = tokio::task::spawn_blocking(move || {
+                let _ = self.writeBlocking(move || {
                     updateMusicRecordSync(&dirBack, &ridBack, backState, None)
                 })
                 .await;
@@ -2636,7 +2719,7 @@ impl MediaTaskEngine {
         }
         for reqId in musicToStop {
             let d = dir.clone();
-            let _ = tokio::task::spawn_blocking(move || {
+            let _ = self.writeBlocking(move || {
                 updateMusicRecordSync(&d, &reqId, "stopped", None)
             })
             .await;

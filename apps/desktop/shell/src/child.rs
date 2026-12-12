@@ -138,6 +138,7 @@ impl Backend {
                 }
                 self.stopStep.store(4, Ordering::Release);
                 native.control.control().shutdownA2a();
+                runtime.block_on(native.control.control().shutdownMedia());
                 self.stopStep.store(5, Ordering::Release);
                 runtime.block_on(native.control.control().shutdownHarness());
                 self.stopStep.store(6, Ordering::Release);

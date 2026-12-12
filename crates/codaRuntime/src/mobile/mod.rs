@@ -518,6 +518,7 @@ impl MobileHost {
         self.shutdownToken.cancel();
         self.remoteClient.shutdown();
         self.controlRoutes.control().shutdownA2a();
+        self.controlRoutes.control().shutdownMedia().await;
         let _ = self.dispatch.shutdown().await;
         Leases::releaseAll();
         let handles: Vec<JoinHandle<()>> = std::mem::take(&mut *self.tasks.lock());
