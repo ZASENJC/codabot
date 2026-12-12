@@ -1,6 +1,6 @@
 import { onBeforeUnmount } from "vue";
 import { useHost } from "./host";
-import { parseTuiFileKey, sessionAdapter, type CcStore } from "./cc/ccSession";
+import { parseTuiFileKey, sessionAdapter, tuiFileKey, type CcStore } from "./cc/ccSession";
 import type { RemoteSession } from "./remote/remoteSession";
 import type { NavigationResult } from "./useProjectNavigation";
 import { closeTerminal, errorMessage as remoteErrorMessage } from "./remote/remoteApi";
@@ -32,7 +32,10 @@ export function useSessionTerminals(actions: TerminalActions) {
     }
     if (await selectProjectSession(directory, file) !== "done" || disposed || !isCurrent(directory, file)) return;
     const target = await ccStore.openInTerminal(tui.sessionId);
-    if (target && !disposed && isCurrent(directory, file)) openCcTerminal(target.hostId, target.terminalId);
+    // 续接可能用远端的真实会话 ID 替换原记录。
+    if (target && !disposed && isCurrent(directory, tuiFileKey(tui.adapter, target.sessionId))) {
+      openCcTerminal(target.hostId, target.terminalId);
+    }
   }
 
   // 左栏「仅结束终端」：只结束远程 TUI 会话所在的终端（受管 tmux 连同远端会话一起结束，CLI 随之退出），
