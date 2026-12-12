@@ -2,7 +2,7 @@
 use super::{
     DesktopHost,
     children::Children,
-    execution::{Execution, McpCanvasBinding},
+    execution::{DriveOptions, Execution, McpCanvasBinding},
 };
 use crate::{
     delegation::Delegation,
@@ -238,12 +238,8 @@ impl DesktopHost {
             &ctx,
             signals,
             history,
-            modelId,
-            thinkingLevel,
-            None,
-            prompt,
-            None,
             tx,
+            DriveOptions::prompt(modelId, thinkingLevel, &prompt),
         );
         tokio::pin!(future);
         let outcome = loop {
@@ -317,7 +313,7 @@ impl DesktopHost {
         let hasCanvas = canvasBinding.is_some();
         *exec.mcpCanvas.lock() = canvasBinding;
 
-        let mut resources = self.resources(&ctx, cwd, &history, None, &policy, false)?;
+        let mut resources = self.resources(&ctx, cwd, None, &policy, false)?;
         let workbench = resources.profile.workbench();
         resources.profile = resources.profile.forTeam(true, hasCanvas);
         exec.setInherited(resources);
@@ -389,7 +385,6 @@ impl DesktopHost {
             .history(cwd, ".agent/sessions", &ctx)
             .map_err(|e| anyhow!(e.message))?;
         let policy = Arc::new(BotPolicy::start()?);
-        let history = History::newMemory(&cwd.to_string_lossy(), None)?;
         let file = format!("a2a-{}.jsonl", Uuid::new_v4());
         let exec = Execution::new(self.clone(), cwd.to_path_buf(), file.clone());
 
@@ -405,7 +400,7 @@ impl DesktopHost {
         let hasCanvas = canvasBinding.is_some();
         *exec.mcpCanvas.lock() = canvasBinding;
 
-        let mut resources = self.resources(&ctx, cwd, &history, None, &policy, false)?;
+        let mut resources = self.resources(&ctx, cwd, None, &policy, false)?;
         resources.profile = resources.profile.forTeam(false, hasCanvas);
         exec.setInherited(resources);
         let (tx, mut rx) = mpsc::channel(256);

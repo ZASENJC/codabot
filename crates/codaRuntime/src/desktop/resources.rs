@@ -1,7 +1,6 @@
 use super::*;
 use crate::{
     files::FileGrant,
-    history::History,
     memory::{
         ArchiveTarget, BotMemoryBinding, MemoryContext, MemoryScope, workspaceMemoryIdentity,
     },
@@ -140,7 +139,7 @@ impl BotSession<'_> {
         host: &DesktopHost,
         ctx: &RequestContext,
         grant: &FileGrant,
-        history: &History,
+        work: &WorkHistory,
         profile: &Profile,
         policy: &BotPolicy,
     ) -> Result<(BotIdentity, Option<MemoryContext>, Option<PinnedMemory>)> {
@@ -150,7 +149,6 @@ impl BotSession<'_> {
             bg,
             registry,
         } = *self;
-        let work = history.work()?;
         let name = if bg.is_some() || matches!(ctx.source, RequestSource::Paired(_)) {
             host.botName(file, ctx)?
         } else {
@@ -356,11 +354,11 @@ impl DesktopHost {
         &self,
         ctx: &RequestContext,
         cwd: &Path,
-        history: &History,
-        request: Option<&TurnRequest>,
+        input: Option<(&TurnRequest, &WorkHistory)>,
         policy: &BotPolicy,
         child: bool,
     ) -> Result<Resources> {
+        let (request, work) = input.unzip();
         let conf = self.settings()?;
         let memoryEnabled = crate::memory::parseSettingsConfig(&conf).enabled;
         let (workbench, science) = self.moduleStates(&conf)?;
@@ -399,7 +397,7 @@ impl DesktopHost {
             userHome: self.userHomeDir(),
             restricted: profile.restricted(),
         };
-        let (identity, mut memory, pinned) = if let Some(file) = file {
+        let (identity, mut memory, pinned) = if let Some((file, work)) = file.zip(work) {
             let session = BotSession {
                 file,
                 meta,
@@ -407,7 +405,7 @@ impl DesktopHost {
                 bg,
             };
             let (identity, memory, pinned) =
-                session.prepare(self, ctx, &fileGrant, history, &profile, policy)?;
+                session.prepare(self, ctx, &fileGrant, work, &profile, policy)?;
             (Some(identity), memory, pinned)
         } else {
             let memory = self.workspaceMemory(&profile, &fileGrant);

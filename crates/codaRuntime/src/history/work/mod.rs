@@ -234,20 +234,6 @@ impl WorkHistory {
         Ok(crate::goalState::reduceGoal(&branch, &self.rows))
     }
 
-    pub fn loadedToolGroups(&self, leaf: Option<&str>) -> Result<Vec<String>> {
-        let branch = self.branch(leaf)?;
-        let groups = branch
-            .iter()
-            .rev()
-            .find(|r| isCustom(r, "codaToolGroups"))
-            .map(|r| array(&r["data"]["groups"]))
-            .unwrap_or_default();
-        Ok(groups
-            .iter()
-            .filter_map(|v| v.as_str().map(str::to_owned))
-            .collect())
-    }
-
     /// 读取指定分支上最后生效的模型标识与思考强度（未设置或重置为 null 时思考强度为 `None`）。
     pub fn lastSelection(&self, leaf: Option<&str>) -> Result<(Option<String>, Option<String>)> {
         let branch = self.branch(leaf)?;

@@ -219,22 +219,14 @@ impl Execution {
                 &request.context,
                 signals.clone(),
                 HistorySlot::Direct(self),
-                modelId,
-                request.input.thinkingLevel.as_deref(),
-                text,
-                None,
                 tx,
                 DriveOptions {
-                    entry: request.entry,
                     request: isRoundZero.then_some(request),
                     maxRequests,
                     goalRound,
                     goalHandle: Some(roundHandle.clone()),
                     initialGuard,
-                    manageRegistration: false,
-                    skipExtraction: !isRoundZero,
-                    contextWindow: request.input.contextWindow,
-                    maxOutputTokens: request.input.maxOutputTokens,
+                    ..DriveOptions::fromRequest(request, modelId, &text)
                 },
             );
             tokio::pin!(future);
@@ -282,7 +274,7 @@ impl Execution {
 
         let (roundRes, tainted, ownerDenied) = match driveOutcome {
             Ok(outcome) => {
-                self.resetRoundTransientState(outcome.history, false);
+                self.resetRoundTransientState(Some(outcome.history), false);
                 (outcome.result, outcome.tainted, outcome.ownerDenied)
             }
             Err(err) => {
@@ -409,8 +401,7 @@ impl Execution {
             .resources(
                 &request.context,
                 &self.workspace,
-                &history,
-                Some(request),
+                Some((request, &workView)),
                 &policy,
                 false,
             )

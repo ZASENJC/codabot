@@ -164,6 +164,20 @@ impl Profile {
         self
     }
 
+    /// MCP 画布由已验连接提供，不向该入口开放通用页面提问。
+    pub(crate) fn bindMcpCanvas(&mut self) {
+        if self.workbench == Workbench::Missing {
+            return;
+        }
+        let memory = self.ownerMemory();
+        if let Entry::Work { bridges, .. } = &mut self.entry {
+            bridges.canvas = true;
+            bridges.question = false;
+            self.platform = Platform::Desktop;
+            self.memoryEnabled = memory;
+        }
+    }
+
     /// MCP 与 A2A 团队复用工作区已解析的产品、记忆开关，只改变团队实际拥有的页面通道。
     pub(crate) fn forTeam(self, localClient: bool, canvas: bool) -> Self {
         Self {
