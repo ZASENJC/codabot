@@ -17,6 +17,31 @@ const fileName: &str = "settings.json";
 const readLimit: usize = 16 * 1024 * 1024;
 const lockWait: Duration = Duration::from_secs(10);
 
+fn readConfigBytes(files: &ScopedFiles, name: &str) -> Result<Option<Vec<u8>>, StorageError> {
+    match files.read(name, readLimit) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.code() == "ENOENT" => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// 设置、Bot 登记和随包清单共用同一读取上限。保留缺失与非法结构的区别。
+pub(crate) fn readOptionalJson(files: &ScopedFiles, name: &str) -> anyhow::Result<Option<Value>> {
+    readConfigBytes(files, name)?
+        .map(|bytes| serde_json::from_slice(&bytes).map_err(Into::into))
+        .transpose()
+}
+
+/// 按需读取 settings.json 或 bots.json。仅缺失时返回空对象，保留解析和存储错误。
+pub(crate) fn readJson(dir: &Path, name: &str) -> anyhow::Result<Value> {
+    let files = ScopedFiles::openUnleased(dir)?;
+    let Some(value) = readOptionalJson(&files, name)? else {
+        return Ok(Value::Object(Map::new()));
+    };
+    anyhow::ensure!(value.is_object(), "配置必须是对象");
+    Ok(value)
+}
+
 #[derive(Debug)]
 pub struct StoreError {
     pub status: u16,
@@ -115,10 +140,9 @@ impl SettingsStore {
     }
 
     fn load(files: &ScopedFiles) -> Result<(Map<String, Value>, bool), StoreError> {
-        match files.read(fileName, readLimit) {
-            Ok(bytes) => Ok((Self::parse(&bytes)?, true)),
-            Err(error) if error.code() == "ENOENT" => Ok((Map::new(), false)),
-            Err(error) => Err(error.into()),
+        match readConfigBytes(files, fileName)? {
+            Some(bytes) => Ok((Self::parse(&bytes)?, true)),
+            None => Ok((Map::new(), false)),
         }
     }
 

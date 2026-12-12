@@ -1,21 +1,19 @@
-//! N3-D：Coda 协作原生注册与执行器。
-//!
-//! 实现要点：
-//! - 复用 `DesktopHost`、`BotRegistryStore`、`bot/{avatar,characterCard,files}`；
-//! - `messageBot` 通过原生 `runNativeBotTurn`（经 `NativeDispatch::background`）执行。
+//! Coda 协作工具。会话能力在装配时绑定当前身份，消息通过后台分派器投递。
 #![allow(non_snake_case, non_upper_case_globals)]
 
 mod descriptors;
 mod manage;
-pub(crate) mod messaging;
+mod messaging;
 
 use crate::{
     approval::ApprovedCall,
-    desktop::DesktopHost,
+    bot::registry::BotRegistryStore,
+    delegation::background::CloudRelay,
     dispatch::NativeDispatch,
     driver::{ApprovedExecutor, UpdateSink, toolResult},
     interactions::QuestionChannel,
     plugins::PluginRuntime,
+    profile::Workbench,
     registry::tools::ResolveDirectory,
 };
 use anyhow::{Context, Result, bail};
@@ -28,17 +26,19 @@ use std::{
     sync::{Arc, Weak},
 };
 
-pub(crate) const maxCollabDepth: u32 = 3;
+const maxCollabDepth: u32 = 3;
 
-#[derive(Clone)]
-pub(crate) struct CollabCloudRelay {
-    pub tenant: String,
-    pub userId: String,
+/// 同步操作在阻塞线程执行。根目录和可改名的会话均由装配层绑定。
+pub(crate) trait CollabSessions: Send + Sync {
+    fn list(&self) -> Result<Vec<Value>>;
+    fn readChat(&self, file: &str) -> Result<Value>;
+    fn renameSelf(&self, name: &str) -> Result<String>;
 }
 
-#[derive(Clone)]
 pub(crate) struct CollabContext {
-    pub host: DesktopHost,
+    pub sessions: Arc<dyn CollabSessions>,
+    pub botRegistry: Arc<BotRegistryStore>,
+    pub checkWorkbench: Arc<dyn Fn() -> Result<Workbench> + Send + Sync>,
     pub data: PathBuf,
     pub home: PathBuf,
     pub selfFile: String,
@@ -47,20 +47,19 @@ pub(crate) struct CollabContext {
     pub localClient: bool,
     pub restricted: bool,
     pub depth: u32,
-    pub cloudRelay: Option<CollabCloudRelay>,
+    pub cloudRelay: Option<CloudRelay>,
     pub dispatch: Weak<NativeDispatch>,
     pub question: Option<Arc<QuestionChannel>>,
     pub resolveDirectory: ResolveDirectory,
     pub plugins: Option<Arc<PluginRuntime>>,
-    pub enableTodoPlan: bool,
 }
 
 pub(crate) struct CollabExecutor {
     pub ctx: CollabContext,
 }
 
-pub(crate) fn buildCollabDescriptors(ctx: &CollabContext) -> Vec<Value> {
-    let mut list = vec![
+pub(crate) fn buildCollabDescriptors() -> Vec<Value> {
+    vec![
         descriptors::listBotsDescriptor(),
         descriptors::readBotChatDescriptor(),
         descriptors::messageBotDescriptor(),
@@ -71,11 +70,8 @@ pub(crate) fn buildCollabDescriptors(ctx: &CollabContext) -> Vec<Value> {
         descriptors::botPersonaDescriptor(),
         descriptors::botAvatarDescriptor(),
         descriptors::botWorkspaceDescriptor(),
-    ];
-    if ctx.enableTodoPlan {
-        list.push(descriptors::todoPlanDescriptor());
-    }
-    list
+        descriptors::todoPlanDescriptor(),
+    ]
 }
 
 impl CollabExecutor {
@@ -132,14 +128,14 @@ impl ApprovedExecutor for CollabExecutor {
     }
 }
 
-pub(super) fn normalizeBotLookupName(raw: &str) -> String {
+fn normalizeBotLookupName(raw: &str) -> String {
     raw.trim()
         .trim_start_matches(['@', '＠'])
         .trim()
         .to_lowercase()
 }
 
-pub(super) fn extractEmbeddedStoreId(raw: &str) -> Option<String> {
+fn extractEmbeddedStoreId(raw: &str) -> Option<String> {
     static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"(?i)(?:^|[^\w-])(cd-[0-9a-f-]{8,})(?:$|[^\w-])").unwrap()
     });
@@ -148,11 +144,11 @@ pub(super) fn extractEmbeddedStoreId(raw: &str) -> Option<String> {
         .map(|m| m.as_str().to_lowercase())
 }
 
-pub(super) fn isGroupBot(bot: &Value) -> bool {
+fn isGroupBot(bot: &Value) -> bool {
     bot.get("members").is_some_and(Value::is_array)
 }
 
-pub(super) fn botMembers(bot: &Value) -> Vec<String> {
+fn botMembers(bot: &Value) -> Vec<String> {
     bot.get("members")
         .and_then(Value::as_array)
         .into_iter()
@@ -162,16 +158,14 @@ pub(super) fn botMembers(bot: &Value) -> Vec<String> {
         .collect()
 }
 
-pub(super) async fn listAllBots(ctx: &CollabContext) -> Result<Vec<Value>> {
-    let host = ctx.host.clone();
-    let home = ctx.home.clone();
-    tokio::task::spawn_blocking(move || host.listBotSummariesSync(&home, false))
+async fn listAllBots(ctx: &CollabContext) -> Result<Vec<Value>> {
+    let sessions = ctx.sessions.clone();
+    tokio::task::spawn_blocking(move || sessions.list())
         .await
         .context("读取 Coda 列表失败")?
-        .map_err(|e| anyhow::anyhow!(e.message))
 }
 
-pub(super) fn findBotInList(all: &[Value], selfFile: &str, rawRef: &str) -> Result<Value> {
+fn findBotInList(all: &[Value], selfFile: &str, rawRef: &str) -> Result<Value> {
     let trimmed = rawRef.trim();
     let cleanId = trimmed
         .trim_start_matches(['@', '＠'])
@@ -225,7 +219,7 @@ pub(super) fn findBotInList(all: &[Value], selfFile: &str, rawRef: &str) -> Resu
     bail!("找不到名为「{trimmed}」的 Coda；当前已有的 Coda：{names}")
 }
 
-pub(super) fn ensureStrictKeys(args: &Value, allowed: &[&str]) -> Result<()> {
+fn ensureStrictKeys(args: &Value, allowed: &[&str]) -> Result<()> {
     let obj = args.as_object().context("参数必须是对象")?;
     for key in obj.keys() {
         if !allowed.contains(&key.as_str()) {
@@ -235,7 +229,7 @@ pub(super) fn ensureStrictKeys(args: &Value, allowed: &[&str]) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn reqTrimmedString(args: &Value, key: &str, maxChars: usize) -> Result<String> {
+fn reqTrimmedString(args: &Value, key: &str, maxChars: usize) -> Result<String> {
     let raw = args
         .get(key)
         .and_then(Value::as_str)
@@ -248,7 +242,7 @@ pub(super) fn reqTrimmedString(args: &Value, key: &str, maxChars: usize) -> Resu
     Ok(raw.to_owned())
 }
 
-pub(super) fn optTrimmedString(args: &Value, key: &str, maxChars: usize) -> Result<Option<String>> {
+fn optTrimmedString(args: &Value, key: &str, maxChars: usize) -> Result<Option<String>> {
     let Some(val) = args.get(key) else {
         return Ok(None);
     };
@@ -266,7 +260,7 @@ pub(super) fn optTrimmedString(args: &Value, key: &str, maxChars: usize) -> Resu
     Ok(Some(raw.to_owned()))
 }
 
-pub(super) fn jsonUpdate(update: &UpdateSink, details: Value) {
+fn jsonUpdate(update: &UpdateSink, details: Value) {
     if let Ok(res) = toolResult(json!({
         "content": [{ "type": "text", "text": details.to_string() }],
         "details": details,

@@ -1,6 +1,6 @@
 //! 工作目录授权：与 TS `resolveWorkspace` 同一套规则，供租约及之后的工作区路由共用。
 use super::Caller;
-use crate::{desktop::readJson, dispatch::RequestSource, turn::TurnError};
+use crate::{dispatch::RequestSource, settings::readJson, turn::TurnError};
 use axum::http::StatusCode;
 use coda_core::path::{canonicalizePath, isSameOrWithinPath, normalizeDirectoryInput};
 use serde_json::Value;

@@ -1,6 +1,7 @@
 //! 从宿主授权的实际实例创建当前运行的工具目录。
 #![allow(non_snake_case)]
 mod active;
+mod collab;
 mod discovery;
 mod state;
 use crate::plugins::{NativeState, PluginRuntime, ReadyPlugin, TrustedContext, WorkspaceAccess};
@@ -96,19 +97,6 @@ pub(crate) struct CatalogInput {
     pub services: Option<crate::shell::services::Owner>,
     /// 宿主按通道额外注入的原生工具（如群聊 `replyInGroup` / `interruptGroupMember`）。
     pub extraHostTools: Vec<(ToolDescriptor, Arc<dyn ApprovedExecutor>)>,
-}
-
-/// 复用桌面宿主同一份受保护路径清单（含 `<data>/toolsV2/{grants.json,bundled.json,.staging}`、`skills/.staging`、
-/// 内置插件与 Bot 内部文件），供插件 `FsMounts` 与 ffmpeg/ASR 执行器写守卫共用。
-pub fn protectedPaths(
-    data: &std::path::Path,
-    bots: &std::path::Path,
-    bundleTools: Option<&std::path::Path>,
-    protectedRoots: &[PathBuf],
-) -> Result<Vec<PathBuf>> {
-    let snapshot =
-        state::collectProtectedPaths(data, bots, bundleTools, protectedRoots, true, false)?;
-    Ok(snapshot.paths.into_iter().map(PathBuf::from).collect())
 }
 
 /// 复用桌面宿主同一套受保护路径、内置资源清单与只读操作表，供对外 `/mcp` 的安全校验与文件保护使用。
@@ -674,40 +662,18 @@ async fn assemble(
         {
             let botsHome =
                 coda_core::path::canonicalizePath(&roots.bots).unwrap_or_else(|_| roots.bots.clone());
-            let hostForReg = host.clone();
-            let homeForReg = botsHome.clone();
-            let selfFileForReg = selfFile.clone();
-            let selfStoreIdForReg = selfStoreId.clone();
-            tokio::task::spawn_blocking(move || -> Result<()> {
-                let reg = hostForReg
-                    .botRegistry()
-                    .read()
-                    .map_err(|e| anyhow::anyhow!(e.message))?;
-                let _selfMeta = reg
-                    .bots
-                    .get(&selfFileForReg)
-                    .context("Coda 身份不匹配")?;
-                let selfSummary = hostForReg
-                    .readBotSummarySync(&homeForReg, &selfFileForReg, Some(&reg))
-                    .map_err(|e| anyhow::anyhow!(e.message))?
-                    .context("Coda 身份不匹配")?;
-                ensure!(
-                    selfSummary["storeId"].as_str() == Some(selfStoreIdForReg.as_str()),
-                    "Coda 身份不匹配"
-                );
-                Ok(())
-            })
-            .await
-            .context("读取 Coda 协作配置失败")??;
             let cloudRelay = collab.get("cloudRelay").and_then(|cr| {
-                Some(crate::registry::collab::CollabCloudRelay {
+                Some(crate::delegation::background::CloudRelay {
                     tenant: cr["tenant"].as_str()?.to_owned(),
                     userId: cr["userId"].as_str()?.to_owned(),
                 })
             });
             let collabCtx = crate::registry::collab::CollabContext {
                 dispatch: host.weakDispatch(),
-                host,
+                botRegistry: host.botRegistry().clone(),
+                sessions: collab::bind(host, botsHome.clone(), selfFile.clone(), selfStoreId.clone())
+                    .await?,
+                checkWorkbench,
                 data: roots.data.clone(),
                 home: botsHome,
                 selfFile,
@@ -720,9 +686,8 @@ async fn assemble(
                 question: input.pages.question.clone(),
                 resolveDirectory: resolveDir,
                 plugins: input.plugins.clone(),
-                enableTodoPlan: true,
             };
-            let collabDescs = crate::registry::collab::buildCollabDescriptors(&collabCtx);
+            let collabDescs = crate::registry::collab::buildCollabDescriptors();
             native(
                 &mut discovered.catalog,
                 Source::Host,

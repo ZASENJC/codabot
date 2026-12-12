@@ -570,7 +570,7 @@ impl ApprovedExecutor for HarnessExecutor {
             return jsonErrResult(&approved, "操作已取消");
         }
         let workbench = (self.checkWorkbench)()?;
-        let conf = crate::desktop::readJson(&self.data, "settings.json")?;
+        let conf = crate::settings::readJson(&self.data, "settings.json")?;
         let known: Vec<&Value> = conf["knownProjects"]
             .as_array()
             .into_iter()

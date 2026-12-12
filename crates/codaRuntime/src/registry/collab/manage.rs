@@ -318,7 +318,7 @@ pub(super) async fn execCopyBotFile(ctx: &CollabContext, args: &Value) -> Result
 pub(super) async fn execRoutine(ctx: &CollabContext, args: &Value) -> Result<Value> {
     ensureStrictKeys(args, &["action", "id", "title", "prompt", "schedule", "enabled"])?;
     let action = reqTrimmedString(args, "action", 16)?;
-    let store = ctx.host.botRegistry().clone();
+    let store = ctx.botRegistry.clone();
     let selfFile = ctx.selfFile.clone();
     match action.as_str() {
         "list" => {
@@ -505,7 +505,7 @@ pub(super) async fn execBotGroupMembers(ctx: &CollabContext, args: &Value) -> Re
         .iter()
         .filter_map(|s| s["file"].as_str().map(str::to_owned))
         .collect();
-    let store = ctx.host.botRegistry().clone();
+    let store = ctx.botRegistry.clone();
     let gFile = groupFile.clone();
     let savedFiles = tokio::task::spawn_blocking(move || {
         store.addGroupMembers(&gFile, &resolvedFiles, &validSingleFiles)
@@ -594,17 +594,14 @@ async fn collectAvailableTools(ctx: &CollabContext) -> Vec<ToolPluginEntry> {
     let mut map: std::collections::BTreeMap<String, ToolPluginEntry> = Default::default();
     // N2-E / N3-D ⑩：有原生 PluginRuntime 时优先汇总原生内置工具与 QuickJS v2 快照，不再合并旧 v1 插件。
     if let Some(runtime) = &ctx.plugins {
-        if let Ok(conf) = crate::desktop::readJson(&ctx.data, "settings.json") {
+        if let Ok(conf) = crate::settings::readJson(&ctx.data, "settings.json") {
             for &plugin in crate::builtinTools::BuiltinToolRegistry::all() {
                 let id = plugin.id();
                 if id == "notionImport" {
                     continue;
                 }
                 if id == "workspace"
-                    && ctx
-                        .host
-                        .workbench()
-                        .unwrap_or(crate::profile::Workbench::Missing)
+                    && (ctx.checkWorkbench)().unwrap_or(crate::profile::Workbench::Missing)
                         == crate::profile::Workbench::Missing
                 {
                     continue;
@@ -779,7 +776,7 @@ pub(super) async fn execBotPlugins(ctx: &CollabContext, args: &Value) -> Result<
         return Ok(out);
     }
 
-    let store = ctx.host.botRegistry().clone();
+    let store = ctx.botRegistry.clone();
     let selfFile = ctx.selfFile.clone();
     if action == "reset" {
         tokio::task::spawn_blocking(move || store.savePlugins(&selfFile, None))
@@ -907,7 +904,7 @@ pub(super) async fn execBotPersona(ctx: &CollabContext, args: &Value) -> Result<
     let botName = me["name"].as_str().unwrap_or_default().to_owned();
     let botPreset = me.get("preset").and_then(Value::as_str).map(str::to_owned);
     let botWorkspace = me.get("workspace").and_then(Value::as_str).map(str::to_owned);
-    let store = ctx.host.botRegistry().clone();
+    let store = ctx.botRegistry.clone();
 
     if action == "get" {
         let selfFile = ctx.selfFile.clone();
@@ -953,7 +950,7 @@ pub(super) async fn execBotPersona(ctx: &CollabContext, args: &Value) -> Result<
         bail!("内置预设 Coda 的角色人设是固定的，请新建普通 Coda 设置专属人设");
     }
 
-    let host = ctx.host.clone();
+    let sessions = ctx.sessions.clone();
     let home = ctx.home.clone();
     let selfFile = ctx.selfFile.clone();
     let selfStoreId = ctx.selfStoreId.clone();
@@ -971,16 +968,14 @@ pub(super) async fn execBotPersona(ctx: &CollabContext, args: &Value) -> Result<
             if let Some(ref target) = trimmedName
                 && target != &botName
             {
-                nextName = host
-                    .renameBotSessionSync(&home, &selfFile, target)
-                    .map_err(|e| anyhow!("{}", e.message))?;
+                nextName = sessions.renameSelf(target)?;
                 renamed = true;
             }
             match store.savePersona(&selfFile, nextPersona) {
                 Ok(saved) => Ok((nextName, saved)),
                 Err(err) => {
                     if renamed {
-                        let _ = host.renameBotSessionSync(&home, &selfFile, &botName);
+                        let _ = sessions.renameSelf(&botName);
                     }
                     Err(anyhow!("{}", err.message))
                 }
@@ -1091,7 +1086,7 @@ pub(super) async fn execBotAvatar(ctx: &CollabContext, args: &Value) -> Result<V
         bail!("群聊使用成员的头像，不支持直接设置群头像");
     }
 
-    let store = ctx.host.botRegistry().clone();
+    let store = ctx.botRegistry.clone();
     let home = ctx.home.clone();
     let selfFile = ctx.selfFile.clone();
     let selfStoreId = ctx.selfStoreId.clone();
@@ -1174,7 +1169,7 @@ pub(super) async fn execBotWorkspace(ctx: &CollabContext, args: &Value) -> Resul
         return Ok(out);
     }
 
-    let store = ctx.host.botRegistry().clone();
+    let store = ctx.botRegistry.clone();
     let selfFile = ctx.selfFile.clone();
     if action == "reset" {
         tokio::task::spawn_blocking(move || store.saveWorkspace(&selfFile, None))

@@ -977,7 +977,7 @@ impl BuiltinToolPlugin for QqOfficialPlugin {
                             .as_ref()
                             .is_some_and(|s| s["boundCredentials"]["hasSecret"] == Value::Bool(true));
 
-                    let liveSettings = crate::desktop::readJson(ctx.dataRoot, "settings.json")
+                    let liveSettings = crate::settings::readJson(ctx.dataRoot, "settings.json")
                         .ok()
                         .and_then(|root| root.pointer("/toolConfigs/qqOfficial").cloned())
                         .and_then(|v| v.as_object().cloned());

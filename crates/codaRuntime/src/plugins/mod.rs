@@ -1163,7 +1163,7 @@ impl PluginRuntime {
             let bundle = self.config.productBundle.clone();
             let (botsRoot, extra) = self.protectedRoots.read().clone();
             Arc::new(move |key| {
-                let paths = crate::desktop::protectedPaths(
+                let paths = crate::policy::protectedPaths(
                     &dataRoot,
                     &botsRoot,
                     bundle.as_deref(),

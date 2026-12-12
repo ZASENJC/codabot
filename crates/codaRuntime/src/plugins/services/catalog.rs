@@ -3,7 +3,7 @@
 //! ACT: 服务调用的受信上下文尚未区分电脑本机与接力连接，目前默认包含本机离线供应商；
 //! 受限回合在 `coda_host` 层已被 403 拒绝。
 use super::common::{byStatus, unavailable};
-use crate::{desktop::model::official, model::ModelAuthority};
+use crate::model::{ModelAuthority, official};
 use coda_contracts::HostFailure;
 use coda_core::{
     model::ModelProtocol,

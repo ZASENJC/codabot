@@ -24,7 +24,9 @@
 
 ### 进程内应用操作
 
-`desktop/operations.rs` 按应用、远端团队与工具包分开定义能力。`routes/operations.rs` 实现并绑定三类弱句柄。调用前统一核对停服状态，应用请求仍经 `ControlRoutes::handleVerified`，远端网络等待只持有本次任务配置。
+`operationBinding.rs` 定义应用操作入口，统一处理弱引用和停服准入。`desktop/operations.rs` 装配应用操作、远端团队与工具包。`routes/operations.rs` 实现并绑定三类弱句柄。调用前统一核对停服状态，应用请求仍经 `ControlRoutes::handleVerified`，远端网络等待只持有本次任务配置。
+
+`desktop/catalog/collab.rs` 为当前身份绑定会话列表、只读历史和本人改名。`registry/collab` 负责业务规则和投递，工作台状态按调用重查。
 
 ### 页面控制与 MCP
 
@@ -122,7 +124,7 @@ Work 工具包只保存查询协作空间的回调。装配层弱持有当前宿
 
 ### 设置存储
 
-`settings.rs` 是 `settings.json` 的唯一写者。启动清理与按键更新共用锁内事务，坏文件保留原样。路由保留设备限制和节点菜单逻辑。节点卸载先释放节点文件锁，再在一次设置事务中更新菜单并移除对应配置。
+`settings.rs` 是 `settings.json` 的唯一写者。`readOptionalJson` 只将不存在的文件视为缺失，`readJson` 要求顶层为对象。`policy/protection.rs` 统一生成审查、插件挂载和媒体执行器的受保护路径。启动清理与按键更新共用锁内事务，坏文件保留原样。路由保留设备限制和节点菜单逻辑。节点卸载先释放节点文件锁，再在一次设置事务中更新菜单并移除对应配置。
 
 ### 宿主私有文件
 

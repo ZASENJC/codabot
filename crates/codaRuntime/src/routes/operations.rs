@@ -1,7 +1,8 @@
 //! 将控制面已有能力绑定到本次装配的宿主，不为工具提供旁路。
 use super::{ControlRoutes, teams};
 use crate::{
-    desktop::{DesktopHost, operations::{AppEndpoint, TeamEndpoint}},
+    desktop::{DesktopHost, operations::TeamEndpoint},
+    operationBinding::AppEndpoint,
     request::RequestSource,
 };
 use axum::{extract::Request, response::Response};

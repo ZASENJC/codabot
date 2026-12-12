@@ -22,7 +22,7 @@ use uuid::Uuid;
 /// 在启动宿主前打开记忆库并应用初始设置。
 pub fn open(data: &Path) -> Result<Arc<MemoryStore>> {
     let store = MemoryStore::openAfterDrain(data, || Ok(()))?;
-    let settings = super::readJson(data, "settings.json")?;
+    let settings = crate::settings::readJson(data, "settings.json")?;
     store.configureFull(crate::memory::parseSettingsConfig(&settings))?;
     let _ = store.pruneExpiredEphemeral();
     Ok(Arc::new(store))

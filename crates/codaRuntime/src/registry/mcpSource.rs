@@ -179,7 +179,7 @@ impl NativeMcpSource {
         let science = self.desktop.science()?;
         let profile = Profile::new(Platform::Desktop, Entry::Mcp, workbench, false)
             .withScience(science);
-        let conf = crate::desktop::readJson(&self.data, "settings.json")?;
+        let conf = crate::settings::readJson(&self.data, "settings.json")?;
         let mode = self.workspaceMode(&conf)?;
 
         let mut catalog = ToolCatalog::default();
@@ -577,7 +577,7 @@ impl NativeMcpSource {
                     .leaseClient
                     .unwrap_or_else(|| format!("mcp-{}", Uuid::new_v4()));
                 let conf =
-                    crate::desktop::readJson(&self.data, "settings.json").map_err(|e| e.to_string())?;
+                    crate::settings::readJson(&self.data, "settings.json").map_err(|e| e.to_string())?;
                 let mode = self.workspaceMode(&conf).map_err(|e| e.to_string())?;
                 let openDocs = self.pageControl.openDocuments();
                 let review = self.reviewContextFor(&dir).map_err(|e| e.to_string())?;
@@ -864,7 +864,7 @@ impl NativeMcpSource {
                         Leases::assertWrite(&dir, resolved.leaseClient.as_deref())
                             .map_err(|e| format!("工作区已被其他客户端占用（{}）", e.code()))?;
                     }
-                    let conf = crate::desktop::readJson(&self.data, "settings.json")
+                    let conf = crate::settings::readJson(&self.data, "settings.json")
                         .unwrap_or_else(|_| json!({}));
                     let perms = crate::registry::media::MediaPermissions::fromConf(&conf);
                     let out = crate::registry::media::executeMediaTool(
@@ -1143,7 +1143,7 @@ impl NativeMcpSource {
         let pageControl = self.pageControl.clone();
         let dir = directory.to_path_buf();
         let policyFn = Arc::new(move || {
-            let conf = crate::desktop::readJson(&data, "settings.json")?;
+            let conf = crate::settings::readJson(&data, "settings.json")?;
             let mode = resolveWorkspaceMode(&data, bundleTools.as_deref(), &conf)?;
             let home = std::env::home_dir().context("缺少用户主目录")?;
             let review = crate::desktop::catalog::reviewContext(

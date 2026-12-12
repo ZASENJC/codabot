@@ -1,15 +1,14 @@
-//! 宿主只保留各入口的弱引用。调用前统一检查当前分派器的准入状态。
+//! 将应用、团队和工具箱入口绑定到当前宿主的分派器。
 use super::DesktopHost;
-use crate::{request::RequestSource, turn::shutdown::Shutdown, turnError::TurnError};
-use axum::{extract::Request, http::StatusCode, response::Response};
+use crate::{
+    operationBinding::{Active, AppEndpoint, Binding, OperationRouter},
+    turnError::TurnError,
+};
+use axum::http::StatusCode;
 use futures_util::future::BoxFuture;
 use serde_json::Value;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
-
-pub(crate) trait AppEndpoint: Send + Sync {
-    fn invoke(&self, request: Request, source: RequestSource) -> BoxFuture<'_, Response>;
-}
 
 pub(crate) trait TeamEndpoint: Send + Sync {
     // 启动后只持有本次任务的配置，不把控制面或准入锁带进远端网络等待。
@@ -31,30 +30,6 @@ pub(crate) trait ToolkitEndpoint: Send + Sync {
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     fn browser(&self) -> Option<Arc<crate::executors::browser::NativeBrowserBridge>>;
 }
-
-pub(crate) struct Binding<T: ?Sized> {
-    target: Weak<T>,
-    shutdown: Shutdown,
-}
-
-pub(crate) struct Active<T: ?Sized> {
-    pub(crate) target: Arc<T>,
-    _entry: tokio::sync::OwnedRwLockReadGuard<()>,
-}
-
-impl<T: ?Sized> Binding<T> {
-    fn new(target: &Arc<T>, shutdown: &Shutdown) -> Self {
-        Self { target: Arc::downgrade(target), shutdown: shutdown.clone() }
-    }
-
-    pub(crate) fn enter(&self) -> Result<Active<T>, TurnError> {
-        let entry = self.shutdown.enter()?;
-        let target = self.target.upgrade().ok_or_else(Shutdown::error)?;
-        Ok(Active { target, _entry: entry })
-    }
-}
-
-pub(crate) type OperationRouter = Arc<Binding<dyn AppEndpoint>>;
 
 pub(super) struct Bindings {
     app: OperationRouter,

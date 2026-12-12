@@ -114,7 +114,7 @@ async fn resolveConsolidationModelId(
         }
         return Ok(Some(explicit.to_owned()));
     }
-    if let Ok(settings) = crate::desktop::readJson(host.dataDir(), "settings.json")
+    if let Ok(settings) = crate::settings::readJson(host.dataDir(), "settings.json")
         && let Some(lastId) = settings["settings"]["botLastModel"]["modelId"]
             .as_str()
             .map(trimJs)

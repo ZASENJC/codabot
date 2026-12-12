@@ -4,10 +4,13 @@
 mod dto;
 mod limits;
 mod prompt;
+mod protection;
 mod review;
 
 pub use dto::*;
 pub use prompt::*;
+pub(crate) use protection::collectProtectedPaths;
+pub use protection::protectedPaths;
 pub use review::{
     BuiltinKind, PermissionMode, ReviewDecision, ReviewInput, TrustedReviewContext, validReviewCode,
 };

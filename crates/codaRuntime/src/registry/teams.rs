@@ -1064,7 +1064,7 @@ fn buildTeam(manifest: &TeamManifest, files: &BTreeMap<String, Vec<u8>>) -> Resu
 }
 
 fn hasRemoteTeam(data: &Path, name: &str) -> bool {
-    crate::desktop::readJson(data, "settings.json")
+    crate::settings::readJson(data, "settings.json")
         .ok()
         .and_then(|conf| conf.get("remoteConnections")?.get(name).cloned())
         .is_some_and(|v| v.is_object())
@@ -1144,7 +1144,7 @@ pub fn listEnabledTeams(data: &Path) -> Vec<Value> {
         }
         Ok(())
     });
-    if let Ok(conf) = crate::desktop::readJson(data, "settings.json")
+    if let Ok(conf) = crate::settings::readJson(data, "settings.json")
         && let Some(remotes) = conf["remoteConnections"].as_object()
     {
         for (key, record) in remotes {

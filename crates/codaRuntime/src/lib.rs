@@ -28,6 +28,7 @@ pub mod interactions;
 pub mod memory;
 pub mod mobile;
 pub mod model;
+pub(crate) mod operationBinding;
 pub mod pageControl;
 pub mod policy;
 pub(crate) mod pricing;

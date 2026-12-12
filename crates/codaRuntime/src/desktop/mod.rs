@@ -1,7 +1,7 @@
 //! 桌面组合根。公开入口、私有后台投递与回合查询共享同一个宿主注册表。
 #![allow(non_snake_case, non_upper_case_globals)]
 pub(crate) mod catalog;
-pub use catalog::protectedPaths;
+pub use crate::policy::protectedPaths;
 mod children;
 mod execution;
 mod goal;
@@ -24,6 +24,7 @@ use crate::{
     interactions::Interactions,
     management::{ActiveHistory, HistoryTarget, ManagementHost, WorkAction},
     model::ModelAuthority,
+    settings::readJson,
     turn::{
         Entry, PairedRoots, PreparedTurn, TurnError, TurnHost, TurnRequest, TurnSignals, Turns,
         single::SingleSessions,
@@ -60,8 +61,6 @@ pub(crate) struct ActiveRunSnapshot {
     pub startedAtMs: i64,
     pub isBot: bool,
 }
-
-pub(crate) use operations::OperationRouter;
 
 #[derive(Clone)]
 pub struct DesktopHost {
@@ -573,19 +572,6 @@ fn optional(files: &ScopedFiles, name: &str, max: usize) -> Result<Option<Vec<u8
         Err(e) if e.code() == "ENOENT" => Ok(None),
         Err(e) => Err(e.into()),
     }
-}
-pub(crate) fn readJson(dir: &Path, name: &str) -> Result<Value> {
-    let files = ScopedFiles::openUnleased(dir)?;
-    optional(&files, name, 16 * 1024 * 1024)?
-        .map(|v| serde_json::from_slice(&v))
-        .transpose()?
-        .map_or_else(
-            || Ok(json!({})),
-            |v: Value| {
-                ensure!(v.is_object(), "配置必须是对象");
-                Ok(v)
-            },
-        )
 }
 fn canonicalDirectory(path: &Path) -> Result<PathBuf, TurnError> {
     if coda_core::path::isWindowsPosixPath(&path.to_string_lossy()) {
