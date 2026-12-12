@@ -5465,21 +5465,7 @@ impl QqOfficialBackground {
         let (home, botFile, fallbackFiles, threadPath) = tokio::task::spawn_blocking(move || {
             let home = host.ensureBotHome().ok()?;
             let reg = host.botRegistry().read().ok()?;
-            let singles: Vec<_> = reg
-                .bots
-                .iter()
-                .filter(|(_, m)| m.members.is_none())
-                .collect();
-            // 批准后续跑回到原来的 Coda；它已删除或变成群聊时不改投别的 Coda。
-            let botFile = match preferFile {
-                Some(file) => singles.iter().any(|(f, _)| **f == file).then_some(file)?,
-                None => inboundCodaFile(&singles, &inboundCoda)?,
-            };
-            let fallbackFiles: Vec<String> = singles
-                .iter()
-                .map(|(f, _)| (*f).clone())
-                .filter(|f| f != &botFile)
-                .collect();
+            let (botFile, fallbackFiles) = reg.inboundTarget(&inboundCoda, preferFile.as_deref())?;
             let stem = botFile.strip_suffix(".jsonl")?;
             let hashKey = if guest {
                 format!("qqOfficial:{chatTypeOwned}:{targetOwned}:guest")
@@ -5622,23 +5608,4 @@ fn collectPassiveGroupContext(
         lines.drain(0..lines.len() - passiveGroupContextLimit);
     }
     lines
-}
-
-/// 接收 QQ 消息的 Coda：插件设置里指定的 Coda（按专属文件夹名），不存在或已变成群聊时回到主 Coda。
-/// 主 Coda 也找不到时（登记损坏）取第一个单个 Coda，保证消息有处可去。
-fn inboundCodaFile(
-    singles: &[(&String, &crate::routes::bot::registry::BotMeta)],
-    inboundCoda: &str,
-) -> Option<String> {
-    let chosen = (!inboundCoda.is_empty())
-        .then(|| {
-            singles
-                .iter()
-                .find(|(file, _)| crate::desktop::reads::storeId(file) == inboundCoda)
-        })
-        .flatten();
-    chosen
-        .or_else(|| singles.iter().find(|(_, m)| m.isDefault == Some(true)))
-        .or_else(|| singles.first())
-        .map(|(file, _)| (*file).clone())
 }

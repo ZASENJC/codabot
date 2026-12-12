@@ -1,5 +1,7 @@
 # Coda Bot Desktop Shell (`@coda/desktop`)
 
+桌面装配时向 `BackgroundPlugins::start` 注入 `BotScheduler::routineResumer`。批准后的例行补跑沿用原任务标识与账户核对，遇忙每 10 秒重试，最多 30 次，停服时中止等待。
+
 每次装配创建本实例的媒体引擎。控制面使用该引擎，原生工具、插件服务、回合目录和 MCP 共用相应的 `NativeMediaTasks`，不读取进程级默认服务。
 
 桌面和 Android 均在释放租约前关闭媒体任务准入，等待已受理的磁盘写入或素材回滚。超过三秒记录诊断并继续等待，不能把超时当成安全交接。桌面普通退出与更新换包仍由既有外壳策略决定。

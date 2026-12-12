@@ -78,6 +78,10 @@ Work 工具包只保存查询协作空间的回调。装配层弱持有当前宿
 
 `qqChatMemory` 按白名单选择会话和受限快照。`desktop/memory/qq.rs` 通过 `ChatMemoryHost` 绑定主 Coda 目录、设置、会话库及群提炼请求，不让 QQ 记忆模块读取完整宿主对象。
 
+## 后台续跑
+
+例行任务批准后的补跑复用 `BotScheduler::routineResumer`。插件只传递已处理的请求和批准说明，调度器复核目标、账号与停用状态。QQ 接收者和备选模型来自同一登记快照，补跑时原接收者失效则终止。
+
 ## 宿主生命周期
 
 媒体服务在构造 `NativeServicesConfig` 和调用 `desktop::routesWithRegistry` 时显式注入，均来自当前宿主同一份引擎。无媒体服务时不能回退到其他实例。邮箱分派与 Android 后台活跃通知仅弱持有各自的宿主。

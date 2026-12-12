@@ -12,11 +12,13 @@ pub(crate) mod qqOfficial;
 use crate::{
     desktop::DesktopHost,
     dispatch::NativeDispatch,
+    permissionConnector::Pending,
     plugins::{CallKind, PluginRuntime, TrustedContext, currentAccountScope},
     settings::SettingsStore,
 };
 use coda_contracts::{HostFailure, HostId};
 use coda_core::desktopAccount::DesktopAccountAuthority;
+use futures_util::future::BoxFuture;
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 use std::{
@@ -28,6 +30,11 @@ use std::{
 use tokio_util::sync::CancellationToken;
 
 const watchdogInterval: Duration = Duration::from_secs(1);
+
+/// 宿主注入的例行任务续跑入口。插件只转交已处理的待批记录与批准说明。
+pub type RoutineResumer = Box<
+    dyn for<'a> Fn(&'a Pending, &'a str) -> BoxFuture<'a, anyhow::Result<String>> + Send + Sync,
+>;
 
 static backgroundRegistry: OnceLock<Mutex<HashMap<PathBuf, Weak<BackgroundPlugins>>>> =
     OnceLock::new();
@@ -59,8 +66,7 @@ pub struct BackgroundPlugins {
     account: Option<Arc<DesktopAccountAuthority>>,
     mailbox: Arc<mailbox::MailboxBackground>,
     qqOfficial: Arc<qqOfficial::QqOfficialBackground>,
-    /// 权限连接器批准后补跑例行任务用。
-    dispatch: Arc<NativeDispatch>,
+    resumeRoutine: RoutineResumer,
     isLocal: Arc<dyn Fn() -> bool + Send + Sync>,
     cancel: CancellationToken,
 }
@@ -82,6 +88,7 @@ impl BackgroundPlugins {
         runtime: Arc<PluginRuntime>,
         desktopHost: Arc<DesktopHost>,
         dispatch: Arc<NativeDispatch>,
+        resumeRoutine: RoutineResumer,
         settings: Arc<SettingsStore>,
         account: Option<Arc<DesktopAccountAuthority>>,
         isLocal: Arc<dyn Fn() -> bool + Send + Sync>,
@@ -103,7 +110,7 @@ impl BackgroundPlugins {
             profile,
             runtime.clone(),
             desktopHost.clone(),
-            dispatch.clone(),
+            dispatch,
             settings.clone(),
             account.clone(),
             isLocal.clone(),
@@ -115,7 +122,7 @@ impl BackgroundPlugins {
             account,
             mailbox: mailboxBg,
             qqOfficial: qqBg,
-            dispatch,
+            resumeRoutine,
             isLocal,
             cancel: CancellationToken::new(),
         });
@@ -540,20 +547,6 @@ impl crate::permissionConnector::Continuation for BackgroundPlugins {
         pending: &crate::permissionConnector::Pending,
         note: &str,
     ) -> anyhow::Result<String> {
-        let crate::permissionConnector::PendingSource::Routine { routineId, .. } = &pending.source
-        else {
-            anyhow::bail!("不是例行任务的请求");
-        };
-        crate::routes::bot::scheduler::continueRoutine(
-            &self.desktopHost,
-            &self.dispatch,
-            self.account.as_deref(),
-            &pending.file,
-            routineId,
-            &pending.id,
-            note,
-        )
-        .await
-        .map_err(anyhow::Error::msg)
+        (self.resumeRoutine)(pending, note).await
     }
 }

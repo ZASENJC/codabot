@@ -1064,6 +1064,7 @@ impl Native {
                         pluginRuntime.clone(),
                         desktopHost.clone(),
                         routes.clone(),
+                        BotScheduler::routineResumer(&desktopHost, account.clone()),
                         settings.clone(),
                         account.clone(),
                         Arc::new(move || *devForBg.read() == ExecutionDevice::Local),
