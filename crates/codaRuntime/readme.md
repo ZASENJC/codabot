@@ -126,6 +126,8 @@ Bot 专属目录的生成与校验共用 `botIdentity.rs`，保留旧文件名�
 
 ### 工具声明与适配
 
+[QQ 官方工具](./src/builtinTools/qqOfficial.rs) 保留规格、配置和动作分派。连接状态与联系人由 [connection](./src/builtinTools/qqOfficial/connection.rs) 处理，消息筛选、已读与群记忆查询由 [messages](./src/builtinTools/qqOfficial/messages.rs) 处理。[policy](./src/builtinTools/qqOfficial/policy.rs) 负责回复策略和主动评估，[images](./src/builtinTools/qqOfficial/images.rs) 处理工作区附件，[send](./src/builtinTools/qqOfficial/send.rs) 选择发送渠道和回复序号。
+
 画布操作声明归 `builtinTools/canvas.rs`。媒体描述符、权限裁剪和动作映射归 `builtinTools/mediaGeneration/operations.rs`。注册表复用它们并保留原有媒体导出及后备执行器。
 
 ### 浏览器协议
