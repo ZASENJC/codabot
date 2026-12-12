@@ -23,6 +23,9 @@ mod permissions;
 pub(crate) mod reads;
 mod resources;
 mod single;
+#[cfg(feature = "harness")]
+mod syncGate;
+mod toolAccess;
 use crate::{
     dispatch::{NativeDispatch, RequestContext, RequestSource},
     history::{HistoryDirectory, WorkHistory},

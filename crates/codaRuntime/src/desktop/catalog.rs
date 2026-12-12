@@ -358,7 +358,9 @@ async fn assemble(
         } else {
             None
         };
-        let hostArc = input.host.clone().map(Arc::new);
+        let hostArc = input.host.clone().map(|host| {
+            Arc::new(host) as Arc<dyn crate::plugins::toolAccess::ToolAccess>
+        });
         for builtinPlugin in &discovered.builtin {
             let executor: Arc<dyn ApprovedExecutor> =
                 Arc::new(crate::builtinTools::BuiltinToolExecutor {
@@ -950,7 +952,7 @@ async fn assemble(
     live.approval.set(Arc::downgrade(&approval)).ok();
     #[cfg(feature = "harness")]
     if let Some(host) = syncHost {
-        live.syncGate.set(crate::builtinTools::syncGateFor(host)).ok();
+        live.syncGate.set(super::syncGate::syncGateFor(host)).ok();
     }
     Ok(OpenedCatalog {
         descriptors: tools.descriptors(),

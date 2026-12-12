@@ -2,8 +2,8 @@
 //! 并为回合上下文装配提供「待审的工作区 Agent 指令文件」查询。仅 `harness` feature 编入；未启用时信任门为空操作。
 #![allow(non_snake_case, non_upper_case_globals)]
 
+use super::DesktopHost;
 use crate::approval::{GateTicket, SyncGate};
-use crate::desktop::DesktopHost;
 use async_trait::async_trait;
 use coda_harness::remote::{RemoteHub, syncTools::GateCard};
 use std::{path::Path, sync::Arc};
@@ -36,18 +36,21 @@ impl SyncGate for HubSyncGate {
     }
 
     async fn approve(&self, ticket: &GateTicket) -> Result<(), String> {
-        let card = ticket.handle.downcast_ref::<GateCard>().ok_or("待审卡片已失效")?;
+        let card = ticket
+            .handle
+            .downcast_ref::<GateCard>()
+            .ok_or("待审卡片已失效")?;
         let hub = self.hub()?.ok_or("Harness 中枢不可用")?;
         hub.approveGate(card).await.map_err(|error| error.message)
     }
 }
 
-pub(crate) fn syncGateFor(host: DesktopHost) -> Arc<dyn SyncGate> {
+pub(super) fn syncGateFor(host: DesktopHost) -> Arc<dyn SyncGate> {
     Arc::new(HubSyncGate { host })
 }
 
 /// 工作区根目录下有待审改动、因此本回合不载入的 Agent 指令文件名。
-pub(crate) fn withheldInstructions(hub: Option<&RemoteHub>, workspace: &Path) -> Vec<String> {
+pub(super) fn withheldInstructions(hub: Option<&RemoteHub>, workspace: &Path) -> Vec<String> {
     let (Some(hub), Some(dir)) = (hub, workspace.to_str()) else {
         return Vec::new();
     };

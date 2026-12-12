@@ -371,8 +371,7 @@ impl BackgroundPlugins {
             }
             if pluginId == "fishPet" && matches!(action, "open" | "openOverlay" | "toggle") {
                 crate::plugins::setToolEnabled(
-                    &self.runtime.config().dataRoot,
-                    Some(&self.runtime),
+                    crate::plugins::ToolInstallation::forRuntime(&self.runtime),
                     "fishPet",
                     true,
                     false,

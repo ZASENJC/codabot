@@ -22,10 +22,9 @@ use super::{
 use crate::{
     dispatch::RequestSource,
     plugins::{
-        OwnerApproval, PluginRuntime, TrustedContext,
-        installer::{
-            self, InstallToolOutcome, containsRedactedPlaceholder, isBuiltinTool, maxArtifactBytes,
-        },
+        OwnerApproval, PluginRuntime, ToolInstallation, TrustedContext,
+        builtin::{isRemoved, mergeRuleDefaults},
+        installer::{self, InstallToolOutcome, containsRedactedPlaceholder, maxArtifactBytes},
         manifest as v2Manifest,
     },
     routes::{
@@ -64,6 +63,31 @@ fn pluginRuntime(control: &Control) -> Result<&Arc<PluginRuntime>, Fail> {
     control
         .pluginRuntime()
         .ok_or_else(|| fail(StatusCode::SERVICE_UNAVAILABLE, "原生插件宿主未启用"))
+}
+
+fn liveInstallation<'a>(
+    control: &'a Control,
+    runtime: &'a Arc<PluginRuntime>,
+) -> ToolInstallation<'a> {
+    ToolInstallation::attached(
+        &control.data,
+        control.pluginProductBundle(),
+        control.pluginV2BuiltinDir(),
+        runtime,
+    )
+}
+
+/// 列表和恢复内置工具不要求启动运行时。其他写操作仍先调用 pluginRuntime。
+fn toolInstallation(control: &Control) -> ToolInstallation<'_> {
+    match control.pluginRuntime() {
+        Some(runtime) => liveInstallation(control, runtime),
+        None => ToolInstallation::offline(
+            &control.data,
+            control.pluginProductBundle(),
+            control.pluginV2BuiltinDir(),
+            crate::builtinTools::catalog,
+        ),
+    }
 }
 
 fn sha256Hex(bytes: &[u8]) -> String {
@@ -114,22 +138,14 @@ enum ToolSourceKind {
 /// 解析磁盘上某个已安装工具的实际源字节：
 /// 桌面缺省以 `<data>/toolsV2/<name>.tool.js` 为主事实源（内置与用户 v2 统一从此处读取）；
 /// 若无 v2 产物才回退 `<data>/tools/<name>.tool.js` 作为已停用的旧 v1 条目（仅供设置页提示、导出与卸载）。
-fn resolveInstalledToolBytes(
-    control: &Control,
-    name: &str,
-) -> Result<Option<(ToolSourceKind, bool)>, Fail> {
-    let dataRoot = &control.data;
-    let productBundle = control.pluginProductBundle();
-    let builtinDir = control.pluginV2BuiltinDir();
-    let builtin = isBuiltinTool(dataRoot, productBundle, builtinDir, name);
-
+fn resolveInstalledToolBytes(dataRoot: &Path, name: &str) -> Result<Option<ToolSourceKind>, Fail> {
     let v2Path = dataRoot.join("toolsV2").join(format!("{name}.tool.js"));
     if let Some(v2) = readRegularFileBytes(&v2Path, "工具")? {
-        return Ok(Some((ToolSourceKind::V2(v2), builtin)));
+        return Ok(Some(ToolSourceKind::V2(v2)));
     }
     let legacyPath = dataRoot.join("tools").join(format!("{name}.tool.js"));
     if let Some(leg) = readRegularFileBytes(&legacyPath, "工具")? {
-        return Ok(Some((ToolSourceKind::V1(leg), builtin)));
+        return Ok(Some(ToolSourceKind::V1(leg)));
     }
     Ok(None)
 }
@@ -197,7 +213,8 @@ fn collectInstalledTools(
 ) -> Result<Vec<ListedTool>, Fail> {
     let dataRoot = &control.data;
     let mut list = Vec::new();
-    for &plugin in crate::builtinTools::BuiltinToolRegistry::all() {
+    let installation = toolInstallation(control);
+    for &plugin in installation.builtins.all() {
         let name = plugin.id().to_owned();
         if matches!(name.as_str(), "workspace" | "notionImport")
             && control
@@ -208,7 +225,7 @@ fn collectInstalledTools(
         {
             continue;
         }
-        match crate::builtinTools::isRemoved(dataRoot, &name) {
+        match isRemoved(dataRoot, &name) {
             Ok(true) => continue,
             Ok(false) => {}
             Err(msg) => {
@@ -228,7 +245,7 @@ fn collectInstalledTools(
         let configRules = plugin.configRules();
         let saved = savedConfigs.get(&name);
         let config = if canManage {
-            Value::Object(crate::builtinTools::mergeRuleDefaults(&configRules, saved))
+            Value::Object(mergeRuleDefaults(&configRules, saved))
         } else {
             json!({})
         };
@@ -275,22 +292,19 @@ fn collectInstalledTools(
     }
 
     let names = scanInstalledToolNames(dataRoot);
+    // 只在本次列举首次遇到磁盘插件时扫描发行目录。安装和卸载会重新核对。
+    let distributed = std::cell::LazyCell::new(|| installation.distributedToolNames());
     for name in names {
-        if crate::builtinTools::BuiltinToolRegistry::contains(&name) {
+        if installation.builtins.contains(&name) {
             continue;
         }
         let enabledFlag = toolIsDisabled(dataRoot, &name).map(|d| !d).unwrap_or(false);
-        let resolved = match resolveInstalledToolBytes(control, &name) {
+        let builtin = distributed.contains(&name.to_ascii_lowercase());
+        let kind = match resolveInstalledToolBytes(dataRoot, &name) {
             Ok(Some(item)) => item,
             Ok(None) => continue,
             Err(err) => {
                 let msg = err.turnError().message.clone();
-                let builtin = isBuiltinTool(
-                    dataRoot,
-                    control.pluginProductBundle(),
-                    control.pluginV2BuiltinDir(),
-                    &name,
-                );
                 list.push(ListedTool {
                     name: name.clone(),
                     json: fallbackToolJson(&name, &msg, enabledFlag, builtin),
@@ -304,7 +318,6 @@ fn collectInstalledTools(
             }
         };
 
-        let (kind, builtin) = resolved;
         let saved = savedConfigs.get(&name);
         match kind {
             ToolSourceKind::V2(bytes) => {
@@ -530,10 +543,11 @@ pub(super) async fn handleGet(control: &Control, caller: &Caller) -> Result<Out,
 
 pub(super) async fn handleRenderers(control: &Control) -> Result<Out, Fail> {
     let empty = Map::new();
+    let builtins = toolInstallation(control).builtins;
     let renderers: Vec<Value> = collectInstalledTools(control, &empty, false)?
         .into_iter()
         .filter(|tool| {
-            !crate::builtinTools::BuiltinToolRegistry::contains(&tool.name)
+            !builtins.contains(&tool.name)
                 && tool.enabled
                 && tool.loadError.is_empty()
                 && (!tool.components.is_empty() || tool.configComponent)
@@ -571,7 +585,7 @@ pub(super) async fn handleClient(
     if toolIsDisabled(&control.data, &name)? {
         return Err(notFound("工具已禁用"));
     }
-    let Some((kind, _)) = resolveInstalledToolBytes(control, &name)? else {
+    let Some(kind) = resolveInstalledToolBytes(&control.data, &name)? else {
         return Err(notFound("工具不存在"));
     };
     let bytes = match kind {
@@ -683,7 +697,7 @@ pub(super) async fn handleAction(
             return Ok(Out::Data(json!({ "running": false, "enabled": false })));
         }
         if name == "fishPet" && matches!(action, "open" | "openOverlay" | "toggle") {
-            installer::setToolEnabled(&control.data, Some(runtime), &name, true, false)
+            installer::setToolEnabled(liveInstallation(control, runtime), &name, true, false)
                 .await
                 .map_err(mapInstallerError)?;
         } else {
@@ -691,15 +705,15 @@ pub(super) async fn handleAction(
         }
     }
 
-    let revBytes = if let Some(plugin) = crate::builtinTools::BuiltinToolRegistry::get(&name) {
-        if crate::builtinTools::isRemoved(&control.data, &name)
+    let revBytes = if let Some(plugin) = runtime.config().builtins.get(&name) {
+        if isRemoved(&control.data, &name)
             .map_err(|msg| fail(StatusCode::CONFLICT, msg))?
         {
             return Err(notFound("工具不存在"));
         }
         format!("builtin:{}:{}", plugin.id(), plugin.version()).into_bytes()
     } else {
-        let Some((kind, _)) = resolveInstalledToolBytes(control, &name)? else {
+        let Some(kind) = resolveInstalledToolBytes(&control.data, &name)? else {
             return Err(notFound("工具不存在"));
         };
         match kind {
@@ -844,14 +858,14 @@ async fn saveBackground(
     rawConfig: &Map<String, Value>,
 ) -> Result<Out, Fail> {
     let runtime = pluginRuntime(control)?;
-    if crate::builtinTools::BuiltinToolRegistry::contains(name) {
-        if crate::builtinTools::isRemoved(&control.data, name)
+    if runtime.config().builtins.contains(name) {
+        if isRemoved(&control.data, name)
             .map_err(|msg| fail(StatusCode::CONFLICT, msg))?
         {
             return Err(notFound("工具不存在"));
         }
     } else {
-        let Some((kind, _)) = resolveInstalledToolBytes(control, name)? else {
+        let Some(kind) = resolveInstalledToolBytes(&control.data, name)? else {
             return Err(notFound("工具不存在"));
         };
         if matches!(kind, ToolSourceKind::V1(_)) {
@@ -926,10 +940,7 @@ pub(super) async fn installRemote(
     let runtime = pluginRuntime(control)?;
     let cancel = CancellationToken::new();
     let outcome = installer::installRemoteToolV2(
-        &control.data,
-        control.pluginProductBundle(),
-        control.pluginV2BuiltinDir(),
-        Some(runtime),
+        liveInstallation(control, runtime),
         url,
         fileName,
         force,
@@ -1007,9 +1018,10 @@ pub(super) async fn handleInstall(
     }
 
     let data = if let Some(builtinName) = name {
-        if crate::builtinTools::BuiltinToolRegistry::get(builtinName).is_some() {
+        let installation = toolInstallation(control);
+        if installation.builtins.contains(builtinName) {
             let outcome =
-                installer::reinstallBuiltinTool(&control.data, builtinName, caller.agentOperation)
+                installer::reinstallBuiltinTool(installation, builtinName, caller.agentOperation)
                     .await
                     .map_err(mapInstallerError)?;
             unloadBackgroundAfterInstall(control, &outcome).await?;
@@ -1035,10 +1047,7 @@ pub(super) async fn handleInstall(
         let runtime = pluginRuntime(control)?;
         let cancel = CancellationToken::new();
         let outcome = installer::installOfflineToolV2(
-            &control.data,
-            control.pluginProductBundle(),
-            control.pluginV2BuiltinDir(),
-            Some(runtime),
+            liveInstallation(control, runtime),
             fname,
             &bytes,
             force,
@@ -1136,15 +1145,15 @@ pub(super) async fn handleSave(
 
     let runtime = pluginRuntime(control)?;
 
-    let revBytes = if let Some(plugin) = crate::builtinTools::BuiltinToolRegistry::get(&name) {
-        if crate::builtinTools::isRemoved(&control.data, &name)
+    let revBytes = if let Some(plugin) = runtime.config().builtins.get(&name) {
+        if isRemoved(&control.data, &name)
             .map_err(|msg| fail(StatusCode::CONFLICT, msg))?
         {
             return Err(notFound("工具不存在"));
         }
         format!("builtin:{}:{}", plugin.id(), plugin.version()).into_bytes()
     } else {
-        let Some((kind, _)) = resolveInstalledToolBytes(control, &name)? else {
+        let Some(kind) = resolveInstalledToolBytes(&control.data, &name)? else {
             return Err(notFound("工具不存在"));
         };
         match kind {
@@ -1280,15 +1289,14 @@ pub(super) async fn handleSetEnabled(
 
     // 旧 v1 插件拒绝启用（桌面已停用 v1）。
     if *enabled
-        && !crate::builtinTools::BuiltinToolRegistry::contains(&name)
-        && let Some((ToolSourceKind::V1(_), _)) = resolveInstalledToolBytes(control, &name)?
+        && !runtime.config().builtins.contains(&name)
+        && let Some(ToolSourceKind::V1(_)) = resolveInstalledToolBytes(&control.data, &name)?
     {
         return Err(badRequest(v1RetiredHint));
     }
 
     installer::setToolEnabledLocked(
-        &control.data,
-        Some(runtime),
+        liveInstallation(control, runtime),
         &name,
         *enabled,
         caller.agentOperation,
@@ -1323,10 +1331,7 @@ pub(super) async fn handleUninstall(
     let runtime = pluginRuntime(control)?;
     let _toolLock = installer::lockTool(&name).await;
     installer::uninstallToolV2Locked(
-        &control.data,
-        control.pluginProductBundle(),
-        control.pluginV2BuiltinDir(),
-        Some(runtime),
+        liveInstallation(control, runtime),
         &name,
         caller.agentOperation,
     )

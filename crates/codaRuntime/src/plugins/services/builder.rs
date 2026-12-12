@@ -10,10 +10,12 @@ use crate::{
     approval::CapabilityConfirmer,
     files::{FilePolicy, WorkspaceFiles},
     plugins::{
-        PluginRuntime, compiler, grant,
+        PluginRuntime,
+        builtin::isRemoved,
+        compiler, grant,
         installer::{
-            self, ExportedToolInfo, InstallToolRequest, InstallerError, builtinSkillNames,
-            builtinToolNames, containsRedactedPlaceholder, isBuiltinSkill, isReservedTool,
+            self, ExportedToolInfo, InstallToolRequest, InstallerError, ToolInstallation,
+            builtinSkillNames, containsRedactedPlaceholder, isBuiltinSkill,
             isReservedHostToolName, maxArtifactBytes, parseSkillFrontmatter, parseStrictSemver,
             requireNewerVersion, reservedHostToolNames, validSkillName, validToolId,
         },
@@ -963,14 +965,7 @@ fn inspectAction(
 
     let cfg = scope.runtime.config();
     let dataRoot = &cfg.dataRoot;
-    let builtinTools: BTreeSet<String> = builtinToolNames(
-        dataRoot,
-        cfg.productBundle.as_deref(),
-        cfg.builtinDir.as_deref(),
-    )
-    .into_iter()
-    .map(|s| s.to_ascii_lowercase())
-    .collect();
+    let builtinTools = ToolInstallation::forRuntime(scope.runtime).reservedToolNames();
     let builtinSkills: BTreeSet<String> = builtinSkillNames(
         cfg.productBundle.as_deref(),
         cfg.builtinDir.as_deref(),
@@ -980,12 +975,12 @@ fn inspectAction(
     .collect();
 
     let mut installedToolsMap: BTreeMap<String, Value> = BTreeMap::new();
-    for &plugin in crate::builtinTools::BuiltinToolRegistry::all() {
+    for &plugin in cfg.builtins.all() {
         let toolName = plugin.id();
-        if matches!(crate::builtinTools::isRemoved(dataRoot, toolName), Ok(true)) {
+        if matches!(isRemoved(dataRoot, toolName), Ok(true)) {
             continue;
         }
-        let enabled = crate::builtinTools::isEnabled(dataRoot, toolName);
+        let enabled = cfg.builtins.isEnabled(dataRoot, toolName);
         installedToolsMap.insert(
             toolName.to_owned(),
             json!({
@@ -1012,9 +1007,7 @@ fn inspectAction(
             let Some(toolName) = fileName.strip_suffix(".tool.js") else {
                 continue;
             };
-            if !validToolId(toolName)
-                || crate::builtinTools::BuiltinToolRegistry::contains(toolName)
-            {
+            if !validToolId(toolName) || cfg.builtins.contains(toolName) {
                 continue;
             }
             let disabled = dir.join(format!("{toolName}.disabled")).exists()
@@ -1296,16 +1289,12 @@ async fn buildAction(
         .ok_or_else(|| badRequest("请提供小驼峰插件名称 name"))?
         .to_owned();
     let cfg = scope.runtime.config();
+    let installation = ToolInstallation::forRuntime(scope.runtime);
     if kind == "tool" {
         if !validToolId(&name) {
             return Err(badRequest("工具名称必须是不超过 96 字符的小驼峰且不能使用保留字"));
         }
-        if isReservedTool(
-            &cfg.dataRoot,
-            cfg.productBundle.as_deref(),
-            cfg.builtinDir.as_deref(),
-            &name,
-        ) {
+        if installation.isReservedTool(&name) {
             return Err(forbidden(format!(
                 "禁止改动或覆盖系统内置工具插件“{name}”；如需定制请使用新的小驼峰名称"
             )));
@@ -1473,10 +1462,7 @@ async fn buildAction(
                 .await
                 .map_err(forbidden)?;
             let outcome = installer::installToolV2(
-                &cfg.dataRoot,
-                cfg.productBundle.as_deref(),
-                cfg.builtinDir.as_deref(),
-                Some(scope.runtime),
+                installation,
                 InstallToolRequest {
                     name: name.clone(),
                     source: bundledSource.clone(),
@@ -1716,12 +1702,8 @@ async fn installAction(
         if !validToolId(&name) {
             return Err(badRequest("工具名称无效"));
         }
-        if isReservedTool(
-            &cfg.dataRoot,
-            cfg.productBundle.as_deref(),
-            cfg.builtinDir.as_deref(),
-            &name,
-        ) {
+        let installation = ToolInstallation::forRuntime(scope.runtime);
+        if installation.isReservedTool(&name) {
             return Err(forbidden(format!("禁止覆盖系统内置工具插件“{name}”")));
         }
         if isReservedHostToolName(&name) {
@@ -1767,10 +1749,7 @@ async fn installAction(
             None => None,
         };
         let outcome = installer::installToolV2(
-            &cfg.dataRoot,
-            cfg.productBundle.as_deref(),
-            cfg.builtinDir.as_deref(),
-            Some(scope.runtime),
+            installation,
             InstallToolRequest {
                 name: name.clone(),
                 source,

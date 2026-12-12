@@ -786,6 +786,7 @@ impl Native {
             coda_runtime::builtinTools::migrateLegacyWorkspaceToolToFiles(&roots.data, &roots.bots);
             let rt = PluginRuntime::new(
                 PluginRuntimeConfig {
+                    builtins: coda_runtime::builtinTools::catalog,
                     installDir: roots.data.join("toolsV2"),
                     productBundle: None,
                     builtinDir: None,

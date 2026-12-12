@@ -2536,8 +2536,8 @@ impl QqOfficialBackground {
         {
             sanitized.insert("chatMemory".into(), existing.clone());
         }
-        let validated = if let Some(plugin) = crate::builtinTools::BuiltinToolRegistry::get("qqOfficial") {
-            let merged = crate::builtinTools::mergeRuleDefaults(
+        let validated = if let Some(plugin) = self.runtime.config().builtins.get("qqOfficial") {
+            let merged = crate::plugins::builtin::mergeRuleDefaults(
                 &plugin.configRules(),
                 Some(&Value::Object(sanitized)),
             );

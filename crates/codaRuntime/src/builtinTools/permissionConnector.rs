@@ -136,7 +136,7 @@ impl BuiltinToolPlugin for PermissionConnectorPlugin {
                 return Err(fail(503, "SERVICE_UNAVAILABLE", "Coda 宿主尚未就绪"));
             };
             let action = text(&args, "action", 16)?;
-            let permissions = host.permissionContext();
+            let permissions = host.permissions();
             match action {
                 "list" => {
                     let state = store::manage(&permissions, None, "state", &Map::new())

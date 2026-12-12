@@ -1481,7 +1481,7 @@ fn resolveWorkspaceMode(
     bundleTools: Option<&Path>,
     conf: &Value,
 ) -> Result<WorkspaceMode> {
-    let Some((_, true)) = crate::plugins::installedTool(data, bundleTools, "files")? else {
+    let Some((_, true)) = crate::plugins::installedTool(crate::builtinTools::catalog, data, bundleTools, "files")? else {
         return Ok(WorkspaceMode::Unavailable);
     };
     let cfg = conf.pointer("/toolConfigs/files");

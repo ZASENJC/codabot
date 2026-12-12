@@ -86,7 +86,7 @@ impl Roots {
         })
     }
     pub fn plugin(&self, id: &str) -> Result<Option<(String, bool)>> {
-        crate::plugins::installedTool(&self.data, self.bundle.as_deref(), id)
+        crate::plugins::installedTool(crate::builtinTools::catalog, &self.data, self.bundle.as_deref(), id)
     }
     /// `settingsEditable`：App 里主人的对话可以改 `settings.json`（见 `Profile::editsSettings`），
     /// 其余回合把它当受保护路径。

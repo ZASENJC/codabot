@@ -5,7 +5,9 @@
 //! - 原子目录替换 + 事务日志（`.staging/<id>.journal.json`），安装中止或升级中断后重启自动恢复旧版本；
 //! - 非内置包的安装时主人能力授权记录（`grants.json`，精确绑定 SHA-256 与版本号）。
 use super::{
-    PluginRuntime, compiler,
+    PluginRuntime,
+    builtin::{BuiltinCatalog, isRemoved, mergeRuleDefaults},
+    compiler,
     grant::{self, OwnerApproval},
     manifest, metadata,
     services::outbound,
@@ -296,49 +298,105 @@ pub(crate) fn requireNewerVersion(
     Ok(())
 }
 
-pub(crate) fn builtinToolNames(
-    dataRoot: &Path,
-    productBundle: Option<&Path>,
-    builtinDir: Option<&Path>,
-) -> BTreeSet<String> {
-    let mut names = distributedToolNames(dataRoot, productBundle, builtinDir);
-    names.extend(reservedNames(BuiltinKind::Tool).iter().cloned());
-    names
+/// 工具管理共用安装路径与原生工具注册表。未启动插件运行时时须显式传入注册表。
+#[derive(Clone, Copy)]
+pub struct ToolInstallation<'a> {
+    dataRoot: &'a Path,
+    productBundle: Option<&'a Path>,
+    builtinDir: Option<&'a Path>,
+    runtime: Option<&'a Arc<PluginRuntime>>,
+    pub(crate) builtins: BuiltinCatalog,
 }
 
-// 旧的同名自定义插件仍允许主人从列表卸载。保留名本身不证明发行身份。
-fn distributedToolNames(
-    dataRoot: &Path,
-    productBundle: Option<&Path>,
-    builtinDir: Option<&Path>,
-) -> BTreeSet<String> {
-    let mut names: BTreeSet<String> = crate::builtinTools::BuiltinToolRegistry::all()
-        .iter()
-        .map(|p| p.id().to_owned())
-        .collect();
-    for root in [productBundle, builtinDir].into_iter().flatten() {
-        if let Ok(files) = ScopedFiles::openUnleased(root)
-            && let Ok(entries) = files.list("")
-        {
-            for entry in entries {
-                if entry.kind == FileKind::File
-                    && let Some(id) = entry.name.strip_suffix(".tool.js")
-                {
-                    names.insert(id.to_owned());
+impl<'a> ToolInstallation<'a> {
+    pub fn forRuntime(runtime: &'a Arc<PluginRuntime>) -> Self {
+        let cfg = runtime.config();
+        Self::attached(
+            &cfg.dataRoot,
+            cfg.productBundle.as_deref(),
+            cfg.builtinDir.as_deref(),
+            runtime,
+        )
+    }
+
+    /// 管理路由的发行目录来自控制面，可以与运行时读取插件字节的目录不同。
+    pub fn attached(
+        dataRoot: &'a Path,
+        productBundle: Option<&'a Path>,
+        builtinDir: Option<&'a Path>,
+        runtime: &'a Arc<PluginRuntime>,
+    ) -> Self {
+        Self {
+            dataRoot,
+            productBundle,
+            builtinDir,
+            runtime: Some(runtime),
+            builtins: runtime.config().builtins,
+        }
+    }
+
+    pub fn offline(
+        dataRoot: &'a Path,
+        productBundle: Option<&'a Path>,
+        builtinDir: Option<&'a Path>,
+        builtins: BuiltinCatalog,
+    ) -> Self {
+        Self {
+            dataRoot,
+            productBundle,
+            builtinDir,
+            runtime: None,
+            builtins,
+        }
+    }
+
+    /// 按原有 ASCII 不区分大小写规则比较。保留名本身不证明发行身份，
+    /// 旧的同名自定义插件仍允许主人从列表卸载。
+    pub(crate) fn distributedToolNames(&self) -> BTreeSet<String> {
+        let mut names: BTreeSet<String> = self
+            .builtins
+            .all()
+            .iter()
+            .map(|p| p.id().to_ascii_lowercase())
+            .collect();
+        for root in [self.productBundle, self.builtinDir].into_iter().flatten() {
+            if let Ok(files) = ScopedFiles::openUnleased(root)
+                && let Ok(entries) = files.list("")
+            {
+                for entry in entries {
+                    if entry.kind == FileKind::File
+                        && let Some(id) = entry.name.strip_suffix(".tool.js")
+                    {
+                        names.insert(id.to_ascii_lowercase());
+                    }
                 }
             }
         }
-    }
-    for folder in ["tools", "toolsV2"] {
-        let dir = dataRoot.join(folder);
-        if let Ok(files) = ScopedFiles::openUnleased(&dir)
-            && let Ok(bytes) = files.read("bundled.json", 2 * 1024 * 1024)
-            && let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(&bytes)
-        {
-            names.extend(map.keys().cloned());
+        for folder in ["tools", "toolsV2"] {
+            let dir = self.dataRoot.join(folder);
+            if let Ok(files) = ScopedFiles::openUnleased(&dir)
+                && let Ok(bytes) = files.read("bundled.json", 2 * 1024 * 1024)
+                && let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(&bytes)
+            {
+                names.extend(map.keys().map(|name| name.to_ascii_lowercase()));
+            }
         }
+        names
     }
-    names
+
+    pub(crate) fn reservedToolNames(&self) -> BTreeSet<String> {
+        let mut names = self.distributedToolNames();
+        names.extend(
+            reservedNames(BuiltinKind::Tool)
+                .iter()
+                .map(|id| id.to_ascii_lowercase()),
+        );
+        names
+    }
+
+    pub(crate) fn isReservedTool(&self, name: &str) -> bool {
+        self.reservedToolNames().contains(&name.to_ascii_lowercase())
+    }
 }
 
 pub(crate) fn builtinSkillNames(
@@ -362,28 +420,6 @@ pub(crate) fn builtinSkillNames(
         }
     }
     names
-}
-
-pub(crate) fn isReservedTool(
-    dataRoot: &Path,
-    productBundle: Option<&Path>,
-    builtinDir: Option<&Path>,
-    name: &str,
-) -> bool {
-    builtinToolNames(dataRoot, productBundle, builtinDir)
-        .iter()
-        .any(|item| item.eq_ignore_ascii_case(name))
-}
-
-pub(crate) fn isBuiltinTool(
-    dataRoot: &Path,
-    productBundle: Option<&Path>,
-    builtinDir: Option<&Path>,
-    name: &str,
-) -> bool {
-    distributedToolNames(dataRoot, productBundle, builtinDir)
-        .iter()
-        .any(|item| item.eq_ignore_ascii_case(name))
 }
 
 pub(crate) fn isBuiltinSkill(
@@ -1140,13 +1176,13 @@ fn readInstalledToolVersion(dataRoot: &Path, name: &str) -> Option<(String, Stri
 
 /// 安装或升级一个 v2 工具插件（原子替换 + 版本回退拒绝 + 中断可恢复 + 主人授权记录）。
 pub async fn installToolV2(
-    dataRoot: &Path,
-    productBundle: Option<&Path>,
-    builtinDir: Option<&Path>,
-    runtime: Option<&Arc<PluginRuntime>>,
+    installation: ToolInstallation<'_>,
     request: InstallToolRequest,
     cancel: &CancellationToken,
 ) -> Result<InstallToolOutcome, InstallerError> {
+    let ToolInstallation {
+        dataRoot, runtime, ..
+    } = installation;
     if cancel.is_cancelled() {
         return Err(InstallerError::conflict("安装已取消"));
     }
@@ -1156,7 +1192,7 @@ pub async fn installToolV2(
             "工具名称必须为不超过 96 字符的小驼峰且不能使用保留字",
         ));
     }
-    if request.guardBuiltin && isReservedTool(dataRoot, productBundle, builtinDir, &name) {
+    if request.guardBuiltin && installation.isReservedTool(&name) {
         return Err(InstallerError::forbidden(format!(
             "禁止改动或覆盖系统内置工具插件“{name}”；如需定制，请使用新的小驼峰名称创建独立插件"
         )));
@@ -1441,10 +1477,7 @@ pub async fn installToolV2(
 /// 离线安装 v2 工具包：支持 `.tool.js` 原始字节或包含单个 `<name>.tool.js` 的 `.zip` 离线包，不联网。
 #[allow(clippy::too_many_arguments)]
 pub async fn installOfflineToolV2(
-    dataRoot: &Path,
-    productBundle: Option<&Path>,
-    builtinDir: Option<&Path>,
-    runtime: Option<&Arc<PluginRuntime>>,
+    installation: ToolInstallation<'_>,
     fileName: &str,
     bytes: &[u8],
     force: bool,
@@ -1490,10 +1523,7 @@ pub async fn installOfflineToolV2(
     };
 
     installToolV2(
-        dataRoot,
-        productBundle,
-        builtinDir,
-        runtime,
+        installation,
         InstallToolRequest {
             name,
             source,
@@ -1512,10 +1542,7 @@ pub async fn installOfflineToolV2(
 /// 远端安装 v2 工具包：沿用公网 URL 校验、禁私网、限 20 MB、30 秒超时与最多 5 次重定向规则。
 #[allow(clippy::too_many_arguments)]
 pub async fn installRemoteToolV2(
-    dataRoot: &Path,
-    productBundle: Option<&Path>,
-    builtinDir: Option<&Path>,
-    runtime: Option<&Arc<PluginRuntime>>,
+    installation: ToolInstallation<'_>,
     url: &str,
     fileName: Option<&str>,
     force: bool,
@@ -1545,10 +1572,7 @@ pub async fn installRemoteToolV2(
     }
     let bytes = downloadRemote(&parsed, maxArtifactBytes, "工具", cancel).await?;
     installOfflineToolV2(
-        dataRoot,
-        productBundle,
-        builtinDir,
-        runtime,
+        installation,
         &resolvedName,
         &bytes,
         force,
@@ -1563,10 +1587,7 @@ pub async fn installRemoteToolV2(
 
 /// 卸载工具插件（统一清理 `toolsV2` 与 `tools` 两侧产物、停用标记、授权记录与 `toolConfigs`）。
 pub async fn uninstallToolV2(
-    dataRoot: &Path,
-    productBundle: Option<&Path>,
-    builtinDir: Option<&Path>,
-    runtime: Option<&Arc<PluginRuntime>>,
+    installation: ToolInstallation<'_>,
     name: &str,
     guardBuiltin: bool,
 ) -> Result<(), InstallerError> {
@@ -1574,23 +1595,26 @@ pub async fn uninstallToolV2(
         return Err(InstallerError::bad("工具名称无效"));
     }
     let _toolLock = lockTool(name).await;
-    uninstallToolV2Locked(dataRoot, productBundle, builtinDir, runtime, name, guardBuiltin).await
+    uninstallToolV2Locked(installation, name, guardBuiltin).await
 }
 
 /// 供已持有 `lockTool(name)` 的路由处理器调用，保证磁盘卸载与后台实例撤销处于同一串行区间。
 pub(crate) async fn uninstallToolV2Locked(
-    dataRoot: &Path,
-    productBundle: Option<&Path>,
-    builtinDir: Option<&Path>,
-    runtime: Option<&Arc<PluginRuntime>>,
+    installation: ToolInstallation<'_>,
     name: &str,
     guardBuiltin: bool,
 ) -> Result<(), InstallerError> {
+    let ToolInstallation {
+        dataRoot, runtime, ..
+    } = installation;
     if !validToolId(name) {
         return Err(InstallerError::bad("工具名称无效"));
     }
-    let nativeBuiltin = crate::builtinTools::BuiltinToolRegistry::contains(name);
-    let builtin = nativeBuiltin || isBuiltinTool(dataRoot, productBundle, builtinDir, name);
+    let nativeBuiltin = installation.builtins.contains(name);
+    let builtin = nativeBuiltin
+        || installation
+            .distributedToolNames()
+            .contains(&name.to_ascii_lowercase());
     if guardBuiltin
         && (builtin || reservedNames(BuiltinKind::Tool).iter().any(|id| id.eq_ignore_ascii_case(name)))
     {
@@ -1598,9 +1622,7 @@ pub(crate) async fn uninstallToolV2Locked(
             "禁止卸载系统内置工具插件“{name}”"
         )));
     }
-    if nativeBuiltin
-        && crate::builtinTools::isRemoved(dataRoot, name).map_err(InstallerError::conflict)?
-    {
+    if nativeBuiltin && isRemoved(dataRoot, name).map_err(InstallerError::conflict)? {
         return Err(InstallerError::gateway(404, "工具不存在"));
     }
     let toolsV2Dir = dataRoot.join("toolsV2");
@@ -1679,8 +1701,7 @@ pub(crate) async fn uninstallToolV2Locked(
 
 /// 启用或停用工具插件；启用时经 `PluginRuntime` 校验配置并启动实例，停用时立即撤销活跃实例。
 pub async fn setToolEnabled(
-    dataRoot: &Path,
-    runtime: Option<&Arc<PluginRuntime>>,
+    installation: ToolInstallation<'_>,
     name: &str,
     enabled: bool,
     guardCore: bool,
@@ -1689,17 +1710,19 @@ pub async fn setToolEnabled(
         return Err(InstallerError::bad("工具名称无效"));
     }
     let _toolLock = lockTool(name).await;
-    setToolEnabledLocked(dataRoot, runtime, name, enabled, guardCore).await
+    setToolEnabledLocked(installation, name, enabled, guardCore).await
 }
 
 /// 供已持有 `lockTool(name)` 的路由处理器调用，保证启停与后台实例同步处于同一串行区间。
 pub(crate) async fn setToolEnabledLocked(
-    dataRoot: &Path,
-    runtime: Option<&Arc<PluginRuntime>>,
+    installation: ToolInstallation<'_>,
     name: &str,
     enabled: bool,
     guardCore: bool,
 ) -> Result<(), InstallerError> {
+    let ToolInstallation {
+        dataRoot, runtime, ..
+    } = installation;
     if !validToolId(name) {
         return Err(InstallerError::bad("工具名称无效"));
     }
@@ -1715,8 +1738,8 @@ pub(crate) async fn setToolEnabledLocked(
     }
     let toolsV2Dir = dataRoot.join("toolsV2");
     let legacyDir = dataRoot.join("tools");
-    if let Some(plugin) = crate::builtinTools::BuiltinToolRegistry::get(name) {
-        if crate::builtinTools::isRemoved(dataRoot, name).map_err(InstallerError::conflict)? {
+    if let Some(plugin) = installation.builtins.get(name) {
+        if isRemoved(dataRoot, name).map_err(InstallerError::conflict)? {
             return Err(InstallerError::gateway(404, "工具未安装"));
         }
         let disabledV2 = toolsV2Dir.join(format!("{name}.disabled"));
@@ -1749,10 +1772,7 @@ pub(crate) async fn setToolEnabledLocked(
                         message: msg,
                     })?;
             } else {
-                let merged = crate::builtinTools::mergeRuleDefaults(
-                    &plugin.configRules(),
-                    Some(&Value::Object(saved)),
-                );
+                let merged = mergeRuleDefaults(&plugin.configRules(), Some(&Value::Object(saved)));
                 plugin
                     .validateConfig(merged)
                     .map_err(InstallerError::bad)?;
@@ -1850,14 +1870,15 @@ pub(crate) async fn setToolEnabledLocked(
 
 /// 供设置页恢复已卸载的原生内置工具（清除 `.removed` 与 `.disabled` 标记并返回安装结果）。
 pub async fn reinstallBuiltinTool(
-    dataRoot: &Path,
+    installation: ToolInstallation<'_>,
     name: &str,
     guardBuiltin: bool,
 ) -> Result<InstallToolOutcome, InstallerError> {
+    let dataRoot = installation.dataRoot;
     if !validToolId(name) {
         return Err(InstallerError::bad("工具名称无效"));
     }
-    let Some(plugin) = crate::builtinTools::BuiltinToolRegistry::get(name) else {
+    let Some(plugin) = installation.builtins.get(name) else {
         return Err(InstallerError::gateway(404, "未找到该内置工具"));
     };
     if guardBuiltin {
@@ -1887,7 +1908,7 @@ pub async fn reinstallBuiltinTool(
             }
         }
     }
-    let defaults = crate::builtinTools::mergeRuleDefaults(&plugin.configRules(), None);
+    let defaults = mergeRuleDefaults(&plugin.configRules(), None);
     let validated = plugin.validateConfig(defaults).unwrap_or_default();
     let exportedTools = plugin
         .describeTools(&validated)
@@ -1911,7 +1932,7 @@ pub async fn reinstallBuiltinTool(
 /// 启动同步随包内置 v2 工具：只复制缺失或与上次内置哈希一致的文件，不覆盖用户修改或已删除项；
 /// 同时尊重 `<data>/tools/<name>.removed` 历史卸载标记，对首次安装的 `fishPet` 写入 `.disabled`，
 /// 并清理已退役的内置包（`qqOnebot`）。
-pub fn syncBundledV2(installDir: &Path, builtinDir: Option<&Path>) {
+pub fn syncBundledV2(installDir: &Path, builtinDir: Option<&Path>, builtins: BuiltinCatalog) {
     let Some(sourceDir) = builtinDir else {
         return;
     };
@@ -1971,7 +1992,7 @@ pub fn syncBundledV2(installDir: &Path, builtinDir: Option<&Path>) {
         let Some(name) = fileName.strip_suffix(".tool.js") else {
             continue;
         };
-        if !validToolId(name) || crate::builtinTools::BuiltinToolRegistry::contains(name) {
+        if !validToolId(name) || builtins.contains(name) {
             continue;
         }
         if targetCanonical.join(format!("{name}.removed")).exists()

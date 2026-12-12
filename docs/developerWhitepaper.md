@@ -224,6 +224,7 @@ bun run typecheck
 
 1. **新增或修改客户端内置工具（强制原生 Rust + 前端按需懒加载）**：
    - **严禁在 `packages/tools/*` 新建任何 TS 工具子包**（路线见 [`nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md)）。
+   - **注册与状态**　[插件宿主](../crates/codaRuntime/src/plugins/builtin.rs) 定义调用契约，产品在 [builtinTools/mod.rs](../crates/codaRuntime/src/builtinTools/mod.rs) 注册并按 feature 裁剪。装配时显式传入 `PluginRuntimeConfig.builtins`。安装、管理、后台和回合执行共用这一份目录。发行名、保留名与用户启停标记各有用途，保留名不能作为已安装或已授权的证明。
    - **后端实现**：在 `crates/codaRuntime/src/builtinTools/<name>.rs`（单文件用小写单词、多词用小驼峰）实现 `BuiltinToolPlugin`（元数据 `id`/`displayName`/`description`/`version`、`prompt`、`configRules`、`validateConfig`、工具描述符与 `ApprovedExecutor` 执行器、可选设置面板 `handleAction`），遵守第 3.2 节全部安全与锁原语约束。
    - **前端组件（可选）**：若工具带专属对话卡片或设置配置面板，在 `apps/desktop/web/src/components/builtinTools/<name>/` 下创建小驼峰 `.vue` 组件（区块顺序 `<template>` → `<script>` → `<style>`），并在 `builtinTools/registry.ts` 以动态 `import()` 注册按需懒加载。对话组件接收 `{ tool: ToolCall, directory?: string }`（须兼容仅有 `args/result` 的历史回放消息）；配置组件接收 `modelValue`、`disabled`、`callAction(action, input?)`（调用 `/api/tools/action` 按工具名互斥串行执行）。
 2. **自定义 / 第三方 v2 工具插件（`pluginBuilder` 生成或外部安装）**：

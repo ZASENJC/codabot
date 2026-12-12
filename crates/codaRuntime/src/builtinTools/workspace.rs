@@ -13,15 +13,14 @@ use super::{
 };
 use crate::{
     driver::{UpdateSink, toolResult},
+    plugins::toolAccess::WorkspaceCall,
     profile::Workbench,
-    approval::Asker,
-    workspaceCollab::{HostCfDeployCardBridge, HostWorkspaceOpener},
-    workspaceToolkit::{WorkspaceCaller, toolPayload},
+    workspaceToolkit::toolPayload,
 };
 use coda_contracts::HostFailure;
 use coda_host::BoxFuture;
 use coda_work::{
-    WorkspaceToolCatalogMode, WorkspaceToolContext, WorkspaceToolRisk, executeWorkspaceTool,
+    WorkspaceToolCatalogMode, WorkspaceToolRisk, executeWorkspaceTool,
     workspaceToolDescriptors,
 };
 use serde_json::{Map, Value, json};
@@ -171,16 +170,7 @@ impl BuiltinToolPlugin for WorkspaceBuiltinToolPlugin {
                     "当前运行环境未装配协作空间宿主服务",
                 )
             })?;
-            if host.isMobile() {
-                return Err(hostFailure(
-                    403,
-                    "FORBIDDEN",
-                    "移动端暂不支持本机 Workspace 协作空间工具",
-                ));
-            }
-            let workbench = host
-                .workbench()
-                .map_err(|err| hostFailure(503, "SERVICE_UNAVAILABLE", err.to_string()))?;
+            let workbench = host.workspaceState()?;
             if workbench == Workbench::Missing {
                 return Err(hostFailure(
                     409,
@@ -196,12 +186,15 @@ impl BuiltinToolPlugin for WorkspaceBuiltinToolPlugin {
                 ));
             }
 
-            let isMcpCall = ctx.trusted.sessionId.starts_with("mcp:");
+            let mut call = WorkspaceCall {
+                trusted: ctx.trusted,
+                toolCallId: ctx.toolCallId,
+                workbench,
+                asker: None,
+                update: None,
+            };
             if matches!(toolName, "workspaceCfPreflight" | "workspaceCfDeploy")
-                && (isMcpCall
-                    || !ctx.trusted.isLocalDevice
-                    || !ctx.trusted.isOwner
-                    || ctx.trusted.restricted)
+                && !call.localOwner()
             {
                 return Err(hostFailure(
                     403,
@@ -209,9 +202,7 @@ impl BuiltinToolPlugin for WorkspaceBuiltinToolPlugin {
                     "Cloudflare 部署引导与执行仅允许电脑本机主人会话调用",
                 ));
             }
-            if toolName == "openInWorkspace"
-                && (isMcpCall || !ctx.trusted.isOwner || ctx.trusted.restricted)
-            {
+            if toolName == "openInWorkspace" && !call.ownerNavigation() {
                 return Err(hostFailure(
                     403,
                     "FORBIDDEN",
@@ -219,53 +210,18 @@ impl BuiltinToolPlugin for WorkspaceBuiltinToolPlugin {
                 ));
             }
 
-            let hub = host
-                .workspaceHub()
-                .map_err(|err| hostFailure(err.status as i64, err.code, &err.message))?;
-            let catalogMode = if isMcpCall {
+            let catalogMode = if call.isMcp() {
                 WorkspaceToolCatalogMode::LocalMcp
             } else {
                 WorkspaceToolCatalogMode::BotGroup
             };
-            let localOwner = !isMcpCall
-                && ctx.trusted.isLocalDevice
-                && ctx.trusted.isOwner
-                && !ctx.trusted.restricted;
-            // 调用方：本机 MCP 全局令牌会话的授权卡进 Coda 桌面收件箱；电脑本机主人的 Coda 回合走本回合提问通道。
-            // 配对设备、接力、群成员与受限回合的页面不代表本机主人：没有授权通道（强制授权卡一律拒绝），也不能读本机文件。
-            let caller = if isMcpCall {
-                WorkspaceCaller::globalMcp(hub.approvals().clone())
-            } else if localOwner {
-                let asker: Option<Arc<dyn Asker>> = ctx.pages.and_then(|pages| {
-                    pages
-                        .singleQuestion
-                        .clone()
-                        .or_else(|| pages.question.clone().map(|channel| channel as Arc<dyn Asker>))
-                });
-                WorkspaceCaller::turn(asker, ctx.toolCallId, ctx.trusted.workspace.clone())
-            } else {
-                WorkspaceCaller::turn(None, ctx.toolCallId, None)
-            };
-            let workCtx = WorkspaceToolContext {
-                adapter: hub.adapter().clone(),
-                deployer: hub.deployer().clone(),
-                defaultWorkspaceId: None,
-                allowLocalOwnerActions: localOwner,
-                allowOwnerNavigation: !isMcpCall
-                    && ctx.trusted.isOwner
-                    && !ctx.trusted.restricted,
-                workModuleEnabled: workbench == Workbench::Enabled,
-                openWorkspaceHandler: Some(Arc::new(HostWorkspaceOpener {
-                    adapter: hub.adapter().clone(),
-                    pageControl: host.pageControl().cloned(),
-                    mcpTrigger: isMcpCall,
-                })),
-                cfCardBridge: Some(Arc::new(HostCfDeployCardBridge {
-                    cfCards: hub.cfCards().clone(),
-                    update: ctx.update.map(cfProgressSink),
-                })),
-                caller: Some(Arc::new(caller)),
-            };
+            if call.localOwner() {
+                call.asker = super::exfilCard::pageAsker(&ctx);
+            }
+            call.update = ctx.update.map(cfProgressSink);
+            let workCtx = host
+                .workspaceTools(call)
+                .map_err(|err| hostFailure(i64::from(err.status), err.code, err.message))?;
 
             let argsVal = Value::Object(args);
             let mut val = executeWorkspaceTool(&workCtx, catalogMode, toolName, &argsVal, &ctx.cancel)
@@ -274,7 +230,7 @@ impl BuiltinToolPlugin for WorkspaceBuiltinToolPlugin {
 
             if toolName == "openInWorkspace"
                 && let Some(wsId) = val.get("workspaceId").and_then(Value::as_str).map(str::to_owned)
-                && let Ok(overview) = hub.adapter().getOverview(&wsId, &ctx.cancel).await
+                && let Ok(overview) = workCtx.adapter.getOverview(&wsId, &ctx.cancel).await
                 && let Some(obj) = val.as_object_mut()
             {
                 obj.insert("name".into(), json!(overview.workspace.name));

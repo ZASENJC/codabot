@@ -1,6 +1,7 @@
 //! 产品里插件安装状态的事实源：桌面端以 `<data>/toolsV2/<id>.tool.js` 为主，
 //! 兼容 `<data>/toolsV2/<id>.disabled` 与历史 `<data>/tools/<id>.disabled` 停用标记。
 //! 桌面已停用 v1，仅存在 `<data>/tools/<id>.tool.js` 而无 v2 产物时按未启用处理。
+use super::builtin::{BuiltinCatalog, isDisabled, isRemoved};
 use anyhow::{Result, ensure};
 use coda_core::storage::{ScopedFiles, StorageError};
 use sha2::{Digest, Sha256};
@@ -25,13 +26,14 @@ fn resolveV2BundleDir(bundle: &Path) -> Option<PathBuf> {
 /// 已安装且启用时返回（v2 安装文件的 SHA-256，是否与随包 `toolsV2` 发行副本字节一致）。
 /// 安装文件必须是普通文件；`bundled.json` 只增加保护，不能授予身份。
 pub(crate) fn installedTool(
+    builtins: BuiltinCatalog,
     data: &Path,
     bundle: Option<&Path>,
     id: &str,
 ) -> Result<Option<(String, bool)>> {
-    if let Some(plugin) = crate::builtinTools::BuiltinToolRegistry::get(id) {
-        let removed = crate::builtinTools::isRemoved(data, id).map_err(anyhow::Error::msg)?;
-        let disabled = crate::builtinTools::isDisabled(data, id).map_err(anyhow::Error::msg)?;
+    if let Some(plugin) = builtins.get(id) {
+        let removed = isRemoved(data, id).map_err(anyhow::Error::msg)?;
+        let disabled = isDisabled(data, id).map_err(anyhow::Error::msg)?;
         if removed || disabled {
             return Ok(None);
         }

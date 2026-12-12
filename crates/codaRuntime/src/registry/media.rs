@@ -67,7 +67,7 @@ pub(crate) fn isMediaPluginEnabled(
     if disabled {
         return false;
     }
-    crate::plugins::installedTool(data, bundleTools, "mediaGeneration")
+    crate::plugins::installedTool(crate::builtinTools::catalog, data, bundleTools, "mediaGeneration")
         .ok()
         .flatten()
         .is_some()

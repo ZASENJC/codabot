@@ -638,7 +638,7 @@ impl DesktopHost {
         if profile.ownerContext() {
             // 镜像同步的信任门：远端改过、主人还没确认的工作区 Agent 指令文件本回合不载入。
             #[cfg(feature = "harness")]
-            let withheld = crate::builtinTools::withheldInstructions(self.harnessHubForGate()?.as_deref(), cwd);
+            let withheld = super::syncGate::withheldInstructions(self.harnessHubForGate()?.as_deref(), cwd);
             #[cfg(not(feature = "harness"))]
             let withheld: Vec<String> = Vec::new();
             for (root, file, tag, info) in [
