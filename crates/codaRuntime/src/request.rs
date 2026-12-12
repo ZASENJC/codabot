@@ -1,5 +1,7 @@
 //! 已核验的请求来源、租约与语言上下文。设备身份和页面权限由入口适配器判定。
 #![allow(non_snake_case)]
+mod connector;
+pub use connector::ConnectorTurn;
 mod locale;
 pub(crate) use locale::Language;
 use std::{path::Path, sync::Arc};

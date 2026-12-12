@@ -66,7 +66,7 @@ pub enum BotChannel {
     /// sender 已由连接器对照绑定账号判定，会话取自已验证的入站事件。
     Connector {
         sender: Sender,
-        chat: crate::delegation::background::ConnectorTurn,
+        chat: crate::request::ConnectorTurn,
     },
     /// 旧记录缺少 restricted 时，沿用调度器按 localClient 推导的保守边界。
     Routine {
