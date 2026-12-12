@@ -447,14 +447,6 @@ function formatStatNum(n: number): string {
   return Number.isInteger(n) ? n.toLocaleString() : n.toFixed(2);
 }
 
-function isDarkTheme(): boolean {
-  if (typeof document === "undefined") return false;
-  return (
-    document.documentElement.classList.contains("dark") ||
-    document.documentElement.getAttribute("data-theme") === "dark"
-  );
-}
-
 function schedulePaint() {
   if (!renderer) return;
   const sh = activeSheetMeta.value;
@@ -475,7 +467,6 @@ function schedulePaint() {
     defaultColW: sh?.defaultColWidthPx ?? defaultColWidth,
     selection,
     readOnly: readOnly.value,
-    dark: isDarkTheme(),
     fillPreviewRange: fillPreviewRange.value,
   });
 }
