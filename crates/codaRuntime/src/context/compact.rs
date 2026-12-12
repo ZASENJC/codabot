@@ -33,7 +33,6 @@ pub fn compactionPolicy(window: u64) -> CompactionPolicy {
 }
 
 pub fn exceedsCompactionThreshold(tokens: u64, window: u64) -> bool {
-    // 小窗口不能把整个窗口都预留给输出。大窗口沿用原来的 16K 上限。
     let size = usize::try_from(window).unwrap_or(usize::MAX);
     tokens > window - toolOutputReserve(size, size, 0).unwrap_or_default() as u64
 }
@@ -151,7 +150,11 @@ impl<H: PromptHost + 'static> PromptContext<H> {
         let limits = RequestLimits {
             window: model.description().contextWindow,
             maxOutput: model.description().maxOutputTokens,
-            minimum: minimumModelOutput(model.description().protocol, None),
+            minimum: minimumModelOutput(
+                model.description().protocol,
+                &model.description().modelId,
+                None,
+            ),
         };
         Self {
             host,
@@ -174,7 +177,11 @@ impl<H: PromptHost + 'static> PromptContext<H> {
         level: Option<&str>,
     ) -> Self {
         self.limits.maxOutput = self.model.description().maxOutputTokens.min(output.get());
-        self.limits.minimum = minimumModelOutput(self.model.description().protocol, level);
+        self.limits.minimum = minimumModelOutput(
+            self.model.description().protocol,
+            &self.model.description().modelId,
+            level,
+        );
         self
     }
 

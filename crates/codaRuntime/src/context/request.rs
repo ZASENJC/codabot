@@ -3,8 +3,8 @@ use super::{
     compact::{instructions, running},
     estimate::{RequestLimits, historyTokens, imageChars},
     projection::{
-        ProjectionHost, ProjectionOptions, collapseOldestTools, projectRequest,
-        pruneCompactionMessages, shortenOldestTools,
+        ProjectionHost, ProjectionOptions, projectRequest, pruneCompactionMessages,
+        shortenOldestTools,
     },
 };
 use crate::model::BoundModel;
@@ -15,7 +15,7 @@ use coda_kernel::{
     embedded::{self as e, BoxFuture, CancellationToken, ModelTransport},
     transport::{
         budgetToolOutputs, maxModelMessages, messageLimitCode, messageLimitHint,
-        minimumModelOutput, modelRequestLimits, preflightToolOutputs,
+        minimumModelOutput, modelRequestLimits, pairedToolResults, preflightToolOutputs,
     },
 };
 use parking_lot::Mutex;
@@ -299,6 +299,7 @@ impl RequestBoundary {
             maxOutput,
             minimum: minimumModelOutput(
                 self.model.description().protocol,
+                &request.model.id,
                 request.settings.thinking_level.as_deref(),
             ),
         };
@@ -381,34 +382,40 @@ impl RequestBoundary {
     ) -> Result<e::ModelRequest> {
         running(cancel)?;
         let mut projected = request.clone();
-        let savedBoundaryId = self.compactionSeed.lock().clone();
-        pruneCompactionMessages(&mut projected.messages, savedBoundaryId.as_deref());
-        let check = |request: &e::ModelRequest| {
-            preflightToolOutputs(
-                self.model.as_ref(),
-                request,
+        let workspace = self.model.workspace();
+        let paired = pairedToolResults(&projected.messages);
+        if paired {
+            let seed = self.compactionSeed.lock().clone();
+            pruneCompactionMessages(&mut projected.messages, seed.as_deref(), workspace);
+        }
+        loop {
+            running(cancel)?;
+            let prepared = budgetToolOutputs(
+                Cow::Borrowed(&projected),
                 self.limits.window,
                 self.limits.maxOutput,
                 self.model.description().protocol,
-                self.model.workspace(),
+                workspace,
+                &HashSet::new(),
             )
-        };
-        let mut preflight = check(&projected);
-        while let Err(err) = &preflight
-            && isCompactionBudgetError(err)
-        {
-            running(cancel)?;
-            if shortenOldestTools(&mut projected.messages, 8_000)
-                || collapseOldestTools(&mut projected.messages, 8_000, false)
-                || collapseOldestTools(&mut projected.messages, 4_800, true)
-            {
-                preflight = check(&projected);
-            } else {
-                break;
+            .and_then(|copy| {
+                self.model.preflight(&copy)?;
+                Ok(copy)
+            });
+            match prepared {
+                Ok(Cow::Owned(request)) => return Ok(request),
+                Ok(Cow::Borrowed(_)) => return Ok(projected),
+                Err(error) => {
+                    if !paired
+                        || !isCompactionBudgetError(&error)
+                        || !(shortenOldestTools(&mut projected.messages, workspace, false)
+                            || shortenOldestTools(&mut projected.messages, workspace, true))
+                    {
+                        return Err(error);
+                    }
+                }
             }
         }
-        preflight?;
-        Ok(projected)
     }
 }
 
@@ -416,10 +423,7 @@ fn isCompactionBudgetError(error: &anyhow::Error) -> bool {
     error.downcast_ref::<KernelError>().is_some_and(|e| {
         matches!(
             e.0,
-            "MODEL_CONTEXT_LIMIT"
-                | "MODEL_RESPONSES_MIN_OUTPUT"
-                | "MODEL_THINKING_BUDGET"
-                | "MODEL_IMAGES_TOO_LARGE"
+            "MODEL_CONTEXT_LIMIT" | "MODEL_RESPONSES_MIN_OUTPUT" | "MODEL_THINKING_BUDGET"
         )
     }) || error.to_string().contains("请求超过模型代理限制")
 }
@@ -467,17 +471,22 @@ impl ModelTransport for RequestBoundary {
     }
     fn preflight(&self, request: &e::ModelRequest) -> Result<()> {
         running(&self.cancel)?;
-        if request.purpose == e::RequestPurpose::Compaction {
-            return self.prepareCompaction(request, &self.cancel).map(drop);
-        }
-        let result = preflightToolOutputs(
-            self.model.as_ref(),
-            request,
-            self.limits.window,
-            self.limits.maxOutput,
-            self.model.description().protocol,
-            self.model.workspace(),
-        );
+        let result = if request.purpose == e::RequestPurpose::Compaction {
+            // 先拒绝原始摘要的非预算错误，预检和发送再复用同一裁剪路径。
+            match self.model.preflight(request) {
+                Err(error) if !isCompactionBudgetError(&error) => Err(error),
+                _ => self.prepareCompaction(request, &self.cancel).map(drop),
+            }
+        } else {
+            preflightToolOutputs(
+                self.model.as_ref(),
+                request,
+                self.limits.window,
+                self.limits.maxOutput,
+                self.model.description().protocol,
+                self.model.workspace(),
+            )
+        };
         let code = result
             .as_ref()
             .err()
@@ -514,26 +523,26 @@ impl ModelTransport for RequestBoundary {
                 && self.firstRequest.swap(false, Ordering::AcqRel);
             let call = async {
                 running(&child)?;
-                let (projected, progress) = if request.purpose == e::RequestPurpose::Generation {
+                let prepared = if request.purpose == e::RequestPurpose::Generation {
                     let result = self.beforeModel(request, &child).await;
                     let (projected, progress) = if self.stoppedAtTurn.load(Ordering::Acquire) {
                         result?
                     } else {
                         self.retain(result)?
                     };
-                    (Cow::Owned(projected), progress)
+                    // 进度与图片投影可能重装工具正文。只对最终副本分配额度。
+                    budgetToolOutputs(
+                        Cow::Owned(projected),
+                        self.limits.window,
+                        self.limits.maxOutput,
+                        self.model.description().protocol,
+                        self.model.workspace(),
+                        &progress,
+                    )
                 } else {
-                    (Cow::Owned(self.prepareCompaction(request, &child)?), HashSet::new())
+                    self.prepareCompaction(request, &child).map(Cow::Owned)
                 };
-                // 进度与图片投影可能重装工具正文。对最终副本限额，继续由 BoundModel 复核授权与实发载荷。
-                let result = match budgetToolOutputs(
-                    projected,
-                    self.limits.window,
-                    self.limits.maxOutput,
-                    self.model.description().protocol,
-                    self.model.workspace(),
-                    &progress,
-                ) {
+                let result = match prepared {
                     Ok(prepared) => {
                         self.model
                             .complete(prepared.as_ref(), emit, child.clone())

@@ -3,7 +3,7 @@
 mod attachment;
 #[path = "pruning.rs"]
 mod pruning;
-pub(super) use pruning::{collapseOldestTools, pruneCompactionMessages, shortenOldestTools};
+pub(super) use pruning::{pruneCompactionMessages, shortenOldestTools};
 
 use super::{HistoryView, ProjectedMessage, jsJson};
 use anyhow::{Result, anyhow, bail, ensure};
