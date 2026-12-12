@@ -33,11 +33,11 @@
           variant="ghost"
           size="compact"
           iconOnly
-          :aria-label="docked ? '切回悬浮抽屉' : '停靠到右侧'"
-          :title="docked ? '切回悬浮抽屉' : '停靠到右侧'"
+          :aria-label="docked ? '切回悬浮抽屉' : leftSide ? '停靠到左侧' : '停靠到右侧'"
+          :title="docked ? '切回悬浮抽屉' : leftSide ? '停靠到左侧' : '停靠到右侧'"
           @click="emit('toggleDock')">
-          <icon-layout-sidebar-right-collapse v-if="docked" :size="15" aria-hidden="true" />
-          <icon-layout-sidebar-right v-else :size="15" aria-hidden="true" />
+          <icon-layout-sidebar-right-collapse v-if="docked" :class="{ mirrored: leftSide }" :size="15" aria-hidden="true" />
+          <icon-layout-sidebar-right v-else :class="{ mirrored: leftSide }" :size="15" aria-hidden="true" />
         </component>
         <component
           :is="actionButton"
@@ -215,6 +215,7 @@ import feedCard from "../components/feedCard.vue";
 defineProps<{
   docked?: boolean;
   canDock?: boolean;
+  leftSide?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -482,6 +483,10 @@ onBeforeUnmount(() => {
     display: inline-flex;
     align-items: center;
     gap: var(--uiSpace2);
+  }
+
+  .mirrored {
+    transform: scaleX(-1);
   }
 
   .pulseWrap {

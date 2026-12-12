@@ -192,10 +192,12 @@ function syncRailVariables() {
   rootStyle.setProperty("--modeSwitchWidth", "44px");
   if (!hasAvailableModules.value) {
     rootStyle.setProperty("--modeSwitchRailOffset", "0px");
+    rootStyle.removeProperty("--modeSwitchHeight");
     railInset.value = 0;
     return;
   }
   const rect = navElement.value?.getBoundingClientRect();
+  rootStyle.setProperty("--modeSwitchHeight", `${rect?.height ?? 0}px`);
   const width = rect && rect.width > 0 ? Math.ceil(rect.width) : 44;
   // 分屏时导航轨单独占的左侧列：导航轨右缘 + 12（同 --modeSwitchRailOffset）。
   railInset.value = rect && rect.width > 0 ? Math.ceil(rect.right) + 12 : 0;
@@ -233,6 +235,7 @@ onBeforeUnmount(() => {
   railInset.value = 0;
   document.documentElement.style.removeProperty("--modeSwitchRailOffset");
   document.documentElement.style.removeProperty("--modeSwitchWidth");
+  document.documentElement.style.removeProperty("--modeSwitchHeight");
 });
 
 // 仅在 Coda Bot 主页响应新建命令，不在 Work / Harness / Science / News 等其他页面抢占或跳回 Bot。

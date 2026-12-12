@@ -12,13 +12,13 @@
 **Coda News** 面向正在使用 **Coda Harness**、**Coda for Work** 或 **Coda for Science** 的 vibe coding 与开发者用户，聚焦 AI 编程回合等待（30 秒～数分钟）的碎片间隙：
 
 - 在左侧一级入口胶囊并列于 `Coda → Work → Harness → Science → News`，提供克制刊物式全页 `/news`；
-- 同时作为宿主级全局右侧伴随抽屉（`Cmd/Ctrl+Shift+N`），允许在不离开 Harness / Work / Coda 的情况下贴边速刷，**一边守望 Agent 运行与权限审批状态、一边逛两分钟科技与 AI 圈大事**。
+- 同时作为宿主级全局伴随抽屉（`Cmd/Ctrl+Shift+N`），允许在不离开 Harness / Work / Coda 的情况下贴边速刷，**一边守望 Agent 运行与权限审批状态、一边逛两分钟科技与 AI 圈大事**。
 
 ### 1.2 N0 已定决策
 
 | 编号 | 议题 | 决定 | 落实章节 |
 | --- | --- | --- | --- |
-| `N-D1` | 双形态入口与侧边栏关系 | 左侧一级入口全页 `/news` + 宿主级全局右侧悬浮抽屉（`Cmd/Ctrl+Shift+N` 与边缘轻触发柄）。抽屉挂于桌面宿主顶层，不挤占 Harness 的文件/Diff/远程右栏与 Science 的文稿右栏；宽屏可选并排停靠，收起保活阅读位置，支持一键「展开全页」 | §3.1 |
+| `N-D1` | 双形态入口与侧边栏关系 | 左侧一级入口全页 `/news` + 宿主级全局悬浮抽屉（`Cmd/Ctrl+Shift+N` 与边缘轻触发柄）。抽屉挂于桌面宿主顶层，不挤占 Harness 的文件/Diff/远程右栏与 Science 的文稿右栏；宽屏可选并排停靠，收起保活阅读位置，支持一键「展开全页」 | §3.1 |
 | `N-D2` | 混合数据架构 | 仓库新增轻量 Cloudflare Worker（`apps/news` + D1 + Cron）负责定时抓取公开源、去重聚类与 AI 预加工；客户端新增原生 Rust crate（`crates/codaNews` + `<data>/news/news.db` SQLite）负责本地离线镜像、自定义 RSS/Atom、已读收藏、正文清洗与按需深度伴读 | §2、§4 |
 | `N-D3` | 云端鉴权与成本控制 | `apps/news` 公开只读 + CDN 边缘缓存；AI 预加工仅在云端 Cron 批处理中执行，全网只算一次并设每日上限熔断；未登录与离线模型用户开箱秒看，个人自选源、已读收藏与按需锐评全部留在本机 | §4.2 |
 | `N-D4` | 内容定位与默认/自选双轨 | 首期聚焦科技与 AI 新闻，开箱启用「Coda 官方每日默认新闻流」（覆盖国际开源开发、AI 模型与实验室、中文科技社区、海外社区热议、云端精选 X 热点与今日好玩开源玩具/科技梗）；支持用户自由开关官方频道及添加本地 RSS/Atom/JSON Feed 与 OPML 导入导出 | §4.1 |
@@ -60,7 +60,7 @@ flowchart TB
 
   subgraph host["桌面宿主 apps/desktop/web"]
     nav["modeSwitch.vue 一级入口第 5 格"]
-    drawer["App.vue 全局右侧抽屉（Cmd/Ctrl+Shift+N）"]
+    drawer["App.vue 全局抽屉（Cmd/Ctrl+Shift+N）"]
     bridge["lib/news.ts（NewsHost v1）"]
   end
 
@@ -87,10 +87,11 @@ flowchart TB
 
 ### 3.1 双形态布局
 
-1. **宿主级全局右侧伴随抽屉（`newsDrawerHost.vue` + `@coda/news` `newsDrawer.vue`）**：
-   - 挂在 `apps/desktop/web/src/App.vue` 顶层；快捷键（默认 `Cmd/Ctrl+Shift+N`，可在「设置 → 通用 → 快捷键」改）切换展开/收起，`Esc` 关闭；非 `/news` 桌面页右侧中部提供极简玻璃边缘触发柄（有新早晚报时亮 5px 品牌微光点，不做数字红点）。
+1. **宿主级全局伴随抽屉（`newsDrawerHost.vue` + `@coda/news` `newsDrawer.vue`）**：
+   - 挂在 `apps/desktop/web/src/App.vue` 顶层；快捷键（默认 `Cmd/Ctrl+Shift+N`，可在「设置 → 通用 → 快捷键」改）切换展开/收起，`Esc` 关闭；非 `/news` 桌面页默认在右侧中部提供极简玻璃边缘触发柄（有新早晚报时亮 5px 品牌微光点，不做数字红点）。
+   - 拖动边缘入口可调整高度，松手吸附到最近的左右边缘；左侧避开一级导航轨与账号入口，抽屉从同侧展开、向内调宽。位置按窗口高度比例记忆。「设置 → 模块 → Coda News → 设置 → 显示 News 边栏」默认开启，关闭时收起抽屉、隐藏入口并停用边栏快捷键，保留全页与订阅。位置和开关与宽度一样保存在本机前端存储。
    - 宽 `420px`（支持 `360px–560px` 拖宽记忆）；宽屏（`≥ 1560px`）支持切换悬浮覆盖或停靠模式；关闭时 `v-show` 保活阅读位置与详情栈；进入 `/news` 全页自动隐藏抽屉，确保同一时刻只有一个活跃视图。
-   - 顶栏 44px：`[ 早晚报 | 快讯 | 收藏 ]` + 刷新 / 展开全页 `/news` / 收起；悬浮态顶栏为单行圆角工具条，选中项用短线标识，独立卡片下方从窗口内侧向贴边方向渐进虚化并覆盖窗口顶边。点击抽屉外部收起，抽屉自己的弹出菜单和划词工具栏除外。停靠态保留底板且点击外部不收起。点击卡片时列表淡出，底板从卡片当前矩形按[设计规范](./designSystem.md) §9.3 的 Gentle 曲线上下展开，阅读器独立淡入。标题和首屏原文或摘要按实际字位自上而下、逐行从左往右由 ASCII 跳码渐变为原文。返回时底板收回卡片位置，保留列表滚动位置。减少动态效果时直接切换，减少透明度时关闭背景虚化。
+   - 顶栏 44px：`[ 早晚报 | 快讯 | 收藏 ]` + 刷新 / 展开全页 `/news` / 收起；悬浮态顶栏为单行圆角工具条，选中项用短线标识，独立卡片下方从窗口内侧向贴边方向渐进虚化并覆盖窗口顶边。两层背景模糊与面板进出同步淡入淡出。点击抽屉外部收起，抽屉自己的弹出菜单和划词工具栏除外。停靠态保留底板且点击外部不收起。点击卡片时列表淡出，底板从卡片当前矩形按[设计规范](./designSystem.md) §9.3 的 Gentle 曲线上下展开，阅读器独立淡入。标题和首屏原文或摘要按实际字位自上而下、逐行从左往右由 ASCII 跳码渐变为原文。返回时底板收回卡片位置，保留列表滚动位置。减少动态效果时直接切换，减少透明度时关闭背景虚化。
 2. **一级入口全页 `/news`（`newsPage.vue`）**：
    - 左栏（频道与订阅，默认 224px 可折叠）：今日早晚报、实时快讯流、稍后看与收藏、6 个官方精选频道开关、我的本地 RSS 源、底部「管理信源 / 导入 OPML」。
    - 中栏（主舞台）：顶部按需浮现的 **Agent 脉搏条**；早晚报视图按「今日头条 / 模型与工具 / 今日好玩开源玩具 / 社区热议与科技梗」固定 8–12 条组织，顶部展示已逛进度，刷完给出克制收尾卡；快讯流支持按热度/最新排序、关键词搜索与未读筛选。
@@ -172,7 +173,7 @@ flowchart TB
 | **N0** | 立项定稿：本文档与文档索引同步（`docs/docMap.md`、`docs/readme.md`、`docs/productFamily.md`） | 决策 `N-D1`～`N-D12` 固化并独立提交 |
 | **N1a** | 契约（`@coda/contracts/news`、`productModules`、`settingsSave`、`frontendApi.json`）+ `crates/codaNews` + `/api/news/*` 原生路由与 `agentPulse` | 已合入（`v0.2.1`） |
 | **N1b** | 云端轻量聚合服务 `apps/news`（CF Worker + APAC D1 Read Replication + Workflows + Cron + 首批公开源 + 合规 X 入库 + AI 预加工与早晚报编排） | 已合入（`v0.2.1`）并已部署上线 `news.codabot.app`，部署与运维见 [`apps/news/readme.md`](../apps/news/readme.md) |
-| **N1c** | `@coda/news` 前端双形态（`/news` 三栏刊物台 + 全局右侧抽屉 + 早晚报/快讯/双语阅读器/三口吻锐评/信源管理）与桌面宿主接线 | 已合入（`v0.2.1`），`--mode web` 不打包 `@coda/news` |
+| **N1c** | `@coda/news` 前端双形态（`/news` 三栏刊物台 + 全局抽屉 + 早晚报/快讯/双语阅读器/三口吻锐评/信源管理）与桌面宿主接线 | 已合入（`v0.2.1`），`--mode web` 不打包 `@coda/news` |
 | **N1d** | Harness 间隙联动（脉搏条、`askCoda`、`sendToHarness`、`remember`）、安全边界核验与文档同步 | 已合入（`v0.2.1`），本地 Worker 与桌面开发态 `/api/news/*` 端到端已联调；双平台 GUI 点测待做 |
 | **N2** | Ed25519 按需下载签名包（`packNews.ts`、`BundleKind::News`、`lib/newsInstalled.ts`）、设置页三态下载删除、`@coda/bot` `"news"` 折叠工具组与 `routine` 每日早晚报 | 模块可按需下载/关闭/删除，Coda Bot 与对外 MCP 可安全调用 `"news"` 工具 |
 | **N3** | 跨设备同步、Android 轻量阅读、更多频道扩展与独立 App 必要性评估 | 待 N2 稳定后单独立项评估 |

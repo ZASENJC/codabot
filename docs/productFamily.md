@@ -177,7 +177,7 @@ flowchart TB
   - 共享契约 `@coda/contracts/news`（`productModules.news`、`newsHostVersion = 2` 与 17 条 `/api/news/*` 前端登记路由）；
   - 云端聚合 `apps/news`（Cloudflare Worker `coda-news` 已上线 `news.codabot.app`，APAC D1 `coda-news-apac` + Read Replication + Workflows `NewsIngestWorkflow` + Cron，零 `@coda/*` 依赖，含每日快模型熔断与确定性离线回退，合规精选 X 仅经 `/admin/x/ingest` 入库）；
   - 本机原生引擎 `crates/codaNews`（`<data>/news/news.db` SQLite WAL、离线镜像、本地 RSS/Atom/JSON Feed 与 OPML、`NewsOutbound` 防 SSRF、正文清洗与 `ModelAuthority` 三口吻伴读流缓存）及 `crates/codaRuntime/src/routes/news/`（含 `guard::strictLocalWith` 与 4 源只读 `agentPulse`）；
-  - 独立前端模块包 `packages/news`（`@coda/news`，`/news` 三栏刊物台 + 全局右侧伴随抽屉 `Cmd/Ctrl+Shift+N`、早晚报进度与收尾卡、`agentPulseBar` 一键跳回 Coda / Harness / 远程终端、`askCoda` / `sendToHarness` 只预填不发送草稿与 `MemoryStore` 沉淀）与 `apps/desktop/web` 桌面内置宿主接线（`--mode web` 严格不打包）。
+  - 独立前端模块包 `packages/news`（`@coda/news`，`/news` 三栏刊物台 + 全局伴随抽屉 `Cmd/Ctrl+Shift+N`、早晚报进度与收尾卡、`agentPulseBar` 一键跳回 Coda / Harness / 远程终端、`askCoda` / `sendToHarness` 只预填不发送草稿与 `MemoryStore` 沉淀）与 `apps/desktop/web` 桌面内置宿主接线（`--mode web` 严格不打包）。
 - **目标**：
   - N1 本地运行时联调冒烟与双平台实机点测；N2 补齐 Ed25519 按需下载签名包链路（`BundleKind::News`、`packNews.ts`、`lib/newsInstalled.ts`）、`@coda/bot` `"news"` 折叠工具组（对外 MCP 同构且标注 `untrusted`）及 `routine` 每日早晚报推送；N3 再评估跨设备同步、Android 轻量早晚报与独立 App 必要性。
 
@@ -320,7 +320,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ### 7.13 N0：Coda News 立项摘要
 
-唯一以 [`newsDesign.md`](./newsDesign.md) 为准。要点（`N-D1`～`N-D12`）：AI 编程间隙的科技/AI 资讯伴侣，`/news` 三栏刊物台 + 全局右侧伴随抽屉（`Cmd/Ctrl+Shift+N`）双形态；云端 `apps/news`（零 `@coda/*` 依赖的公开只读 Worker + D1 + Cron，X 热点只经云端合规渠道入库）+ 本机 `crates/codaNews`（SQLite 离线镜像、RSS/OPML、`NewsOutbound` SSRF 防护、正文清洗与三口吻伴读）；资讯内容一律视为不可信输入，`askCoda` / `sendToHarness` 只预填草稿不发送；N1 只做 Coda Bot 桌面内置模块，N2 补签名包、`"news"` 工具组与早晚报推送，N3 再评估跨设备与独立 App。
+唯一以 [`newsDesign.md`](./newsDesign.md) 为准。要点（`N-D1`～`N-D12`）：AI 编程间隙的科技/AI 资讯伴侣，`/news` 三栏刊物台 + 全局伴随抽屉（`Cmd/Ctrl+Shift+N`）双形态；云端 `apps/news`（零 `@coda/*` 依赖的公开只读 Worker + D1 + Cron，X 热点只经云端合规渠道入库）+ 本机 `crates/codaNews`（SQLite 离线镜像、RSS/OPML、`NewsOutbound` SSRF 防护、正文清洗与三口吻伴读）；资讯内容一律视为不可信输入，`askCoda` / `sendToHarness` 只预填草稿不发送；N1 只做 Coda Bot 桌面内置模块，N2 补签名包、`"news"` 工具组与早晚报推送，N3 再评估跨设备与独立 App。
 
 ### 7.14 DS0：Coda Harness 本机 DeepSeek Harness 内核接入立项摘要
 
