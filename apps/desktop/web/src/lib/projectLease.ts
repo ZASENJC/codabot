@@ -1,3 +1,4 @@
+import { clientApi } from "@coda/contracts/clientApi";
 import axios from "axios";
 import { confirmDialog } from "@/components/ui/confirmDialog";
 import { useWorkspaceStore } from "@/stores/workspace";
@@ -118,13 +119,13 @@ async function requestWebLock(owner: LeaseOwner, directory: string, lockName: st
 }
 
 async function claim(directory: string, force: boolean) {
-  await axios.post("/api/workspaces/lease/claim", { directory, clientId: clientId(), force }, { headers });
+  await axios.post(clientApi.workspacesLeaseClaim.path, { directory, clientId: clientId(), force }, { headers });
 }
 
 // 只有 409 leaseLost 才结束占用；503 等暂时性错误忽略，下一拍再续。
 // 按发请求时的占用对象比对：期间已释放并重新领取（哪怕是同一目录）时，迟到的旧结果不结束新占用。
 function renew(lease: ActiveLease) {
-  return axios.post("/api/workspaces/lease/heartbeat", { directory: lease.directory, clientId: clientId() }, { headers }).catch(error => {
+  return axios.post(clientApi.workspacesLeaseHeartbeat.path, { directory: lease.directory, clientId: clientId() }, { headers }).catch(error => {
     if (conflictCode(error) !== "leaseLost") return;
     notifyLeaseLost(lease, conflictMessage(error));
   });
@@ -200,5 +201,5 @@ export async function releaseLease(owner: LeaseOwner = "work") {
     return;
   }
   if (shared) return;
-  await axios.post("/api/workspaces/lease/release", { directory: current.directory, clientId: clientId() }, { headers }).catch(() => {});
+  await axios.post(clientApi.workspacesLeaseRelease.path, { directory: current.directory, clientId: clientId() }, { headers }).catch(() => {});
 }

@@ -1,3 +1,4 @@
+import { clientApi } from "@coda/contracts/clientApi";
 import axios from "axios";
 import { t, translate } from "@coda/i18n/vue";
 import { h } from "vue";
@@ -50,7 +51,7 @@ export function registerDesktopProtocol() {
   window.addEventListener("coda:account-login", handleLogin);
 
   async function completeLogin(request: AccountLoginRequest) {
-    const { data } = await axios.post<{ code: number; data: { state: string }; message?: string }>("/api/desktop/account/poll", { siteId: request.siteId }, {
+    const { data } = await axios.post<{ code: number; data: { state: string }; message?: string }>(clientApi.desktopAccountPoll.path, { siteId: request.siteId }, {
       headers: { "x-coda-desktop": "1", "x-coda-workspace": "1" },
       timeout: 30000,
     });

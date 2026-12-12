@@ -59,6 +59,7 @@
 </template>
 
 <script setup lang="ts">
+import { clientApi } from "@coda/contracts/clientApi";
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { IconNews } from "@tabler/icons-vue";
 import { newsDrawerEnabled, newsDrawerPosition } from "@/lib/newsDrawerPreferences";
@@ -245,7 +246,7 @@ onMounted(() => {
   if (newsDrawerEnabled.value && !isRemoteConnection && !drawerMounted.value && !onNews.value) {
     unreadProbeTimer = setTimeout(() => {
       if (!newsDrawerEnabled.value || drawerMounted.value || onNews.value) return;
-      void fetch("/api/news/editions/latest", {
+      void fetch(clientApi.newsEditionsLatest.path, {
         headers: { "x-coda-desktop": "1", "x-coda-workspace": "1" },
       })
         .then(res => (res.ok ? res.json() : null))

@@ -1,5 +1,6 @@
 //! Wire types only. Deserializing a request does not authorize it.
 mod generated;
+pub mod clientRoutes;
 pub use generated::*;
 
 // Missing metadata defaults to None; a present value must be a record, never null.

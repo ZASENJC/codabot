@@ -1,3 +1,4 @@
+import { clientApi } from "@coda/contracts/clientApi";
 import axios from "axios";
 import {
   newsApiBase,
@@ -107,7 +108,7 @@ async function newsRequest<T>(
   try {
     const response = await axios.request<ApiEnvelope<T>>({
       method,
-      url: `${newsApiBase}${path}`,
+      url: path.startsWith(newsApiBase + "/") ? path : `${newsApiBase}${path}`,
       params: options?.params,
       data: options?.data,
       headers: buildNewsHeaders(),
@@ -121,11 +122,11 @@ async function newsRequest<T>(
 }
 
 export function fetchBootstrap(signal?: AbortSignal): Promise<NewsBootstrap> {
-  return newsRequest<NewsBootstrap>("get", "/bootstrap", { signal, fallback: "加载资讯首页失败" });
+  return newsRequest<NewsBootstrap>("get", clientApi.newsBootstrap.path, { signal, fallback: "加载资讯首页失败" });
 }
 
 export function fetchLatestEdition(slot?: NewsEditionSlot, signal?: AbortSignal): Promise<NewsEditionsLatestResponse> {
-  return newsRequest<NewsEditionsLatestResponse>("get", "/editions/latest", {
+  return newsRequest<NewsEditionsLatestResponse>("get", clientApi.newsEditionsLatest.path, {
     params: slot ? { slot } : undefined,
     signal,
     fallback: "加载早晚报失败",
@@ -133,7 +134,7 @@ export function fetchLatestEdition(slot?: NewsEditionSlot, signal?: AbortSignal)
 }
 
 export async function fetchEdition(id: string, signal?: AbortSignal): Promise<NewsEdition> {
-  return newsRequest<NewsEdition>("get", `/editions/${newsSegment(id)}`, {
+  return newsRequest<NewsEdition>("get", clientApi.newsEditions.path.replace(":id", newsSegment(id)), {
     signal,
     fallback: "加载指定早晚报失败",
   });
@@ -150,11 +151,11 @@ export function fetchFeed(query: NewsFeedQuery, signal?: AbortSignal): Promise<N
   if (typeof query.readLaterOnly === "boolean") params.readLaterOnly = query.readLaterOnly ? "true" : "false";
   if (query.cursor) params.cursor = query.cursor;
   if (typeof query.limit === "number") params.limit = query.limit;
-  return newsRequest<NewsFeedResponse>("get", "/feed", { params, signal, fallback: "加载快讯流失败" });
+  return newsRequest<NewsFeedResponse>("get", clientApi.newsFeed.path, { params, signal, fallback: "加载快讯流失败" });
 }
 
 export function refreshNews(body?: NewsRefreshRequest, signal?: AbortSignal): Promise<NewsRefreshResponse> {
-  return newsRequest<NewsRefreshResponse>("post", "/refresh", {
+  return newsRequest<NewsRefreshResponse>("post", clientApi.newsRefresh.path, {
     data: body ?? {},
     signal,
     fallback: "刷新资讯失败",
@@ -166,7 +167,7 @@ export async function fetchArticle(
   options?: { refresh?: boolean },
   signal?: AbortSignal,
 ): Promise<NewsArticle> {
-  return newsRequest<NewsArticle>("get", `/items/${newsSegment(itemId)}/article`, {
+  return newsRequest<NewsArticle>("get", clientApi.newsItemsArticle.path.replace(":id", newsSegment(itemId)), {
     params: options?.refresh ? { refresh: "1" } : undefined,
     signal,
     fallback: "获取正文失败",
@@ -178,7 +179,7 @@ export async function updateReadState(
   body: NewsReadStateRequest,
   signal?: AbortSignal,
 ): Promise<NewsReadStateResponse> {
-  return newsRequest<NewsReadStateResponse>("post", `/items/${newsSegment(itemId)}/readState`, {
+  return newsRequest<NewsReadStateResponse>("post", clientApi.newsItemsReadState.path.replace(":id", newsSegment(itemId)), {
     data: body,
     signal,
     fallback: "更新阅读状态失败",
@@ -292,7 +293,7 @@ export async function streamCommentary(
 ): Promise<void> {
   let response: Response;
   try {
-    response = await fetch(`${newsApiBase}/items/${newsSegment(itemId)}/commentary`, {
+    response = await fetch(clientApi.newsItemsCommentary.path.replace(":id", newsSegment(itemId)), {
       method: "POST",
       headers: buildNewsHeaders({
         "Content-Type": "application/json",

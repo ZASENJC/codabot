@@ -1,6 +1,8 @@
 // 必须是入口的前两个导入：线上 Web 会话层与桌面回环常驻流多路复用须在模块求值时接管 fetch / EventSource。
 import "@/lib/webSession";
 import "@/lib/streamMux";
+import { clientApi } from "@coda/contracts/clientApi";
+import { refreshRelayCapabilities } from "@/lib/appMode";
 import "@/lib/viewport";
 import "@/lib/imeEnter";
 import { createApp, h, nextTick, reactive, ref, watch } from "vue";
@@ -156,7 +158,7 @@ async function bootSettings() {
 
 // 切回本机会写入「主动断开」，重启后不再自动同步回同一台失联电脑，避免反复失败；主人可在「连接电脑」里重新同步。
 async function disconnectRemote() {
-  const response = await fetch("/api/connection/disconnect", { method: "POST", headers: { "x-coda-workspace": "1" } });
+  const response = await fetch(clientApi.connectionDisconnect.path, { method: "POST", headers: { "x-coda-workspace": "1" } });
   const body = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(body.message || "切回本机失败，请重试");
   if (body.restart === "mobile") window.location.href = "coda://restart";
@@ -225,6 +227,7 @@ function mountMobileStartupError(error: unknown) {
   : bootSettings()).then(async () => {
   // 路由首次导航前读取本机工作台、Harness、Science 与 News 状态；读取失败按未下载处理。
   await Promise.all([
+    refreshRelayCapabilities().catch(error => console.error("读取接力模块状态失败", error)),
     refreshWorkbenchState().catch(error => console.error("读取工作台状态失败", error)),
     refreshHarnessState().catch(error => console.error("读取 Harness 状态失败", error)),
     refreshScienceState().catch(error => console.error("读取 Science 状态失败", error)),

@@ -1,3 +1,4 @@
+import { clientApi } from "@coda/contracts/clientApi";
 import axios from "axios";
 import { normalizeLocale } from "@coda/i18n";
 import { computed, nextTick, ref, watch } from "vue";
@@ -424,7 +425,7 @@ export function applyMagpieProbeState(probe: MagpieProbePayload) {
 async function fetchLocalMagpieProbe(): Promise<MagpieProbePayload | null> {
   if (!hostCapabilities.desktopAccount || isWeb || !canRetainCustomModels()) return null;
   try {
-    const response = await axios.get<{ code: number; data: MagpieProbePayload }>("/api/ai/models", {
+    const response = await axios.get<{ code: number; data: MagpieProbePayload }>(clientApi.aiModels.path, {
       params: { magpieOnly: "1" },
       headers: { "Cache-Control": "no-cache", "x-coda-desktop": "1", "x-coda-workspace": "1" },
     });
@@ -487,7 +488,7 @@ export async function refreshAiModels() {
   }
   const task = (async () => {
     try {
-      const response = await axios.get<{ code: number; data: ResolvedAiModel[] }>("/api/ai/models", {
+      const response = await axios.get<{ code: number; data: ResolvedAiModel[] }>(clientApi.aiModels.path, {
         params: requestSiteId ? { siteId: requestSiteId } : undefined,
         headers: { "Cache-Control": "no-cache", "x-coda-desktop": "1", "x-coda-workspace": "1" },
       });
@@ -648,7 +649,7 @@ export async function loadSettings() {
     settingsReady = true;
     return;
   }
-  const { data } = await axios.get("/api/settings/get", { headers: { "Cache-Control": "no-cache", "x-coda-workspace": "1" } });
+  const { data } = await axios.get(clientApi.settingsGet.path, { headers: { "Cache-Control": "no-cache", "x-coda-workspace": "1" } });
   if (settingsReady) return;
   if (data.code !== 200 || !data.data || typeof data.data !== "object" || Array.isArray(data.data)) {
     throw new Error("读取设置失败");
@@ -687,7 +688,7 @@ export function saveSettings(update?: (current: Record<string, unknown>) => Reco
     }
     const requestedNodeMenu = JSON.stringify(((patch?.general ?? settings.value.general) as { nodeMenu?: unknown } | undefined)?.nodeMenu);
     const { data } = await axios.put<{ code: number; data: { nodeMenu?: StoredNodeMenuItem[] | null } | null }>(
-      "/api/settings/save", { settings: { ...settings.value, ...patch } }, { headers: { "x-coda-workspace": "1" } },
+      clientApi.settingsSave.path, { settings: { ...settings.value, ...patch } }, { headers: { "x-coda-workspace": "1" } },
     );
     if (data.code !== 200) throw new Error("保存设置失败");
     if (patch) {
@@ -718,7 +719,7 @@ export function saveSettings(update?: (current: Record<string, unknown>) => Reco
 export function reloadSettings() {
   const reloading = saveQueue.then(async () => {
     if (!settingsReady || isGuest()) return;
-    const { data } = await axios.get("/api/settings/get", { headers: { "Cache-Control": "no-cache", "x-coda-workspace": "1" } });
+    const { data } = await axios.get(clientApi.settingsGet.path, { headers: { "Cache-Control": "no-cache", "x-coda-workspace": "1" } });
     if (data.code !== 200 || !data.data || typeof data.data !== "object" || Array.isArray(data.data)) return;
     applyingSettings = true;
     try { settings.value = data.data; }

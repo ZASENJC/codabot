@@ -8,6 +8,8 @@
     "./ai": "./src/ai.ts",
     "./kernelEvent": "./src/kernelEvent.ts",
     "./sessionFile": "./src/sessionFile.ts",
+    "./clientApi": "./src/clientApi.ts",
+    "./clientPolicy": "./src/clientPolicy.ts",
     "./apiInventory": "./src/apiInventory.ts",
     "./agent/types": "./src/agent/types.ts",
     "./agent/mentionSources": "./src/agent/mentionSources.ts",
@@ -15,6 +17,7 @@
     "./desktop": "./src/desktop.ts",
     "./pane": "./src/pane.ts",
     "./productModules": "./src/productModules.ts",
+    "./harnessRelay": "./src/harnessRelay.ts",
     "./harnessAcp": "./src/harnessAcp.ts",
     "./harnessRemote": "./src/harnessRemote.ts",
     "./news": "./src/news.ts",
@@ -41,6 +44,7 @@
     "zod": "^4.6.6"
   },
   "devDependencies": {
-    "@coda/file": "workspace:*"
+    "@coda/file": "workspace:*",
+    "@coda/tokens": "workspace:*"
   }
 }

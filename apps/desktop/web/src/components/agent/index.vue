@@ -43,6 +43,7 @@
 </template>
 
 <script setup lang="ts">
+import { clientApi } from "@coda/contracts/clientApi";
 import { computed, nextTick, onBeforeUnmount, ref, watch, type ComponentPublicInstance } from "vue";
 import axios from "axios";
 import { translate } from "@coda/i18n/vue";
@@ -300,7 +301,7 @@ async function newConversation() {
 }
 
 async function readConversation(directory: string, file: string) {
-  const { data } = await axios.get<{ code: number; data: AgentConversation; message?: string }>("/api/agent/get", {
+  const { data } = await axios.get<{ code: number; data: AgentConversation; message?: string }>(clientApi.agentGet.path, {
     params: { directory, sessionFile: file }, headers: { "x-coda-workspace": "1" },
   });
   if (data.code !== 200) throw new Error(data.message || "读取对话失败");
@@ -393,7 +394,7 @@ async function renameConversation(file: string, value: string) {
   const currentRequest = ++requestId;
   loading.value = true;
   try {
-    const { data } = await axios.patch<{ code: number; data: { name: string }; message?: string }>("/api/agent/rename", {
+    const { data } = await axios.patch<{ code: number; data: { name: string }; message?: string }>(clientApi.agentRename.path, {
       directory, sessionFile: file, name: nextName,
     }, { headers: { "x-coda-workspace": "1", "x-coda-lease": clientId() } });
     if (data.code !== 200) throw new Error(data.message || "重命名对话失败");

@@ -20,6 +20,7 @@ export type ProductModuleMeta = {
   hostVersion: number;
   removable: true;
   platforms: readonly ProductPlatform[];
+  relayClients: readonly "ios"[];
   webBundled: boolean;
 };
 
@@ -35,6 +36,7 @@ export const productModules: Record<ProductModuleId, ProductModuleMeta> = {
     hostVersion: workbenchHostVersion,
     removable: true,
     platforms: ["desktop"] as const,
+    relayClients: ["ios"],
     webBundled: false,
   },
   harness: {
@@ -46,6 +48,7 @@ export const productModules: Record<ProductModuleId, ProductModuleMeta> = {
     hostVersion: harnessHostVersion,
     removable: true,
     platforms: ["desktop"] as const,
+    relayClients: ["ios"],
     webBundled: false,
   },
   science: {
@@ -57,6 +60,7 @@ export const productModules: Record<ProductModuleId, ProductModuleMeta> = {
     hostVersion: scienceHostVersion,
     removable: true,
     platforms: ["desktop"] as const,
+    relayClients: ["ios"],
     webBundled: false,
   },
   news: {
@@ -68,6 +72,7 @@ export const productModules: Record<ProductModuleId, ProductModuleMeta> = {
     hostVersion: newsHostVersion,
     removable: true,
     platforms: ["desktop"] as const,
+    relayClients: ["ios"],
     webBundled: false,
   },
 };

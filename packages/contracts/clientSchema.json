@@ -56,6 +56,72 @@
     "compactionResult": {
       "$ref": "#/definitions/CompactionResult"
     },
+    "providerProbe": {
+      "$ref": "#/definitions/ProviderProbe"
+    },
+    "providerTestResult": {
+      "$ref": "#/definitions/ProviderTestResult"
+    },
+    "clientReleaseNotes": {
+      "$ref": "#/definitions/ClientReleaseNotes"
+    },
+    "harnessDevice": {
+      "$ref": "#/definitions/HarnessDevice"
+    },
+    "harnessPairRequest": {
+      "$ref": "#/definitions/HarnessPairRequest"
+    },
+    "harnessHandback": {
+      "$ref": "#/definitions/HarnessHandback"
+    },
+    "harnessRelayState": {
+      "$ref": "#/definitions/HarnessRelayState"
+    },
+    "harnessPairInput": {
+      "$ref": "#/definitions/HarnessPairInput"
+    },
+    "harnessTerminalInput": {
+      "$ref": "#/definitions/HarnessTerminalInput"
+    },
+    "harnessTerminalSize": {
+      "$ref": "#/definitions/HarnessTerminalSize"
+    },
+    "harnessSessionAddress": {
+      "$ref": "#/definitions/HarnessSessionAddress"
+    },
+    "workspaceDocumentSave": {
+      "$ref": "#/definitions/WorkspaceDocumentSave"
+    },
+    "scienceSeat": {
+      "$ref": "#/definitions/ScienceSeat"
+    },
+    "newsCompanion": {
+      "$ref": "#/definitions/NewsCompanion"
+    },
+    "clientCapabilities": {
+      "$ref": "#/definitions/ClientCapabilities"
+    },
+    "clientModule": {
+      "$ref": "#/definitions/ClientModule"
+    },
+    "relayPair": {
+      "$ref": "#/definitions/RelayPair"
+    },
+    "workspaceTodoChange": {
+      "$ref": "#/definitions/WorkspaceTodoChange"
+    },
+    "clientSession": {
+      "$ref": "#/definitions/ClientSession"
+    },
+    "clientLease": {
+      "$ref": "#/definitions/ClientLease"
+    },
+    "clientReadState": {
+      "$ref": "#/definitions/ClientReadState"
+    },
+    "clientModel": {
+      "$ref": "#/definitions/ClientModel"
+    },
     "hostFsReadInput": {
       "$ref": "#/definitions/HostFsReadInput"
     },
@@ -304,6 +370,28 @@
     "abortRun",
     "compactSession",
     "compactionResult",
+    "providerProbe",
+    "providerTestResult",
+    "clientReleaseNotes",
+    "harnessDevice",
+    "harnessPairRequest",
+    "harnessHandback",
+    "harnessRelayState",
+    "harnessPairInput",
+    "harnessTerminalInput",
+    "harnessTerminalSize",
+    "harnessSessionAddress",
+    "workspaceDocumentSave",
+    "scienceSeat",
+    "newsCompanion",
+    "clientCapabilities",
+    "clientModule",
+    "relayPair",
+    "workspaceTodoChange",
+    "clientSession",
+    "clientLease",
+    "clientReadState",
+    "clientModel",
     "hostFsReadInput",
     "hostFsReadOutput",
     "hostFsStatInput",
@@ -4447,6 +4535,30 @@
           "items": {
             "type": "object",
             "properties": {
+              "client": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-zA-Z0-9]+$"
+                  },
+                  "channel": {
+                    "type": "string",
+                    "enum": [
+                      "local",
+                      "bot",
+                      "relay",
+                      "trusted",
+                      "desktop"
+                    ]
+                  }
+                },
+                "required": [
+                  "id",
+                  "channel"
+                ],
+                "additionalProperties": false
+              },
               "method": {
                 "type": "string",
                 "enum": [
@@ -4796,6 +4908,481 @@
       },
       "required": [
         "entryId"
+      ],
+      "additionalProperties": false
+    },
+    "ProviderProbe": {
+      "type": "object",
+      "properties": {
+        "baseUrl": {
+          "type": "string"
+        },
+        "protocol": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "apiKey": {
+          "type": "string"
+        },
+        "clearApiKey": {
+          "type": "boolean"
+        },
+        "modelId": {
+          "type": "string"
+        },
+        "modelType": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "baseUrl",
+        "protocol"
+      ],
+      "additionalProperties": false
+    },
+    "ProviderTestResult": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "latencyMs": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "mode": {
+          "type": "string"
+        },
+        "detail": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "latencyMs",
+        "mode",
+        "detail"
+      ],
+      "additionalProperties": false
+    },
+    "ClientReleaseNotes": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string"
+        },
+        "content": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "content"
+      ],
+      "additionalProperties": false
+    },
+    "HarnessDevice": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "key"
+      ],
+      "additionalProperties": false
+    },
+    "HarnessPairRequest": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "code": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "id",
+        "code"
+      ],
+      "additionalProperties": false
+    },
+    "HarnessHandback": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "epoch": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "key",
+        "epoch"
+      ],
+      "additionalProperties": false
+    },
+    "HarnessRelayState": {
+      "type": "object",
+      "properties": {
+        "devices": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/HarnessDevice"
+          }
+        },
+        "pending": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/HarnessPairRequest"
+          }
+        },
+        "controls": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/HarnessHandback"
+          }
+        }
+      },
+      "required": [
+        "devices",
+        "pending",
+        "controls"
+      ],
+      "additionalProperties": false
+    },
+    "HarnessPairInput": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "HarnessTerminalInput": {
+      "type": "object",
+      "properties": {
+        "inputSeq": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "origin": {
+          "type": "string"
+        },
+        "encoding": {
+          "type": "string"
+        },
+        "data": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "inputSeq",
+        "origin",
+        "encoding",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    "HarnessTerminalSize": {
+      "type": "object",
+      "properties": {
+        "cols": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "rows": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "cols",
+        "rows"
+      ],
+      "additionalProperties": false
+    },
+    "HarnessSessionAddress": {
+      "type": "object",
+      "properties": {
+        "vendor": {
+          "type": "string"
+        },
+        "directory": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "vendor",
+        "directory",
+        "sessionId"
+      ],
+      "additionalProperties": false
+    },
+    "WorkspaceDocumentSave": {
+      "type": "object",
+      "properties": {
+        "workspaceId": {
+          "type": "string"
+        },
+        "docId": {
+          "type": "string"
+        },
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "contentMd": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "workspaceId",
+        "docId",
+        "expectedRevision"
+      ],
+      "additionalProperties": false
+    },
+    "ScienceSeat": {
+      "type": "object",
+      "properties": {
+        "seatId": {
+          "type": "string"
+        },
+        "roleName": {
+          "type": "string"
+        },
+        "modelId": {
+          "type": "string"
+        },
+        "thinkingLevel": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "seatId",
+        "roleName",
+        "modelId"
+      ],
+      "additionalProperties": false
+    },
+    "NewsCompanion": {
+      "type": "object",
+      "properties": {
+        "modelId": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "tone": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "modelId",
+        "kind",
+        "tone"
+      ],
+      "additionalProperties": false
+    },
+    "ClientCapabilities": {
+      "type": "object",
+      "properties": {
+        "modules": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ClientModule"
+          }
+        },
+        "nativeRelay": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "modules",
+        "nativeRelay"
+      ],
+      "additionalProperties": false
+    },
+    "ClientModule": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "installed": {
+          "type": "boolean"
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "installed",
+        "enabled"
+      ],
+      "additionalProperties": false
+    },
+    "RelayPair": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string"
+        },
+        "code": {
+          "type": "string"
+        },
+        "ticket": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "additionalProperties": false
+    },
+    "WorkspaceTodoChange": {
+      "type": "object",
+      "properties": {
+        "workspaceId": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "spaceId": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "bodyMd": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "workspaceId"
+      ],
+      "additionalProperties": false
+    },
+    "ClientSession": {
+      "type": "object",
+      "properties": {
+        "directory": {
+          "type": "string"
+        },
+        "sessionFile": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "directory",
+        "sessionFile"
+      ],
+      "additionalProperties": false
+    },
+    "ClientLease": {
+      "type": "object",
+      "properties": {
+        "directory": {
+          "type": "string"
+        },
+        "clientId": {
+          "type": "string"
+        },
+        "force": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "directory",
+        "clientId"
+      ],
+      "additionalProperties": false
+    },
+    "ClientReadState": {
+      "type": "object",
+      "properties": {
+        "read": {
+          "type": "boolean"
+        },
+        "bookmarked": {
+          "type": "boolean"
+        },
+        "readLater": {
+          "type": "boolean"
+        },
+        "dismissed": {
+          "type": "boolean"
+        },
+        "userNote": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "ClientModel": {
+      "type": "object",
+      "properties": {
+        "modelId": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "providerLabel": {
+          "type": "string"
+        },
+        "customProviderId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "modelId",
+        "label",
+        "providerLabel"
       ],
       "additionalProperties": false
     },

@@ -60,6 +60,7 @@
 </template>
 
 <script lang="ts">
+import { clientApi } from "@coda/contracts/clientApi";
 const introTimeoutMs = 30_000;
 let introQueue: Promise<void> = Promise.resolve();
 
@@ -186,7 +187,7 @@ let seenModified = bot.modified;
 let refreshing = false;
 
 function readSession() {
-  return botRequest<AgentConversation>("get", "/api/agent/get", { directory: scope.directory(), sessionFile: bot.file });
+  return botRequest<AgentConversation>("get", clientApi.agentGet.path, { directory: scope.directory(), sessionFile: bot.file });
 }
 
 async function load() {

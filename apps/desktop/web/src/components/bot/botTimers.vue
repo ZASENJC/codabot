@@ -74,6 +74,7 @@
 </template>
 
 <script setup lang="ts">
+import { clientApi } from "@coda/contracts/clientApi";
 import { computed, ref, watch } from "vue";
 import { IconClock, IconPencil, IconPlus, IconRadar, IconTrash } from "@tabler/icons-vue";
 import { confirmDialog } from "@/components/ui/confirmDialog";
@@ -136,7 +137,7 @@ watch(() => bot.file, () => {
 });
 watch(() => [bot.file, bot.modified] as const, async ([file]) => {
   try {
-    const session = await botRequest<AgentConversation>("get", "/api/agent/get", { directory: scope.directory(), sessionFile: file });
+    const session = await botRequest<AgentConversation>("get", clientApi.agentGet.path, { directory: scope.directory(), sessionFile: file });
     if (bot.file === file) {
       sessionModel.value = session.modelId;
       if (draft.value && !draft.value.modelId) draft.value.modelId = activeSessionModelId.value ?? "";

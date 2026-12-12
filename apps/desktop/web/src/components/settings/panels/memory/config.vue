@@ -188,6 +188,7 @@
 </template>
 
 <script setup lang="ts">
+import { clientApi } from "@coda/contracts/clientApi";
 import { msg, translate } from "@coda/i18n/vue";
 import axios from "axios";
 import { computed, onActivated, reactive, ref, watch } from "vue";
@@ -538,7 +539,7 @@ async function loadPinnedDocument(force = false) {
   pinnedDoc.error = "";
   try {
     const { data } = await axios.get<{ code: number; data: { content: string; revision: string } }>(
-      "/api/settings/personalization/get",
+      clientApi.settingsPersonalizationGet.path,
       { params: { document: "memory" }, headers: requestHeaders() },
     );
     pinnedDoc.content = data.data.content;
@@ -559,7 +560,7 @@ async function savePinnedDocument() {
   pinnedDoc.error = "";
   try {
     const { data } = await axios.put<{ code: number; data: { content: string; revision: string } }>(
-      "/api/settings/personalization/save",
+      clientApi.settingsPersonalizationSave.path,
       { document: "memory", content: pinnedDoc.content, revision: pinnedDoc.revision },
       { headers: requestHeaders() },
     );
