@@ -16,7 +16,7 @@ use coda_kernel::embedded::{Block, BoxFuture, Content, Message, ModelRequest, Mo
 use coda_plugin_host::Cancellation;
 use serde::Deserialize;
 use serde_json::json;
-use std::path::PathBuf;
+use crate::desktop::catalog::Roots;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
@@ -75,16 +75,13 @@ pub(super) async fn handle(op: Op, hub: &RemoteHub, id: &str, parts: &Parts, bod
 /// 宿主为远程联调提供的能力：远端触发的本机命令与 Work 回合的终端命令同一套进程组与环境清理，并计入全机后台进程上限；
 /// 命令规则判定复用 Bot 自动模式的清单与受保护路径，判断模型按主人在设置里选的模型单独绑定（§16）。
 pub(crate) struct RuntimeLinkHost {
-    data: PathBuf,
-    bots: PathBuf,
-    bundleTools: Option<PathBuf>,
-    protectedRoots: Vec<PathBuf>,
+    roots: Roots,
     model: Option<ModelAuthority>,
 }
 
 impl RuntimeLinkHost {
-    pub(crate) fn new(data: PathBuf, bots: PathBuf, bundleTools: Option<PathBuf>, protectedRoots: Vec<PathBuf>, model: Option<ModelAuthority>) -> Self {
-        Self { data, bots, bundleTools, protectedRoots, model }
+    pub(crate) fn new(roots: Roots, model: Option<ModelAuthority>) -> Self {
+        Self { roots, model }
     }
 }
 
@@ -198,10 +195,9 @@ impl RuntimeLinkHost {
 impl LinkHost for RuntimeLinkHost {
     fn review(&self, request: LinkReviewRequest) -> LinkFuture<'_, Result<LinkCommandReview, String>> {
         Box::pin(async move {
-            let (data, bots, bundle, protected) = (self.data.clone(), self.bots.clone(), self.bundleTools.clone(), self.protectedRoots.clone());
+            let roots = self.roots.clone();
             let input = tokio::task::spawn_blocking(move || -> anyhow::Result<LinkReviewInput> {
-                let home = std::env::home_dir().context("缺少用户主目录")?;
-                let context = crate::desktop::catalog::reviewContext(&data, &bots, bundle.as_deref(), &protected, &home, &request.workspace)?;
+                let context = roots.workspaceReview(&request.workspace)?;
                 Ok(LinkReviewInput {
                     command: request.command,
                     cwd: pathText(&request.cwd)?,

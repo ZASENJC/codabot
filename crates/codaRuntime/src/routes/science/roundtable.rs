@@ -809,10 +809,7 @@ fn roundtableLookupEnv(
         } else {
             Vec::new()
         },
-        dataRoot: control.data.clone(),
-        botsRoot: control.bots.clone(),
-        bundleTools: control.bundleTools().map(std::path::Path::to_path_buf),
-        protectedRoots: control.protectedRoots().to_vec(),
+        roots: control.reviewRoots(),
         settings: control.settings().clone(),
         policy: control.botPolicy().ok(),
         scienceState: control.scienceState(),

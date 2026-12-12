@@ -5,21 +5,21 @@ use super::{
     execution::{Execution, McpCanvasBinding},
 };
 use crate::{
-    approval::{ApprovalHost, ApprovalOptions, ToolCall, TurnApproval},
     delegation::Delegation,
     dispatch::RequestContext,
     history::{History, Selection},
-    policy::{BotPolicy, PermissionMode, TrustedReviewContext},
+    policy::BotPolicy,
     profile::{Device, Entry as ProfileEntry, PageBridges, Platform, Profile, Workbench},
     registry::{
         control::{ConnectionSnapshot, PageControlCanvasCaller},
+        mcpSource::{McpScope, makeMcpApprovedCall},
+        mcpTarget::McpWorkspace,
         teams::listEnabledTeams,
     },
     tools::RunTarget,
     turn::TurnSignals,
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use async_trait::async_trait;
 use serde_json::{Value, json};
 use std::{collections::HashSet, path::Path, sync::Arc};
 use tokio::sync::mpsc;
@@ -170,34 +170,6 @@ fn stripThinking(raw: &str) -> String {
     out.trim().to_owned()
 }
 
-struct McpTeamApprovalHost {
-    review: TrustedReviewContext,
-}
-
-#[async_trait]
-impl ApprovalHost for McpTeamApprovalHost {
-    fn activeRevision(&self, _target: &RunTarget, _name: &str) -> Option<u64> {
-        Some(1)
-    }
-    async fn reviewContext(&self) -> Result<TrustedReviewContext> {
-        Ok(self.review.clone())
-    }
-    fn hasMediaModels(&self) -> bool {
-        false
-    }
-    async fn mediaModels(&self, _cancel: &CancellationToken) -> Result<Vec<Value>> {
-        bail!("MCP 团队调度不经授权卡查询媒体模型")
-    }
-    async fn intentModel(
-        &self,
-        _system: String,
-        _prompt: String,
-        _cancel: &CancellationToken,
-    ) -> Result<String> {
-        bail!("MCP 团队调度不经意图模型复核")
-    }
-}
-
 impl DesktopHost {
     fn buildMcpCanvas(
         &self,
@@ -228,28 +200,28 @@ impl DesktopHost {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn runAgentFromMcp(
+    pub(super) async fn runAgentFromMcp(
         &self,
-        cwd: &Path,
-        leaseClient: Option<&str>,
-        connection: Option<&ConnectionSnapshot>,
-        expectedCanvasId: Option<&str>,
-        prompt: String,
-        modelId: String,
-        sessionFile: Option<String>,
-        thinkingLevel: Option<String>,
+        workspace: &McpWorkspace,
+        args: Value,
         cancel: &CancellationToken,
     ) -> Result<Value> {
-        if let Some(file) = sessionFile.as_deref() {
+        let cwd = workspace.directory.as_path();
+        let prompt = args["prompt"].as_str().map(str::trim).filter(|s| !s.is_empty())
+            .context("prompt 不能为空")?.to_owned();
+        let modelId = args["modelId"].as_str().filter(|s| !s.is_empty())
+            .context("modelId 不能为空")?;
+        let sessionFile = args["sessionFile"].as_str();
+        let thinkingLevel = args["thinkingLevel"].as_str();
+        if let Some(file) = sessionFile {
             ensure!(validSessionFile(file), "sessionFile 参数无效");
         }
-        let ctx = mcpContext(leaseClient);
+        let ctx = mcpContext(workspace.leaseClient.as_deref());
         let dir = self
             .history(cwd, ".agent/sessions", &ctx)
             .map_err(|e| anyhow!(e.message))?;
         let file = sessionFile
-            .clone()
+            .map(str::to_owned)
             .unwrap_or_else(|| format!("{}.jsonl", Uuid::new_v4()));
         let history = if sessionFile.is_some() {
             dir.take(&file, Selection::Last)?
@@ -257,7 +229,9 @@ impl DesktopHost {
             dir.create(&file, None, &[])?
         };
         let exec = Execution::new(self.clone(), cwd.to_path_buf(), file.clone());
-        *exec.mcpCanvas.lock() = self.buildMcpCanvas(cwd, connection, expectedCanvasId);
+        *exec.mcpCanvas.lock() = self.buildMcpCanvas(
+            cwd, workspace.connection.as_ref(), workspace.canvasId.as_deref(),
+        );
         let (tx, mut rx) = mpsc::channel(256);
         exec.setSink(tx.clone());
         let signals = TurnSignals {
@@ -269,8 +243,8 @@ impl DesktopHost {
             &ctx,
             signals,
             history,
-            &modelId,
-            thinkingLevel.as_deref(),
+            modelId,
+            thinkingLevel,
             None,
             prompt,
             None,
@@ -292,30 +266,27 @@ impl DesktopHost {
         Ok(collector.finish(file))
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn runTeamFromMcp(
+    pub(super) async fn runTeamFromMcp(
         &self,
-        cwd: &Path,
-        leaseClient: Option<&str>,
-        connection: Option<&ConnectionSnapshot>,
-        expectedCanvasId: Option<&str>,
+        workspace: &McpWorkspace,
         hostTools: Vec<String>,
         args: Value,
         policy: Arc<BotPolicy>,
         cancel: &CancellationToken,
     ) -> Result<Value> {
+        let cwd = workspace.directory.as_path();
         let tasks = if let Some(arr) = args["tasks"].as_array() {
             ensure!(
                 args.get("team").is_none() && args.get("task").is_none(),
                 "请提供 team 与 task，或提供 tasks 数组"
             );
-            arr.clone()
+            arr.as_slice()
         } else {
             ensure!(
                 args.get("team").is_some() && args.get("task").is_some(),
                 "请提供 team 与 task，或提供 tasks 数组"
             );
-            vec![args.clone()]
+            std::slice::from_ref(&args)
         };
         let teams = listEnabledTeams(&self.data);
         let remoteSet: HashSet<&str> = teams
@@ -338,14 +309,16 @@ impl DesktopHost {
         };
         let thinking = args["thinkingLevel"].as_str().map(str::to_owned);
 
-        let ctx = mcpContext(leaseClient);
+        let ctx = mcpContext(workspace.leaseClient.as_deref());
         let dir = self
             .history(cwd, ".agent/sessions", &ctx)
             .map_err(|e| anyhow!(e.message))?;
         let history = History::newMemory(&cwd.to_string_lossy(), None)?;
         let file = history.id().to_owned();
         let exec = Execution::new(self.clone(), cwd.to_path_buf(), file.clone());
-        let canvasBinding = self.buildMcpCanvas(cwd, connection, expectedCanvasId);
+        let canvasBinding = self.buildMcpCanvas(
+            cwd, workspace.connection.as_ref(), workspace.canvasId.as_deref(),
+        );
         let hasCanvas = canvasBinding.is_some();
         *exec.mcpCanvas.lock() = canvasBinding;
 
@@ -396,42 +369,14 @@ impl DesktopHost {
         )
         .withTeams(teams);
 
-        let home = std::env::home_dir().context("缺少用户主目录")?;
-        let mut review = super::catalog::reviewContext(
-            &self.data,
-            &self.bots,
-            self.bundleTools.as_deref(),
-            &self.protectedRoots,
-            &home,
-            cwd,
-        )?;
-        review.mode = PermissionMode::Full;
+        let review = self.mcpReview(cwd)?;
         let target = RunTarget {
             sessionId: format!("mcp-team:{}", Uuid::new_v4()),
             runId: Uuid::new_v4().to_string(),
         };
-        let approval = TurnApproval::new(ApprovalOptions {
-            target,
-            host: Arc::new(McpTeamApprovalHost { review }),
-            policy,
-            standing: None,
-            question: None,
-            ownerWords: vec![],
-            profile: Profile::new(Platform::Desktop, ProfileEntry::Mcp, workbench, false),
-            initialGuard: Default::default(),
-        });
-        let call = ToolCall {
-            toolCallId: Uuid::new_v4().to_string(),
-            name: "runTeam".into(),
-            revision: 1,
-            label: None,
-            params: args,
-        };
-        approval
-            .review(&call, cancel)
-            .await
-            .map_err(|e| anyhow!(e.to_string()))?;
-        let approved = approval.take(&call).map_err(|e| anyhow!(e.to_string()))?;
+        let (_approval, approved) = makeMcpApprovedCall(
+            policy, review, target, "runTeam", args, McpScope::Team(workbench), cancel,
+        ).await?;
         let out = delegation.execute(&approved, cancel.clone()).await;
         drop(exec);
         drain.abort();

@@ -1,11 +1,10 @@
 //! 对外 MCP 的工具目录、目标校验与单次审查。桌面执行和生命周期由 desktop 装配。
 use super::{
-    control::{ConnectionSnapshot, PageControl, sameDirectory},
     discovery::{Discovered, Surface},
     teams::listEnabledTeams,
     tools::{
-        mcpIndependentDescriptors, registrationFromRaw, resolveCanonicalDirectory,
-        resolveWorkspaceMode, runtimeInfoDescriptor, workspaceFilesDescriptor, wrapMcpSchema,
+        mcpIndependentDescriptors, registrationFromRaw, resolveWorkspaceMode,
+        runtimeInfoDescriptor, workspaceFilesDescriptor, wrapMcpSchema,
     },
 };
 use crate::{
@@ -22,11 +21,7 @@ use coda_plugin_host::Cancellation;
 #[cfg(feature = "science")]
 use coda_science::tools::scienceMcpDescriptors;
 use serde_json::{Map, Value, json};
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{collections::BTreeMap, path::Path, sync::Arc};
 use uuid::Uuid;
 
 #[derive(Default)]
@@ -34,10 +29,14 @@ pub(crate) struct McpCatalog {
     policy: parking_lot::Mutex<Option<Arc<BotPolicy>>>,
 }
 
+/// 工具清单按注册来源绑定执行器。插件名相同的多个声明共享同一个实现。
 #[derive(Clone)]
-pub(crate) struct ReadyBuiltinMcp {
-    pub(crate) plugin: &'static dyn BuiltinToolPlugin,
-    pub(crate) config: Arc<Map<String, Value>>,
+pub(crate) enum McpPlugin {
+    Builtin {
+        plugin: &'static dyn BuiltinToolPlugin,
+        config: Arc<Map<String, Value>>,
+    },
+    Native(Arc<ReadyPlugin>),
 }
 
 pub(crate) struct ListedTool {
@@ -46,37 +45,13 @@ pub(crate) struct ListedTool {
     pub(crate) description: String,
     pub(crate) inputSchema: Value,
     pub(crate) wrapped: bool,
-    pub(crate) nativePlugin: Option<Arc<ReadyPlugin>>,
-    pub(crate) builtinPlugin: Option<ReadyBuiltinMcp>,
+    pub(crate) plugin: Option<McpPlugin>,
 }
 
 pub(crate) struct McpCatalogListing {
     pub(crate) workbench: Workbench,
     pub(crate) tools: Vec<ListedTool>,
     pub(crate) pluginError: Option<String>,
-}
-
-pub(crate) struct ResolvedTarget {
-    pub(crate) connection: Option<ConnectionSnapshot>,
-    pub(crate) directory: Option<PathBuf>,
-    pub(crate) leaseClient: Option<String>,
-}
-
-#[cfg(feature = "science")]
-pub(crate) fn matchedConnectionLease(
-    conn: Option<&ConnectionSnapshot>,
-    canon: &Path,
-) -> Option<String> {
-    let conn = conn?;
-    let connDir = conn
-        .state
-        .directory
-        .as_deref()
-        .and_then(|d| coda_core::path::canonicalizePath(Path::new(d)).ok())?;
-    (coda_core::path::isSameOrWithinPath(&connDir, canon)
-        && coda_core::path::isSameOrWithinPath(canon, &connDir))
-    .then(|| conn.leaseClient.clone())
-    .flatten()
 }
 
 impl McpCatalog {
@@ -132,32 +107,33 @@ impl McpCatalog {
             )
             .await;
         let mut catalog = discovered.catalog;
-        let mut builtinPlugins = BTreeMap::new();
+        let mut bindings = BTreeMap::new();
         for ready in discovered.builtin {
-            let builtin = ReadyBuiltinMcp {
-                plugin: ready.plugin,
-                config: ready.config,
-            };
+            let id = ready.plugin.id();
+            bindings.insert(
+                id.to_owned(),
+                McpPlugin::Builtin {
+                    plugin: ready.plugin,
+                    config: ready.config,
+                },
+            );
             for spec in ready.tools {
-                builtinPlugins.insert(spec.descriptor.name.to_string(), builtin.clone());
                 catalog.tools.push(Registration {
-                    source: Source::Plugin(builtin.plugin.id().to_owned()),
+                    source: Source::Plugin(id.to_owned()),
                     descriptor: spec.descriptor,
                     guidelines: spec.guidelines,
                 });
             }
         }
-        let mut nativePlugins = BTreeMap::new();
         for plugin in discovered.native {
-            let plugin = Arc::new(plugin);
             for desc in &plugin.tools {
-                nativePlugins.insert(desc.name.to_string(), plugin.clone());
                 catalog.tools.push(Registration {
                     source: Source::Plugin(plugin.id.clone()),
                     descriptor: desc.clone(),
                     guidelines: vec![],
                 });
             }
+            bindings.insert(plugin.id.clone(), McpPlugin::Native(Arc::new(plugin)));
         }
         if !discovered.nativeWorkspace {
             for raw in mode.descriptors() {
@@ -201,16 +177,17 @@ impl McpCatalog {
             } else {
                 rawSchema
             };
-            let nativePlugin = nativePlugins.get(&name).cloned();
-            let builtinPlugin = builtinPlugins.get(&name).cloned();
+            let plugin = match &reg.source {
+                Source::Plugin(id) => bindings.get(id).cloned(),
+                _ => None,
+            };
             tools.push(ListedTool {
                 name,
                 source: reg.source,
                 description: reg.descriptor.description,
                 inputSchema,
                 wrapped,
-                nativePlugin,
-                builtinPlugin,
+                plugin,
             });
         }
         Ok(McpCatalogListing {
@@ -219,74 +196,6 @@ impl McpCatalog {
             pluginError: filtered.pluginError.map(|e| e.message),
         })
     }
-}
-
-/// 对应 `utils/mcp/tools.ts::resolveTarget`，在调用时重核连接、目录、画布与租约客户端。
-pub(crate) fn resolveTarget(
-    pageControl: &PageControl,
-    target: &Value,
-    requireDirectory: bool,
-) -> Result<ResolvedTarget, String> {
-    let obj = target.as_object();
-    let connId = obj
-        .and_then(|m| m.get("connectionId"))
-        .and_then(Value::as_str);
-    let rawDir = obj.and_then(|m| m.get("directory")).and_then(Value::as_str);
-    let canvasId = obj.and_then(|m| m.get("canvasId")).and_then(Value::as_str);
-
-    let requestedDir = match rawDir {
-        Some(d) => Some(resolveCanonicalDirectory(Some(d))?),
-        None => None,
-    };
-    let requestedStr = requestedDir
-        .as_ref()
-        .map(|p| p.to_string_lossy().into_owned());
-    let connection = pageControl.getConnection(connId, requestedStr.as_deref())?;
-    if connId.is_some()
-        && let Some(req) = requestedStr.as_deref()
-        && !sameDirectory(
-            connection
-                .as_ref()
-                .and_then(|c| c.state.directory.as_deref()),
-            req,
-        )
-    {
-        return Err("目标页面的工作区已切换，请重新获取 getAppState".into());
-    }
-    if let Some(expectedCanvas) = canvasId
-        && connection
-            .as_ref()
-            .and_then(|c| c.state.canvasId.as_deref())
-            != Some(expectedCanvas)
-    {
-        return Err("目标工作台已切换，请重新获取 getAppState".into());
-    }
-    let directory = if requireDirectory {
-        match requestedDir {
-            Some(d) => Some(d),
-            None => {
-                let pageDir = connection
-                    .as_ref()
-                    .and_then(|c| c.state.directory.as_deref());
-                Some(resolveCanonicalDirectory(pageDir)?)
-            }
-        }
-    } else {
-        requestedDir
-    };
-    let leaseClient = connection
-        .as_ref()
-        .filter(|conn| {
-            directory.as_ref().is_none_or(|dir| {
-                sameDirectory(conn.state.directory.as_deref(), &dir.to_string_lossy())
-            })
-        })
-        .and_then(|conn| conn.leaseClient.clone());
-    Ok(ResolvedTarget {
-        connection,
-        directory,
-        leaseClient,
-    })
 }
 
 pub(crate) fn validateUpdateSettingsPatch(args: &Value) -> Result<(), String> {
@@ -364,6 +273,7 @@ fn runTeamMcpDescriptor(teams: &[Value]) -> Value {
 /// 并继续交由 `packages/bot` 的 `reviewToolCall()` 执行硬性禁止拦截与受保护路径检查。
 struct McpApprovalHost {
     review: TrustedReviewContext,
+    label: &'static str,
 }
 
 #[async_trait]
@@ -381,7 +291,7 @@ impl ApprovalHost for McpApprovalHost {
     }
 
     async fn mediaModels(&self, _cancel: &CancellationToken) -> Result<Vec<Value>> {
-        bail!("MCP 不经授权卡查询媒体模型")
+        bail!("{}不经授权卡查询媒体模型", self.label)
     }
 
     async fn intentModel(
@@ -390,31 +300,43 @@ impl ApprovalHost for McpApprovalHost {
         _prompt: String,
         _cancel: &CancellationToken,
     ) -> Result<String> {
-        bail!("MCP 不经意图模型复核")
+        bail!("{}不经意图模型复核", self.label)
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(crate) enum McpScope {
+    Tool(ScienceState),
+    Team(Workbench),
+}
+
 pub(crate) async fn makeMcpApprovedCall(
     policy: Arc<BotPolicy>,
     review: TrustedReviewContext,
-    sessionId: String,
-    runId: String,
+    target: RunTarget,
     name: &str,
     params: Value,
-    science: ScienceState,
+    scope: McpScope,
     cancel: &CancellationToken,
 ) -> Result<(TurnApproval, ApprovedCall)> {
-    let target = RunTarget { sessionId, runId };
+    let (profile, label) = match scope {
+        McpScope::Tool(science) => (
+            Profile::new(Platform::Desktop, Entry::Mcp, Workbench::Enabled, false)
+                .withScience(science),
+            "MCP ",
+        ),
+        McpScope::Team(workbench) => (
+            Profile::new(Platform::Desktop, Entry::Mcp, workbench, false),
+            "MCP 团队调度",
+        ),
+    };
     let approval = TurnApproval::new(ApprovalOptions {
         target,
-        host: Arc::new(McpApprovalHost { review }),
+        host: Arc::new(McpApprovalHost { review, label }),
         policy,
         standing: None,
         question: None,
         ownerWords: vec![],
-        profile: Profile::new(Platform::Desktop, Entry::Mcp, Workbench::Enabled, false)
-            .withScience(science),
+        profile,
         initialGuard: Default::default(),
     });
     let call = ToolCall {

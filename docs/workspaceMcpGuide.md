@@ -2,7 +2,7 @@
 
 本文面向需要在外部编程代理、终端自动化脚本、CI/CD 流水线或无桌面环境的主机中接入 **Coda for Work 协作空间（Workspace）** 的用户与运维团队，涵盖本机 Coda MCP 与自建 Cloudflare Worker 远端 `/mcp` 两条同构通道、令牌生成与最小权限边界、开箱即用的客户端配置示例、完整工具参数契约及常见排障方案。
 
-工具清单、风险分级、只给真人的操作与三个出口的权威定义见 [`docs/workWorkspaceToolkitDesign.md`](./workWorkspaceToolkitDesign.md)，产品与部署边界见 [`docs/workWorkspaceDesign.md`](./workWorkspaceDesign.md)（§4、§7、§8）；工具唯一目录为 [`crates/codaWork/src/toolCatalog.rs`](../crates/codaWork/src/toolCatalog.rs)，服务端源码分别位于 [`crates/codaWork/src/tools.rs`](../crates/codaWork/src/tools.rs)、[`crates/codaRuntime/src/builtinTools/workspace.rs`](../crates/codaRuntime/src/builtinTools/workspace.rs)、[本机声明筛选](../crates/codaRuntime/src/registry/discovery.rs)、[MCP 清单](../crates/codaRuntime/src/registry/mcpSource.rs)、[桌面执行](../crates/codaRuntime/src/desktop/mcpSource.rs) 与 [`apps/workspace/src/mcp.ts`](../apps/workspace/src/mcp.ts)。
+工具清单、风险分级、只给真人的操作与三个出口的权威定义见 [`docs/workWorkspaceToolkitDesign.md`](./workWorkspaceToolkitDesign.md)，产品与部署边界见 [`docs/workWorkspaceDesign.md`](./workWorkspaceDesign.md)（§4、§7、§8）；工具唯一目录为 [`crates/codaWork/src/toolCatalog.rs`](../crates/codaWork/src/toolCatalog.rs)，服务端源码分别位于 [`crates/codaWork/src/tools.rs`](../crates/codaWork/src/tools.rs)、[`crates/codaRuntime/src/builtinTools/workspace.rs`](../crates/codaRuntime/src/builtinTools/workspace.rs)、[本机声明筛选](../crates/codaRuntime/src/registry/discovery.rs)、[MCP 清单](../crates/codaRuntime/src/registry/mcpSource.rs)、[目录和页面绑定](../crates/codaRuntime/src/registry/mcpTarget.rs)、[插件执行](../crates/codaRuntime/src/desktop/mcpSource/workspace.rs) 与 [`apps/workspace/src/mcp.ts`](../apps/workspace/src/mcp.ts)。
 
 ---
 

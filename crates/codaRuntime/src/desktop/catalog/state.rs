@@ -15,27 +15,27 @@ pub(super) struct Claims {
     pub(super) workspace: Option<String>,
 }
 impl Claims {
-    pub fn bindings(&self) -> Bindings {
+    pub(super) fn bindings(&self) -> Bindings {
         Bindings {
             tools: self.tools.clone(),
         }
     }
 }
 #[derive(Clone)]
-pub(super) struct Roots {
+pub(crate) struct Roots {
     pub data: PathBuf,
     pub bots: PathBuf,
     pub bundle: Option<PathBuf>,
     pub protected: Vec<PathBuf>,
 }
 impl Roots {
-    pub fn conf(&self) -> Result<Value> {
+    pub(super) fn conf(&self) -> Result<Value> {
         let data = ScopedFiles::openUnleased(&self.data)?;
         let value = readOptionalJson(&data, "settings.json")?.unwrap_or_else(|| json!({}));
         ensure!(value.is_object(), "设置结构无效");
         Ok(value)
     }
-    pub fn claims(&self, file: Option<&str>) -> Result<Claims> {
+    pub(super) fn claims(&self, file: Option<&str>) -> Result<Claims> {
         let Some(file) = file else {
             return Ok(Claims::default());
         };
@@ -66,15 +66,21 @@ impl Roots {
         }
         Ok(result)
     }
-    pub fn mode(&self, conf: &Value) -> Result<WorkspaceMode> {
+    pub(in crate::desktop) fn mode(&self, conf: &Value) -> Result<WorkspaceMode> {
         crate::registry::tools::resolveWorkspaceMode(&self.data, self.bundle.as_deref(), conf)
     }
-    pub fn plugin(&self, id: &str) -> Result<Option<(String, bool)>> {
+    pub(super) fn plugin(&self, id: &str) -> Result<Option<(String, bool)>> {
         crate::plugins::installedTool(crate::builtinTools::catalog, &self.data, self.bundle.as_deref(), id)
     }
+    /// 共用目录快照，具体入口仍在自己的审批上下文里选择权限模式。
+    pub(crate) fn workspaceReview(&self, cwd: &Path) -> Result<TrustedReviewContext> {
+        let home = std::env::home_dir().context("缺少用户主目录")?;
+        self.review(&home, cwd, false, false)
+    }
+
     /// `settingsEditable`：App 里主人的对话可以改 `settings.json`（见 `Profile::editsSettings`），
     /// 其余回合把它当受保护路径。
-    pub fn review(
+    pub(super) fn review(
         &self,
         home: &Path,
         cwd: &Path,

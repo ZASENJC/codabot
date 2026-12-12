@@ -625,6 +625,17 @@ impl Control {
         (hasBindings && crate::productState::isHarnessEnabled(&self.data)).then(|| self.harnessHub())
     }
 
+    #[cfg(any(feature = "harness", feature = "science"))]
+    fn reviewRoots(&self) -> crate::desktop::catalog::Roots {
+        let config = self.teamsConfig.get();
+        crate::desktop::catalog::Roots {
+            data: self.data.clone(),
+            bots: self.bots.clone(),
+            bundle: config.and_then(|c| c.bundleTools.clone()),
+            protected: config.map(|c| c.protectedRoots.clone()).unwrap_or_default(),
+        }
+    }
+
     #[cfg(feature = "harness")]
     pub(crate) fn harnessHub(&self) -> Arc<coda_harness::remote::RemoteHub> {
         self.harnessRemote
@@ -634,16 +645,8 @@ impl Control {
                     Arc::new(harnessRemote::VaultSecrets::new(self.vaultProfile())),
                 );
                 hub.useMachineId(&mobileLink::identity::getUniqueDeviceId(&self.data));
-                let (bundleTools, protectedRoots) = self
-                    .teamsConfig
-                    .get()
-                    .map(|c| (c.bundleTools.clone(), c.protectedRoots.clone()))
-                    .unwrap_or_default();
                 hub.setLinkHost(Arc::new(harnessRemote::RuntimeLinkHost::new(
-                    self.data.clone(),
-                    self.bots.clone(),
-                    bundleTools,
-                    protectedRoots,
+                    self.reviewRoots(),
                     self.model.clone(),
                 )));
                 hub

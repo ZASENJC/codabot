@@ -38,7 +38,7 @@ use crate::{
     tools::RunTarget,
     turn::TurnError,
 };
-use anyhow::{Context as _, bail};
+use anyhow::bail;
 use async_trait::async_trait;
 use axum::http::StatusCode;
 use bytes::Bytes;
@@ -70,10 +70,7 @@ const scienceBrowserNote: &str = "本机受控浏览器 `browser` 可用：需�
 pub(super) struct ScienceChatApprovalHost {
     pub(super) toolNames: HashSet<String>,
     pub(super) isOwner: bool,
-    pub(super) dataRoot: PathBuf,
-    pub(super) botsRoot: PathBuf,
-    pub(super) bundleTools: Option<PathBuf>,
-    pub(super) protectedRoots: Vec<PathBuf>,
+    pub(super) roots: crate::desktop::catalog::Roots,
     pub(super) settings: Arc<SettingsStore>,
     pub(super) workspace: PathBuf,
     pub(super) chatClient: AuthorityScienceChatClient,
@@ -119,22 +116,11 @@ impl ApprovalHost for ScienceChatApprovalHost {
 
     async fn reviewContext(&self) -> anyhow::Result<TrustedReviewContext> {
         let isOwner = self.isOwner;
-        let data = self.dataRoot.clone();
-        let bots = self.botsRoot.clone();
-        let bundle = self.bundleTools.clone();
-        let protected = self.protectedRoots.clone();
+        let roots = self.roots.clone();
         let workspace = self.workspace.clone();
         let settings = self.settings.clone();
         tokio::task::spawn_blocking(move || {
-            let home = std::env::home_dir().context("缺少用户主目录")?;
-            let mut ctx = crate::desktop::catalog::reviewContext(
-                &data,
-                &bots,
-                bundle.as_deref(),
-                &protected,
-                &home,
-                &workspace,
-            )?;
+            let mut ctx = roots.workspaceReview(&workspace)?;
             ctx.mode = if isOwner {
                 let root = settings.read().map_err(|e| anyhow::anyhow!(e.message))?;
                 root.get("settings")
@@ -543,10 +529,7 @@ pub(super) async fn stream(
     let policy = control.botPolicy()?;
     let relayId = relayIdentityFor(caller);
     let isOwner = isLocal || relayId.is_some();
-    let dataRoot = control.data.clone();
-    let botsRoot = control.bots.clone();
-    let bundleTools = control.bundleTools().map(std::path::Path::to_path_buf);
-    let protectedRoots = control.protectedRoots().to_vec();
+    let roots = control.reviewRoots();
     let settingsStore = control.settings().clone();
     let scienceState = control.scienceState();
     let memoryStore = control.memory.clone();
@@ -686,7 +669,7 @@ pub(super) async fn stream(
 
         let mut toolCtx = if !tools.is_empty() {
             buildScienceToolContext(ScienceContextParams {
-                dataRoot: dataRoot.clone(),
+                dataRoot: roots.data.clone(),
                 workspace: Some(dir.clone()),
                 clientId: leaseOwned.clone(),
                 outbound: Some(outbound.clone()),
@@ -708,10 +691,7 @@ pub(super) async fn stream(
         let approvalHost = Arc::new(ScienceChatApprovalHost {
             toolNames,
             isOwner,
-            dataRoot: dataRoot.clone(),
-            botsRoot,
-            bundleTools,
-            protectedRoots,
+            roots,
             settings: settingsStore,
             workspace: dir.clone(),
             chatClient: chatClient.clone(),

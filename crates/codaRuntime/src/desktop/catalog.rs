@@ -42,7 +42,8 @@ use coda_kernel::embedded::CancellationToken;
 use coda_plugin_host::Cancellation;
 use parking_lot::RwLock;
 use serde_json::{Value, json};
-use state::{Claims, Roots};
+use state::Claims;
+pub(crate) use state::Roots;
 use std::{
     collections::BTreeMap,
     path::PathBuf,
@@ -99,22 +100,22 @@ pub(crate) struct CatalogInput {
     pub extraHostTools: Vec<(ToolDescriptor, Arc<dyn ApprovedExecutor>)>,
 }
 
-/// 复用桌面宿主同一套受保护路径、内置资源清单与只读操作表，供对外 `/mcp` 的安全校验与文件保护使用。
-pub(crate) fn reviewContext(
-    data: &std::path::Path,
-    bots: &std::path::Path,
-    bundleTools: Option<&std::path::Path>,
-    protectedRoots: &[PathBuf],
-    home: &std::path::Path,
-    cwd: &std::path::Path,
-) -> Result<crate::policy::TrustedReviewContext> {
-    let roots = Roots {
-        data: data.to_path_buf(),
-        bots: bots.to_path_buf(),
-        bundle: bundleTools.map(std::path::Path::to_path_buf),
-        protected: protectedRoots.to_vec(),
-    };
-    roots.review(home, cwd, false, false)
+impl super::DesktopHost {
+    /// 各 MCP 入口共用宿主的路径快照。只把目录传给插件的策略回调。
+    pub(super) fn catalogRoots(&self) -> Roots {
+        Roots {
+            data: self.data.clone(),
+            bots: self.bots.clone(),
+            bundle: self.bundleTools.clone(),
+            protected: self.protectedRoots.clone(),
+        }
+    }
+
+    pub(super) fn mcpReview(&self, cwd: &std::path::Path) -> Result<crate::policy::TrustedReviewContext> {
+        let mut review = self.catalogRoots().workspaceReview(cwd)?;
+        review.mode = crate::policy::PermissionMode::Full;
+        Ok(review)
+    }
 }
 
 /// 普通回合和对外 MCP 使用相同的受保护路径与技能集合。各入口负责取得当前模式和打开的文档。

@@ -34,7 +34,9 @@
 
 `pageControl.rs` 持有页面连接、修订号和待处理命令。目录绑定与语言解析归 `request`，`mcpServer/control.rs` 负责 HTTP、事件流及回执，`registry/control.rs` 保留画布适配与原类型导出。工具包共用 MCP 层的结果转换，不依赖整个工具注册表。
 
-`DesktopHost::mcpSource` 返回同一宿主的来源与页面控制。`registry/discovery.rs` 统一读取内置和 v2 插件状态，`registry/mcpSource.rs` 负责对外清单、目标校验和单次审批，`desktop/mcpSource.rs` 负责执行。回合按插件名排列，对外清单保留独立管理工具优先及编译期注册顺序。
+`DesktopHost::mcpSource` 返回同一宿主的来源与页面控制。`registry/discovery.rs` 统一读取内置和 v2 插件状态，[清单与单次审批](./src/registry/mcpSource.rs) 按筛选后声明的插件 ID 绑定实现。[目标解析](./src/registry/mcpTarget.rs) 按本次请求核对页面、目录、画布和租约。回合按插件名排列，对外清单保留独立管理工具优先及编译期注册顺序。
+
+[桌面 MCP 来源](./src/desktop/mcpSource.rs) 处理协议和分派。页面操作及团队入口见 [control.rs](./src/desktop/mcpSource/control.rs)，文件与插件的运行约束见 [workspace.rs](./src/desktop/mcpSource/workspace.rs)，科研目录和动作选择见 [science.rs](./src/desktop/mcpSource/science.rs)。Harness 联调和 Science 研讨共用目录快照，权限模式仍由各自入口选择。
 
 ### 模块包校验
 
