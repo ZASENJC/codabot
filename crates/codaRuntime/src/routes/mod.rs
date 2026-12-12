@@ -15,6 +15,8 @@ mod compat;
 mod connection;
 mod desktop;
 mod diagnostics;
+#[cfg(feature = "docsSession")]
+mod docs;
 mod fetchModels;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod ffmpeg;
@@ -276,6 +278,9 @@ pub struct Control {
     /// 宿主机桌面远程控制中枢：首次使用时创建，应用退出时由 `shutdownRemoteDesktop` 关闭。
     #[cfg(all(feature = "remoteDesktop", not(any(target_os = "android", target_os = "ios"))))]
     remoteDesktop: std::sync::OnceLock<Arc<remoteDesktop::Hub>>,
+    /// 通用文档引擎会话管理器：首次打开 `/api/docs/*` 时创建，应用退出时由 `shutdownDocs` 关闭。
+    #[cfg(feature = "docsSession")]
+    docs: std::sync::OnceLock<Arc<coda_docs::session::DocSessionManager>>,
     turns: std::sync::OnceLock<crate::turn::Turns>,
 }
 impl Control {
@@ -368,6 +373,8 @@ impl Control {
             backgroundPlugins: std::sync::OnceLock::new(),
             #[cfg(all(feature = "remoteDesktop", not(any(target_os = "android", target_os = "ios"))))]
             remoteDesktop: std::sync::OnceLock::new(),
+            #[cfg(feature = "docsSession")]
+            docs: std::sync::OnceLock::new(),
             turns: std::sync::OnceLock::new(),
         })
     }
@@ -378,6 +385,21 @@ impl Control {
 
     pub(crate) fn turns(&self) -> Option<&crate::turn::Turns> {
         self.turns.get()
+    }
+
+    /// 优雅关闭全部原生文档会话子进程并清理临时快照目录。
+    pub async fn shutdownDocs(&self) {
+        #[cfg(feature = "docsSession")]
+        if let Some(manager) = self.docs.get() {
+            manager.shutdown().await;
+        }
+    }
+
+    #[cfg(feature = "docsSession")]
+    pub fn docsManager(&self) -> Arc<coda_docs::session::DocSessionManager> {
+        self.docs
+            .get_or_init(|| coda_docs::session::DocSessionManager::new(self.data.clone()))
+            .clone()
     }
 
     /// 停服时取消全部入站 `/a2a` 团队任务并清空内存任务表。
@@ -576,6 +598,11 @@ impl Control {
     }
 
     #[allow(dead_code)]
+    pub(crate) fn botsDir(&self) -> &std::path::Path {
+        &self.bots
+    }
+
+    #[allow(dead_code)]
     pub(crate) fn shellHandle(&self) -> &Arc<dyn Shell> {
         &self.shell
     }
@@ -731,6 +758,9 @@ enum Route {
     Update(update::Op),
     /// 诊断日志（8 条，仅本机应用页面）。
     Diagnostics(diagnostics::Op),
+    /// 通用文档会话、编辑与导出。
+    #[cfg(feature = "docsSession")]
+    Docs(docs::Op),
     /// N4-C：Work 工作台、Harness 与 Science 模块安装与文件分发。
     #[cfg(any(feature = "work", feature = "harness", feature = "science"))]
     Workbench(workbench::Op),
@@ -914,6 +944,10 @@ impl Route {
                     if let Some(op) = harnessAcp::Op::lookup(method, other) {
                         return Some(Self::HarnessAcp(op));
                     }
+                    #[cfg(feature = "docsSession")]
+                    if let Some(op) = docs::Op::lookup(method, other) {
+                        return Some(Self::Docs(op));
+                    }
                     if let Some(op) = plugins::Op::lookup(method, other) {
                         return Some(Self::Plugins(op));
                     }
@@ -1000,6 +1034,8 @@ impl Route {
             Self::Desktop(op) => op.noStore(),
             Self::Update(_) => true,
             Self::Diagnostics(_) => true,
+            #[cfg(feature = "docsSession")]
+            Self::Docs(op) => op.noStore(),
             #[cfg(any(feature = "work", feature = "harness", feature = "science"))]
             Self::Workbench(_) => false,
             #[cfg(feature = "harness")]
@@ -1272,6 +1308,8 @@ impl ControlRoutes {
             }
             #[cfg(feature = "harness")]
             Route::HarnessAcp(op) => harnessAcp::handle(op, control, caller, &parts, body).await,
+            #[cfg(feature = "docsSession")]
+            Route::Docs(op) => docs::handle(op, control, caller, &parts, body).await,
             Route::Agent(op) => agent::handle(op, control, caller, &parts, body).await,
             Route::Connection(op) => connection::handle(op, control, &parts, body, caller).await,
             #[cfg(feature = "work")]
@@ -1357,6 +1395,8 @@ impl ControlRoutes {
             | Route::Connection(_) => Err(unavailable()),
             #[cfg(feature = "harness")]
             Route::HarnessRemote(_) | Route::HarnessAcp(_) => Err(unavailable()),
+            #[cfg(feature = "docsSession")]
+            Route::Docs(_) => Err(unavailable()),
             #[cfg(all(feature = "remoteDesktop", not(any(target_os = "android", target_os = "ios"))))]
             Route::RemoteDesktop(_) => Err(unavailable()),
         }

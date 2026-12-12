@@ -3,18 +3,21 @@
 //! 线程与安全边界：
 //! - `stdin` 读线程以 `Zeroizing` 缓冲读取指令并立刻清零，私钥解码后即刻销毁；
 //! - DTLS 握手完成且远端证书指纹恒定时间核对通过前，绝不打开桌面采集或视频编码器；
-//! - 采集与编码在专用线程中运行，通过容量为 2 的 `sync_channel` 低延迟送帧，静止桌面严格保持 0 fps；
-//! - 会话活跃期间在 Windows 上阻止系统休眠与息屏，退出时经 `Drop` 守卫自动恢复。
+//! - 采集与编码在专用线程中运行，通过容量为 2 的 `sync_channel` 低延迟送帧，静止桌面在有限补帧后保持 0 fps；
+//! - 会话活跃期间在 Windows 和 macOS 上申请防息屏，退出时经 `Drop` 守卫自动恢复。
 #![allow(non_snake_case, non_upper_case_globals)]
 
 use crate::capture::{self, CapturePoll, ScreenCapturer};
 use crate::cursor::{EncodedCursorShape, SentShapeIds, ShapeEncoder};
-use crate::encode::{self, EncodedFrame, EncoderConfig, VideoEncoder};
+use crate::encode::{self, EncodedFrame, EncoderConfig, VideoCodec, VideoEncoder};
 use crate::input::{DisplayRect, InputInjector};
 use crate::protocol::{
     ControlInbound, ControlOutbound, CursorOutbound, DisplayWire, HostToWorker, InputInbound,
     PinChallengeSpec, PointerInbound, ProbeResult, SessionMode, WorkerToHost,
 };
+use crate::protocol::{StreamInfo, VideoPolicy};
+use crate::quality::{Quality, SharedTarget};
+use crate::resolution::{Resolution, Viewport};
 use crate::webrtc::{
     WebRtcEvent, WebRtcSession, extractSdpFingerprint, fingerprintsMatch, normalizeFingerprint,
 };
@@ -61,7 +64,9 @@ impl SleepInhibitGuard {
         let prev = unsafe {
             SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED)
         };
-        Self { active: prev.0 != 0 }
+        Self {
+            active: prev.0 != 0,
+        }
     }
 }
 
@@ -78,13 +83,41 @@ impl Drop for SleepInhibitGuard {
     }
 }
 
-#[cfg(not(windows))]
-struct SleepInhibitGuard;
+#[cfg(target_os = "macos")]
+struct SleepInhibitGuard(u32);
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+#[link(name = "IOKit", kind = "framework")]
+unsafe extern "C" {
+    fn IOPMAssertionCreateWithName(
+        kind: &objc2_core_foundation::CFString,
+        level: u32,
+        reason: &objc2_core_foundation::CFString,
+        id: &mut u32,
+    ) -> i32;
+    fn IOPMAssertionRelease(id: u32) -> i32;
+}
+
+#[cfg(target_os = "macos")]
 impl SleepInhibitGuard {
     fn acquire() -> Self {
-        Self
+        use objc2_core_foundation::CFString;
+        let mut id = 0;
+        let kind = CFString::from_str("PreventUserIdleDisplaySleep");
+        let reason = CFString::from_str("Coda Bot Remote Desktop");
+        let result = unsafe { IOPMAssertionCreateWithName(&kind, 255, &reason, &mut id) };
+        Self(if result == 0 { id } else { 0 })
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for SleepInhibitGuard {
+    fn drop(&mut self) {
+        if self.0 != 0 {
+            unsafe {
+                IOPMAssertionRelease(self.0);
+            }
+        }
     }
 }
 
@@ -95,26 +128,61 @@ impl SleepInhibitGuard {
 /// 运行 `--coda-remote-desktop-probe`，输出单行 `ProbeResult` JSON 到 stdout 并退出。
 pub fn runProbeWorker() -> i32 {
     capture::initProcessDpiAwareness();
-    let displays: Vec<DisplayWire> = capture::listDisplays()
-        .into_iter()
-        .map(DisplayWire::from)
-        .collect();
-    let encProbe = encode::probeHardwareH264();
-
-    #[cfg(windows)]
-    let platformNote = if !encProbe.hardwareH264 {
-        Some("未检测到硬件 H.264 编码器，建立会话时将回退到软件 H.264 编码".to_owned())
-    } else if displays.is_empty() {
-        Some("当前未检测到可用的桌面显示器输出".to_owned())
+    let probe = capture::probeDisplays();
+    let supported = probe.is_ok();
+    let (displays, captureIssue) = match probe {
+        Ok(displays) => (
+            displays
+                .into_iter()
+                .map(DisplayWire::from)
+                .collect::<Vec<_>>(),
+            None,
+        ),
+        Err(message) => (Vec::new(), Some(message)),
+    };
+    let controlIssue = if supported {
+        InputInjector::new(DisplayRect::default()).controlIssue()
     } else {
         None
     };
+    let controlSupported = supported && controlIssue.is_none();
+    let encProbe = encode::probeHardwareH264();
+    let platformNote = captureIssue.or(controlIssue).or_else(|| {
+        if isPortal() {
+            Some("连接时需在本机 Wayland 授权窗口选择共享屏幕，控制权限由系统确认。".to_owned())
+        } else if displays.is_empty() {
+            Some("当前未检测到可用的桌面显示器输出".to_owned())
+        } else if !encProbe.hardwareH264 {
+            Some("当前使用软件 H.264 编码，较高分辨率下可能影响帧率。".to_owned())
+        } else {
+            None
+        }
+    });
 
-    #[cfg(not(windows))]
-    let platformNote = Some("当前阶段（RD1b）仅支持 Windows 宿主机桌面远程控制".to_owned());
-
+    #[cfg(target_os = "macos")]
+    let missingPermission = if !supported && !core_graphics::access::ScreenCaptureAccess.preflight()
+    {
+        Some("screenRecording".to_owned())
+    } else if supported && !controlSupported {
+        Some("accessibility".to_owned())
+    } else {
+        None
+    };
+    #[cfg(not(target_os = "macos"))]
+    let missingPermission = None;
     let result = ProbeResult {
-        supported: cfg!(windows),
+        videoCodecs: if supported {
+            encode::probeHardwareCodecs()
+                .into_iter()
+                .map(|codec| codec.asStr().to_owned())
+                .collect()
+        } else {
+            Vec::new()
+        },
+        virtualDisplay: virtualAvailable(),
+        missingPermission,
+        supported,
+        controlSupported,
         hardwareH264: encProbe.hardwareH264,
         encoderName: encProbe.encoderName,
         displays,
@@ -140,64 +208,54 @@ struct OutgoingVideoFrame {
     encoded: EncodedFrame,
     capturedAt: Instant,
     capturedSystemTime: SystemTime,
-    width: u32,
-    height: u32,
+    info: Arc<MediaRuntimeInfo>,
 }
 
-enum CaptureEvent {
-    Ready {
-        encoderName: String,
-        hardwareEncode: bool,
-        captureBackend: String,
-        width: u32,
-        height: u32,
-        desktopLeft: i32,
-        desktopTop: i32,
-        desktopWidth: u32,
-        desktopHeight: u32,
-    },
-    DisplayChanged {
-        width: u32,
-        height: u32,
-        desktopLeft: i32,
-        desktopTop: i32,
-        desktopWidth: u32,
-        desktopHeight: u32,
-    },
-    FatalError {
-        code: String,
-        message: String,
-    },
-}
-
-struct CachedFrame {
-    width: u32,
-    height: u32,
-    stride: u32,
-    bgra: Vec<u8>,
+struct CaptureError {
+    code: String,
+    message: String,
 }
 
 struct CursorUpdate {
+    source: Arc<MediaRuntimeInfo>,
     visible: bool,
     x: i32,
     y: i32,
     shape: Option<Arc<EncodedCursorShape>>,
 }
 
+// 编码回调与排空调用都有可能卡在系统框架内。超时检查由 WebRTC 主线程独立执行。
+#[cfg(target_os = "macos")]
+type EncodeWatch = Arc<std::sync::Mutex<Option<Instant>>>;
+
+struct StreamPlan {
+    viewport: Viewport,
+    switch: Option<String>,
+    codecs: Vec<VideoCodec>,
+}
+
+type SharedPlan = Arc<std::sync::Mutex<StreamPlan>>;
+
 struct CapturePipelineConfig {
+    plan: SharedPlan,
+    controlAllowed: bool,
+    #[cfg(target_os = "macos")]
+    encodeWatch: EncodeWatch,
     displayId: Option<String>,
-    maxFps: u32,
-    bitrateBps: u32,
+    limits: Vec<encode::CodecLimit>,
+    target: SharedTarget,
     cursorSeparated: Arc<AtomicBool>,
 }
 
 struct CapturePipeline {
+    #[cfg(target_os = "macos")]
+    encodeWatch: EncodeWatch,
     stopFlag: Arc<AtomicBool>,
     forceKeyframe: Arc<AtomicBool>,
     pendingFrames: Arc<AtomicUsize>,
     frameRx: Option<Receiver<OutgoingVideoFrame>>,
     cursorRx: Receiver<CursorUpdate>,
-    eventRx: Receiver<CaptureEvent>,
+    eventRx: Receiver<CaptureError>,
     joinHandle: Option<JoinHandle<()>>,
 }
 
@@ -208,8 +266,10 @@ impl CapturePipeline {
         let pendingFrames = Arc::new(AtomicUsize::new(0));
         let (frameTx, frameRx) = mpsc::sync_channel::<OutgoingVideoFrame>(2);
         let (cursorTx, cursorRx) = mpsc::channel::<CursorUpdate>();
-        let (eventTx, eventRx) = mpsc::channel::<CaptureEvent>();
+        let (eventTx, eventRx) = mpsc::channel::<CaptureError>();
 
+        #[cfg(target_os = "macos")]
+        let encodeWatch = Arc::clone(&config.encodeWatch);
         let stopThread = Arc::clone(&stopFlag);
         let keyframeThread = Arc::clone(&forceKeyframe);
         let pendingThread = Arc::clone(&pendingFrames);
@@ -231,7 +291,7 @@ impl CapturePipeline {
                     );
                 }));
                 if res.is_err() && !panicStop.load(Ordering::Acquire) {
-                    let _ = panicEventTx.send(CaptureEvent::FatalError {
+                    let _ = panicEventTx.send(CaptureError {
                         code: "capture_internal_error".to_owned(),
                         message: "桌面采集编码线程意外中止".to_owned(),
                     });
@@ -240,6 +300,8 @@ impl CapturePipeline {
             .map_err(|e| format!("启动桌面采集编码线程失败：{e}"))?;
 
         Ok(Self {
+            #[cfg(target_os = "macos")]
+            encodeWatch,
             stopFlag,
             forceKeyframe,
             pendingFrames,
@@ -248,6 +310,19 @@ impl CapturePipeline {
             eventRx,
             joinHandle: Some(handle),
         })
+    }
+
+    fn encodeTimedOut(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            self.encodeWatch.lock().map_or(true, |since| {
+                since.is_some_and(|at| at.elapsed() >= Duration::from_secs(1))
+            })
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
     }
 
     fn requestKeyframe(&self) {
@@ -271,6 +346,17 @@ impl CapturePipeline {
         // 丢弃接收端以立即解除采集线程在发送关键帧时的阻塞等待。
         let _ = self.frameRx.take();
         if let Some(handle) = self.joinHandle.take() {
+            #[cfg(target_os = "macos")]
+            {
+                // 隐藏参数工作进程随后会退出，避免在异常驱动上无限等待 join。
+                let stopping = Instant::now();
+                while !handle.is_finished() {
+                    if self.encodeTimedOut() || stopping.elapsed() >= Duration::from_millis(150) {
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(2));
+                }
+            }
             let _ = handle.join();
         }
     }
@@ -282,56 +368,109 @@ impl Drop for CapturePipeline {
     }
 }
 
-fn alignEvenDim(value: u32) -> u32 {
-    (value & !1).max(64)
+fn isPortal() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        crate::wayland::active()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
 }
 
-type CaptureEncoderPair = (Box<dyn ScreenCapturer>, Box<dyn VideoEncoder>);
-type CaptureOpenResult = Result<CaptureEncoderPair, (&'static str, String)>;
-
-fn openCaptureAndEncoder(
-    displayId: Option<&str>,
-    fps: u32,
-    bitrateBps: u32,
-) -> CaptureOpenResult {
-    let capturer = capture::openCapturer(displayId).map_err(|e| ("capture_init_failed", e))?;
-    let encWidth = alignEvenDim(capturer.width());
-    let encHeight = alignEvenDim(capturer.height());
-    let encConfig = EncoderConfig {
-        width: encWidth,
-        height: encHeight,
-        fps: fps.clamp(1, 120),
-        bitrateBps: bitrateBps.max(200_000),
-        lowLatency: true,
-    };
-    let mut encoder = encode::openH264Encoder(encConfig).map_err(|e| ("encode_init_failed", e))?;
-    encoder.requestKeyframe();
-    Ok((capturer, encoder))
+fn displayList() -> Vec<DisplayWire> {
+    if isPortal() {
+        Vec::new()
+    } else {
+        capture::listDisplays()
+            .into_iter()
+            .take(32)
+            .map(DisplayWire::from)
+            .collect()
+    }
 }
 
-fn reopenCaptureAndEncoder(
-    displayId: Option<&str>,
-    fps: u32,
-    bitrateBps: u32,
-    stopFlag: &AtomicBool,
-) -> CaptureOpenResult {
-    let mut lastErr: (&'static str, String) =
-        ("display_reinit_failed", "重建桌面采集器与编码器失败".to_owned());
-    for attempt in 0..captureReinitMaxAttempts {
-        if stopFlag.load(Ordering::Acquire) {
-            return Err(("stopped", "会话已停止".to_owned()));
+fn virtualAvailable() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        crate::virtualDisplay::available()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
+fn openSource(
+    id: Option<&str>,
+    control: bool,
+    stop: &AtomicBool,
+) -> Result<Box<dyn ScreenCapturer>, String> {
+    #[cfg(target_os = "linux")]
+    {
+        capture::openCapturer(id, control, stop)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (control, stop);
+        capture::openCapturer(id)
+    }
+}
+
+fn openEncoder(
+    source: &mut dyn ScreenCapturer,
+    size: (u32, u32),
+    target: crate::quality::Target,
+    codecs: &[VideoCodec],
+    limits: &[encode::CodecLimit],
+    software: bool,
+) -> Result<(Box<dyn VideoEncoder>, VideoCodec), String> {
+    #[cfg(target_os = "macos")]
+    source.setOutputSize(size.0, size.1)?;
+    let mut error = "无共同的视频编码器".to_owned();
+    for &codec in codecs {
+        if !limits
+            .iter()
+            .any(|limit| limit.allows(codec, size.0, size.1, target.fps))
+        {
+            continue;
         }
-        match openCaptureAndEncoder(displayId, fps, bitrateBps) {
-            Ok(pair) => return Ok(pair),
-            Err(err) => {
-                lastErr = err;
-                if attempt + 1 < captureReinitMaxAttempts {
-                    thread::sleep(captureReinitRetryDelay);
-                }
+        let config = EncoderConfig {
+            codec,
+            width: size.0,
+            height: size.1,
+            fps: target.fps,
+            bitrateBps: target.bitrateBps,
+            lowLatency: true,
+        };
+        #[cfg(windows)]
+        let opened = if software {
+            encode::openSoftwareEncoder(config)
+        } else {
+            encode::openH264Encoder(config, source)
+        };
+        #[cfg(not(windows))]
+        let opened = {
+            let _ = (&source, software);
+            encode::openH264Encoder(config)
+        };
+        match opened {
+            Ok(mut encoder) => {
+                encoder.requestKeyframe();
+                return Ok((encoder, codec));
             }
+            Err(message) => error = message,
         }
     }
-    Err(lastErr)
+    Err(error)
+}
+
+fn captureFailure(tx: &mpsc::Sender<CaptureError>, code: &str, message: String) {
+    let _ = tx.send(CaptureError {
+        code: code.to_owned(),
+        message,
+    });
 }
 
 fn sendFrameLowLatency(
@@ -382,6 +521,10 @@ fn sendFrameLowLatency(
     }
 }
 
+fn scaleCursor(value: i32, input: u32, output: u32) -> i32 {
+    (i64::from(value) * i64::from(output) / i64::from(input.max(1))) as i32
+}
+
 fn runCaptureEncodeLoop(
     config: CapturePipelineConfig,
     stopFlag: Arc<AtomicBool>,
@@ -389,56 +532,239 @@ fn runCaptureEncodeLoop(
     pendingFrames: Arc<AtomicUsize>,
     frameTx: SyncSender<OutgoingVideoFrame>,
     cursorTx: mpsc::Sender<CursorUpdate>,
-    eventTx: mpsc::Sender<CaptureEvent>,
+    eventTx: mpsc::Sender<CaptureError>,
 ) {
-    let fps = config.maxFps.clamp(1, 120);
-    let minFrameInterval = Duration::from_micros(1_000_000 / u64::from(fps));
+    let mut target = *config.target.lock().unwrap_or_else(|e| e.into_inner());
+    let mut appliedBps = target.bitrateBps;
 
-    let (mut capturer, mut encoder) =
-        match openCaptureAndEncoder(config.displayId.as_deref(), fps, config.bitrateBps) {
-            Ok(pair) => pair,
-            Err((code, message)) => {
-                let _ = eventTx.send(CaptureEvent::FatalError {
-                    code: code.to_owned(),
-                    message,
-                });
-                return;
-            }
-        };
-
-    let (desktopLeft, desktopTop, desktopWidth, desktopHeight) = capturer.desktopRect();
-    if eventTx
-        .send(CaptureEvent::Ready {
-            encoderName: encoder.name().to_owned(),
-            hardwareEncode: encoder.isHardware(),
-            captureBackend: capturer.backendName().to_owned(),
-            width: encoder.width(),
-            height: encoder.height(),
-            desktopLeft,
-            desktopTop,
-            desktopWidth,
-            desktopHeight,
-        })
-        .is_err()
-    {
-        return;
-    }
-
+    let mut capturer = match openSource(
+        config.displayId.as_deref(),
+        config.controlAllowed,
+        &stopFlag,
+    ) {
+        Ok(c) => c,
+        Err(err) => return captureFailure(&eventTx, "capture_init_failed", err),
+    };
+    let mut displayId = capturer.displayId().or(config.displayId);
+    #[cfg(target_os = "macos")]
+    let mut virtualScreen: Option<crate::virtualDisplay::VirtualDisplay> = None;
+    let (mut resolution, mut codecs) = {
+        let plan = config.plan.lock().unwrap_or_else(|e| e.into_inner());
+        (
+            Resolution::new(plan.viewport, target.bitrateBps),
+            plan.codecs.clone(),
+        )
+    };
+    let mut size = resolution.dimensions(capturer.width(), capturer.height());
+    let mut software = false;
+    let (mut encoder, mut codec) = match openEncoder(
+        capturer.as_mut(),
+        size,
+        target,
+        &codecs,
+        &config.limits,
+        software,
+    ) {
+        Ok(pair) => pair,
+        Err(err) => return captureFailure(&eventTx, "encode_init_failed", err),
+    };
+    // 已失败的高级编码器本会话不再尝试，避免每次拖动窗口都重试。
+    codecs.drain(..codecs.iter().position(|c| *c == codec).unwrap_or(0));
+    let mut info = MediaRuntimeInfo::new(capturer.as_ref(), encoder.as_ref(), codec);
+    let mut restartSource = false;
+    let mut switchCodec = false;
+    let mut lastSwitch: Option<Instant> = None;
     let sessionStart = Instant::now();
     let mut lastTimestampUs: u64 = 0;
     let mut lastEncodeAt: Option<Instant> = None;
     let mut sentFirstFrame = false;
+    let mut firstSubmission: Option<Instant> = None;
     let mut consecutiveCaptureErrors: usize = 0;
     let mut consecutiveEncodeErrors: usize = 0;
-    let mut lastFrame: Option<CachedFrame> = None;
+    let mut lastFrame: Option<capture::CapturedFrame> = None;
     let mut hasPendingRawFrame = false;
     let mut delayedPollRemaining: u8 = 0;
     let mut pendingCapturedAt = sessionStart;
+    let mut refinements = 0u8;
     let mut shapeEncoder = ShapeEncoder::new();
 
-    while !stopFlag.load(Ordering::Acquire) {
+    'capture: while !stopFlag.load(Ordering::Acquire) {
+        let next = *config.target.lock().unwrap_or_else(|e| e.into_inner());
+        let (view, switch, preferH264) = {
+            let mut plan = config.plan.lock().unwrap_or_else(|e| e.into_inner());
+            (
+                plan.viewport,
+                plan.switch.take(),
+                plan.codecs.first() == Some(&VideoCodec::H264),
+            )
+        };
+        resolution.update(view, next.bitrateBps);
+        let mut change = None;
+        if let Some(requested) = switch {
+            if lastSwitch.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
+                captureFailure(&eventTx, "display_rejected", "请稍后再切换显示器".into());
+            } else {
+                lastSwitch = Some(Instant::now());
+                #[cfg(target_os = "macos")]
+                let selected = if requested == "virtual" {
+                    if virtualScreen.is_none() {
+                        match crate::virtualDisplay::VirtualDisplay::create(&stopFlag) {
+                            Ok(created) => virtualScreen = Some(created),
+                            Err(message) => {
+                                captureFailure(&eventTx, "display_rejected", message);
+                                continue;
+                            }
+                        }
+                    }
+                    virtualScreen.as_ref().map(|screen| screen.id.clone())
+                } else {
+                    Some(requested)
+                };
+                #[cfg(not(target_os = "macos"))]
+                let selected = Some(requested);
+                if selected != displayId
+                    && capture::listDisplays()
+                        .iter()
+                        .any(|d| Some(&d.id) == selected.as_ref())
+                {
+                    change = selected;
+                } else {
+                    captureFailure(&eventTx, "display_rejected", "屏幕未变化或已不可用".into());
+                }
+            }
+        }
+        if preferH264 && codec != VideoCodec::H264 {
+            codecs.retain(|c| *c == VideoCodec::H264);
+            switchCodec = true;
+        }
+        if !sentFirstFrame
+            && !switchCodec
+            && !restartSource
+            && change.is_none()
+            && firstSubmission.is_some_and(|start| start.elapsed() >= Duration::from_secs(2))
+        {
+            // 部分异步 MFT 持续索要输入却始终不输出。即使没有返回错误也要限时降级。
+            if codecs.len() > 1 {
+                codecs.remove(0);
+            } else if cfg!(windows)
+                && !software
+                && encoder.isHardware()
+                && codec == VideoCodec::H264
+            {
+                software = true;
+            } else {
+                return captureFailure(
+                    &eventTx,
+                    "encode_failed",
+                    "编码器未在时限内交付首个关键帧".into(),
+                );
+            }
+            switchCodec = true;
+        }
+        let newSize = resolution.dimensions(capturer.width(), capturer.height());
+        // 恢复帧率也可能超过已协商的每秒采样率。重新选择可用的 PT，禁止超限发送。
+        if !config
+            .limits
+            .iter()
+            .any(|limit| limit.allows(codec, newSize.0, newSize.1, next.fps))
+        {
+            switchCodec = true;
+        }
+        if restartSource || change.is_some() || switchCodec || size != newSize {
+            info.active.store(false, Ordering::Release);
+            #[cfg(target_os = "macos")]
+            {
+                *config.encodeWatch.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            }
+            drop(encoder);
+            if restartSource || change.is_some() {
+                // 目标丢失时禁止静默回到主屏。Wayland 不在此分支重新请求授权。
+                lastFrame = None;
+                drop(capturer);
+                let id = change.as_deref().or(displayId.as_deref());
+                let mut attempts = 0;
+                capturer = loop {
+                    if stopFlag.load(Ordering::Acquire) {
+                        return;
+                    }
+                    attempts += 1;
+                    match openSource(id, config.controlAllowed, &stopFlag) {
+                        Ok(source) => break source,
+                        Err(_) if attempts < captureReinitMaxAttempts && !isPortal() => {
+                            thread::sleep(captureReinitRetryDelay)
+                        }
+                        Err(err) => return captureFailure(&eventTx, "display_reinit_failed", err),
+                    }
+                };
+                displayId = capturer.displayId().or_else(|| id.map(str::to_owned));
+            } else if cfg!(target_os = "macos") && newSize != size {
+                lastFrame = None;
+            }
+            size = resolution.dimensions(capturer.width(), capturer.height());
+            target = next;
+            appliedBps = target.bitrateBps;
+            (encoder, codec) = match openEncoder(
+                capturer.as_mut(),
+                size,
+                target,
+                &codecs,
+                &config.limits,
+                software,
+            ) {
+                Ok(pair) => pair,
+                Err(err) => return captureFailure(&eventTx, "encode_init_failed", err),
+            };
+            codecs.drain(..codecs.iter().position(|c| *c == codec).unwrap_or(0));
+            info = MediaRuntimeInfo::new(capturer.as_ref(), encoder.as_ref(), codec);
+            capturer.setCursorSeparated(false);
+            hasPendingRawFrame = false;
+            delayedPollRemaining = 0;
+            sentFirstFrame = false;
+            firstSubmission = None;
+            consecutiveEncodeErrors = 0;
+            refinements = 0;
+            lastEncodeAt = None;
+            restartSource = false;
+            switchCodec = false;
+            forceKeyframe.store(true, Ordering::Release);
+        }
+        // 不在编码器初始化前写运行时参数。调节不会重启采集，也不清空参考帧。
+        if next.bitrateBps != target.bitrateBps && sentFirstFrame {
+            target.bitrateBps = next.bitrateBps;
+            if target.bitrateBps != appliedBps {
+                #[cfg(target_os = "macos")]
+                {
+                    *config.encodeWatch.lock().unwrap_or_else(|e| e.into_inner()) =
+                        Some(encoder.oldestSubmission().unwrap_or_else(Instant::now));
+                }
+                if encoder.setBitrate(target.bitrateBps) {
+                    appliedBps = target.bitrateBps;
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    *config.encodeWatch.lock().unwrap_or_else(|e| e.into_inner()) =
+                        encoder.oldestSubmission();
+                }
+            }
+            info.bitrateApplied
+                .store(appliedBps == target.bitrateBps, Ordering::Release);
+        }
+        target.fps = next.fps;
+        // 驱动拒绝热调码率时，仍通过采样间隔约束每秒提交的画面数量。
+        let fps = if appliedBps > target.bitrateBps {
+            (u64::from(target.fps) * u64::from(target.bitrateBps) / u64::from(appliedBps))
+                .max(5)
+                .min(u64::from(target.fps)) as u32
+        } else {
+            target.fps
+        };
+        info.fpsLimit.store(fps as usize, Ordering::Release);
+        let minFrameInterval = Duration::from_micros(1_000_000 / u64::from(fps));
         capturer.setCursorSeparated(config.cursorSeparated.load(Ordering::Acquire));
-        let pollTimeout = if !hasPendingRawFrame {
+        let pollTimeout = if encoder.queuedFrames() > 0 {
+            // 在途帧已满时仍读取最新表面，避免忙等或积压旧画面。
+            Duration::from_millis(2)
+        } else if !hasPendingRawFrame {
             if delayedPollRemaining > 0 {
                 Duration::from_millis(4)
             } else {
@@ -459,9 +785,10 @@ fn runCaptureEncodeLoop(
             let visible = snapshot.visible && shape.is_some();
             if cursorTx
                 .send(CursorUpdate {
+                    source: Arc::clone(&info),
                     visible,
-                    x: snapshot.x,
-                    y: snapshot.y,
+                    x: scaleCursor(snapshot.x, capturer.width(), encoder.width()),
+                    y: scaleCursor(snapshot.y, capturer.height(), encoder.height()),
                     shape,
                 })
                 .is_err()
@@ -470,159 +797,38 @@ fn runCaptureEncodeLoop(
             }
         }
         match poll {
-            Ok(CapturePoll::Unchanged) => {
+            Ok(CapturePoll::Unchanged) => {}
+            Ok(CapturePoll::Frame(frame))
+                if frame.width >= encoder.width() && frame.height >= encoder.height() =>
+            {
                 consecutiveCaptureErrors = 0;
-            }
-            Ok(CapturePoll::ModeChanged { .. }) => {
-                hasPendingRawFrame = false;
-                lastFrame = None;
-                drop(encoder);
-                drop(capturer);
-                match reopenCaptureAndEncoder(
-                    config.displayId.as_deref(),
-                    fps,
-                    config.bitrateBps,
-                    &stopFlag,
-                ) {
-                    Ok((newCapturer, newEncoder)) => {
-                        capturer = newCapturer;
-                        encoder = newEncoder;
-                        consecutiveEncodeErrors = 0;
-                        delayedPollRemaining = 0;
-                        sentFirstFrame = false;
-                        forceKeyframe.store(true, Ordering::Release);
-                        let (desktopLeft, desktopTop, desktopWidth, desktopHeight) =
-                            capturer.desktopRect();
-                        let _ = eventTx.send(CaptureEvent::DisplayChanged {
-                            width: encoder.width(),
-                            height: encoder.height(),
-                            desktopLeft,
-                            desktopTop,
-                            desktopWidth,
-                            desktopHeight,
-                        });
-                        continue;
-                    }
-                    Err((code, message)) => {
-                        if !stopFlag.load(Ordering::Acquire) {
-                            let _ = eventTx.send(CaptureEvent::FatalError {
-                                code: code.to_owned(),
-                                message,
-                            });
-                        }
-                        break;
-                    }
+                // 保留最新原始帧，静止时也可响应关键帧请求。
+                if cfg!(target_os = "macos") && fps > 5 {
+                    refinements = 3;
                 }
-            }
-            Ok(CapturePoll::Frame(frame)) => {
-                consecutiveCaptureErrors = 0;
-                if frame.width < encoder.width() || frame.height < encoder.height() {
-                    hasPendingRawFrame = false;
-                    lastFrame = None;
-                    drop(encoder);
-                    drop(capturer);
-                    match reopenCaptureAndEncoder(
-                        config.displayId.as_deref(),
-                        fps,
-                        config.bitrateBps,
-                        &stopFlag,
-                    ) {
-                        Ok((newCapturer, newEncoder)) => {
-                            capturer = newCapturer;
-                            encoder = newEncoder;
-                            consecutiveEncodeErrors = 0;
-                            delayedPollRemaining = 0;
-                            sentFirstFrame = false;
-                            forceKeyframe.store(true, Ordering::Release);
-                            let (desktopLeft, desktopTop, desktopWidth, desktopHeight) =
-                                capturer.desktopRect();
-                            let _ = eventTx.send(CaptureEvent::DisplayChanged {
-                                width: encoder.width(),
-                                height: encoder.height(),
-                                desktopLeft,
-                                desktopTop,
-                                desktopWidth,
-                                desktopHeight,
-                            });
-                            continue;
-                        }
-                        Err((code, message)) => {
-                            if !stopFlag.load(Ordering::Acquire) {
-                                let _ = eventTx.send(CaptureEvent::FatalError {
-                                    code: code.to_owned(),
-                                    message,
-                                });
-                            }
-                            break;
-                        }
-                    }
-                }
-
-                // 直接接管原始帧缓冲作为缓存（同时服务即将进行的编码与后续静止态 PLI 补发），避免整帧二次拷贝。
                 pendingCapturedAt = frame.capturedAt;
-                lastFrame = Some(CachedFrame {
-                    width: frame.width,
-                    height: frame.height,
-                    stride: frame.stride,
-                    bgra: frame.bgra,
-                });
+                lastFrame = Some(frame);
                 hasPendingRawFrame = true;
             }
-            Err(err) => {
+            other => {
+                // 重建前立即停用旧坐标和已排队的旧帧。空轮询不能清除连续失败次数。
+                info.active.store(false, Ordering::Release);
+                #[cfg(target_os = "macos")]
+                {
+                    *config.encodeWatch.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                }
                 consecutiveCaptureErrors += 1;
-                if consecutiveCaptureErrors >= maxConsecutiveCaptureErrors {
-                    if !stopFlag.load(Ordering::Acquire) {
-                        let _ = eventTx.send(CaptureEvent::FatalError {
-                            code: "capture_failed".to_owned(),
-                            message: err,
-                        });
-                    }
-                    break;
+                if isPortal() || consecutiveCaptureErrors >= maxConsecutiveCaptureErrors {
+                    return captureFailure(
+                        &eventTx,
+                        "capture_failed",
+                        other
+                            .err()
+                            .unwrap_or_else(|| "显示器模式已变化，请重新连接".into()),
+                    );
                 }
-                // 采集句柄瞬时异常时等待片刻并尝试重建；连续失败超过上限后立即报错退出，避免锁屏/UAC 桌面下空转。
-                thread::sleep(captureReinitRetryDelay);
-                if stopFlag.load(Ordering::Acquire) {
-                    break;
-                }
-                hasPendingRawFrame = false;
-                lastFrame = None;
-                drop(encoder);
-                drop(capturer);
-                match reopenCaptureAndEncoder(
-                    config.displayId.as_deref(),
-                    fps,
-                    config.bitrateBps,
-                    &stopFlag,
-                ) {
-                    Ok((newCapturer, newEncoder)) => {
-                        capturer = newCapturer;
-                        encoder = newEncoder;
-                        consecutiveEncodeErrors = 0;
-                        delayedPollRemaining = 0;
-                        sentFirstFrame = false;
-                        forceKeyframe.store(true, Ordering::Release);
-                        let (desktopLeft, desktopTop, desktopWidth, desktopHeight) =
-                            capturer.desktopRect();
-                        let _ = eventTx.send(CaptureEvent::DisplayChanged {
-                            width: encoder.width(),
-                            height: encoder.height(),
-                            desktopLeft,
-                            desktopTop,
-                            desktopWidth,
-                            desktopHeight,
-                        });
-                        continue;
-                    }
-                    Err(_) => {
-                        if !stopFlag.load(Ordering::Acquire) {
-                            let _ = eventTx.send(CaptureEvent::FatalError {
-                                code: "capture_failed".to_owned(),
-                                message: err,
-                            });
-                        }
-                        break;
-                    }
-                }
+                restartSource = true;
+                continue;
             }
         }
 
@@ -630,7 +836,7 @@ fn runCaptureEncodeLoop(
             break;
         }
 
-        if delayedPollRemaining > 0 {
+        if delayedPollRemaining > 0 || encoder.queuedFrames() > 0 {
             let mut stopLoop = false;
             for _ in 0..2 {
                 match encoder.pollPendingOutput() {
@@ -638,12 +844,21 @@ fn runCaptureEncodeLoop(
                         consecutiveEncodeErrors = 0;
                         sentFirstFrame = true;
                         delayedPollRemaining = delayedPollRemaining.min(4);
+                        // macOS 的回调带有本会话的原始提交时间，不把排队时间算作采集时间。
+                        let capturedAt = if cfg!(target_os = "macos") {
+                            sessionStart
+                                .checked_add(Duration::from_micros(encoded.timestampUs))
+                                .unwrap_or_else(Instant::now)
+                        } else {
+                            Instant::now()
+                        };
                         let item = OutgoingVideoFrame {
                             encoded,
-                            capturedAt: Instant::now(),
-                            capturedSystemTime: SystemTime::now(),
-                            width: encoder.width(),
-                            height: encoder.height(),
+                            capturedAt,
+                            capturedSystemTime: SystemTime::now()
+                                .checked_sub(capturedAt.elapsed())
+                                .unwrap_or_else(SystemTime::now),
+                            info: Arc::clone(&info),
                         };
                         if !sendFrameLowLatency(
                             &frameTx,
@@ -667,7 +882,21 @@ fn runCaptureEncodeLoop(
                         encoder.requestKeyframe();
                         forceKeyframe.store(true, Ordering::Release);
                         if consecutiveEncodeErrors >= maxConsecutiveEncodeErrors {
-                            let _ = eventTx.send(CaptureEvent::FatalError {
+                            if codecs.len() > 1 {
+                                codecs.remove(0);
+                                switchCodec = true;
+                                continue 'capture;
+                            }
+                            if cfg!(windows)
+                                && !software
+                                && encoder.isHardware()
+                                && codec == VideoCodec::H264
+                            {
+                                software = true;
+                                switchCodec = true;
+                                continue 'capture;
+                            }
+                            let _ = eventTx.send(CaptureError {
                                 code: "encode_failed".to_owned(),
                                 message: err,
                             });
@@ -682,8 +911,25 @@ fn runCaptureEncodeLoop(
             }
         }
 
-        let wantKeyframe = forceKeyframe.load(Ordering::Acquire) || (!sentFirstFrame && hasPendingRawFrame);
-        if !hasPendingRawFrame && !wantKeyframe {
+        #[cfg(target_os = "macos")]
+        {
+            *config.encodeWatch.lock().unwrap_or_else(|e| e.into_inner()) =
+                encoder.oldestSubmission();
+        }
+        // 首个 IDR 确认前不提交依赖它的普通帧，避免 P 帧清除关键帧失败计数。
+        if encoder.queuedFrames() >= 2 || (!sentFirstFrame && encoder.queuedFrames() > 0) {
+            continue;
+        }
+        let needFirst = !sentFirstFrame && encoder.queuedFrames() == 0;
+        let wantKeyframe =
+            forceKeyframe.load(Ordering::Acquire) || (needFirst && hasPendingRawFrame);
+        // 复用缓存的原始表面补普通帧，给滚动停止后的文字一次逐步变清晰的机会。
+        let refine = !hasPendingRawFrame
+            && !wantKeyframe
+            && refinements > 0
+            && encoder.queuedFrames() == 0
+            && lastEncodeAt.is_some_and(|at| at.elapsed() >= Duration::from_millis(200));
+        if !hasPendingRawFrame && !wantKeyframe && !refine {
             continue;
         }
         if !wantKeyframe {
@@ -692,7 +938,9 @@ fn runCaptureEncodeLoop(
             if pendingFrames.load(Ordering::Acquire) >= 1 {
                 continue;
             }
-            if let Some(prevAt) = lastEncodeAt
+            // ScreenCaptureKit 已按 60 Hz 采样，再做同频门控会把轻微抖动放大成掉帧。
+            if !(cfg!(target_os = "macos") && fps >= 60)
+                && let Some(prevAt) = lastEncodeAt
                 && prevAt.elapsed() < minFrameInterval
             {
                 continue;
@@ -707,7 +955,10 @@ fn runCaptureEncodeLoop(
         }
 
         let wasForceKeyframe = forceKeyframe.swap(false, Ordering::AcqRel);
-        let encodeKeyframe = wasForceKeyframe || !sentFirstFrame;
+        let encodeKeyframe = wasForceKeyframe || needFirst;
+        if refine {
+            refinements -= 1;
+        }
         let capturedAt = if hasPendingRawFrame {
             pendingCapturedAt
         } else {
@@ -720,8 +971,16 @@ fn runCaptureEncodeLoop(
         let consumingPendingRaw = hasPendingRawFrame;
         hasPendingRawFrame = false;
         let encodeStart = Instant::now();
+        firstSubmission.get_or_insert(encodeStart);
 
-        match encoder.encodeBgra(&cached.bgra, cached.stride, timestampUs, encodeKeyframe) {
+        #[cfg(target_os = "macos")]
+        {
+            *config.encodeWatch.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some(encoder.oldestSubmission().unwrap_or(encodeStart));
+        }
+        let output = encoder.encodeFrame(cached, timestampUs, encodeKeyframe);
+        info.gpuInput.store(encoder.gpuInput(), Ordering::Release);
+        match output {
             Ok(Some(encoded)) => {
                 consecutiveEncodeErrors = 0;
                 sentFirstFrame = true;
@@ -733,8 +992,7 @@ fn runCaptureEncodeLoop(
                     encoded,
                     capturedAt,
                     capturedSystemTime,
-                    width: encoder.width(),
-                    height: encoder.height(),
+                    info: Arc::clone(&info),
                 };
                 if !sendFrameLowLatency(
                     &frameTx,
@@ -749,7 +1007,16 @@ fn runCaptureEncodeLoop(
             }
             Ok(None) => {
                 lastEncodeAt = Some(encodeStart);
-                delayedPollRemaining = 15;
+                if encoder.queuedFrames() > 0 {
+                    // VT 已接收帧，后续在 pollPendingOutput 收取，避免重复请求 IDR。
+                    continue;
+                }
+                if cfg!(target_os = "linux") {
+                    // 软件编码器为控制码率跳过本帧；静止后也要在下一帧间隔重试最新画面。
+                    hasPendingRawFrame = true;
+                } else {
+                    delayedPollRemaining = 15;
+                }
                 if encodeKeyframe {
                     forceKeyframe.store(true, Ordering::Release);
                 }
@@ -762,7 +1029,21 @@ fn runCaptureEncodeLoop(
                     hasPendingRawFrame = true;
                 }
                 if consecutiveEncodeErrors >= maxConsecutiveEncodeErrors {
-                    let _ = eventTx.send(CaptureEvent::FatalError {
+                    if codecs.len() > 1 {
+                        codecs.remove(0);
+                        switchCodec = true;
+                        continue 'capture;
+                    }
+                    if cfg!(windows)
+                        && !software
+                        && encoder.isHardware()
+                        && codec == VideoCodec::H264
+                    {
+                        software = true;
+                        switchCodec = true;
+                        continue 'capture;
+                    }
+                    let _ = eventTx.send(CaptureError {
                         code: "encode_failed".to_owned(),
                         message: err,
                     });
@@ -789,11 +1070,60 @@ fn nextMonotonicTimestampUs(sessionStart: Instant, lastTimestampUs: &mut u64) ->
 // ============================================================================
 
 struct MediaRuntimeInfo {
+    displays: Vec<DisplayWire>,
+    codec: VideoCodec,
+    displayId: Option<String>,
+    gpuInput: AtomicBool,
+    #[cfg(target_os = "linux")]
+    portalInput: Option<crate::wayland::PortalInput>,
+    active: AtomicBool,
+    bitrateApplied: AtomicBool,
+    fpsLimit: AtomicUsize,
+    rect: DisplayRect,
     encoderName: String,
     hardwareEncode: bool,
     captureBackend: String,
     width: u32,
     height: u32,
+}
+
+impl MediaRuntimeInfo {
+    fn isActive(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.portalInput.as_ref().is_some_and(|input| !input.live()) {
+            return false;
+        }
+        self.active.load(Ordering::Acquire)
+    }
+    fn new(
+        capturer: &dyn ScreenCapturer,
+        encoder: &dyn VideoEncoder,
+        codec: VideoCodec,
+    ) -> Arc<Self> {
+        let (left, top, width, height) = capturer.desktopRect();
+        Arc::new(Self {
+            codec,
+            displayId: capturer.displayId(),
+            displays: displayList(),
+            gpuInput: AtomicBool::new(false),
+            #[cfg(target_os = "linux")]
+            portalInput: capturer.portalInput(),
+            active: AtomicBool::new(true),
+            bitrateApplied: AtomicBool::new(true),
+            fpsLimit: AtomicUsize::new(0),
+            rect: DisplayRect {
+                left,
+                top,
+                width,
+                height,
+            },
+            encoderName: encoder.name().to_owned(),
+            hardwareEncode: encoder.isHardware(),
+            captureBackend: capturer.backendName().to_owned(),
+            width: encoder.width(),
+            height: encoder.height(),
+        })
+    }
 }
 
 struct StatsAccumulator {
@@ -856,13 +1186,20 @@ impl StatsAccumulator {
 struct WorkerState {
     session: WebRtcSession,
     displayId: Option<String>,
-    maxFps: u32,
-    bitrateBps: u32,
+    plan: SharedPlan,
+    allowVirtualDisplay: bool,
+    lastDisplayRequest: Option<Instant>,
+    quality: Quality,
+    lastRefresh: Option<Instant>,
+    pointerSeq: u64,
+    inputFence: u64,
+    pendingMove: Option<(u64, f64, f64)>,
     viewportWidth: u32,
     viewportHeight: u32,
+    #[cfg(any(windows, target_os = "macos"))]
     sleepGuard: Option<SleepInhibitGuard>,
     pipeline: Option<CapturePipeline>,
-    mediaInfo: Option<MediaRuntimeInfo>,
+    mediaInfo: Option<Arc<MediaRuntimeInfo>>,
     verifiedRemoteFp: Option<String>,
     mediaPath: String,
     clientRelayBytes: Option<u64>,
@@ -878,6 +1215,12 @@ struct WorkerState {
     everConnected: bool,
     hostConnectedReported: bool,
     controlReadySent: bool,
+    streamId: u32,
+    presentedStream: u32,
+    requireFrameAck: bool,
+    switchingScreen: bool,
+    pendingDisplay: Option<ControlOutbound>,
+    nextControlRetry: Instant,
     viewerSupportsAbsCaptureTime: bool,
     disconnectedSince: Option<Instant>,
     stats: StatsAccumulator,
@@ -890,9 +1233,22 @@ struct WorkerState {
 }
 
 impl WorkerState {
+    fn releaseInput(&mut self) {
+        self.pendingMove = None;
+        self.inputInjector.releaseAll();
+    }
+
     fn canAcceptInput(&self) -> bool {
         self.pinVerified
-            && self.mediaInfo.is_some()
+            && self.controlReadySent
+            && !self.switchingScreen
+            && self.pendingDisplay.is_none()
+            && (!self.requireFrameAck || self.presentedStream == self.streamId)
+            && !self
+                .pipeline
+                .as_ref()
+                .is_some_and(CapturePipeline::encodeTimedOut)
+            && self.mediaInfo.as_ref().is_some_and(|info| info.isActive())
             && self.session.isConnected()
             && self.sessionMode == SessionMode::Control
             && self.controlAllowed
@@ -903,13 +1259,27 @@ impl WorkerState {
         if !self.pinVerified || !self.session.isConnected() || self.pipeline.is_some() {
             return;
         }
+        let codecs = self.session.videoCodecs();
+        if codecs.is_empty() {
+            return;
+        }
+        self.plan.lock().unwrap_or_else(|e| e.into_inner()).codecs = codecs;
+        self.quality.setPath(self.session.mediaPath());
         match CapturePipeline::start(CapturePipelineConfig {
+            #[cfg(target_os = "macos")]
+            encodeWatch: Default::default(),
+            plan: Arc::clone(&self.plan),
+            controlAllowed: self.controlAllowed && !self.hostPausedControl,
             displayId: self.displayId.clone(),
-            maxFps: self.maxFps,
-            bitrateBps: self.bitrateBps,
+            limits: self.session.videoLimits(),
+            target: Arc::clone(&self.quality.target),
             cursorSeparated: Arc::clone(&self.cursorSeparated),
         }) {
             Ok(pipe) => {
+                #[cfg(any(windows, target_os = "macos"))]
+                {
+                    self.sleepGuard = Some(SleepInhibitGuard::acquire());
+                }
                 self.pipeline = Some(pipe);
             }
             Err(err) => {
@@ -948,6 +1318,62 @@ impl WorkerState {
         }
     }
 
+    fn streamInfo(&self, info: &MediaRuntimeInfo) -> StreamInfo {
+        StreamInfo {
+            streamId: self.streamId,
+            displayId: info.displayId.clone(),
+            displays: info.displays.clone(),
+            virtualDisplay: self.allowVirtualDisplay && self.controlAllowed,
+            codec: info.codec.asStr().to_owned(),
+            gpuInput: info.gpuInput.load(Ordering::Acquire),
+            encoder: info.encoderName.clone(),
+            hardware: info.hardwareEncode,
+            backend: info.captureBackend.clone(),
+            rtpTimestamp: self.session.lastVideoTimestamp(),
+        }
+    }
+
+    fn notifyViewer(&mut self, message: ControlOutbound) {
+        if matches!(
+            message,
+            ControlOutbound::DisplayChanged { .. } | ControlOutbound::DisplayRejected { .. }
+        ) {
+            // 保留最新的有效屏幕描述。背压期间拒绝输入，旧屏幕描述不覆盖新画面。
+            if self.pendingDisplay.is_none()
+                || matches!(message, ControlOutbound::DisplayChanged { .. })
+            {
+                self.pendingDisplay = Some(message);
+            }
+            self.nextControlRetry = Instant::now();
+        } else if self.session.isControlOpen()
+            && let Ok((_, events)) = self.session.sendControl(&message)
+        {
+            self.handleWebRtcEvents(events);
+        }
+    }
+
+    fn flushDisplayState(&mut self) {
+        let now = Instant::now();
+        if now < self.nextControlRetry || !self.session.isControlOpen() {
+            return;
+        }
+        self.nextControlRetry = now + Duration::from_millis(40);
+        if !self.controlReadySent {
+            self.maybeSendReadyAndConnected();
+            return;
+        }
+        let Some(message) = self.pendingDisplay.as_ref() else {
+            return;
+        };
+        if let Ok((accepted, events)) = self.session.sendControl(message) {
+            if accepted {
+                self.pendingDisplay = None;
+                self.switchingScreen = false;
+            }
+            self.handleWebRtcEvents(events);
+        }
+    }
+
     fn maybeSendReadyAndConnected(&mut self) {
         if !self.pinVerified {
             return;
@@ -975,6 +1401,9 @@ impl WorkerState {
 
         if self.session.isControlOpen() && !self.controlReadySent {
             let readyMsg = ControlOutbound::Ready {
+                video: self.streamInfo(info),
+                feedbackVersion: 1,
+                pointerSequence: true,
                 mode: self.sessionMode,
                 controlAllowed: self.controlAllowed,
                 hostPausedControl: self.hostPausedControl,
@@ -1025,10 +1454,6 @@ impl WorkerState {
                     self.mediaPath = mediaPath;
                     self.disconnectedSince = None;
 
-                    if self.sleepGuard.is_none() {
-                        self.sleepGuard = Some(SleepInhibitGuard::acquire());
-                    }
-
                     // 严格在 DTLS 握手完成且远端指纹校验通过、且无人值守 PIN 已通过之后才启动采集与编码线程！
                     if self.pinVerified {
                         self.ensureCapturePipelineStarted();
@@ -1043,7 +1468,13 @@ impl WorkerState {
                         self.maybeSendPinChallenge();
                     }
                 }
+                WebRtcEvent::VideoReport { loss, rttMs } => {
+                    if self.pinVerified && self.hostConnectedReported {
+                        self.quality.transport(loss, rttMs);
+                    }
+                }
                 WebRtcEvent::MediaPathChanged(newPath) => {
+                    self.quality.setPath(&newPath);
                     self.mediaPath = newPath.clone();
                     if self.hostConnectedReported
                         && !emitHost(&WorkerToHost::MediaPathChanged {
@@ -1077,16 +1508,17 @@ impl WorkerState {
                     }
                     if self.pinVerified {
                         self.maybeSendReadyAndConnected();
-                        if let Some(pipe) = self.pipeline.as_ref() {
-                            pipe.requestKeyframe();
-                        }
+                        self.requestRefresh();
                     } else {
                         self.maybeSendPinChallenge();
                     }
                 }
                 WebRtcEvent::ControlClosed => {
                     self.controlReadySent = false;
-                    self.inputInjector.releaseAll();
+                    self.pendingDisplay = None;
+                    self.switchingScreen = false;
+                    self.presentedStream = 0;
+                    self.releaseInput();
                 }
                 WebRtcEvent::ControlMessage(msg) => {
                     self.handleControlInbound(msg);
@@ -1105,53 +1537,103 @@ impl WorkerState {
                 }
                 WebRtcEvent::InputOpen | WebRtcEvent::PointerOpen => {}
                 WebRtcEvent::InputClosed | WebRtcEvent::PointerClosed => {
-                    self.inputInjector.releaseAll();
+                    self.releaseInput();
                 }
                 WebRtcEvent::InputMessage(msg) => {
-                    if self.canAcceptInput() {
-                        match msg {
-                            InputInbound::Key { code, pressed } => {
-                                self.inputInjector.injectKey(&code, pressed);
-                            }
-                            InputInbound::MouseButton {
-                                button,
-                                pressed,
-                                x,
-                                y,
-                            } => {
-                                self.inputInjector.injectMouseButton(button, pressed, x, y);
-                            }
-                            InputInbound::Wheel {
-                                deltaX,
-                                deltaY,
-                                x,
-                                y,
-                            } => {
-                                self.inputInjector.injectWheel(deltaX, deltaY, x, y);
-                            }
-                            InputInbound::Text { text } => {
-                                self.inputInjector.injectText(&text);
-                            }
-                            InputInbound::ReleaseAll => {
-                                self.inputInjector.releaseAll();
-                            }
+                    // ACK 与点击共用可靠有序输入通道。确认新画面之前，所有旧屏迟到的点击一律丢弃。
+                    if let InputInbound::FramePresented { streamId, seq } = msg {
+                        if self.pinVerified
+                            && self.controlReadySent
+                            && self.streamId == streamId
+                            && self.pendingDisplay.is_none()
+                            && !self.switchingScreen
+                        {
+                            self.presentedStream = streamId;
+                            self.inputFence = self.inputFence.max(seq);
+                            self.pointerSeq = self.pointerSeq.max(seq);
+                            self.pendingMove = None;
+                        }
+                        continue;
+                    }
+                    // 只用可靠事件推进顺序，即使当前暂停输入也要消费 releaseAll 的序号。
+                    let fence = match &msg {
+                        InputInbound::MouseButton { seq, .. }
+                        | InputInbound::Wheel { seq, .. }
+                        | InputInbound::ReleaseAll { seq } => *seq,
+                        _ => None,
+                    };
+                    if let Some(seq) = fence {
+                        self.inputFence = self.inputFence.max(seq);
+                        self.pointerSeq = self.pointerSeq.max(seq);
+                    }
+                    if !self.canAcceptInput() {
+                        self.pendingMove = None;
+                        continue;
+                    }
+                    match msg {
+                        InputInbound::FramePresented { .. } => continue,
+                        InputInbound::Key { code, pressed } => {
+                            self.inputInjector.injectKey(&code, pressed)
+                        }
+                        InputInbound::MouseButton {
+                            button,
+                            pressed,
+                            x,
+                            y,
+                            ..
+                        } => {
+                            self.inputInjector.injectMouseButton(button, pressed, x, y);
+                        }
+                        InputInbound::Wheel {
+                            deltaX,
+                            deltaY,
+                            x,
+                            y,
+                            ..
+                        } => {
+                            self.inputInjector.injectWheel(deltaX, deltaY, x, y);
+                        }
+                        InputInbound::Text { text } => self.inputInjector.injectText(&text),
+                        InputInbound::ReleaseAll { .. } => self.inputInjector.releaseAll(),
+                    }
+                    if let Some((after, x, y)) = self.pendingMove
+                        && after <= self.inputFence
+                    {
+                        self.pendingMove = None;
+                        if after == self.inputFence {
+                            self.inputInjector.injectPointerMove(x, y);
                         }
                     }
                 }
-                WebRtcEvent::PointerMessage(msg) => {
-                    if self.canAcceptInput() {
-                        match msg {
-                            PointerInbound::Move { x, y } => {
-                                self.inputInjector.injectPointerMove(x, y);
-                            }
+                WebRtcEvent::PointerMessage(PointerInbound::Move {
+                    x,
+                    y,
+                    seq,
+                    afterInput,
+                }) => {
+                    if !self.canAcceptInput() || !x.is_finite() || !y.is_finite() {
+                        continue;
+                    }
+                    if let Some(n) = seq {
+                        if n <= self.pointerSeq {
+                            continue;
+                        }
+                        self.pointerSeq = n;
+                        // 移动先于依赖的点击、抬键或滚轮到达时只暂存最新一个位置。
+                        if let Some(after) = afterInput
+                            && after > self.inputFence
+                        {
+                            self.pendingMove = Some((after, x, y));
+                            continue;
                         }
                     }
+                    self.pendingMove = None;
+                    self.inputInjector.injectPointerMove(x, y);
                 }
                 WebRtcEvent::KeyframeRequested => {
                     if self.pinVerified {
-                        if let Some(pipe) = self.pipeline.as_ref() {
-                            pipe.requestKeyframe();
-                        }
+                        self.ensureCapturePipelineStarted();
+                        self.requestRefresh();
                         if self.session.isControlOpen() {
                             self.maybeSendReadyAndConnected();
                         }
@@ -1163,7 +1645,7 @@ impl WorkerState {
                         self.mediaPath = self.session.mediaPath().to_owned();
                     }
                     IceConnectionState::Disconnected => {
-                        self.inputInjector.releaseAll();
+                        self.releaseInput();
                         if self.disconnectedSince.is_none() {
                             self.disconnectedSince = Some(Instant::now());
                         }
@@ -1171,7 +1653,7 @@ impl WorkerState {
                     IceConnectionState::New | IceConnectionState::Checking => {}
                 },
                 WebRtcEvent::Closed => {
-                    self.inputInjector.releaseAll();
+                    self.releaseInput();
                     self.exitReason = Some("peer_closed".to_owned());
                     return;
                 }
@@ -1179,20 +1661,35 @@ impl WorkerState {
         }
     }
 
+    // 客户端 ready、手动刷新和 RTCP PLI 共用限流。内部编码错误和换屏恢复不受限制。
+    fn requestRefresh(&mut self) {
+        if !self.pinVerified || !self.session.isConnected() {
+            return;
+        }
+        if let Some(pipe) = &self.pipeline
+            && self
+                .lastRefresh
+                .is_none_or(|at| at.elapsed() >= Duration::from_millis(300))
+        {
+            pipe.requestKeyframe();
+            self.lastRefresh = Some(Instant::now());
+        }
+    }
+
     fn handleControlInbound(&mut self, msg: ControlInbound) {
         match msg {
             ControlInbound::Ready {
                 viewerVersion: _,
+                frameAck,
                 supportsAbsCaptureTime,
             } => {
+                self.requireFrameAck |= frameAck;
                 if let Some(supported) = supportsAbsCaptureTime {
                     self.viewerSupportsAbsCaptureTime = supported;
                 }
                 if self.pinVerified {
                     self.maybeSendReadyAndConnected();
-                    if let Some(pipe) = self.pipeline.as_ref() {
-                        pipe.requestKeyframe();
-                    }
+                    self.requestRefresh();
                 } else {
                     self.maybeSendPinChallenge();
                 }
@@ -1200,17 +1697,63 @@ impl WorkerState {
             ControlInbound::Viewport {
                 width,
                 height,
-                dpr: _,
+                dpr,
+                original,
             } => {
-                if width >= 64 && height >= 64 {
-                    self.viewportWidth = width;
-                    self.viewportHeight = height;
+                if let Some(view) = Viewport::fromCss(width, height, dpr, original) {
+                    self.viewportWidth = view.width;
+                    self.viewportHeight = view.height;
+                    self.plan.lock().unwrap_or_else(|e| e.into_inner()).viewport = view;
                 }
             }
-            ControlInbound::PinProof { proof } => {
-                if !self.pinVerified
-                    && !emitHost(&WorkerToHost::PinProof { proof })
+            ControlInbound::PreferH264 => {
+                if self.pinVerified
+                    && self.controlReadySent
+                    && self.session.videoCodecs().contains(&VideoCodec::H264)
                 {
+                    self.plan.lock().unwrap_or_else(|e| e.into_inner()).codecs =
+                        vec![VideoCodec::H264];
+                }
+            }
+            ControlInbound::ListDisplays => {
+                if self.pinVerified
+                    && self.controlReadySent
+                    && !isPortal()
+                    && self
+                        .lastDisplayRequest
+                        .is_none_or(|t| t.elapsed() >= Duration::from_millis(500))
+                {
+                    self.lastDisplayRequest = Some(Instant::now());
+                    self.notifyViewer(ControlOutbound::Displays {
+                        displays: displayList(),
+                    });
+                }
+            }
+            ControlInbound::SelectDisplay { displayId } => {
+                if !self.pinVerified || !self.controlReadySent || !self.session.isConnected() {
+                    return;
+                }
+                if self.switchingScreen || self.pendingDisplay.is_some() {
+                    return;
+                }
+                if !self.requireFrameAck
+                    || isPortal()
+                    || displayId.len() > 256
+                    || displayId.is_empty()
+                    || (displayId == "virtual"
+                        && !(self.allowVirtualDisplay && self.canAcceptInput()))
+                {
+                    self.notifyViewer(ControlOutbound::DisplayRejected {
+                        message: "当前会话不允许选择该显示器".into(),
+                    });
+                    return;
+                }
+                self.releaseInput();
+                self.switchingScreen = true;
+                self.plan.lock().unwrap_or_else(|e| e.into_inner()).switch = Some(displayId);
+            }
+            ControlInbound::PinProof { proof } => {
+                if !self.pinVerified && !emitHost(&WorkerToHost::PinProof { proof }) {
                     self.exitReason = Some("host_pipe_closed".to_owned());
                 }
             }
@@ -1227,10 +1770,11 @@ impl WorkerState {
                     SessionMode::ViewOnly
                 };
                 if nextMode != SessionMode::Control {
-                    self.inputInjector.releaseAll();
+                    self.releaseInput();
                 }
                 self.sessionMode = nextMode;
                 if !emitHost(&WorkerToHost::ModeChanged {
+                    controlAllowed: self.controlAllowed,
                     mode: nextMode,
                     hostPausedControl: self.hostPausedControl,
                 }) {
@@ -1249,18 +1793,20 @@ impl WorkerState {
                 }
             }
             ControlInbound::RequestKeyframe => {
-                if self.pinVerified
-                    && let Some(pipe) = self.pipeline.as_ref()
-                {
-                    pipe.requestKeyframe();
-                }
+                self.requestRefresh();
             }
             ControlInbound::Ping { ts } => {
                 if let Ok((_, events)) = self.session.sendControl(&ControlOutbound::Pong { ts }) {
                     self.handleWebRtcEvents(events);
                 }
             }
-            ControlInbound::ClientStats { relayBytes } => {
+            ControlInbound::ClientStats { relayBytes, video } => {
+                if !self.pinVerified || !self.controlReadySent {
+                    return;
+                }
+                if let Some(report) = video {
+                    self.quality.receiver(report);
+                }
                 if let Some(bytes) = relayBytes {
                     self.clientRelayBytes = Some(bytes);
                 }
@@ -1370,8 +1916,9 @@ impl WorkerState {
                 if ok {
                     self.pinVerified = true;
                     self.pinAuthStartedAt = None;
-                    self.controlAllowed = controlAllowed;
-                    self.sessionMode = if controlAllowed && !self.hostPausedControl {
+                    self.controlAllowed =
+                        controlAllowed && self.inputInjector.controlIssue().is_none();
+                    self.sessionMode = if self.controlAllowed && !self.hostPausedControl {
                         mode
                     } else {
                         SessionMode::ViewOnly
@@ -1427,18 +1974,20 @@ impl WorkerState {
             } => {
                 self.hostPausedControl = hostPausedControl;
                 if !hostPausedControl && mode == SessionMode::Control {
-                    self.controlAllowed = true;
+                    self.controlAllowed &= self.inputInjector.controlIssue().is_none();
                 }
-                let nextMode = if self.pinVerified && self.controlAllowed && !self.hostPausedControl {
+                let nextMode = if self.pinVerified && self.controlAllowed && !self.hostPausedControl
+                {
                     mode
                 } else {
                     SessionMode::ViewOnly
                 };
                 if nextMode != SessionMode::Control {
-                    self.inputInjector.releaseAll();
+                    self.releaseInput();
                 }
                 self.sessionMode = nextMode;
                 if !emitHost(&WorkerToHost::ModeChanged {
+                    controlAllowed: self.controlAllowed,
                     mode: nextMode,
                     hostPausedControl: self.hostPausedControl,
                 }) {
@@ -1474,88 +2023,41 @@ impl WorkerState {
     }
 
     fn drainCaptureEvents(&mut self) -> bool {
-        let mut collected = Vec::new();
-        if let Some(pipe) = self.pipeline.as_ref() {
-            while let Ok(ev) = pipe.eventRx.try_recv() {
-                collected.push(ev);
-            }
+        if self.mediaInfo.as_ref().is_some_and(|info| !info.isActive()) {
+            self.releaseInput();
+            self.mediaInfo = None;
         }
-        if collected.is_empty() {
+        let Some(pipe) = self.pipeline.as_ref() else {
             return false;
-        }
-        for ev in collected {
-            if self.exitReason.is_some() {
-                break;
+        };
+        let CaptureError { code, message } = if pipe.encodeTimedOut() {
+            self.releaseInput();
+            self.mediaInfo = None;
+            CaptureError {
+                code: "encode_failed".into(),
+                message: "视频编码无响应，已停止远程控制".into(),
             }
-            match ev {
-                CaptureEvent::Ready {
-                    encoderName,
-                    hardwareEncode,
-                    captureBackend,
-                    width,
-                    height,
-                    desktopLeft,
-                    desktopTop,
-                    desktopWidth,
-                    desktopHeight,
-                } => {
-                    self.inputInjector.setDisplayRect(DisplayRect {
-                        left: desktopLeft,
-                        top: desktopTop,
-                        width: desktopWidth,
-                        height: desktopHeight,
-                    });
-                    self.mediaInfo = Some(MediaRuntimeInfo {
-                        encoderName,
-                        hardwareEncode,
-                        captureBackend,
-                        width,
-                        height,
-                    });
-                    self.maybeSendReadyAndConnected();
-                }
-                CaptureEvent::DisplayChanged {
-                    width,
-                    height,
-                    desktopLeft,
-                    desktopTop,
-                    desktopWidth,
-                    desktopHeight,
-                } => {
-                    self.inputInjector.setDisplayRect(DisplayRect {
-                        left: desktopLeft,
-                        top: desktopTop,
-                        width: desktopWidth,
-                        height: desktopHeight,
-                    });
-                    if let Some(info) = self.mediaInfo.as_mut() {
-                        info.width = width;
-                        info.height = height;
-                    }
-                    if let Ok((_, events)) = self
-                        .session
-                        .sendControl(&ControlOutbound::DisplayChanged { width, height })
-                    {
-                        self.handleWebRtcEvents(events);
-                    }
-                }
-                CaptureEvent::FatalError { code, message } => {
-                    if self.session.isControlOpen() {
-                        let _ = self.session.sendControl(&ControlOutbound::Error {
-                            code: code.clone(),
-                            message: message.clone(),
-                        });
-                    }
-                    let _ = emitHost(&WorkerToHost::Error {
-                        code: code.clone(),
-                        message,
-                    });
-                    self.notifyPeerDisconnect = false;
-                    self.exitReason = Some(code);
-                    break;
-                }
-            }
+        } else if let Ok(error) = pipe.eventRx.try_recv() {
+            error
+        } else {
+            return false;
+        };
+        if code == "display_rejected" {
+            self.notifyViewer(ControlOutbound::DisplayRejected { message });
+            return true;
         }
+        if self.session.isControlOpen() {
+            let _ = self.session.sendControl(&ControlOutbound::Error {
+                code: code.clone(),
+                message: message.clone(),
+            });
+        }
+        let _ = emitHost(&WorkerToHost::Error {
+            code: code.clone(),
+            message,
+        });
+        self.notifyPeerDisconnect = false;
+        self.exitReason = Some(code);
         true
     }
 
@@ -1563,7 +2065,7 @@ impl WorkerState {
         let separated = self.cursorSeparated.load(Ordering::Acquire);
         if let Some(pipe) = self.pipeline.as_ref() {
             while let Ok(update) = pipe.cursorRx.try_recv() {
-                if separated {
+                if separated && update.source.isActive() {
                     self.pendingCursor = Some(update);
                 }
             }
@@ -1582,6 +2084,17 @@ impl WorkerState {
             return false;
         };
 
+        if !pending.source.isActive() {
+            return false;
+        }
+        if !self
+            .mediaInfo
+            .as_ref()
+            .is_some_and(|info| Arc::ptr_eq(info, &pending.source))
+        {
+            self.pendingCursor = Some(pending);
+            return false;
+        }
         let mut didWork = false;
         if let Some(shape) = pending.shape.as_ref()
             && !self.cursorShapesSent.contains(&shape.id)
@@ -1666,19 +2179,62 @@ impl WorkerState {
         if !self.session.isConnected() {
             return;
         }
-        if let Some(info) = self.mediaInfo.as_mut() {
-            info.width = frame.width;
-            info.height = frame.height;
+        if !frame.info.isActive() {
+            return;
+        }
+        let first = self
+            .mediaInfo
+            .as_ref()
+            .is_none_or(|info| !Arc::ptr_eq(info, &frame.info));
+        if first && !frame.encoded.isKeyframe {
+            if let Some(pipe) = &self.pipeline {
+                pipe.requestKeyframe();
+            }
+            return;
         }
         let bytes = frame.encoded.data.len();
         let encodeUs = frame.encoded.encodeDurationUs;
-        match self
-            .session
-            .sendVideoFrame(&frame.encoded, frame.capturedAt, frame.capturedSystemTime)
-        {
+        match self.session.sendVideoFrame(
+            &frame.encoded,
+            frame.capturedAt,
+            frame.capturedSystemTime,
+            frame.info.codec,
+        ) {
             Ok((sent, events)) => {
                 if sent {
                     self.stats.recordFrame(bytes, encodeUs);
+                    if first && frame.info.isActive() {
+                        // 首个关键帧已交给 WebRTC 后才上报就绪，并启用这块显示器的输入。
+                        self.releaseInput();
+                        self.streamId = self.streamId.wrapping_add(1).max(1);
+                        self.inputInjector.setDisplayRect(frame.info.rect);
+                        #[cfg(target_os = "linux")]
+                        self.inputInjector
+                            .bindPortal(frame.info.portalInput.clone());
+                        if self.controlAllowed && self.inputInjector.controlIssue().is_some() {
+                            self.controlAllowed = false;
+                            self.sessionMode = SessionMode::ViewOnly;
+                            let _ = emitHost(&WorkerToHost::ModeChanged {
+                                mode: self.sessionMode,
+                                hostPausedControl: self.hostPausedControl,
+                                controlAllowed: false,
+                            });
+                        }
+                        let (width, height) = (frame.info.width, frame.info.height);
+                        self.mediaInfo = Some(Arc::clone(&frame.info));
+                        if self.controlReadySent {
+                            let video = self.streamInfo(&frame.info);
+                            self.notifyViewer(ControlOutbound::DisplayChanged {
+                                width,
+                                height,
+                                video,
+                            });
+                        } else {
+                            self.maybeSendReadyAndConnected();
+                        }
+                    }
+                } else if first && let Some(pipe) = &self.pipeline {
+                    pipe.requestKeyframe();
                 }
                 self.handleWebRtcEvents(events);
             }
@@ -1719,8 +2275,30 @@ impl WorkerState {
             return;
         }
 
+        self.quality.setPath(self.session.mediaPath());
+        let target = self.quality.tick(fps, encodeMs);
+        let fpsLimit = self
+            .mediaInfo
+            .as_ref()
+            .map(|info| info.fpsLimit.load(Ordering::Acquire) as u32)
+            .filter(|fps| *fps > 0)
+            .unwrap_or(target.fps);
+        let bitrateApplied = self
+            .mediaInfo
+            .as_ref()
+            .is_some_and(|info| info.bitrateApplied.load(Ordering::Acquire));
         if self.session.isControlOpen()
             && let Ok((_, events)) = self.session.sendControl(&ControlOutbound::Stats {
+                policy: VideoPolicy {
+                    gpuInput: self
+                        .mediaInfo
+                        .as_ref()
+                        .is_some_and(|info| info.gpuInput.load(Ordering::Acquire)),
+                    targetBps: target.bitrateBps,
+                    fpsLimit,
+                    reason: self.quality.reason.to_owned(),
+                    bitrateApplied,
+                },
                 fps,
                 encodeMs,
                 bitrateBps,
@@ -1732,7 +2310,7 @@ impl WorkerState {
     }
 
     fn finishAndCleanup(mut self) {
-        self.inputInjector.releaseAll();
+        self.releaseInput();
 
         let reason = self
             .exitReason
@@ -1749,6 +2327,7 @@ impl WorkerState {
         if let Some(mut pipe) = self.pipeline.take() {
             pipe.shutdown();
         }
+        #[cfg(any(windows, target_os = "macos"))]
         let _ = self.sleepGuard.take();
 
         let _ = emitHost(&WorkerToHost::Closed { reason });
@@ -1770,6 +2349,8 @@ pub fn runSessionWorker() -> i32 {
         hostKeyDerBase64,
         expectedViewerFingerprint,
         offerSdp,
+        videoCodecs,
+        allowVirtualDisplay,
         displayId,
         viewportWidth,
         viewportHeight,
@@ -1787,6 +2368,8 @@ pub fn runSessionWorker() -> i32 {
             hostKeyDerBase64,
             expectedViewerFingerprint,
             offerSdp,
+            videoCodecs,
+            allowVirtualDisplay,
             displayId,
             viewportWidth,
             viewportHeight,
@@ -1802,6 +2385,8 @@ pub fn runSessionWorker() -> i32 {
             hostKeyDerBase64,
             expectedViewerFingerprint,
             offerSdp,
+            videoCodecs,
+            allowVirtualDisplay,
             displayId,
             viewportWidth,
             viewportHeight,
@@ -1880,6 +2465,7 @@ pub fn runSessionWorker() -> i32 {
         &expectedViewerNorm,
         fixedUdpPort,
         stunServers,
+        &videoCodecs,
     ) {
         Ok(s) => s,
         Err(err) => {
@@ -1913,6 +2499,13 @@ pub fn runSessionWorker() -> i32 {
     }
 
     let pinRequired = pinChallenge.is_some();
+    let inputInjector = InputInjector::new(DisplayRect {
+        left: 0,
+        top: 0,
+        width: viewportWidth.max(1),
+        height: viewportHeight.max(1),
+    });
+    let controlAllowed = controlAllowed && inputInjector.controlIssue().is_none();
     let effectiveInitialMode = if controlAllowed {
         initialMode
     } else {
@@ -1920,12 +2513,27 @@ pub fn runSessionWorker() -> i32 {
     };
     let startedAt = Instant::now();
     let mut state = WorkerState {
+        plan: Arc::new(std::sync::Mutex::new(StreamPlan {
+            viewport: Viewport {
+                width: viewportWidth,
+                height: viewportHeight,
+                original: false,
+            },
+            switch: None,
+            codecs: Vec::new(),
+        })),
+        lastDisplayRequest: None,
+        allowVirtualDisplay: allowVirtualDisplay && virtualAvailable(),
         session,
         displayId,
-        maxFps: maxFps.clamp(1, 120),
-        bitrateBps: bitrateBps.max(200_000),
+        quality: Quality::new(bitrateBps, maxFps),
+        lastRefresh: None,
+        pointerSeq: 0,
+        inputFence: 0,
+        pendingMove: None,
         viewportWidth,
         viewportHeight,
+        #[cfg(any(windows, target_os = "macos"))]
         sleepGuard: None,
         pipeline: None,
         mediaInfo: None,
@@ -1939,16 +2547,17 @@ pub fn runSessionWorker() -> i32 {
         pinVerified: !pinRequired,
         pinChallengeSent: false,
         pinAuthStartedAt: None,
-        inputInjector: InputInjector::new(DisplayRect {
-            left: 0,
-            top: 0,
-            width: viewportWidth.max(1),
-            height: viewportHeight.max(1),
-        }),
+        inputInjector,
         startedAt,
         everConnected: false,
         hostConnectedReported: false,
         controlReadySent: false,
+        streamId: 0,
+        presentedStream: 0,
+        requireFrameAck: false,
+        switchingScreen: false,
+        pendingDisplay: None,
+        nextControlRetry: startedAt,
         viewerSupportsAbsCaptureTime: false,
         disconnectedSince: None,
         stats: StatsAccumulator::new(startedAt),
@@ -1986,13 +2595,14 @@ pub fn runSessionWorker() -> i32 {
             break;
         }
 
-        // 2. 消费采集线程生命周期事件（Ready / DisplayChanged / FatalError）与光标增量更新。
+        // 2. 消费采集线程失效与错误事件与光标增量更新。
         if state.drainCaptureEvents() {
             didWork = true;
         }
         if state.exitReason.is_some() {
             break;
         }
+        state.flushDisplayState();
         if state.pumpCursor(Instant::now()) {
             didWork = true;
         }

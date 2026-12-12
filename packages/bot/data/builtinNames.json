@@ -5,6 +5,7 @@
     "biliEyes",
     "browser",
     "canvas",
+    "documents",
     "ffmpeg",
     "files",
     "fishPet",
@@ -25,6 +26,7 @@
     "audioGenerationNode",
     "audioNode",
     "director3dNode",
+    "fileNode",
     "frameAnalysisNode",
     "imageGenerationNode",
     "imageNode",
@@ -34,10 +36,14 @@
   ],
   "ext": [
     "ext-canvasNode",
+    "ext-excel",
     "ext-image",
     "ext-md",
     "ext-media",
-    "ext-txt"
+    "ext-pdf",
+    "ext-ppt",
+    "ext-txt",
+    "ext-word"
   ],
   "skill": [
     "canvas",

@@ -989,8 +989,9 @@ impl LocalWorkspaceStore {
             "本地所有者",
             now,
         )?;
+        let created = Self::readDocFromConn(&tx, &id)?;
         tx.commit()?;
-        Self::readDocFromConn(&conn, &id)
+        Ok(created)
     }
 
     pub fn updateDoc(&self, docId: &str, input: UpdateDocInput) -> WorkResult<DocumentRecord> {
@@ -1009,7 +1010,7 @@ impl LocalWorkspaceStore {
             .unwrap_or(&current.title)
             .to_owned();
         let nextMd = input.contentMd.unwrap_or_else(|| current.contentMd.clone());
-        let nextContentJson = if input.contentJson.is_some() {
+        let nextContentJson = if input.contentJson.is_some() || nextMd != current.contentMd {
             input.contentJson
         } else {
             current.contentJson.clone()
@@ -1071,8 +1072,9 @@ impl LocalWorkspaceStore {
             "本地所有者",
             now,
         )?;
+        let saved = Self::readDocFromConn(&tx, docId)?;
         tx.commit()?;
-        Self::readDocFromConn(&conn, docId)
+        Ok(saved)
     }
 
     pub fn verifyDoc(
@@ -1124,6 +1126,7 @@ impl LocalWorkspaceStore {
             return Err(docConflictError(&latest));
         }
         tx.execute("DELETE FROM documentsFts WHERE docId = ?1", params![docId])?;
+        tx.execute("DELETE FROM docLocks WHERE docId = ?1", params![docId])?;
         tx.commit()?;
         Ok(())
     }
@@ -1152,19 +1155,23 @@ impl LocalWorkspaceStore {
     pub fn restoreDocRevision(
         &self,
         docId: &str,
-        targetRevision: i64,
+        targetRevision: &Value,
         expectedRevision: i64,
         authorId: Option<&str>,
     ) -> WorkResult<DocumentRecord> {
-        let (title, contentMd) = {
+        let (title, contentMd, revision) = {
             let conn = self.conn()?;
-            conn.query_row(
-                "SELECT title, contentMd FROM docRevisions WHERE docId = ?1 AND revision = ?2",
-                params![docId, targetRevision],
-                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
-            )
-            .optional()?
-            .ok_or_else(|| WorkError::notFound("指定的历史版本快照不存在"))?
+            // 字符串只匹配快照 ID，即使全是数字。另一项绑定 NULL，避免 SQLite 隐式转换。
+            let mut stmt = conn.prepare(
+                "SELECT title, contentMd, revision FROM docRevisions WHERE docId = ?1 AND (id = ?2 OR revision = ?3) LIMIT 2",
+            )?;
+            let mut rows = stmt.query(params![docId, targetRevision.as_str(), targetRevision.as_i64()])?;
+            let row = rows.next()?.ok_or_else(|| WorkError::notFound("指定的历史版本快照不存在"))?;
+            let snapshot = (row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?);
+            if rows.next()?.is_some() {
+                return Err(WorkError::conflict("AMBIGUOUS_REVISION", "存在同号历史快照，请先核对历史记录"));
+            }
+            snapshot
         };
         self.updateDoc(
             docId,
@@ -1172,9 +1179,9 @@ impl LocalWorkspaceStore {
                 expectedRevision,
                 title: Some(title),
                 contentMd: Some(contentMd),
-                contentJson: None,
+                contentJson: Some(serde_json::json!({})),
                 meta: None,
-                changeSummary: Some(format!("从历史版本 r{targetRevision} 恢复")),
+                changeSummary: Some(format!("从历史版本 r{revision} 恢复")),
                 authorId: authorId.map(str::to_owned),
             },
         )
@@ -1186,31 +1193,56 @@ impl LocalWorkspaceStore {
         holderId: &str,
         holderName: &str,
         ttlSeconds: i64,
+        force: bool,
+        acquiredAt: Option<i64>,
     ) -> WorkResult<DocLockRecord> {
         let conn = self.conn()?;
-        let acquiredAt = nowEpochMs();
-        let expiresAt = acquiredAt + ttlSeconds.clamp(10, 300) * 1000;
-        conn.execute(
-            "INSERT INTO docLocks (docId, holderId, holderName, acquiredAt, expiresAt) VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(docId) DO UPDATE SET holderId = excluded.holderId, holderName = excluded.holderName, acquiredAt = excluded.acquiredAt, expiresAt = excluded.expiresAt",
-            params![docId, holderId, holderName, acquiredAt, expiresAt],
-        )?;
-        Ok(DocLockRecord {
-            docId: docId.to_owned(),
-            holderId: holderId.to_owned(),
-            holderName: holderName.to_owned(),
-            acquiredAt,
-            expiresAt,
-        })
+        let now = nowEpochMs();
+        let expiresAt = now + ttlSeconds.clamp(10, 300) * 1000;
+        let readLock = |row: &rusqlite::Row<'_>| {
+            Ok(DocLockRecord {
+                docId: docId.to_owned(),
+                holderId: holderId.to_owned(),
+                holderName: row.get(0)?,
+                acquiredAt: row.get(1)?,
+                expiresAt: row.get(2)?,
+            })
+        };
+        let lock = if let Some(generation) = acquiredAt {
+            conn.query_row(
+                "UPDATE docLocks SET expiresAt = max(expiresAt, ?1)
+                 WHERE docId = ?2 AND holderId = ?3 AND acquiredAt = ?4 AND expiresAt > ?5
+                   AND EXISTS (SELECT 1 FROM documents WHERE id = ?2 AND deletedAt IS NULL)
+                 RETURNING holderName, acquiredAt, expiresAt",
+                params![expiresAt, docId, holderId, generation, now],
+                readLock,
+            )
+        } else {
+            conn.query_row(
+                "INSERT INTO docLocks (docId, holderId, holderName, acquiredAt, expiresAt)
+                 SELECT id, ?2, ?3, ?4, ?5 FROM documents WHERE id = ?1 AND deletedAt IS NULL
+                 ON CONFLICT(docId) DO UPDATE SET holderId = excluded.holderId, holderName = excluded.holderName,
+                   acquiredAt = max(docLocks.acquiredAt + 1, excluded.acquiredAt), expiresAt = excluded.expiresAt
+                 WHERE docLocks.expiresAt <= excluded.acquiredAt OR ?6
+                 RETURNING holderName, acquiredAt, expiresAt",
+                params![docId, holderId, holderName, now, expiresAt, force],
+                readLock,
+            )
+        }.optional()?;
+        if let Some(lock) = lock {
+            return Ok(lock);
+        }
+        Self::readDocFromConn(&conn, docId)?;
+        Err(WorkError::conflict("LOCK_LOST", "编辑锁已变更或过期，请重新获取"))
     }
 
-    pub fn releaseDocLock(&self, docId: &str, holderId: &str) -> WorkResult<()> {
+    pub fn releaseDocLock(&self, docId: &str, holderId: &str, acquiredAt: i64) -> WorkResult<bool> {
         let conn = self.conn()?;
-        conn.execute(
-            "DELETE FROM docLocks WHERE docId = ?1 AND holderId = ?2",
-            params![docId, holderId],
+        let changed = conn.execute(
+            "UPDATE docLocks SET expiresAt = 0 WHERE docId = ?1 AND holderId = ?2 AND acquiredAt = ?3 AND expiresAt > ?4",
+            params![docId, holderId, acquiredAt, nowEpochMs()],
         )?;
-        Ok(())
+        Ok(changed == 1)
     }
 
     pub fn search(
@@ -1522,7 +1554,7 @@ impl LocalWorkspaceStore {
                 return Err(docConflictError(&current));
             }
             let affected = tx.execute(
-                "UPDATE documents SET title = ?1, contentMd = ?2, metaJson = ?3, revision = revision + 1, updatedBy = ?4, updatedAt = ?5 WHERE id = ?6 AND revision = ?7 AND deletedAt IS NULL",
+                "UPDATE documents SET title = ?1, contentMd = ?2, contentJson = NULL, metaJson = ?3, revision = revision + 1, updatedBy = ?4, updatedAt = ?5 WHERE id = ?6 AND revision = ?7 AND deletedAt IS NULL",
                 params![
                     &finalTitle,
                     &finalMd,

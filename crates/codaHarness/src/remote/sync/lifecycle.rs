@@ -140,7 +140,7 @@ impl RemoteHub {
         Ok(())
     }
 
-    fn lockBinding(&self, rt: &Arc<Runtime>) -> Result<(), RemoteError> {
+    pub(super) fn lockBinding(&self, rt: &Arc<Runtime>) -> Result<(), RemoteError> {
         if rt.lock.lock().is_some() {
             return Ok(());
         }
@@ -357,7 +357,16 @@ impl RemoteHub {
         let rt = self.runtimeFor(bindingId)?;
         rt.abortTasks();
         let _op = rt.op.lock().await;
+        self.deleteBindingLocal(&rt)?;
         *rt.lock.lock() = None;
+        self.clearBindingRemote(&rt.binding()).await;
+        Ok(())
+    }
+
+    /// 调用者已停后台任务并持有 rt.op。跨 App 绑定锁由调用者在删除绑定或完成归档后释放。
+    pub(super) fn deleteBindingLocal(&self, rt: &Runtime) -> Result<(), RemoteError> {
+        let bindingId = rt.id.as_str();
+        self.runtimeFor(bindingId)?;
         self.sync.store.remove(bindingId)?;
         self.sync.forget(bindingId);
         let b = rt.binding();
@@ -367,11 +376,15 @@ impl RemoteHub {
         }
         let _ = std::fs::remove_dir_all(&rt.dir);
         self.streams.broadcast(Event::SyncRemoved { bindingId: bindingId.to_owned() });
+        Ok(())
+    }
+
+    pub(super) async fn clearBindingRemote(&self, b: &SyncBinding) {
+        let bindingId = &b.bindingId;
         if self.connections.epoch(&b.hostId).is_some() {
             let script = format!("rm -rf -- \"{cacheRootExpr}/sync/{bindingId}\" \"{cacheRootExpr}/sync/{bindingId}.marker\" \"{cacheRootExpr}/sync/{bindingId}.marker.new\"\nexit 0\n");
             let _ = runSh(self, &b.hostId, &script, None, Duration::from_secs(20)).await;
         }
-        Ok(())
     }
 
     pub(crate) async fn pauseBindingImpl(&self, bindingId: &str) -> Result<SyncStatus, RemoteError> {

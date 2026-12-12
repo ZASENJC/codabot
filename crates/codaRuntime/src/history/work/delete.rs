@@ -253,6 +253,9 @@ pub fn deleteMessages(
                     .link("messageId")
                     .is_some_and(|v| removed.contains(v.as_str())),
                 Some("codaPermissionAnswer") => toolRows.contains(id),
+                Some("codaToolStart" | "codaToolDecision") => r
+                    .link("intentId")
+                    .is_some_and(|intent| removed.contains(intent.as_str())),
                 Some("codaTiming") => timingChanged,
                 _ => false,
             },

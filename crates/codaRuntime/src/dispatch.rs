@@ -185,6 +185,10 @@ impl NativeDispatch {
             read("x-coda-lease").map(str::to_owned),
             self.locale.clone(),
         );
+        context.localDesktopPage = matches!(context.source, RequestSource::Local)
+            && localOwner
+            && read("x-coda-desktop") == Some("1")
+            && !headers.contains_key("x-coda-agent-operation");
         context.language = Some(language.clone());
         let route = Route::lookup(
             request.method(),

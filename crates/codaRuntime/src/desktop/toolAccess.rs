@@ -1,6 +1,6 @@
 //! 在实际调用时从同一个桌面实例装配工具服务，后台和管理调用没有该入口。
 use super::DesktopHost;
-#[cfg(any(feature = "harness", feature = "work"))]
+#[cfg(any(feature = "harness", feature = "work", feature = "docsSession"))]
 use crate::plugins::hostFailure;
 use crate::plugins::toolAccess::ToolAccess;
 #[cfg(feature = "work")]
@@ -10,14 +10,32 @@ use crate::{
     workspaceCollab::{HostCfDeployCardBridge, HostWorkspaceOpener},
     workspaceToolkit::WorkspaceCaller,
 };
-#[cfg(any(feature = "harness", feature = "work"))]
+#[cfg(any(feature = "harness", feature = "work", feature = "docsSession"))]
 use coda_contracts::HostFailure;
 #[cfg(feature = "work")]
 use coda_work::{WorkResult, WorkspaceToolContext};
-#[cfg(any(feature = "harness", feature = "work"))]
+#[cfg(any(feature = "harness", feature = "work", feature = "docsSession"))]
 use std::sync::Arc;
 
 impl ToolAccess for DesktopHost {
+    #[cfg(feature = "docsSession")]
+    fn docsManager(&self) -> Result<Arc<coda_docs::session::DocSessionManager>, HostFailure> {
+        if self.isMobile() {
+            return Err(hostFailure(
+                400,
+                "UNSUPPORTED_PLATFORM",
+                "当前平台不支持原生文档引擎工具",
+            ));
+        }
+        let router = self
+            .operationRouter()
+            .ok_or_else(|| hostFailure(503, "SERVICE_UNAVAILABLE", "文档会话管理器未就绪"))?;
+        let active = router
+            .enter()
+            .map_err(|err| hostFailure(503, "SERVICE_UNAVAILABLE", err.message))?;
+        Ok(active.target.docsManager())
+    }
+
     #[cfg(feature = "bot")]
     fn permissions(&self) -> crate::permissionConnector::PermissionContext {
         self.permissionContext()

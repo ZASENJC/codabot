@@ -10,7 +10,7 @@ import type {
   NewsEditionSummaryDto,
   NewsItemDto,
 } from "./bindings";
-import { beijingDay, beijingHour, bumpCacheVersion, getMeta, setMeta, toNewsItemDto } from "./sources";
+import { beijingDay, beijingMinuteOfDay, bumpCacheVersion, getMeta, setMeta, toNewsItemDto } from "./sources";
 
 const sectionTitles: Record<NewsEditionSectionKey, string> = {
   headline: "今日头条",
@@ -18,6 +18,12 @@ const sectionTitles: Record<NewsEditionSectionKey, string> = {
   funToys: "今日好玩开源玩具",
   communityBuzz: "社区热议 & 科技梗",
 };
+
+// OF-D3 每日 AI 简报官方 RSS 源（橘鸦 AI 早报、TLDR AI）：每期早晚报最多各收最新 1 条并优先排入「今日头条」，
+// 避免因日期零点 pubDate（如 TLDR AI 00:00 UTC）或高频源刷屏被挤出早晚报。
+export const dailyBriefingSourceIds: readonly string[] = ["src_juya_daily", "src_tldr_ai"];
+const dailyBriefingSourceSet = new Set<string>(dailyBriefingSourceIds);
+const maxPerSourcePerSection = 2;
 
 function dedupCandidates(rows: ItemRow[]): NewsItemDto[] {
   const seenCluster = new Set<string>();
@@ -42,20 +48,61 @@ export function buildEditionSections(candidates: NewsItemDto[]): NewsEditionSect
     communityBuzz: [],
   };
 
+  // OF-D3 一期一条：每个每日 AI 简报源仅保留最新 1 期（按 publishedAt 优先，其次 hotScore）。
+  const latestDailyBriefing = new Map<string, NewsItemDto>();
+  for (const item of candidates) {
+    if (!dailyBriefingSourceSet.has(item.sourceId)) continue;
+    const prev = latestDailyBriefing.get(item.sourceId);
+    if (
+      !prev ||
+      item.publishedAt > prev.publishedAt ||
+      (item.publishedAt === prev.publishedAt && item.hotScore > prev.hotScore)
+    ) {
+      latestDailyBriefing.set(item.sourceId, item);
+    }
+  }
+  const latestBriefingIds = new Set(Array.from(latestDailyBriefing.values(), item => item.id));
+  const eligibleCandidates = candidates.filter(
+    item => !dailyBriefingSourceSet.has(item.sourceId) || latestBriefingIds.has(item.id),
+  );
+
+  for (const sourceId of dailyBriefingSourceIds) {
+    if (buckets.headline.length >= 3) break;
+    const item = latestDailyBriefing.get(sourceId);
+    if (!item || picked.has(item.id)) continue;
+    picked.add(item.id);
+    buckets.headline.push(item);
+  }
+
   const pickInto = (
     key: NewsEditionSectionKey,
     limit: number,
     predicate: (item: NewsItemDto) => boolean,
     sortByFun = false,
   ) => {
-    const pool = candidates.filter(item => !picked.has(item.id) && predicate(item));
+    const pool = eligibleCandidates.filter(item => !picked.has(item.id) && predicate(item));
     if (sortByFun) {
       pool.sort((a, b) => b.funScore - a.funScore || b.hotScore - a.hotScore);
     }
+    const sourceCounts = new Map<string, number>();
+    for (const existing of buckets[key]) {
+      sourceCounts.set(existing.sourceId, (sourceCounts.get(existing.sourceId) ?? 0) + 1);
+    }
     for (const item of pool) {
       if (buckets[key].length >= limit) break;
+      const count = sourceCounts.get(item.sourceId) ?? 0;
+      if (count >= maxPerSourcePerSection) continue;
       picked.add(item.id);
       buckets[key].push(item);
+      sourceCounts.set(item.sourceId, count + 1);
+    }
+    if (buckets[key].length < limit) {
+      for (const item of pool) {
+        if (buckets[key].length >= limit) break;
+        if (picked.has(item.id)) continue;
+        picked.add(item.id);
+        buckets[key].push(item);
+      }
     }
   };
 
@@ -88,10 +135,10 @@ export function buildEditionSections(candidates: NewsItemDto[]): NewsEditionSect
     buckets.funToys.length +
     buckets.communityBuzz.length;
 
-  const targetMin = Math.min(candidates.length, 10);
+  const targetMin = Math.min(eligibleCandidates.length, 10);
   const targetMax = 12;
   const order: NewsEditionSectionKey[] = ["headline", "modelsTools", "funToys", "communityBuzz"];
-  for (const item of candidates) {
+  for (const item of eligibleCandidates) {
     if (countAll() >= targetMax) break;
     if (countAll() >= targetMin && order.every(key => buckets[key].length >= 2)) break;
     if (picked.has(item.id)) continue;
@@ -165,6 +212,26 @@ export async function composeAndSaveEdition(
     }
   }
 
+  const briefingWindowStart = now - 80 * 3_600_000;
+  const briefingRows = await db
+    .prepare(
+      `SELECT * FROM items
+       WHERE sourceId IN ('src_juya_daily', 'src_tldr_ai')
+         AND publishedAt >= ?1
+       ORDER BY publishedAt DESC
+       LIMIT 10`,
+    )
+    .bind(briefingWindowStart)
+    .all<ItemRow>();
+
+  const latestBriefingRows: ItemRow[] = [];
+  const seenBriefingSource = new Set<string>();
+  for (const row of briefingRows.results) {
+    if (seenBriefingSource.has(row.sourceId)) continue;
+    seenBriefingSource.add(row.sourceId);
+    latestBriefingRows.push(row);
+  }
+
   const windowStart = now - 36 * 3_600_000;
   const recentRows = await db
     .prepare(
@@ -176,7 +243,7 @@ export async function composeAndSaveEdition(
     .bind(windowStart)
     .all<ItemRow>();
 
-  let candidates = dedupCandidates(recentRows.results);
+  let candidates = dedupCandidates([...latestBriefingRows, ...recentRows.results]);
   if (candidates.length < 12) {
     const fallbackRows = await db
       .prepare(
@@ -185,7 +252,7 @@ export async function composeAndSaveEdition(
          LIMIT 60`,
       )
       .all<ItemRow>();
-    candidates = dedupCandidates(fallbackRows.results);
+    candidates = dedupCandidates([...latestBriefingRows, ...fallbackRows.results]);
   }
 
   if (candidates.length === 0) return null;
@@ -240,26 +307,33 @@ export async function composeAndSaveEdition(
   return edition;
 }
 
+// 早报北京时间 10:15（橘鸦 AI 早报约 9:30 发布，赶得上当天早报），晚报 18:15；与 wrangler.jsonc 的 crons 保持一致。
+export const amFreezeCron = "15 2 * * *";
+export const pmFreezeCron = "15 10 * * *";
+const amFreezeMinuteBjt = 10 * 60 + 15;
+const pmFreezeMinuteBjt = 18 * 60 + 15;
+
 export async function maybeFreezeDueEditions(
   db: D1Database,
   cronExpr: string | undefined,
   now: number,
   degradedHint = false,
 ): Promise<void> {
-  if (cronExpr === "15 0 * * *") {
+  if (cronExpr === amFreezeCron) {
     await composeAndSaveEdition(db, "am", now, false, degradedHint);
     return;
   }
-  if (cronExpr === "15 10 * * *") {
+  if (cronExpr === pmFreezeCron) {
     await composeAndSaveEdition(db, "pm", now, false, degradedHint);
     return;
   }
 
-  const hourBjt = beijingHour(now);
-  if (hourBjt >= 8) {
+  // 定时冻结漏跑时由 30 分钟抓取补上，按分钟比较，避免整点抓取抢在 :15 之前冻结。
+  const minuteBjt = beijingMinuteOfDay(now);
+  if (minuteBjt >= amFreezeMinuteBjt) {
     await composeAndSaveEdition(db, "am", now, false, degradedHint);
   }
-  if (hourBjt >= 18) {
+  if (minuteBjt >= pmFreezeMinuteBjt) {
     await composeAndSaveEdition(db, "pm", now, false, degradedHint);
   }
 }

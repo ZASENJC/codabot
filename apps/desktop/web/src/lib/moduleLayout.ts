@@ -80,12 +80,18 @@ function loadLayout(): LayoutNode | null {
 export const savedLayout = loadLayout();
 
 export const splitLayout = shallowRef<LayoutNode | null>(null);
+// 更新中只忽略临时布局，不用 watch.pause/resume，避免取消时补写最后一次收缩。
+let preparingUpdate = false;
+export function setLayoutUpdating(value: boolean) {
+  preparingUpdate = value;
+}
 watch(splitLayout, root => {
+  if (preparingUpdate) return;
   try {
     if (root?.kind === "split") localStorage.setItem(storageKey, JSON.stringify({ version: storageVersion, root }));
     else localStorage.removeItem(storageKey);
   } catch { /* 只在本次会话生效 */ }
-});
+}, { flush: "sync" });
 
 export const isSplit = computed(() => splitLayout.value?.kind === "split");
 export const paneModules = computed<PaneModule[]>(() => collectModules(splitLayout.value));

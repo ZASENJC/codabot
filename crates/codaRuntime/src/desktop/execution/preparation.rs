@@ -296,12 +296,10 @@ impl Execution {
         &self,
         ctx: &RequestContext,
         opts: &DriveOptions<'_>,
-        slot: &HistorySlot<'_>,
+        directory: HistoryDirectory,
         profile: &Profile,
-        isChild: bool,
-        cancel: &CancellationToken,
+        resumed: Option<WorkChild>,
     ) -> Result<(Delegation, Option<HistoryReader>)> {
-        let (directory, _) = self.directory(ctx)?;
         let children = Arc::new(Children::new(
             Parent::Turn(self.own.clone()),
             ctx.clone(),
@@ -313,7 +311,7 @@ impl Execution {
             return Ok((child.routing.withHost(children), None));
         }
         let top = matches!(profile.entry(), ProfileEntry::Work { child: false, .. })
-            && !isChild
+            && resumed.is_none()
             && profile.ownerContext();
         let reader = top.then(HistoryReader::new);
         let mut route = Delegation::work(
@@ -331,9 +329,8 @@ impl Execution {
             route = route.withHistory(reader.clone());
         }
         route = route.withWorkTopLevel(top);
-        if isChild {
-            let resumed = slot.withRef(|history| Ok(WorkChild::resume(history, cancel)?))?;
-            route = route.withChild(resumed)?;
+        if let Some(child) = resumed {
+            route = route.withChild(child)?;
         }
         Ok((route, reader))
     }
@@ -355,8 +352,21 @@ impl Execution {
         )?
         .scope("")?;
         let attachments = slot.content(&files, &opts)?;
-        let (sessionId, workView) =
-            slot.withRef(|history| Ok((history.id().to_owned(), history.work()?)))?;
+        // startResend 在切叶前已核实原分支，此处持锁核实本次实际运行的叶。
+        let (sessionId, workView, persisted) = slot.withRef(|history| {
+            let work = history.work()?;
+            let gate = work.recoveryGate(history.leaf())?;
+            // 同一段内主人不能更改决议。子代理只共享防重指纹，不持有决议或许可。
+            self.replayGate.get_or_init(|| Arc::new(gate));
+            Ok((history.id().to_owned(), work, history.file().is_some()))
+        })?;
+        let (directory, _) = self.directory(ctx)?;
+        if child.is_none() && let Some(parent) = workView.parentSession() {
+            let _ = self.parentRecovery.set(ParentRecovery::new(&directory, parent));
+        }
+        if let Some(guard) = self.parentRecovery.get() {
+            guard.check()?;
+        }
         let target = RunTarget {
             sessionId,
             runId: Uuid::new_v4().to_string(),
@@ -396,14 +406,13 @@ impl Execution {
         self.childFile.store(isChild, Ordering::Release);
         let (resource, botFile) = self.turnResources(ctx, opts.request, &workView, &policy)?;
         let pages = self.pages(ctx, signals, &resource.profile, &target, tx.clone());
-        let (delegated, parentHistory) = self.delegation(
-            ctx,
-            &opts,
-            &slot,
-            &resource.profile,
-            isChild,
-            &signals.cancelled,
-        )?;
+        let resumed = if child.is_none() && isChild {
+            Some(slot.withRef(|history| Ok(WorkChild::resume(history, &signals.cancelled)?))?)
+        } else {
+            None
+        };
+        let (delegated, parentHistory) =
+            self.delegation(ctx, &opts, directory, &resource.profile, resumed)?;
         let showGoal = !isChild
             && child.is_none()
             && resource.profile.ownerContext()
@@ -493,6 +502,38 @@ impl Execution {
             tx.clone(),
         );
         host.route = Some(delegated);
+        host.goal = opts.goalHandle.take();
+        host.parentRecovery = self.parentRecovery.get().cloned();
+        if child.is_some() || isChild {
+            host.inheritedReplay = self.replayGate.get().cloned();
+        }
+        host.tracksRecovery = persisted
+            && child.is_none()
+            && !isChild
+            && !self.host.isMobile()
+            && !self.file.contains('/')
+            && !self.host.isGroupBotFile(&self.file);
+        #[cfg(feature = "harness")]
+        {
+            // 目标续轮可能复用上一轮的 Profile。只接收本次桌面页面直接提交的普通工作区消息。
+            host.allowReadPair = host.tracksRecovery
+                && parentHistory.is_some()
+                && resource.profile.hasHarnessShell()
+                && resource.profile.hasQuestion()
+                && ctx.localDesktopPage
+                && ctx.lease.as_deref().is_some_and(|id| !id.is_empty())
+                && host.goal.is_none()
+                && linkTurn.is_none()
+                && opts.request.is_some_and(|request| {
+                    request.entry == Entry::Work
+                        && request.background.is_none()
+                        && request.input.harness
+                        && request.input.linkMessageId.is_none()
+                        && request.input.goal.is_none()
+                        && request.input.resendFrom.is_none()
+                })
+                && crate::productState::isHarnessEnabled(&self.host.data);
+        }
         host.extraction = if isForkChild || continuation {
             None
         } else if let Some(qq) = resource.qqChat {

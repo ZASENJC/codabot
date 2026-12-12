@@ -21,7 +21,7 @@
 
 1. **目标由主人建、续跑由主人触发**：建立目标只能经主人在界面上显式确认；每一段自动续跑都由主人的一次显式操作（建目标并发送，或点「继续」）拉起，宿主不会因为磁盘上残留的目标状态、重发或普通消息而自行续跑。
 2. **宿主权威驱动、模型权限最小**：续跑循环、预算与状态迁移全部在 Rust 宿主（`crates/codaRuntime`）执行；模型只能经一个 `updateGoal` 工具报告 `complete` 或 `blocked`，不能建目标、改目标、改预算或续命。
-3. **每段续跑成本有硬上限**：每次显式触发授权的续跑轮数与模型请求总数都有上限，超出即停，不存在跨多次触发累计放大的情况。
+3. **每段运行都有次数上限**：每次显式触发授权的续跑轮数与主会话生成尝试总数都有上限，超出即停。请求次数不能用作金额上限。
 
 ### 1.2 关键立项决策（`G-D1`～`G-D13`）
 
@@ -33,12 +33,12 @@
 | `G-D4` | 模型工具面最小化 | 只新增一个宿主工具 `updateGoal`，`action` 仅 `complete` / `blocked`，只在续跑模式的回合内可见；不提供 `createGoal`、`getGoal`，目标当前内容经运行时上下文与续跑提示给出 | §3.2、§5.3 |
 | `G-D5` | 状态与分支一致性 | 目标变更以只追加的 C3 v2 自定义行 `codaSessionGoal` 写入会话文件，按当前分支归约；同一 `goalId` 只要全文件任一分支出现终态行即视为终态，重发切分支不能让已完成或已终止的目标复活 | §3.3、§3.4 |
 | `G-D6` | 运行时上下文只放稳定内容 | `codaRuntimeContext` 里只放 `goalId` 与 `objective`（只在建立或终结时变化）；轮次、剩余预算等每轮都变的进度写进当轮续跑提示，不进运行时上下文，避免每轮追加新的上下文行 | §3.4、§4.3 |
-| `G-D7` | 每段续跑的成本上限 | 每次显式触发授权一段续跑：轮数上限 `maxGoalRounds`（缺省 `8`，可选 `1–30`）与模型请求总数上限 `maxGoalRequests`（缺省 `128`）；每轮的 `maxRequests` 取 `min(64, 剩余请求预算)`。另有空转熔断：连续 `3` 轮没有任何非只读工具成功执行即停，只读判定用 `packages/bot` 导出的显式白名单 `readOnlyTools`（`bash` 一律算非只读）。G1 不加按 token 计的上限 | §4.2 |
+| `G-D7` | 每段运行的次数上限 | 每次显式触发授权一段运行，续跑轮数上限 `maxGoalRounds`（缺省 `8`，可选 `1–30`），含首轮的主会话生成尝试上限 `maxGoalRequests` 为 `128`。每轮的 `maxRequests` 取 `min(64, 剩余请求预算)`。连续 `3` 轮没有任何非只读工具成功执行即停，只读判定用 `packages/bot` 导出的显式白名单 `readOnlyTools`（`bash` 一律算非只读）。G1 不加按 token 计的上限 | §4.2 |
 | `G-D8` | 运行中不接受控制写入 | 续跑进行中（含轮间窗口）对目标的 HTTP 写入一律返回 `409 GOAL_RUNNING`；暂停就是停止当前回复（Bot 与 Work 手动点「停止」均发 `stop: true` 记 `userStopped`，Work 断页/离开则中止流记 `pageDetached`），循环退出时由执行器自己写 `paused`。Bot 轮间窗口的插话沿用现有 409，作为已知限制，前端不自动重试 | §4.4、§7.1 |
 | `G-D9` | 权限审查与污点 | 每轮新建 `TurnApproval`，不继承上一轮「本轮都允许」；续跑提示不写入 `ownerWords`，只有主人在当轮的实时插话按现有 `pushOwnerWords` 记入；一段续跑内某轮带污点后，后续各轮的 `TurnApproval` 以带污点状态开始，直到这段续跑结束；初始污点经 `ApprovalOptions.initialGuard`（`InitialTurnGuard`，与 `subagentFork` 分叉子回合共用）传入，不另写一份 | §5.2 |
 | `G-D10` | 断页、停止与重启 | Bot 单聊断页沿用现行规则在后台继续；Work / Harness / Science 断页即中止（`TurnSignals::detach`）并暂停。主人停止一律暂停。应用退出或崩溃后不自动续跑：磁盘上残留的 `active` 在读取时投影为「已中断」，只能由主人点「继续」或「终止」 | §4.5 |
 | `G-D11` | 适用范围与分期 | **G1** 只做桌面本机与同账号接力的 **Coda Bot 单聊**（`BotSeat::Default` / `BotSeat::Solo` 的页面通道）；**G2** 扩展到 Work / Harness / Science 顶层会话（`Entry::Work { child: false }`）。群聊、子代理、例行任务、外部连接器、本地配对设备、Android 本机、线上 Web 一律不启用 | §6 |
-| `G-D12` | 控制面与入口 | 新增 `GET /api/agent/goal` 与 `POST /api/agent/goal`（只支持 `cancel`）两条管理路由，NDJSON 新增 `goalEvent` 帧；前端输入框上方显示单行目标条。入口不设预览开关，宿主不读任何客户端预览标志 | §7 |
+| `G-D12` | 控制面与入口 | 新增 `GET /api/agent/goal` 与 `POST /api/agent/goal`（`cancel`、`resolve`）两条管理路由，NDJSON 新增 `goalEvent` 帧；前端输入框上方显示单行目标条。入口不设预览开关，宿主不读任何客户端预览标志 | §7 |
 | `G-D13` | 一段续跑只有一个终态帧 | 整段续跑共用一条 NDJSON 流与一个 `TurnOutput`：`Execution::run` 拦截非末轮的 `done`，只在续跑循环退出时向 `TurnOutput` 交出一次；任一轮的 `error` 立即结束循环并照常下发；每轮落盘后清空 `Execution::tracker`。未带 `goal` 的单轮路径不经这层拦截，行为不变 | §4.1、§7.2 |
 
 ---
@@ -95,7 +95,7 @@ flowchart TB
 
 ### 3.1 建立目标（只经主人界面）
 
-- 主人在输入框打开「设为目标」，可选填续跑轮数上限（`1–30`，缺省 `8`），发送前弹确认框，写明「确认后 Coda 会在本会话自动连续推进，最多 N 轮、最多 M 次模型请求，可随时停止」。确认后前端发送常规回合请求，附带：
+- 主人在输入框打开「设为目标」，可选填续跑轮数上限（`1–30`，缺省 `8`），发送前弹确认框，说明本段含首轮的主会话生成尝试上限、计数范围与停止方式。确认后前端发送常规回合请求，附带：
 
 ```json
 { "goal": { "action": "start", "maxGoalRounds": 8 } }
@@ -160,7 +160,7 @@ stateDiagram-v2
 
 ### 3.4 C3 v2 持久化与运行时上下文
 
-不改 C3 规范，只新增两种宿主自定义行（与 `codaReasoning`、`codaRequestReceipt` 同级；下文按宿主追加时的 `customType` 写法描述，落盘编码由 `history` 层统一处理）。
+沿用 C3 v2，目标状态与续跑标注使用两种宿主自定义行（与 `codaReasoning`、`codaRequestReceipt` 同级；下文按宿主追加时的 `customType` 写法描述，落盘编码由 `history` 层统一处理）。
 
 1. **目标快照行 `codaSessionGoal`**：建立、每段开始（`resumed`）、每轮开始（`roundStarted`）、循环退出（`paused`）、终态与终止时追加完整快照：
 
@@ -192,7 +192,7 @@ stateDiagram-v2
 ```
 
    - `revision` 每写一行加 1，只用于界面防旧（`resume` / `cancel` 时核对）。`segment*` 是本段已用的轮数与请求数，每次 `resume` 归零；`totalRounds` 只作展示。
-   - **归约**：沿当前分支 `branch(leaf)` 反向找到最后一条合法 `codaSessionGoal` 行；再检查全文件是否有同 `goalId` 的终态行，有则以终态为准（`G-D5`；从更早消息重发后只能新建目标）。
+   - **归约**：沿当前分支 `branch(leaf)` 反向找到最后一条合法 `codaSessionGoal` 行，再检查全文件是否有同 `goalId` 的终态行，有则以最高 `revision` 的终态为准（`G-D5`，从更早消息重发后只能新建目标）。`updateGoal` 立即写入终态。此后本轮若仍有收尾生成，宿主在每次生成前追加同一终态的用量快照，保留原结论和摘要。轮末只推送一次包含最终用量的终态 `goalEvent`。
    - **分支**：`resendFrom` 切出的新分支只含分叉点之前的目标行；按上一条规则，已在其他分支终结的目标不会复活，未终结的目标在新分支上只是 `paused`（规则 1），不会因重发而续跑。
    - **删除消息**：`deleteMessages` 只把消息与关联行改写为占位，`codaSessionGoal` 行保留，删消息不改变目标状态；要放弃目标用「终止」。
 2. **续跑轮标注行 `codaGoalRound`**：每个续跑轮由宿主文本启动，`OutputHost::emit` 收到该轮 `userMessage` 时按 `messageId` 追加（与 `codaRelay` 同一写入点）：
@@ -219,6 +219,16 @@ The owner set this goal for the session. It only advances in automatic continuat
    这段只在目标建立或终结时变化，不会逐轮追加新的上下文行；静态系统提示词不改。
 
 ---
+
+### 3.5 中断后的核实与恢复
+
+桌面原生内核的持久化顶层会话在可能产生副作用的工具派发前写入 `codaToolStart`，失败即停派。归约按原始 C3 分支及 pending 读取，保留压缩边界前的证据。仅与原始意图和调用匹配的权威完成或未派发回执能自动结清。`metadata.kernel.outcome = "unknown"`、缺失回执或普通错误文字均不能证明未执行。旧记录没有开始标记时沿用原恢复逻辑。
+
+待核实的非终态目标显示为 `paused/interrupted`。普通消息、重发、自动化及目标的开始与恢复在预检时返回 `409 TOOL_RECOVERY_REQUIRED`。持有会话锁后，宿主在写入目标事件前和下一轮开始前再次核对。正在执行的调用不影响本轮正常插话。未决期间不能靠删除消息、回退、创建分支或直接恢复既存子会话绕开核实。子会话不持有原会话的决议权。
+
+主人经 §7.1 的 `resolve` 逐项追加 `codaToolDecision`。没有目标的普通会话也可核实。全部明确后，续跑仍须主人显式发起 `resume`。外部操作与本地回执无法跨系统原子提交，相同工具和参数的重复调用可以识别，改写参数或换用其他工具实现同一操作仍需主人核对。
+
+正在委派的子代理共享本轮已生效操作的防重指纹。直接重新打开旧子会话时，宿主在生成、审批和派发前重查原父链，把已生效的指纹用于同参比对。重发或回退如会移除已生效决议，返回 `409 TOOL_ALREADY_APPLIED`。主人可以从核实之后的消息继续，确需重做同一操作时可另建会话。保留全部已生效决议的重发和回退不受这项限制。
 
 ## 4. 自动续跑循环
 
@@ -279,8 +289,9 @@ sequenceDiagram
 | **主人拒绝授权** | 立即 | 当轮主人在授权卡上拒绝过 | 本轮照常收尾，`paused`（`ownerDenied`） |
 | **停止 / 断页** | 立即 | `signals.cancelled`（宿主停服除外，见 §4.5） | `paused`（`userStopped`；Work 断页为 `pageDetached`） |
 
-- 每段续跑的最坏成本是 `maxGoalRequests` 次模型请求（加上 Round 0 自身的单轮上限），与轮数上限无乘积关系；多段续跑需要主人每次显式点「继续」。
-- 本段请求数按每轮新增的 `assistant` 消息条数累计。
+- 本段上限 `maxGoalRequests` 含 Round 0，轮数上限只计后续自动轮。只有主人显式点「继续」才重置目标的本段计数。
+- 进入主会话 `Generation` 的 `complete` 时预扣一次，失败不退回。超窗重跑沿用同一轮余额，插话触发的新生成和终态收尾也占用该余额。尚未进入生成的本地预检、压缩摘要、工具内部调用、子代理与传输层内部重试均不计入。
+- 活动目标在轮界、暂停和进入终态时保存计数。宿主在活动轮中途异常退出时，只能恢复最后一次已写入的快照，按「已中断」展示。旧记录保留原值，不按助手消息数推算历史尝试。
 - 不设按 token 计的上限。
 - **只读白名单**：`autoTools` 含 `write`、`edit`、`downloadImage`、`memory` 等写工具，`reviewToolCall()` 也只返回放行结论、不返回风险类别，都不能拿来判定只读。`packages/bot/src/index.ts` 导出显式白名单 `readOnlyTools`，由 `policyAdapter.js` 的 `botToolPolicy` 操作随其他静态名单一起返回，Rust 侧 `tools.rs` 的 `BotToolPolicy` 带对应字段；宿主按工具名判定本轮成功执行的工具是否全部在白名单内。取舍：沿用 `botToolPolicy` 一次性取回静态名单，比逐调用新增 QuickJS 操作更简单，也避免在 Rust 镜像第二份名单。规则：
   - 白名单只收只读取、不改工作区与全局状态、不产生外部副作用的工具：`read`、`ls`、`glob`、`grep`、`runtimeInfo`、`getDocument`、`web_search`、`web_fetch`、`ffprobe`、媒体与音乐状态查询、`listAppOperations`、`bashOutput`、各工具组（画布、协作空间、Science、`harnessRemote` 等）的列表 / 检索 / 读取类工具，以及只与主人对话或只动会话自身的 `askUser`、`loadTools`、`todoPlan`；以 `packages/bot` 源码登记为准；
@@ -390,8 +401,15 @@ Work / Science / Harness 离开守卫、切工程确认、租约失效回调与�
 
 | 方法与路径 | 说明 | 入参 | 返回 |
 | --- | --- | --- | --- |
-| `GET /api/agent/goal` | 当前分支目标快照，叠加 `running`（仅续跑循环运行时）与 `interrupted` 投影 | `directory`、`sessionFile`、可选 `leafId` | `200 { goal \| null }` / `403` / `404` |
-| `POST /api/agent/goal` | 终止目标 | `directory`、`sessionFile`、`goalId`、`revision`、`action: "cancel"` | `200 { goal }` / `409 GOAL_RUNNING` / `409 GOAL_CONFLICT` |
+| `GET /api/agent/goal` | 当前分支目标快照，叠加 `goal.running` 与 `interrupted` 投影 | `directory`、`sessionFile`、可选 `leafId` | `200 { goal, recovery, running }` / `403` / `404` / `409` |
+| `POST /api/agent/goal` | 终止目标 | `directory`、`sessionFile`、`goalId`、`revision`、`action: "cancel"` | `200 { goal, recovery, running }` / `409 GOAL_RUNNING` / `409 GOAL_CONFLICT` |
+| `POST /api/agent/goal` | 主人核实一项中断操作 | `directory`、`sessionFile`、`action: "resolve"`、`decision` | `200 { goal, recovery, running }` / `409 GOAL_RUNNING` / `409 TOOL_RECOVERY_CONFLICT` / `413 EFBIG` |
+
+顶层 `running` 表示会话仍在运行或收尾，包含普通回合，`goal.running` 仅表示目标续跑循环正在运行。
+
+`goal` 可以为 `null`。`recovery` 是待核实数组，每项含 `sessionId`、`intentId`、`callId`、`revision`、`toolName` 和脱敏 `summary`。前三项绑定原始会话、助手意图行和工具调用。`revision` 是当前叶 ID 字符串，与目标的数字版本分开使用。运行中或查询非当前叶时返回空数组。`GET /api/agent/get` 仅投影目标状态，核实信息只经主人管理路由读取。
+
+`decision` 只接收 `sessionId`、`intentId`、`callId`、`revision`、`outcome`。宿主持有会话占有锁，在合并 pending 后重新核对当前待核实项，用原文件 SHA-256 做 CAS 追加决议。每次成功都刷新版本，双击或使用旧版本返回 `409`。`applied` 表示已生效，后续跳过相同工具、相同参数的重复调用。`notApplied` 表示未生效，允许重新规划并重新走审批。`unknown` 表示仍不确定，继续暂停。若追加这次不确定决议会挤占最终决议所需空间，宿主返回 `413 EFBIG`，保留待核实项。核实操作不发起生成、不消耗段内额度，也不自动恢复。
 
 既有接口的增量（向后兼容）：
 
@@ -424,7 +442,7 @@ Work / Science / Harness 离开守卫、切工程确认、租约失效回调与�
 1. **「设为目标」**：输入框工具区的开关，打开后发送前弹确认框（§3.1），可选轮数上限。
 2. **目标条 `components/bot/goalStatusBar.vue`**：位于 `messageInput` 上方；仅在当前分支有未终结目标或刚结束的终态时显示。单行：状态点、标签（`目标推进中 · 第 2/8 轮` / `目标已暂停 · 已达轮数上限` / `上次运行已中断` / `目标已完成`）、截断的目标摘要；运行中显示「停止」，暂停时显示「继续」「终止」。点开显示完整目标与暂停、完成或阻断说明（`goalDetailDialog.vue`）。不做目标编辑。Work / Harness 点「停止」发 `stop: true` 后，宿主等本段续跑停稳（已写 `paused`、已注销运行）才返回；前端 1.5 秒内未收到返回先中止流兜底，收到返回后读取 `GET /api/agent/goal` 更新目标条：快照仍为运行中时按有限次数退避重读（停止被拒，或停止落在预检阶段、宿主未等待即返回），已停稳时首次读取即结束；已开始新回合则不再重读。
 3. **续跑分隔条**：`messageList.vue` 命中 `message.goalRound` 时显示居中分隔条，不显示为主人气泡。
-4. **入口开放**：「设为目标」与目标条在符合条件的会话中默认显示，不设预览开关；未带 `goal` 字段的回合不受影响。前端状态集中在 `components/agent/conversation/useSessionGoal.ts`，确认弹窗为 `components/bot/goalStartDialog.vue`；正在编辑重发消息时不能打开「设为目标」。
+4. **入口开放**：「设为目标」与目标条在符合条件的会话中默认显示，不设预览开关；没有待核实项时，未带 `goal` 字段的回合沿用单轮流程。前端状态集中在 `components/agent/conversation/useSessionGoal.ts`，确认弹窗为 `components/bot/goalStartDialog.vue`；正在编辑重发消息时不能打开「设为目标」。
 
 ---
 
@@ -437,7 +455,7 @@ Work / Science / Harness 离开守卫、切工程确认、租约失效回调与�
   2. 停止、断页（Bot 后台继续、Work 暂停）、运行中终止返回 409、重启后显示「已中断」并能继续；崩溃后发普通消息仍显示「已中断」；
   3. 多轮续跑全程前端只收到一个 `done`（出错时一个 `error`）；续跑提示显示为分隔条；中途刷新不重复、不把上一轮标为运行中；
   4. 切工程、他端抢占租约、切出页面均暂停且零孤儿写入；手动停止写 `userStopped`、离页写 `pageDetached`；`WorkChild` 拿不到 `updateGoal`；配对设备 403；同账号接力只用账号模型；段内污点继承；与 `todoPlan` / `routine` 并发；
-  5. 未带 `goal` 的单轮回合、插话、重发与例行任务的帧序列与刷新行为不变。
+  5. 没有待核实项且不会移除已生效决议时，未带 `goal` 的单轮回合、插话、重发与例行任务的帧序列与刷新行为不变。
 
 ## 9. 明确不做
 

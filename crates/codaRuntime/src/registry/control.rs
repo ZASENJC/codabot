@@ -1,5 +1,5 @@
 //! 画布工具的页面控制适配，保留原有页面控制类型导出。
-use crate::interactions::CanvasCaller;
+use crate::interactions::{CanvasCaller, PageFailure};
 pub use crate::pageControl::{
     ConnectionSnapshot, ControlState, NodeToolInfo, PageControl, ProjectItem,
 };
@@ -26,9 +26,9 @@ impl CanvasCaller for PageControlCanvasCaller {
         args: Value,
         _timeout: Option<Duration>,
         cancel: &CancellationToken,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, PageFailure> {
         self.control
-            .callControl(
+            .callPage(
                 &self.connectionId,
                 Some(self.instanceId),
                 name,

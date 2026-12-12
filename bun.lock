@@ -46,6 +46,7 @@
         "@coda/asr": "workspace:*",
         "@coda/bot": "workspace:*",
         "@coda/contracts": "workspace:*",
+        "@coda/doc-editors": "workspace:*",
         "@coda/harness": "workspace:*",
         "@coda/i18n": "workspace:*",
         "@coda/identity": "workspace:*",
@@ -148,6 +149,25 @@
         "@coda/file": "workspace:*",
       },
     },
+    "packages/docEditors": {
+      "name": "@coda/doc-editors",
+      "version": "0.0.0",
+      "devDependencies": {
+        "@coda/i18n": "workspace:*",
+        "@coda/tokens": "workspace:*",
+        "@tabler/icons-vue": "^3.46.0",
+        "sass": "^1.104.0",
+        "typescript": "~6.0.3",
+        "vue": "^3.5.42",
+        "vue-tsc": "^3.3.11",
+      },
+      "peerDependencies": {
+        "@coda/i18n": "workspace:*",
+        "@coda/tokens": "workspace:*",
+        "@tabler/icons-vue": "^3.46.0",
+        "vue": "^3.5.42",
+      },
+    },
     "packages/ext/canvasNode": {
       "name": "@coda/ext-canvas-node",
       "version": "0.0.1",
@@ -160,6 +180,23 @@
         "vue-tsc": "^3.3.11",
       },
       "peerDependencies": {
+        "vue": "^3.5.42",
+      },
+    },
+    "packages/ext/excel": {
+      "name": "@coda/ext-excel",
+      "version": "0.1.0",
+      "dependencies": {
+        "@coda/ext-scaffold": "workspace:*",
+      },
+      "devDependencies": {
+        "typescript": "~6.0.3",
+        "vite": "^8.2.4",
+        "vue-tsc": "^3.3.11",
+      },
+      "peerDependencies": {
+        "@coda/doc-editors": "workspace:*",
+        "element-plus": "^2.14.5",
         "vue": "^3.5.42",
       },
     },
@@ -229,6 +266,40 @@
         "vue": "^3.5.42",
       },
     },
+    "packages/ext/pdf": {
+      "name": "@coda/ext-pdf",
+      "version": "0.1.0",
+      "dependencies": {
+        "@coda/ext-scaffold": "workspace:*",
+      },
+      "devDependencies": {
+        "typescript": "~6.0.3",
+        "vite": "^8.2.4",
+        "vue-tsc": "^3.3.11",
+      },
+      "peerDependencies": {
+        "@coda/doc-editors": "workspace:*",
+        "element-plus": "^2.14.5",
+        "vue": "^3.5.42",
+      },
+    },
+    "packages/ext/ppt": {
+      "name": "@coda/ext-ppt",
+      "version": "0.1.0",
+      "dependencies": {
+        "@coda/ext-scaffold": "workspace:*",
+      },
+      "devDependencies": {
+        "typescript": "~6.0.3",
+        "vite": "^8.2.4",
+        "vue-tsc": "^3.3.11",
+      },
+      "peerDependencies": {
+        "@coda/doc-editors": "workspace:*",
+        "element-plus": "^2.14.5",
+        "vue": "^3.5.42",
+      },
+    },
     "packages/ext/txt": {
       "name": "@coda/ext-txt",
       "version": "0.0.1",
@@ -241,6 +312,23 @@
         "vue-tsc": "^3.3.11",
       },
       "peerDependencies": {
+        "element-plus": "^2.14.5",
+        "vue": "^3.5.42",
+      },
+    },
+    "packages/ext/word": {
+      "name": "@coda/ext-word",
+      "version": "0.1.0",
+      "dependencies": {
+        "@coda/ext-scaffold": "workspace:*",
+      },
+      "devDependencies": {
+        "typescript": "~6.0.3",
+        "vite": "^8.2.4",
+        "vue-tsc": "^3.3.11",
+      },
+      "peerDependencies": {
+        "@coda/doc-editors": "workspace:*",
         "element-plus": "^2.14.5",
         "vue": "^3.5.42",
       },
@@ -533,6 +621,26 @@
         "vue": "^3.5.42",
       },
     },
+    "packages/nodes/fileNode": {
+      "name": "@coda/node-file",
+      "version": "0.0.1",
+      "dependencies": {
+        "@tabler/icons-vue": "^3.46.0",
+      },
+      "devDependencies": {
+        "@coda/contracts": "workspace:*",
+        "@coda/nodes-scaffold": "workspace:*",
+        "sass": "^1.104.0",
+        "typescript": "~6.0.3",
+        "vite": "^8.2.4",
+        "vue-tsc": "^3.3.11",
+      },
+      "peerDependencies": {
+        "@vue-flow/core": "^1.48.2",
+        "element-plus": "^2.14.5",
+        "vue": "^3.5.42",
+      },
+    },
     "packages/nodes/frameAnalysisNode": {
       "name": "@coda/node-frame-analysis",
       "version": "0.0.1",
@@ -683,6 +791,7 @@
       "version": "0.0.0",
       "dependencies": {
         "@coda/contracts": "workspace:*",
+        "@coda/doc-editors": "workspace:*",
         "@coda/i18n": "workspace:*",
         "@coda/model-icons": "workspace:*",
         "@tabler/icons-vue": "^3.46.0",
@@ -788,6 +897,7 @@
       "dependencies": {
         "@coda/asr": "workspace:*",
         "@coda/contracts": "workspace:*",
+        "@coda/doc-editors": "workspace:*",
         "@coda/ext-scaffold": "workspace:*",
         "@coda/i18n": "workspace:*",
         "@coda/model-icons": "workspace:*",
@@ -925,7 +1035,11 @@
 
     "@coda/desktop": ["@coda/desktop@workspace:apps/desktop/shell"],
 
+    "@coda/doc-editors": ["@coda/doc-editors@workspace:packages/docEditors"],
+
     "@coda/ext-canvas-node": ["@coda/ext-canvas-node@workspace:packages/ext/canvasNode"],
+
+    "@coda/ext-excel": ["@coda/ext-excel@workspace:packages/ext/excel"],
 
     "@coda/ext-image": ["@coda/ext-image@workspace:packages/ext/image"],
 
@@ -933,9 +1047,15 @@
 
     "@coda/ext-media": ["@coda/ext-media@workspace:packages/ext/media"],
 
+    "@coda/ext-pdf": ["@coda/ext-pdf@workspace:packages/ext/pdf"],
+
+    "@coda/ext-ppt": ["@coda/ext-ppt@workspace:packages/ext/ppt"],
+
     "@coda/ext-scaffold": ["@coda/ext-scaffold@workspace:packages/extScaffold"],
 
     "@coda/ext-txt": ["@coda/ext-txt@workspace:packages/ext/txt"],
+
+    "@coda/ext-word": ["@coda/ext-word@workspace:packages/ext/word"],
 
     "@coda/ffmpeg": ["@coda/ffmpeg@workspace:packages/ffmpeg"],
 
@@ -968,6 +1088,8 @@
     "@coda/node-audio-generation": ["@coda/node-audio-generation@workspace:packages/nodes/audioGenerationNode"],
 
     "@coda/node-director3d": ["@coda/node-director3d@workspace:packages/nodes/director3dNode"],
+
+    "@coda/node-file": ["@coda/node-file@workspace:packages/nodes/fileNode"],
 
     "@coda/node-frame-analysis": ["@coda/node-frame-analysis@workspace:packages/nodes/frameAnalysisNode"],
 
@@ -2355,7 +2477,11 @@
 
     "@aws-sdk/credential-provider-sso/@aws-sdk/token-providers": ["@aws-sdk/token-providers@3.1129.0", "https://registry.npmmirror.com/@aws-sdk/token-providers/-/token-providers-3.1129.0.tgz", { "dependencies": { "@aws-sdk/core": "^3.978.0", "@aws-sdk/nested-clients": "^3.997.45", "@aws-sdk/types": "^3.974.5", "@smithy/core": "^3.33.3", "@smithy/types": "^4.17.2", "tslib": "^2.6.2" } }, "sha512-Sbl3rpzQdsG4ZK2zh0JWUYyZPKKorJlVOddA2T0DVbKJFrsW8J6wgnslxxUH04+WaBMr4A1HzJZvZX0xUvkniA=="],
 
+    "@coda/doc-editors/typescript": ["typescript@6.0.3", "https://registry.npmmirror.com/typescript/-/typescript-6.0.3.tgz", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
+
     "@coda/ext-canvas-node/typescript": ["typescript@6.0.3", "https://registry.npmmirror.com/typescript/-/typescript-6.0.3.tgz", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
+
+    "@coda/ext-excel/typescript": ["typescript@6.0.3", "https://registry.npmmirror.com/typescript/-/typescript-6.0.3.tgz", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
 
     "@coda/ext-image/typescript": ["typescript@6.0.3", "https://registry.npmmirror.com/typescript/-/typescript-6.0.3.tgz", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
 
@@ -2363,9 +2489,15 @@
 
     "@coda/ext-media/typescript": ["typescript@6.0.3", "https://registry.npmmirror.com/typescript/-/typescript-6.0.3.tgz", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
 
+    "@coda/ext-pdf/typescript": ["typescript@6.0.3", "https://registry.npmmirror.com/typescript/-/typescript-6.0.3.tgz", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
+
+    "@coda/ext-ppt/typescript": ["typescript@6.0.3", "https://registry.npmmirror.com/typescript/-/typescript-6.0.3.tgz", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
+
     "@coda/ext-scaffold/typescript": ["typescript@6.0.3", "https://registry.npmmirror.com/typescript/-/typescript-6.0.3.tgz", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
 
     "@coda/ext-txt/typescript": ["typescript@6.0.3", "https://registry.npmmirror.com/typescript/-/typescript-6.0.3.tgz", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
+
+    "@coda/ext-word/typescript": ["typescript@6.0.3", "https://registry.npmmirror.com/typescript/-/typescript-6.0.3.tgz", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
 
     "@coda/harness/typescript": ["typescript@6.0.3", "https://registry.npmmirror.com/typescript/-/typescript-6.0.3.tgz", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
 
@@ -2378,6 +2510,8 @@
     "@coda/node-audio-generation/typescript": ["typescript@6.0.3", "https://registry.npmmirror.com/typescript/-/typescript-6.0.3.tgz", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
 
     "@coda/node-director3d/typescript": ["typescript@6.0.3", "https://registry.npmmirror.com/typescript/-/typescript-6.0.3.tgz", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
+
+    "@coda/node-file/typescript": ["typescript@6.0.3", "https://registry.npmmirror.com/typescript/-/typescript-6.0.3.tgz", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
 
     "@coda/node-frame-analysis/typescript": ["typescript@6.0.3", "https://registry.npmmirror.com/typescript/-/typescript-6.0.3.tgz", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
 

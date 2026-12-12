@@ -1,5 +1,6 @@
 import { inject, type Component, type InjectionKey } from "vue";
 import type { SlashActionItem } from "@coda/contracts/agent/types";
+import type { ResolvedDialogFile } from "@/lib/codaFiles";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { AgentHistory } from "./types";
 
@@ -25,6 +26,8 @@ export type AgentScope = {
   locatorHost?(): HTMLElement | undefined;
   // Harness 等带右侧检视栏的宿主：把指定受控浏览器会话在侧边栏展开显示；返回 true 表示宿主已接管。
   openBrowserInSidebar?(sessionId?: string): boolean;
+  // Coda Bot 桌面端对话页内嵌文档预览抽屉；返回 true 表示宿主已接管预览，不再外跳系统默认应用。
+  previewDocument?(file: ResolvedDialogFile, botFile?: string): boolean;
 };
 
 export const agentScopeKey: InjectionKey<AgentScope> = Symbol("agentScope");

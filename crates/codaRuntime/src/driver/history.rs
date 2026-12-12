@@ -1,5 +1,10 @@
 use super::*;
-use crate::{history::WorkHistory, steering::SteeringHistory};
+use crate::{
+    approval::ToolCall,
+    history::{RecoveryGate, WorkHistory, toolStart},
+    steering::SteeringHistory,
+};
+use coda_kernel::ToolDispatch;
 use std::sync::mpsc::{self, Sender};
 use uuid::Uuid;
 
@@ -7,6 +12,7 @@ enum Command {
     Abandon,
     View(Sender<Result<(WorkHistory, Option<String>)>>),
     Append(Option<Uuid>, Value, Sender<Result<String>>),
+    Start(String, ToolCall, Sender<Result<Arc<ToolDispatch>>>),
     Close(Sender<Result<History>>),
 }
 
@@ -15,6 +21,8 @@ enum Command {
 pub struct DriverHistory(Arc<Channel>);
 struct Channel {
     sender: Sender<Command>,
+    gate: Option<RecoveryGate>,
+    dispatch: parking_lot::Mutex<Option<Arc<ToolDispatch>>>,
     delivered: parking_lot::Mutex<std::collections::HashSet<String>>,
     initialUserDelivered: AtomicBool,
     initialUserText: parking_lot::Mutex<Option<String>>,
@@ -42,8 +50,13 @@ impl DriverHistory {
         mut doc: History,
         model: Arc<dyn e::ModelTransport>,
         tools: Arc<dyn e::ToolHost>,
+        track: bool,
     ) -> Result<(Self, Kernel)> {
         let initial = doc.work()?;
+        // 持有 Owner 期间只有本回合能追加，旧决议不变。新派发须等 Store 的 CAS 成功才能放行。
+        let gate = track
+            .then(|| initial.recoveryGate(doc.leaf()))
+            .transpose()?;
         let delivered = initial
             .branch(doc.leaf())?
             .into_iter()
@@ -69,6 +82,27 @@ impl DriverHistory {
                         Command::Abandon => return,
                         Command::View(reply) => {
                             let _ = reply.send(native.view().map_err(Into::into));
+                        }
+                        Command::Start(run, call, reply) => {
+                            let result = (|| {
+                                let session = native.sessionId();
+                                let dispatch = native.kernel().prepareDispatch(
+                                    session,
+                                    &run,
+                                    &call.toolCallId,
+                                    &call.name,
+                                    &call.params,
+                                )?;
+                                let row = toolStart(
+                                    session,
+                                    dispatch.intentId(),
+                                    &call.toolCallId,
+                                    &call.name,
+                                );
+                                native.appendToolStart(row)?;
+                                Ok(dispatch)
+                            })();
+                            let _ = reply.send(result);
                         }
                         Command::Append(id, body, reply) => {
                             let result = match id {
@@ -96,6 +130,8 @@ impl DriverHistory {
         Ok((
             Self(Arc::new(Channel {
                 sender: tx,
+                gate,
+                dispatch: Default::default(),
                 delivered: parking_lot::Mutex::new(delivered),
                 initialUserDelivered: AtomicBool::new(false),
                 initialUserText: parking_lot::Mutex::new(None),
@@ -120,6 +156,44 @@ impl DriverHistory {
     }
     pub fn append(&self, body: Value) -> Result<String> {
         self.call(|reply| Command::Append(None, body, reply))
+    }
+    pub(super) fn checkRecovery(&self) -> crate::history::Result<()> {
+        if self.0.dispatch.lock().as_ref().is_some_and(|d| !d.saved()) {
+            return Err(KernelError("TOOL_RECOVERY_REQUIRED"));
+        }
+        Ok(())
+    }
+    pub(super) fn checkCall(
+        &self,
+        call: &ToolCall,
+        effect: ToolEffect,
+        host: &dyn DriverHost,
+    ) -> crate::history::Result<()> {
+        if effect != ToolEffect::ReadOnly {
+            self.checkRecovery()?;
+        }
+        if effect == ToolEffect::External {
+            host.checkInheritedReplay(&call.name, &call.params)?;
+            if let Some(gate) = &self.0.gate {
+                gate.checkReplay(&call.name, &call.params)?;
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn start(
+        &self,
+        run: &str,
+        call: &ToolCall,
+        effect: ToolEffect,
+        host: &dyn DriverHost,
+    ) -> Result<Option<Arc<ToolDispatch>>> {
+        self.checkCall(call, effect, host)?;
+        if effect != ToolEffect::External || self.0.gate.is_none() {
+            return Ok(None);
+        }
+        let dispatch = self.call(|reply| Command::Start(run.to_owned(), call.clone(), reply))?;
+        *self.0.dispatch.lock() = Some(dispatch.clone());
+        Ok(Some(dispatch))
     }
     pub(super) fn prepareRepair(&self) {
         self.0.repairing.store(true, Ordering::Release);

@@ -334,24 +334,7 @@ pub fn locateForkRange<'a>(branch: &[&'a Value], toolCallId: &str) -> Result<For
     let leafId = expectedParent.map(str::to_owned);
 
     let lastCompact = prefix.iter().rposition(|r| r["type"] == "compaction");
-    let startIdx = match lastCompact {
-        Some(ci) => {
-            let keptId = prefix[ci]["firstKeptEntryId"].as_str();
-            let selfId = prefix[ci]["id"].as_str();
-            if keptId.is_some() && keptId == selfId {
-                ci
-            } else {
-                keptId
-                    .and_then(|id| {
-                        prefix[..ci]
-                            .iter()
-                            .position(|r| r["id"].as_str() == Some(id))
-                    })
-                    .unwrap_or(ci)
-            }
-        }
-        None => 0,
-    };
+    let startIdx = visibleStart(prefix, lastCompact);
 
     Ok(ForkRange {
         leafId,
@@ -359,6 +342,26 @@ pub fn locateForkRange<'a>(branch: &[&'a Value], toolCallId: &str) -> Result<For
         lastCompaction: lastCompact.map(|ci| ci - startIdx),
         trailingCustom,
     })
+}
+
+fn visibleStart(entries: &[&Value], lastCompaction: Option<usize>) -> usize {
+    let Some(idx) = lastCompaction.filter(|&idx| idx < entries.len()) else {
+        return 0;
+    };
+    entries[idx]["firstKeptEntryId"]
+        .as_str()
+        .filter(|id| entries[idx]["id"] != *id)
+        .and_then(|id| entries[..idx].iter().position(|row| row["id"] == id))
+        .unwrap_or(idx)
+}
+
+fn toolCalls(content: &Value) -> impl Iterator<Item = String> + '_ {
+    content
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|block| block["type"] == "toolCall")
+        .filter_map(|block| block["id"].as_str().map(str::to_owned))
 }
 
 fn isUserBoundary(row: &Value) -> bool {
@@ -441,6 +444,7 @@ struct SnapshotState {
     idMap: HashMap<String, String>,
     editableOldIds: HashMap<String, EditableKind>,
     retainedToolCallIds: HashSet<String>,
+    prunableResults: HashSet<String>,
     writtenAt: Vec<(usize, String)>,
     firstWrittenId: Option<String>,
     writtenCount: usize,
@@ -616,13 +620,7 @@ impl SnapshotState {
                         }
                         let content = msg.remove("content").unwrap_or(Value::Null);
                         let cleaned = sanitizeContent(content, ContentRole::Assistant);
-                        let toolCallIds = cleaned
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter(|b| b["type"] == "toolCall")
-                            .filter_map(|b| b["id"].as_str().map(str::to_owned))
-                            .collect();
+                        let toolCallIds = toolCalls(&cleaned).collect();
                         msg.insert("content".into(), cleaned);
                         Some(PreparedRow {
                             body,
@@ -743,12 +741,17 @@ impl SnapshotState {
                             toolCallIds: Vec::new(),
                         })
                     }
-                    "codaPermissionAnswer" => {
+                    "codaPrune" | "codaPermissionAnswer" => {
                         let callId = obj
                             .get("data")
                             .and_then(|d| d.get("toolCallId"))
                             .and_then(Value::as_str)?;
-                        if !self.retainedToolCallIds.contains(callId) {
+                        let retained = if customType == "codaPrune" {
+                            &self.prunableResults
+                        } else {
+                            &self.retainedToolCallIds
+                        };
+                        if !retained.contains(callId) {
                             return None;
                         }
                         Some(PreparedRow {
@@ -806,13 +809,49 @@ pub fn buildForkSnapshotFromRange(
 ) -> Result<ForkSnapshot> {
     let mut state = SnapshotState::default();
 
+    // 对话分支还会复制压缩前的行。裁剪边界只认模型可见的调用及结果，且同一目标以最后一次编辑为准。
+    let start = visibleStart(&range.entries, range.lastCompaction);
+    let edits: HashMap<_, _> = range.entries[start..]
+        .iter()
+        .filter(|row| {
+            row["type"] == "context_edit" && row["id"].as_str().is_some_and(|id| !id.is_empty())
+        })
+        .filter_map(|row| {
+            let replacement = row.get("replacement")?;
+            (replacement.is_null()
+                || replacement["content"].is_string()
+                || replacement["content"].is_array())
+            .then_some((row["targetId"].as_str()?, replacement))
+        })
+        .collect();
+    let mut visibleCalls = HashSet::new();
     for (idx, row) in range.entries.iter().enumerate() {
         let Some(oldId) = row["id"].as_str().filter(|s| !s.is_empty()) else {
             continue;
         };
-        let Some(prepared) = state.prepareRow(idx, row, &range.entries, range.lastCompaction, false) else {
+        let Some(prepared) =
+            state.prepareRow(idx, row, &range.entries, range.lastCompaction, false)
+        else {
             continue;
         };
+        let edit = edits.get(oldId).copied();
+        if idx >= start && row["type"] == "message" && !edit.is_some_and(Value::is_null) {
+            let message = &prepared.body["message"];
+            if message["role"] == "assistant" {
+                if let Some(edit) = edit {
+                    let content =
+                        sanitizeContent(edit["content"].clone(), ContentRole::EditAssistant);
+                    visibleCalls.extend(toolCalls(&content));
+                } else {
+                    visibleCalls.extend(prepared.toolCallIds.iter().cloned());
+                }
+            } else if message["role"] == "toolResult"
+                && let Some(id) = message["toolCallId"].as_str()
+                && visibleCalls.contains(id)
+            {
+                state.prunableResults.insert(id.to_owned());
+            }
+        }
         state.writePrepared(Some(idx), oldId, prepared, &mut writeRow)?;
     }
 

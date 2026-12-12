@@ -6,7 +6,7 @@
     </template>
     <div class="goalStartBody">
       <p class="goalStartDesc">
-        确认后 Coda 会在本会话自动连续推进，最多 {{ clampedRounds }} 轮、最多 {{ defaultMaxGoalRequests }} 次模型请求，可随时停止{{ isProject ? "；离开页面或切换工程时会自动暂停" : "" }}。
+        确认后 Coda 会在本会话最多自动续跑 {{ clampedRounds }} 轮，含首次输入共计最多 {{ defaultMaxGoalRequests }} 次主会话生成尝试（不含摘要、子代理、工具内部调用与传输重试），可随时停止{{ isProject ? "；离开页面或切换工程时会自动暂停" : "" }}。
       </p>
       <div class="goalStartObjective">{{ objective }}</div>
       <div class="goalStartLimitRow">

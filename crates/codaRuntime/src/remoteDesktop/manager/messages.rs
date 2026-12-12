@@ -271,8 +271,9 @@ impl WorkerMessages<'_> {
         }
     }
 
-    fn modeChanged(&self, mode: SessionMode, hostPausedControl: bool) -> bool {
+    fn modeChanged(&self, mode: SessionMode, controlAllowed: bool, hostPausedControl: bool) -> bool {
         let Some(summary) = self.update(|session| {
+            session.controlAllowed &= controlAllowed;
             session.mode = mode;
             if session.pinVerified {
                 session.desiredMode = mode;
@@ -503,8 +504,9 @@ impl WorkerMessages<'_> {
             WorkerToHost::PinProof { proof } => self.pinProof(proof).await,
             WorkerToHost::ModeChanged {
                 mode,
+                controlAllowed,
                 hostPausedControl,
-            } => self.modeChanged(mode, hostPausedControl),
+            } => self.modeChanged(mode, controlAllowed, hostPausedControl),
             WorkerToHost::Stats {
                 fps,
                 bitrateBps,

@@ -1,6 +1,7 @@
 import { readonly, ref } from "vue";
 import { toast } from "@/components/ui/toast";
 import { isStandaloneApp } from "@/lib/appProduct";
+import { openExternalUrl } from "@/lib/externalLinks";
 import { mobileConnection } from "@/lib/mobile";
 import { isCloudRelay, isDesktop, isRemoteConnection } from "@/lib/platform";
 import {
@@ -17,7 +18,6 @@ export type RemoteDesktopViewerTarget = {
   hostKey: string;
   hostName: string;
   initialMode?: SessionMode;
-  fallbackBrowserUrl?: string;
 };
 
 export const isRemoteDesktopHostClient = !isStandaloneApp && isDesktop && !isRemoteConnection && !isCloudRelay;
@@ -69,6 +69,16 @@ export function updateRemoteDesktopViewerHostKey(hostKey: string) {
   };
 }
 
+// Linux 外壳的页面地址只在 WebView 内有效。浏览器经线上 Web 自己的登录态重新进入接力。
+export function openBrowserRelay() {
+  const origin = import.meta.env.VITE_CODA_RELAY_WEB_ORIGIN;
+  if (!origin || !openExternalUrl(origin)) {
+    toast.warning("接力页面地址不可用");
+    return;
+  }
+  toast.info("请在浏览器登录同一账号，从「接力」选择目标电脑，再点击「远程桌面」");
+}
+
 export function openRemoteDesktopViewer(options?: Partial<RemoteDesktopViewerTarget>) {
   if (isStandaloneApp) return;
   const defaults = inferDefaultTarget();
@@ -76,7 +86,6 @@ export function openRemoteDesktopViewer(options?: Partial<RemoteDesktopViewerTar
     hostKey: options?.hostKey?.trim() || defaults.hostKey,
     hostName: options?.hostName?.trim() || defaults.hostName,
     initialMode: options?.initialMode ?? "control",
-    fallbackBrowserUrl: options?.fallbackBrowserUrl ?? defaults.fallbackBrowserUrl,
   };
   viewerOpenRef.value = true;
 }

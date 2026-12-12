@@ -8,7 +8,8 @@ import { isMobile } from "@/lib/platform";
 export type NewsState = ModuleBundleState;
 export const newsDisabled = isMobile || isWeb || import.meta.env.VITE_CODA_NEWS === "disabled";
 export const newsDownloadable = false;
-export const newsHasUnread = ref(false);
+// undefined 表示 News 尚未成功初始化；首次回报 false 同样表示模块已接管同步。
+export const newsHasUnread = ref<boolean>();
 
 const bundle = createModuleBundleState({
   prefix: "/api/news",

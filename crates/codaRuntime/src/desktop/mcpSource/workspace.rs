@@ -67,23 +67,30 @@ impl NativeMcpSource {
         let snapshot = self
             .desktop
             .catalogRoots()
-            .workspacePolicy(&ws.directory, || self.pageControl.openDocuments())
+            .workspacePolicy(
+                &ws.directory,
+                crate::desktop::catalog::documentPaths(&self.desktop),
+            )
             .map_err(|e| e.to_string())?;
         let name = call.name.to_owned();
         let args = call.args;
         let cancel = call.cancel.clone();
-        tokio::task::spawn_blocking(move || {
-            let files = WorkspaceFiles::open(grant)?;
-            let policy = snapshot.asPolicy();
-            if name == "workspaceFiles" {
-                let result = files.executeWorkspaceFiles(&args, &policy, &cancel)?;
-                return Ok(redactSecrets(&result));
-            }
-            let result = files.execute(&name, &args, &policy, &ImageOptions::default(), &cancel)?;
-            resultValue(toolResult(result).map_err(|e| e.to_string())?)
-        })
-        .await
-        .map_err(|e| e.to_string())?
+        if name == "workspaceFiles" {
+            return tokio::task::spawn_blocking(move || {
+                let files = WorkspaceFiles::open(grant)?;
+                let result = files.executeWorkspaceFiles(&args, &snapshot.asPolicy(), &cancel)?;
+                Ok(redactSecrets(&result))
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+        }
+        let files = tokio::task::spawn_blocking(move || WorkspaceFiles::open(grant))
+            .await
+            .map_err(|e| e.to_string())??;
+        let result = Arc::new(files)
+            .executeAsync(name, args, snapshot, ImageOptions::default(), cancel)
+            .await?;
+        resultValue(toolResult(result).map_err(|e| e.to_string())?)
     }
 
     pub(super) async fn media(
@@ -151,8 +158,8 @@ impl NativeMcpSource {
         let dir = grant.workspace.clone();
         let files = Arc::new(WorkspaceFiles::open(grant)?);
         let roots = self.desktop.catalogRoots();
-        let control = self.pageControl.clone();
-        let policy = Arc::new(move || roots.workspacePolicy(&dir, || control.openDocuments()));
+        let docs = crate::desktop::catalog::documentPaths(&self.desktop);
+        let policy = Arc::new(move || roots.workspacePolicy(&dir, &docs));
         Ok(WorkspaceAccess {
             files,
             policy,

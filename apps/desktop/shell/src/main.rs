@@ -3,8 +3,8 @@
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[allow(non_upper_case_globals)]
 #[global_allocator]
-static workerAlloc: coda_runtime::docExtract::BoundedWorkerAlloc =
-    coda_runtime::docExtract::BoundedWorkerAlloc::new();
+static workerAlloc: coda_docs::extract::BoundedWorkerAlloc =
+    coda_docs::extract::BoundedWorkerAlloc::new();
 
 fn main() {
     // worker 子进程（参数均以 `--coda-` 开头）只把日志写到 stderr，由父进程并入主日志。
@@ -20,7 +20,11 @@ fn main() {
         std::process::exit(code);
     }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    if let Some(code) = coda_runtime::docExtract::tryRunDocExtractWorker() {
+    if let Some(code) = coda_docs::extract::tryRunDocExtractWorker() {
+        std::process::exit(code);
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if let Some(code) = coda_docs::sandbox::tryRunDocSessionWorker() {
         std::process::exit(code);
     }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]

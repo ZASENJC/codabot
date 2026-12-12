@@ -207,9 +207,10 @@ fn requireRepresentableBlocks(row: &Row) -> Result<()> {
     Ok(())
 }
 /// 选中分支 → 最新压缩及其保留区间 → 最后一次有效编辑 → 模型消息。
-pub(crate) fn messages(record: &Record, compacting: bool) -> Result<Vec<Message>> {
+/// 第二项仅标记末批有待核对的回执缺口，真正补写前还须检查完整历史配对。
+pub(crate) fn messages(record: &Record, compacting: bool) -> Result<(Vec<Message>, bool)> {
     let Some(leaf) = record.leaf.as_deref() else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), false));
     };
     let path = record
         .tree
@@ -264,11 +265,21 @@ pub(crate) fn messages(record: &Record, compacting: bool) -> Result<Vec<Message>
         .find(|r| isSnapshot(r) && !matches!(edits.get(r.id.as_str()), Some(None)))
         .map(|r| r.id.as_str());
     let mut result = Vec::new();
+    let mut missing = 0usize;
     for row in selected {
         if isSnapshot(row) && (compacting || latest != Some(row.id.as_str())) {
             continue;
         }
-        let body = match edits.get(row.id.as_str()) {
+        let edit = edits.get(row.id.as_str());
+        // contextEdit 隐藏的回执仍在原始 C3 中；新一批独立判断，不受早期编辑影响。
+        if row.kind == "toolResult" {
+            missing = if matches!(edit, Some(None)) {
+                0
+            } else {
+                missing.saturating_sub(1)
+            };
+        }
+        let body = match edit {
             Some(None) => continue,
             Some(replacement) => *replacement,
             None => row.content,
@@ -276,11 +287,30 @@ pub(crate) fn messages(record: &Record, compacting: bool) -> Result<Vec<Message>
         if row.kind == "custom" && row.name.as_deref() == Some("codaImageAttachment") {
             return Err(KernelError("UNSUPPORTED_HOST_PROJECTION"));
         }
-        // 工具图片引用与 codaImageOffload 由 Bun 在逐请求覆盖里投影。
+        // 工具图片引用与 codaImageOffload 由宿主在逐请求覆盖里投影。
         if row.kind != "toolResult" {
             requireRepresentableBlocks(row)?;
         }
+        let index = result.len();
         project(row, body, &mut result)?;
+        if let Some(Message::Tool { result: tool, .. }) = result.get_mut(index)
+            && (edit.is_some()
+                || nested(row.metadata, &["pi", "blocks"])?.is_some()
+                || nested(row.metadata, &["pi", "message", "structuredContent"])?.is_some())
+        {
+            // 旧 pi 的签名、图片引用等不在 Content 中。仅在加载的模型快照里保留保护信息，
+            // 不改原始 details，也不把标记交给协议编码器或写回 C3。
+            let mut protected = serde_json::json!({"codaProtectedToolResult":true});
+            protected["details"] = tool.details.take();
+            tool.details = protected;
+        }
+        if let Some(Message::Assistant { blocks }) = result.get(index) {
+            missing = if edit.is_none() {
+                blocks.iter().filter(|b| matches!(b, Block::ToolCall { .. })).count()
+            } else {
+                0
+            };
+        }
     }
-    Ok(result)
+    Ok((result, missing > 0))
 }

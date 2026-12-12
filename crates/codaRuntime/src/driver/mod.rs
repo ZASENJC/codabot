@@ -36,12 +36,27 @@ use std::{
     },
 };
 use tools::Callbacks;
-pub use tools::{ApprovedExecutor, DriverTools, UpdateSink, toolResult};
+pub use tools::{ApprovedExecutor, DriverTools, ToolEffect, UpdateSink, toolResult};
 
 pub use crate::turnError::{KernelFailure, ToolStopped};
 
 #[async_trait]
 pub trait DriverHost: Send + Sync {
+    fn allowReadPair(&self) -> bool {
+        false
+    }
+    fn tracksRecovery(&self) -> bool {
+        false
+    }
+    fn checkInheritedReplay(&self, _name: &str, _params: &Value) -> crate::history::Result<()> {
+        Ok(())
+    }
+    fn requestLimit(&self, max: NonZeroU16) -> Result<NonZeroU16> {
+        Ok(max)
+    }
+    async fn reserveGeneration(&self) -> Result<()> {
+        Ok(())
+    }
     async fn emit(&self, event: Value) -> Result<()>;
     fn projection(
         &self,
@@ -160,8 +175,10 @@ impl Driver {
             approval: config.approval.clone(),
             tools: parking_lot::RwLock::new(tools),
         });
+        let track = !callbacks.single && host.tracksRecovery();
         let transport = Arc::new(operation::Transport::new(host));
-        let (history, kernel) = DriverHistory::open(history, transport.clone(), callbacks.clone())?;
+        let (history, kernel) =
+            DriverHistory::open(history, transport.clone(), callbacks.clone(), track)?;
         callbacks
             .history
             .set(history.downgrade())
@@ -226,6 +243,10 @@ impl Driver {
             .content
             .iter()
             .any(|v| matches!(v, KernelContent::Image { .. }));
+        let level = options.thinking_level.map(|level| level.to_string());
+        let _promptScope = (self.config.autoCompact && !compact)
+            .then(|| self.kernel.beginPrompt(&self.session))
+            .transpose()?;
         let op = Arc::new(operation::Operation::new(self, options)?);
         *self.transport.operation.write() = Arc::downgrade(&op);
         let mut prompt = context::PromptContext::new(
@@ -236,6 +257,9 @@ impl Driver {
         );
         if let Some(window) = NonZeroUsize::new(window as usize) {
             prompt = prompt.withContextWindow(window);
+        }
+        if let Some(output) = NonZeroUsize::new(output as usize) {
+            prompt = prompt.withOutput(output, level.as_deref());
         }
         let result = if compact {
             prompt.manualCompact().await

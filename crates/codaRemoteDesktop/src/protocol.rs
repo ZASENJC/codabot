@@ -96,7 +96,14 @@ impl From<DisplayDescriptor> for DisplayWire {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProbeResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missingPermission: Option<String>,
     pub supported: bool,
+    pub controlSupported: bool,
+    #[serde(default)]
+    pub videoCodecs: Vec<String>,
+    #[serde(default)]
+    pub virtualDisplay: bool,
     pub hardwareH264: bool,
     pub encoderName: Option<String>,
     pub displays: Vec<DisplayWire>,
@@ -115,6 +122,10 @@ pub enum HostToWorker {
         offerSdp: String,
         #[serde(default)]
         displayId: Option<String>,
+        #[serde(default)]
+        videoCodecs: Vec<String>,
+        #[serde(default)]
+        allowVirtualDisplay: bool,
         viewportWidth: u32,
         viewportHeight: u32,
         maxFps: u32,
@@ -280,6 +291,7 @@ pub enum WorkerToHost {
     },
     ModeChanged {
         mode: SessionMode,
+        controlAllowed: bool,
         #[serde(default)]
         hostPausedControl: bool,
     },
@@ -303,6 +315,30 @@ pub enum WorkerToHost {
     },
 }
 
+/// 单个采样窗口的增量。缺失字段表示浏览器未提供该统计。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoFeedback {
+    pub packets: u32,
+    pub lost: u32,
+    #[serde(default)]
+    pub decoded: u32,
+    #[serde(default)]
+    pub dropped: u32,
+    pub decodeMs: Option<f64>,
+    pub rttMs: Option<u32>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoPolicy {
+    pub targetBps: u32,
+    pub fpsLimit: u32,
+    pub reason: String,
+    pub bitrateApplied: bool,
+    pub gpuInput: bool,
+}
+
 /// 查看端经 `control` DataChannel 发往宿主机的 JSON 消息。
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -311,13 +347,22 @@ pub enum ControlInbound {
         #[serde(default)]
         viewerVersion: Option<String>,
         #[serde(default)]
+        frameAck: bool,
+        #[serde(default)]
         supportsAbsCaptureTime: Option<bool>,
     },
     Viewport {
         width: u32,
         height: u32,
         dpr: f64,
+        #[serde(default)]
+        original: bool,
     },
+    SelectDisplay {
+        displayId: String,
+    },
+    ListDisplays,
+    PreferH264,
     PinProof {
         proof: String,
     },
@@ -331,11 +376,28 @@ pub enum ControlInbound {
     ClientStats {
         #[serde(default)]
         relayBytes: Option<u64>,
+        #[serde(default)]
+        video: Option<VideoFeedback>,
     },
     Disconnect {
         #[serde(default)]
         reason: Option<String>,
     },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamInfo {
+    pub streamId: u32,
+    pub displayId: Option<String>,
+    pub displays: Vec<DisplayWire>,
+    pub virtualDisplay: bool,
+    pub codec: String,
+    pub gpuInput: bool,
+    pub encoder: String,
+    pub hardware: bool,
+    pub backend: String,
+    pub rtpTimestamp: Option<u32>,
 }
 
 /// 宿主机经 `control` DataChannel 发往查看端的 JSON 消息。
@@ -361,6 +423,9 @@ pub enum ControlOutbound {
         remainingAttempts: Option<u32>,
     },
     Ready {
+        video: StreamInfo,
+        feedbackVersion: u8,
+        pointerSequence: bool,
         mode: SessionMode,
         controlAllowed: bool,
         hostPausedControl: bool,
@@ -373,7 +438,14 @@ pub enum ControlOutbound {
         width: u32,
         height: u32,
     },
+    Displays {
+        displays: Vec<DisplayWire>,
+    },
+    DisplayRejected {
+        message: String,
+    },
     DisplayChanged {
+        video: StreamInfo,
         width: u32,
         height: u32,
     },
@@ -391,6 +463,7 @@ pub enum ControlOutbound {
         iceServers: Vec<IceServerConfig>,
     },
     Stats {
+        policy: VideoPolicy,
         fps: f64,
         encodeMs: f64,
         bitrateBps: u64,
@@ -412,17 +485,25 @@ pub enum ControlOutbound {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum InputInbound {
+    FramePresented {
+        streamId: u32,
+        seq: u64,
+    },
     Key {
         code: String,
         pressed: bool,
     },
     MouseButton {
+        #[serde(default)]
+        seq: Option<u64>,
         button: MouseButtonKind,
         pressed: bool,
         x: f64,
         y: f64,
     },
     Wheel {
+        #[serde(default)]
+        seq: Option<u64>,
         deltaX: f64,
         deltaY: f64,
         x: f64,
@@ -431,14 +512,24 @@ pub enum InputInbound {
     Text {
         text: String,
     },
-    ReleaseAll,
+    ReleaseAll {
+        #[serde(default)]
+        seq: Option<u64>,
+    },
 }
 
 /// 查看端经 `pointer` 不可靠无重传 DataChannel 发往宿主机的鼠标移动事件（RD1c）。
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum PointerInbound {
-    Move { x: f64, y: f64 },
+    Move {
+        x: f64,
+        y: f64,
+        #[serde(default)]
+        seq: Option<u64>,
+        #[serde(default)]
+        afterInput: Option<u64>,
+    },
 }
 
 /// 宿主机经 `cursor` DataChannel 发往查看端的 JSON 消息（RD1c-1，见设计 §10.2.2）。

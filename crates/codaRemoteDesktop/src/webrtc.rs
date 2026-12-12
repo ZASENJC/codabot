@@ -4,11 +4,11 @@
 //! - 注入宿主机持久 DTLS 证书，私钥使用后立即释放/清零，绝不写入日志或错误信息；
 //! - 对 Offer、Reoffer 与 DTLS 握手后的远端证书执行 `sha-256` 归一化与恒定时间指纹校验（`RD-D15`）；
 //! - 远端指纹校验通过前绝不向上层暴露 `Connected` 事件、绝不发送任何视频帧；
-//! - 仅启用 H.264 视频编码并协商 `abs-capture-time` RTP 扩展头；
+//! - 按双方能力协商 H.264 / HEVC / AV1 与 `abs-capture-time` RTP 扩展头；
 //! - 本地同时公布局域网 IPv4 与 `127.0.0.1` 回环候选，容忍浏览器 mDNS `.local` 远端候选。
 #![allow(non_snake_case, non_upper_case_globals)]
 
-use crate::encode::EncodedFrame;
+use crate::encode::{CodecLimit, EncodedFrame, VideoCodec};
 use crate::protocol::{
     ControlInbound, ControlOutbound, CursorOutbound, IceCandidateWire, InputInbound,
     PointerInbound, RelaySource,
@@ -21,11 +21,11 @@ use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::{Duration, Instant, SystemTime};
-use str0m::change::SdpOffer;
+use str0m::change::{SdpAnswer, SdpOffer};
 use str0m::channel::ChannelId;
 use str0m::config::DtlsCert;
-use str0m::format::Codec;
-use str0m::media::{MediaKind, MediaTime, Mid, Pt};
+use str0m::format::{Codec, FormatParams, PayloadParams};
+use str0m::media::{Frequency, MediaKind, MediaTime, Mid, Pt};
 use str0m::net::{Protocol, Receive};
 use str0m::rtp::{AbsCaptureTime, Extension};
 use str0m::{
@@ -56,6 +56,7 @@ pub enum WebRtcEvent {
         mediaPath: String,
     },
     MediaPathChanged(String),
+    VideoReport { loss: f32, rttMs: Option<u32> },
     FingerprintMismatch {
         received: String,
     },
@@ -89,7 +90,8 @@ pub struct WebRtcSession {
     connected: bool,
     verifiedRemoteFingerprint: Option<String>,
     videoMid: Option<Mid>,
-    videoPt: Option<Pt>,
+    videoPayloads: Vec<(CodecLimit, Pt)>,
+    lastVideoPt: Option<Pt>,
     videoSending: bool,
     absCaptureTimeNegotiated: bool,
     controlChannelId: Option<ChannelId>,
@@ -116,6 +118,7 @@ impl WebRtcSession {
         expectedViewerFingerprint: &str,
         fixedUdpPort: Option<u16>,
         stunServers: Vec<String>,
+        videoCodecs: &[String],
     ) -> Result<Self, String> {
         if hostCertDer.is_empty() || hostKeyDer.is_empty() {
             return Err("宿主机 DTLS 证书或私钥内容为空".to_owned());
@@ -132,16 +135,46 @@ impl WebRtcSession {
         drop(hostKeyDer);
 
         let now = Instant::now();
-        let config = RtcConfig::new()
+        let mut config = RtcConfig::new()
             .set_dtls_cert(dtlsCert)
             .set_fingerprint_verification(true)
             .clear_codecs()
-            .enable_h264(true)
             .set_extension(absCaptureTimeExtId, Extension::AbsoluteCaptureTime)
             .set_rtp_mode(false)
             .enable_raw_packets(false)
             .set_send_buffer_video(videoSendBufferPackets)
             .set_stats_interval(Some(Duration::from_secs(1)));
+
+        let codecs = config.codec_config();
+        // Init 仅传入查看端明确启用且宿主机已探测的硬编；旧端缺省只使用 H.264。
+        if videoCodecs.iter().any(|v| v == "av1") {
+            // str0m 对 AV1 的 level-idx 做精确匹配。分别注册 Main 的常用级别，
+            // 包括浏览器省略 fmtp 时的缺省值 5，最终 PT 仍由远端 Offer 决定。
+            for (pt, level) in [
+                (45u8, 5), (47, 8), (49, 9), (51, 12), (53, 13), (55, 14), (57, 16),
+            ] {
+                codecs.add_config(
+                    pt.into(),
+                    Some((pt + 1).into()),
+                    Codec::Av1,
+                    Frequency::NINETY_KHZ,
+                    None,
+                    FormatParams {
+                        profile: Some(0),
+                        level_idx: Some(level),
+                        tier: Some(0),
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+        if videoCodecs.iter().any(|v| v == "hevc") {
+            codecs.enable_h265(true);
+        }
+        // H.264 包化器会使用 STAP-A / FU-A。只公布支持分片的 Baseline 系列，
+        // RTX 与主 PT 成对交给 str0m 做远端 PT 重映射，不能协商 mode 0 后仍发分片。
+        codecs.add_h264(108.into(), Some(109.into()), true, 0x42e01f);
+        codecs.add_h264(127.into(), Some(121.into()), true, 0x42001f);
 
         let mut rtc = catch_unwind(AssertUnwindSafe(move || config.build(now)))
             .map_err(|_| "初始化宿主机 WebRTC DTLS 证书失败".to_owned())?;
@@ -229,7 +262,8 @@ impl WebRtcSession {
             connected: false,
             verifiedRemoteFingerprint: None,
             videoMid: None,
-            videoPt: None,
+            videoPayloads: Vec::new(),
+            lastVideoPt: None,
             videoSending: false,
             absCaptureTimeNegotiated: false,
             controlChannelId: None,
@@ -331,6 +365,7 @@ impl WebRtcSession {
 
         let parsedOffer = SdpOffer::from_sdp_string(offerSdp)
             .map_err(|e| format!("解析查看端 SDP Offer 失败：{e}"))?;
+        let offered = offeredPayloads(&parsedOffer);
 
         let answer = self
             .rtc
@@ -343,14 +378,10 @@ impl WebRtcSession {
         if !fingerprintsMatch(&answerFp, &self.hostFingerprint) {
             return Err("生成的 Answer SDP 证书指纹与宿主机持久证书不一致".to_owned());
         }
-        if !answerHasActiveH264Video(&answerSdp) {
-            return Err("未能与查看端协商出可用的 H.264 视频轨道".to_owned());
-        }
+        self.acceptVideoPayloads(&offered, &answer, offerSdp)?;
         // str0m 在 DTLS+SRTP 就绪前不会发出 Event::MediaAdded，先以 Answer SDP 初始化扩展头协商状态，
         // 后续 MediaAdded 到达后再以 media.remote_extmap() 为准覆盖。
-        if self.videoMid.is_none() {
-            self.absCaptureTimeNegotiated = answerHasAbsCaptureTime(&answerSdp);
-        }
+        self.absCaptureTimeNegotiated = answerHasAbsCaptureTime(&answerSdp);
 
         let mut events = Vec::new();
         self.drainOutputs(&mut events)?;
@@ -381,6 +412,7 @@ impl WebRtcSession {
 
         let parsedOffer = SdpOffer::from_sdp_string(offerSdp)
             .map_err(|e| format!("解析 Reoffer SDP 失败：{e}"))?;
+        let offered = offeredPayloads(&parsedOffer);
 
         let answer = self
             .rtc
@@ -393,15 +425,14 @@ impl WebRtcSession {
         if !fingerprintsMatch(&answerFp, &self.hostFingerprint) {
             return Err("Reoffer Answer 证书指纹与宿主机持久证书不一致".to_owned());
         }
-        if !answerHasActiveH264Video(&answerSdp) {
-            return Err("ICE restart 后未能与查看端协商出可用的 H.264 视频轨道".to_owned());
-        }
-        if self.videoMid.is_none() {
-            self.absCaptureTimeNegotiated = answerHasAbsCaptureTime(&answerSdp);
-        }
+        self.acceptVideoPayloads(&offered, &answer, offerSdp)?;
+        self.absCaptureTimeNegotiated = answerHasAbsCaptureTime(&answerSdp);
 
         let mut events = Vec::new();
         self.drainOutputs(&mut events)?;
+        if self.videoSending {
+            events.push(WebRtcEvent::KeyframeRequested);
+        }
         let now = Instant::now();
         self.stunGatherer.restartIfNeeded(now);
         self.stunGatherer.poll(&self.socket, now);
@@ -534,12 +565,32 @@ impl WebRtcSession {
         Ok(events)
     }
 
-    /// 推送一帧 Annex-B H.264 编码视频（远端指纹未核对通过前严禁推流）。
+    /// 最近一次成功交给 WebRTC 的 90 kHz RTP 时间戳，与查看端视频帧回调一致。
+    pub fn lastVideoTimestamp(&self) -> Option<u32> {
+        self.lastRtpTicks90k.map(|ticks| ticks as u32)
+    }
+
+    pub fn videoCodecs(&mut self) -> Vec<VideoCodec> {
+        if !self.videoSending {
+            return Vec::new();
+        }
+        self.videoPayloads.iter().map(|&(limit, _)| limit.codec).collect()
+    }
+
+    pub fn videoLimits(&self) -> Vec<CodecLimit> {
+        if !self.videoSending {
+            return Vec::new();
+        }
+        self.videoPayloads.iter().map(|&(limit, _)| limit).collect()
+    }
+
+    /// 只按实际编码器的格式选择协商成功的 PT，切换格式必须从独立帧开始。
     pub fn sendVideoFrame(
         &mut self,
         frame: &EncodedFrame,
         capturedWallclock: Instant,
         capturedSystemTime: SystemTime,
+        codec: VideoCodec,
     ) -> Result<(bool, Vec<WebRtcEvent>), String> {
         let mut events = Vec::new();
         if !self.connected
@@ -549,9 +600,16 @@ impl WebRtcSession {
         {
             return Ok((false, events));
         }
-        let (Some(mid), Some(pt)) = (self.videoMid, self.videoPt) else {
+        let Some(mid) = self.videoMid else {
             return Ok((false, events));
         };
+        let Some(&(_, pt)) = self.videoPayloads.iter().find(|&&(limit, _)| limit.codec == codec) else {
+            return Err("当前编码器未在视频轨道上协商成功".into());
+        };
+        if self.lastVideoPt != Some(pt) && !frame.isKeyframe {
+            events.push(WebRtcEvent::KeyframeRequested);
+            return Ok((false, events));
+        }
 
         let mut rtpTicks90k =
             ((frame.timestampUs as u128).saturating_mul(90_000) / 1_000_000) as u64;
@@ -560,7 +618,6 @@ impl WebRtcSession {
         {
             rtpTicks90k = prev.saturating_add(1);
         }
-        self.lastRtpTicks90k = Some(rtpTicks90k);
 
         let Some(mut writer) = self.rtc.writer(mid) else {
             return Ok((false, events));
@@ -579,6 +636,8 @@ impl WebRtcSession {
             return Ok((false, events));
         }
 
+        self.lastVideoPt = Some(pt);
+        self.lastRtpTicks90k = Some(rtpTicks90k);
         self.drainOutputs(&mut events)?;
         Ok((true, events))
     }
@@ -652,17 +711,8 @@ impl WebRtcSession {
     fn recordRemoteRelayCandidatesFromSdp(&mut self, sdp: &str) {
         for rawLine in sdp.split(['\r', '\n']) {
             let line = rawLine.trim();
-            let Some(candLine) = stripAsciiPrefix(line, "a=candidate:")
-                .or_else(|| stripAsciiPrefix(line, "candidate:"))
-            else {
-                continue;
-            };
-            let normalized = if line.to_ascii_lowercase().starts_with("a=") {
-                &line[2..]
-            } else {
-                line
-            };
-            if containsMdnsLocal(normalized) {
+            let normalized = stripAsciiPrefix(line, "a=").unwrap_or(line);
+            if stripAsciiPrefix(normalized, "candidate:").is_none() || containsMdnsLocal(normalized) {
                 continue;
             }
             if let Ok(cand) = Candidate::from_sdp_string(normalized)
@@ -791,8 +841,7 @@ impl WebRtcSession {
                 });
             }
             Event::MediaAdded(mediaAdded) => {
-                if mediaAdded.kind == MediaKind::Video && self.videoMid.is_none() {
-                    self.videoMid = Some(mediaAdded.mid);
+                if mediaAdded.kind == MediaKind::Video && self.videoMid == Some(mediaAdded.mid) {
                     self.videoSending = mediaAdded.direction.is_sending();
                     if let Some(media) = self.rtc.media(mediaAdded.mid) {
                         self.absCaptureTimeNegotiated = media
@@ -800,17 +849,15 @@ impl WebRtcSession {
                             .id_of(Extension::AbsoluteCaptureTime)
                             .is_some();
                     }
-                    self.videoPt = self.selectPreferredH264Pt(mediaAdded.mid);
-                    if self.videoPt.is_some() && self.videoSending {
+                    if self.videoSending {
                         events.push(WebRtcEvent::KeyframeRequested);
                     }
                 }
             }
             Event::MediaChanged(mediaChanged) => {
                 if self.videoMid == Some(mediaChanged.mid) {
-                    let wasSending = self.videoSending;
                     self.videoSending = mediaChanged.direction.is_sending();
-                    if !wasSending && self.videoSending && self.videoPt.is_some() {
+                    if self.videoSending {
                         events.push(WebRtcEvent::KeyframeRequested);
                     }
                 }
@@ -880,6 +927,17 @@ impl WebRtcSession {
             Event::IceConnectionStateChange(state) => {
                 events.push(WebRtcEvent::IceStateChanged(state));
             }
+            Event::MediaEgressStats(report) => {
+                // 只使用本窗口新收到的 RTCP RR，静止或缺失反馈时不沿用历史丢包率。
+                if self.connected && self.videoMid == Some(report.mid)
+                    && let Some(loss) = report.loss
+                {
+                    events.push(WebRtcEvent::VideoReport {
+                        loss,
+                        rttMs: report.rtt.and_then(|rtt| u32::try_from(rtt.as_millis()).ok()),
+                    });
+                }
+            }
             Event::PeerStats(peerStats) => {
                 if let Some(pair) = peerStats.selected_candidate_pair {
                     self.selectedRemoteAddr = Some(pair.remote.addr);
@@ -899,22 +957,73 @@ impl WebRtcSession {
         }
     }
 
-    fn selectPreferredH264Pt(&mut self, mid: Mid) -> Option<Pt> {
-        let writer = self.rtc.writer(mid)?;
-        let mut fallbackPt = None;
-        for params in writer.payload_params() {
+    fn acceptVideoPayloads(
+        &mut self,
+        offered: &[Vec<PayloadParams>],
+        answer: &SdpAnswer,
+        offerSdp: &str,
+    ) -> Result<(), String> {
+        let (index, video) = answer
+            .media_lines
+            .iter()
+            .enumerate()
+            .find(|(_, line)| {
+                !line.disabled
+                    && line.direction().is_sending()
+                    && self.rtc.media(line.mid()).is_some_and(|media| media.kind() == MediaKind::Video)
+            })
+            .ok_or("未协商到有效的视频发送轨道")?;
+        let mid = video.mid();
+        if self.videoMid.is_some_and(|previous| previous != mid) {
+            return Err("ICE restart 不能更换视频轨道".into());
+        }
+        let remote = offered.get(index).ok_or("查看端视频轨道缺失")?;
+        // str0m 0.26 的 remote_pts 在首次协商后保持不变。对照本轮 Offer 的 PT、
+        // 编码与 fmtp，防止 ICE restart 后误用已被移除或重新分配的 PT。
+        let mut payloads: Vec<(CodecLimit, Pt)> = Vec::new();
+        let config = self.rtc.codec_config();
+        for params in config.params() {
             let spec = params.spec();
-            if spec.codec != Codec::H264 {
+            let codec = match spec.codec {
+                Codec::H264 if spec.format.packetization_mode == Some(1) => VideoCodec::H264,
+                Codec::H265 => VideoCodec::Hevc,
+                Codec::Av1 => VideoCodec::Av1,
+                _ => continue,
+            };
+            let pt = params.pt();
+            if !video.pts.contains(&pt) {
                 continue;
             }
-            if spec.format.packetization_mode == Some(1) {
-                return Some(params.pt());
-            }
-            if fallbackPt.is_none() {
-                fallbackPt = Some(params.pt());
+            let Some(remotePt) = remote.iter().copied().find(|p| {
+                p.pt() == pt && config.match_params(*p).is_some_and(|v| v.pt() == pt)
+            }) else {
+                return Err("查看端视频编码映射发生变化，请重新连接".into());
+            };
+            if !payloads.iter().any(|(limit, _)| limit.codec == codec) {
+                let level = match codec {
+                    VideoCodec::H264 => 0,
+                    VideoCodec::Av1 => remotePt.spec().format.level_idx.unwrap_or(5),
+                    VideoCodec::Hevc => {
+                        // str0m 只在 profile-id、tier-flag、level-id 齐全时保留完整 PTL。
+                        // 缺项时从同一 m= 行、同一 PT 读取，避免把低级别误作默认 3.1。
+                        let remoteLevel = hevcLevel(offerSdp, index, pt)?;
+                        let localLevel = spec.format.h265_profile_tier_level
+                            .map_or(180, |ptl| ptl.level_id());
+                        remoteLevel.min(localLevel)
+                    }
+                };
+                payloads.push((CodecLimit { codec, level }, pt));
             }
         }
-        fallbackPt
+        if !payloads.iter().any(|(limit, _)| limit.codec == VideoCodec::H264) {
+            return Err("查看端需要支持 H.264 Baseline（packetization-mode=1）".into());
+        }
+        if self.videoMid.is_some() && self.videoPayloads != payloads {
+            return Err("ICE restart 不能改变视频编码映射或降低接收级别，请重新连接".into());
+        }
+        self.videoMid = Some(mid);
+        self.videoPayloads = payloads;
+        Ok(())
     }
 
     #[allow(dead_code)]
@@ -1144,52 +1253,46 @@ fn stripAsciiPrefix<'a>(line: &'a str, prefix: &str) -> Option<&'a str> {
     }
 }
 
-fn answerHasActiveH264Video(sdp: &str) -> bool {
-    let mut activeVideoPts: Vec<&str> = Vec::new();
-    let mut inActiveVideo = false;
-    for rawLine in sdp.split(['\r', '\n']) {
-        let line = rawLine.trim();
-        if let Some(rest) = stripAsciiPrefix(line, "m=") {
-            activeVideoPts.clear();
-            inActiveVideo = false;
-            let mut parts = rest.split_whitespace();
-            let Some(mediaKind) = parts.next() else {
-                continue;
-            };
-            let Some(portToken) = parts.next() else {
-                continue;
-            };
-            let Some(_proto) = parts.next() else {
-                continue;
-            };
-            let portValid = portToken
-                .split('/')
-                .next()
-                .and_then(|p| p.parse::<u16>().ok())
-                .is_some_and(|port| port != 0);
-            if mediaKind.eq_ignore_ascii_case("video") && portValid {
-                inActiveVideo = true;
-                activeVideoPts.extend(parts);
-            }
+fn hevcLevel(sdp: &str, index: usize, pt: Pt) -> Result<u8, String> {
+    let mut section = 0;
+    let mut level = None;
+    for line in sdp.lines().map(str::trim) {
+        if stripAsciiPrefix(line, "m=").is_some() {
+            section += 1;
             continue;
         }
-        if !inActiveVideo {
+        if section != index + 1 {
             continue;
         }
-        if let Some(rtpmapVal) = stripAsciiPrefix(line, "a=rtpmap:") {
-            let mut parts = rtpmapVal.split_whitespace();
-            let Some(pt) = parts.next() else {
-                continue;
-            };
-            let Some(encoding) = parts.next() else {
-                continue;
-            };
-            if encoding.eq_ignore_ascii_case("H264/90000") && activeVideoPts.contains(&pt) {
-                return true;
+        let Some((payload, fields)) = stripAsciiPrefix(line, "a=fmtp:")
+            .and_then(|value| value.split_once(char::is_whitespace)) else { continue };
+        if payload.parse::<u8>().ok() != Some(*pt) {
+            continue;
+        }
+        for field in fields.split(';') {
+            let Some((key, value)) = field.split_once('=') else { continue };
+            if key.trim().eq_ignore_ascii_case("level-id") {
+                let Some(id @ (30 | 60 | 63 | 90 | 93 | 120 | 123 | 150 | 153 | 156 | 180 | 183 | 186)) =
+                    value.trim().parse::<u8>().ok() else {
+                    return Err("无效的 HEVC 接收级别".into());
+                };
+                if level.replace(id).is_some() {
+                    return Err("重复的 HEVC 接收级别".into());
+                }
             }
         }
     }
-    false
+    Ok(level.unwrap_or(93))
+}
+
+fn offeredPayloads(offer: &SdpOffer) -> Vec<Vec<PayloadParams>> {
+    offer.media_lines.iter()
+        .map(|line| {
+            line.rtp_params().into_iter()
+                .filter(|params| line.pts.contains(&params.pt()))
+                .collect()
+        })
+        .collect()
 }
 
 fn answerHasAbsCaptureTime(sdp: &str) -> bool {

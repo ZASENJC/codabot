@@ -136,8 +136,9 @@ consolidatedAt: 2026-12-04T21:30:00.000Z
 ```
 
 - **双向同步规则**：
-  - 系统写入（对话 `memory` 工具或周期整理）时，在同一事务内更新 `memory.db` 并经 `WriteQueue` 原子重写 `.memory/MEMORY.md`，记录文件字节 SHA-256。
+  - 周期整理在写事务内经 `WriteQueue` 重写 `.memory/MEMORY.md`，对话 `memory` 工具则在主库提交后同步档案。两条路径均记录文件字节 SHA-256，删除最后一条时也会重写已有档案。
   - 用户在会话详情页保存或用外部编辑器直接改了 `.memory/MEMORY.md` 时，读取或下次整理前检测到 SHA-256 变化，自动按 `[mem_<id>]` 锚点对齐更新 `memory.db`：新增无 ID 的列表项自动分配新 ID（列在「核心规则与纠偏」下的默认标为 `S` 级锁定），被用户删掉的行自动在库内标记 `invalidate(reason = "用户编辑档案移除")`，并触发增量向量重算。
+  - 更正或删除后，`sessionDigests.archiveStale` 表示档案尚未同步该变更，旧库升级时此字段默认为 0。磁盘版本仍与上次导出一致时按库内有效条目重写，成功后清除此标记。遇到外部并发改写、已撤回的条目锚点或早于该目标清空代次的编辑请求时，保留原文件并返回 409。摘要失效与整理提交条件见[自动整理记忆](./memoryAndContext.md#自动整理记忆)。
 
 ### 3.3 数据库表结构演进
 
@@ -148,7 +149,7 @@ consolidatedAt: 2026-12-04T21:30:00.000Z
      - `why text`（S 级用户原话依据或来源说明）
      - `hitCount integer not null default 0`、`lastHitAt text`
    - 新增 `sessionDigests` 表（承载 OpenViking 式跨会话 L0 索引）：
-     - `botFile text primary key`、`botName text not null`、`l0Abstract text not null`、`fileSha256 text not null`、`dirtySince text`、`consolidatedAt text`、`embedding blob`、`embeddingModel text`
+     - `botFile text primary key`、`botName text not null`、`l0Abstract text not null`、`fileSha256 text not null`、`dirtySince text`、`consolidatedAt text`、`exportedIds text`、`archiveStale integer not null default 0`、`embedding blob`、`embeddingModel text`
 2. **独立临时库 `<data>/memories/ephemeral.db`**（全新独立库）：
    - `ephemeralMemories` 表 + 配套 `ephemeralFts`（`unicode61` 双字滑窗全文索引）：
      - `id text primary key`、`scope text not null`（`owner` 或 `agent:<botFile>`）、`content text not null`、`terms text not null`

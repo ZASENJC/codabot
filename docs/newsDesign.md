@@ -5,6 +5,8 @@
 
 ---
 
+官方信源与同步见[官方推送设计](./newsOfficialFeedDesign.md)。早晚报冻结前优先抓取两份每日简报，按最新一期去重。客户端每次最多同步三页，每页 100 条，分页失败时保留上次的 ETag。无可见内容时隐藏 X 雷达。
+
 ## 1. 产品定位与 N0 关键决策（`N-D1` ～ `N-D12`）
 
 ### 1.1 目标场景与定位
@@ -90,10 +92,11 @@ flowchart TB
 1. **宿主级全局伴随抽屉（`newsDrawerHost.vue` + `@coda/news` `newsDrawer.vue`）**：
    - 挂在 `apps/desktop/web/src/App.vue` 顶层；快捷键（默认 `Cmd/Ctrl+Shift+N`，可在「设置 → 通用 → 快捷键」改）切换展开/收起，`Esc` 关闭；非 `/news` 桌面页默认在右侧中部提供极简玻璃边缘触发柄（有新早晚报时亮 5px 品牌微光点，不做数字红点）。
    - 拖动边缘入口可调整高度，松手吸附到最近的左右边缘；左侧避开一级导航轨与账号入口，抽屉从同侧展开、向内调宽。位置按窗口高度比例记忆。「设置 → 模块 → Coda News → 设置 → 显示 News 边栏」默认开启，关闭时收起抽屉、隐藏入口并停用边栏快捷键，保留全页与订阅。位置和开关与宽度一样保存在本机前端存储。
+   - 在本机开启边栏且模块尚未成功初始化时，宿主启动后及每 30 分钟静默同步一次云端并读取最新一期；关闭边栏或卸载时停止宿主探测并取消在途请求。首次进入全页或打开抽屉后，`@coda/news` 启动定时同步并首次回报未读状态（含无未读）才接管；首次加载失败或挂载前切走时保留宿主探测。接管后，模块每 10 分钟检查一次，距上次同步超过 30 分钟即后台同步（只刷新期次与未读数，不重载快讯列表）。
    - 宽 `420px`（支持 `360px–560px` 拖宽记忆）；宽屏（`≥ 1560px`）支持切换悬浮覆盖或停靠模式；关闭时 `v-show` 保活阅读位置与详情栈；进入 `/news` 全页自动隐藏抽屉，确保同一时刻只有一个活跃视图。
    - 顶栏 44px：`[ 早晚报 | 快讯 | 收藏 ]` + 刷新 / 展开全页 `/news` / 收起；悬浮态顶栏为单行圆角工具条，选中项用短线标识，独立卡片下方从窗口内侧向贴边方向渐进虚化并覆盖窗口顶边。两层背景模糊与面板进出同步淡入淡出。点击抽屉外部收起，抽屉自己的弹出菜单和划词工具栏除外。停靠态保留底板且点击外部不收起。点击卡片时列表淡出，底板从卡片当前矩形按[设计规范](./designSystem.md) §9.3 的 Gentle 曲线上下展开，阅读器独立淡入。标题和首屏原文或摘要按实际字位自上而下、逐行从左往右由 ASCII 跳码渐变为原文。返回时底板收回卡片位置，保留列表滚动位置。减少动态效果时直接切换，减少透明度时关闭背景虚化。
 2. **一级入口全页 `/news`（`newsPage.vue`）**：
-   - 左栏（频道与订阅，默认 224px 可折叠）：今日早晚报、实时快讯流、稍后看与收藏、6 个官方精选频道开关、我的本地 RSS 源、底部「管理信源 / 导入 OPML」。
+   - 左栏（频道与订阅，默认 224px 可折叠）：今日早晚报、实时快讯流、稍后看与收藏、6 个官方精选频道开关、我的本地 RSS 源、底部「管理信源 / 导入 OPML」。自定义信源可在宽窄布局下管理、刷新和导入导出。
    - 中栏（主舞台）：顶部按需浮现的 **Agent 脉搏条**；早晚报视图按「今日头条 / 模型与工具 / 今日好玩开源玩具 / 社区热议与科技梗」固定 8–12 条组织，顶部展示已逛进度，刷完给出克制收尾卡；快讯流支持按热度/最新排序、关键词搜索与未读筛选。
    - 点击资讯卡片或用键盘选中时，标题从列表原位按 Gentle 曲线移向右栏标题，落位后直接显示标题。全页仅首屏正文或摘要使用逐字 ASCII 渐显，主标题和原文副标题均不解码。窄屏沿用阅读抽屉，不做跨栏位移；减少动态效果时直接显示内容。
    - 右栏（阅读、锐评与伴读抽屉，支持一键放大，默认 `Cmd/Ctrl+Shift+M`）：中英标题与跨源折叠列表、三口吻流式 AI 锐评卡（`一句话吃瓜` / `极客毒舌` / `技术深挖`）、干净正文阅读器（`原文` / `双语对照` / `中文精读` 切换与划词伴读浮窗）、底部联动条（`发给 Coda 聊聊` / `发给 Harness 调研` / `收藏` / `沉淀到记忆` / `浏览器打开`）。
@@ -112,17 +115,19 @@ flowchart TB
 
 ### 4.1 开箱官方精选频道
 
-- `ai_frontier`（AI 模型与前沿）：主流 AI 实验室与工程师博客 RSS、Hugging Face Daily Papers 公开 API；
-- `dev_oss`（开源与开发）：Hacker News 公开 API、GitHub 高星开源趋势、Product Hunt 公开 Feed、Lobsters JSON/RSS；
-- `cn_tech`（中文科技与开发）：V2EX 公开接口、少数派 RSS、机器之心 / 量子位 / 36Kr 科技公开 RSS、B 站科技/AI 分区公开热门；
-- `global_buzz`（海外社区热议）：Reddit AI/编程公开 Feed（合规 `User-Agent` 与礼貌限频）、精选技术 Newsletter/播客 RSS；
+信源只收有官方公开订阅地址或公开 API 的来源，不绕反爬、风控或登录墙；云端只保存标题、≤360 字摘要与原文链接，卡片与阅读器显示来源名与「在浏览器中打开原文」。具体清单以 `apps/news/src/sources.ts` 的 `initialSources` 为准：
+
+- `ai_frontier`（AI 模型与前沿）：每日 AI 简报（橘鸦 AI 早报、TLDR AI；标题只有日期的日报按「来源 月-日｜第一条要闻」展示）、OpenAI / Google DeepMind / Hugging Face 博客、Simon Willison、Hugging Face Daily Papers 公开 API；
+- `dev_oss`（开源与开发）：Hacker News 公开 API、GitHub 高星开源趋势、Product Hunt 公开 Feed、Lobsters JSON；
+- `cn_tech`（中文科技与开发）：V2EX 公开接口、少数派 / 量子位公开 RSS（36Kr 公开 RSS 以财经快讯为主，不接入）；
+- `global_buzz`（海外社区热议）：Latent Space、Interconnects、One Useful Thing 等海外 AI 博主 Newsletter RSS（Reddit 对未授权请求返回 403/429，不接入）；
 - `x_radar`（X 圈 AI 热点）：严格遵守 `N-D5`，仅由云端合规渠道写入 D1 `curated_x_items` 下发；
 - `fun_toys`（今日玩具与梗）：云端编排器从 Show HN、GitHub 趣味小项目与社区热帖精选 2–3 条低门槛好玩项目或轻松科技梗。
 
 ### 4.2 云端轻量聚合服务 `apps/news`
 
 - Cloudflare Worker + APAC D1（`coda-news-apac`，开启全局 Read Replication，公开只读接口统一经 `withSession("first-unconstrained")` 命中就近读副本）+ Cloudflare Workflows（`NewsIngestWorkflow`）+ Cache API + Rate Limits + Cron Triggers，零 `@coda/*` 依赖，已绑定自定义域名 `news.codabot.app`，显式启用 Observability（Logs + Traces）与 `limits.cpu_ms: 30000`。
-- Cron + Workflows：每 30 分钟触发 `coda-news-ingest` 持久化工作流，按步骤指数退避重试完成并发抓取到期源（每轮最多 24 源、4 路并发、预算 120 子请求，支持 `ETag` / `If-Modified-Since` 与失败退避）、规范化 URL 去重与标题聚类、对 Top N（默认单批 20 条）新增条目调低成本快模型生成 `{ zhTitle, oneLiner, tags, funScore }`（含每日硬上限熔断与失败配额退回）；每日 00:15 UTC（北京时间 08:15）与 10:15 UTC（北京时间 18:15）冻结早晚报快照。
+- Cron + Workflows：每 30 分钟触发 `coda-news-ingest` 持久化工作流，按步骤指数退避重试完成并发抓取到期源（每轮最多 24 源、4 路并发、预算 120 子请求，支持 `ETag` / `If-Modified-Since` 与失败退避）、规范化 URL 去重与标题聚类、对 Top N（默认单批 20 条）新增条目调低成本快模型生成 `{ zhTitle, oneLiner, tags, funScore }`（含每日硬上限熔断与失败配额退回）；每日 02:15 UTC（北京时间 10:15）与 10:15 UTC（北京时间 18:15）冻结早晚报快照。
 - 公开只读接口：`GET /v1/health`、`GET /v1/channels`、`GET /v1/edition/latest`、`GET /v1/edition/:id`、`GET /v1/feed`。
 - 受秘钥保护的运营写入接口：`POST /admin/x/ingest`、`POST /admin/edition/trigger`。
 

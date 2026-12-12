@@ -23,7 +23,11 @@
 
 [内置会话组件](./src/components/agent/index.vue) 在发出历史列表和改名请求前读取 [AgentScope](./src/components/agent/scope.ts) 中的可选回调。Harness 借此协调宿主与左栏回执，未提供回调的页面保留本地处理。内置编程对话通过可选的 `AgentScope.sessionStart` 渲染 Harness 提供的新会话视图，不导入模块内部组件。
 
+- **Bot 文档预览**由 `botDocPreviewDrawer.vue` 承载，`docQuestion.vue` 管理提问和引用。单聊草稿、跨文档引用定位、修订请求与并排阅读见[文档引擎总纲 §5.1](../../../docs/codaDocsDesign.md#51-在-bot-预览中提问)。
+- [安装版模块加载器](./src/lib/moduleBundleInstalled.ts) 为同一窗口复用宿主依赖。Work、Science 按需提供文档引擎，并行加载 Harness 不替换已就绪的编辑器。编辑器载入失败时清理本次模块请求，下次打开可重试。
+
 - **Harness 会话指令**：内置会话输入框经 `AgentScope.slashActions` 取用当前页面操作，输入 `/` 可检索操作及工程技能。选择操作立即在页面执行，选择技能把 `/skill:<名称> ` 插入草稿。本机 Codex 操作融入输入栏，远程 Codex 复用 Harness 的 SSH 终端与会话视图。操作列表见 [Harness 模块说明](../../../packages/harness/readme.md)。
+- **Harness 本机检索**由 `conversation.vue` 在本机 Tauri 桌面直接发送普通消息时附上 `x-coda-desktop`。该标识只提示[原生运行时](../../../crates/codaRuntime/readme.md)筛选并行候选，不改变授权。
 
 - **调用与托管方**：默认构建产物（`build/web`）由 [apps/desktop/shell](../shell/readme.md) 与 [apps/desktop/mobile](../mobile/readme.md) 通过 Rust 宿主网关托管；`--mode web` 构建产物（`build/webWorkbench`）作为线上 Web 前端运行（仅保留 Coda Cloud 与接力入口，不打包 `@coda/workbench`、`@coda/harness`、`@coda/science` 与 `@coda/news`）；子路径 `@coda/web/browserCapabilities` 导出给移动端宿主及 `codaRuntime` 构建期内嵌做内核预检。
 - **依赖的内部包**：`@coda/asr`、`@coda/bot`、`@coda/contracts`、`@coda/tokens`（设计语义 Token 单一真值包，取值见 [`docs/designSystem.md`](../../../docs/designSystem.md) v3.0）、`@coda/harness`（仅桌面构建与按需下载，不随 `--mode web` 打包或提供；只经 `src/lib/harness.ts` 的 `loadHarness()` 加载公开入口，宿主在加载前注入 `HarnessHost`）、`@coda/science`（仅桌面构建与按需下载，不随 `--mode web` 打包或提供；只经 `src/lib/science.ts` 的 `loadScience()` 加载公开入口，宿主在加载前注入 `ScienceHost`）、`@coda/news`（N1 作为桌面 Coda Bot 内置模块打包，不随 `--mode web`、移动端与独立 App 构建打包或提供；只经 `src/lib/news.ts` 的 `loadNews()` 加载公开入口，宿主在加载前注入 `NewsHost`）、`@coda/i18n`、`@coda/identity`、`@coda/model-icons`、`@coda/music`、`@coda/node-shared`、`@coda/nodes-scaffold`、`@coda/tools-scaffold`（仅保留第三方自定义 v2 插件回退加载）、`@coda/workbench`（仅桌面开发打包与桌面按需下载，不随 `--mode web` 打包或提供；工作台只经 `src/lib/workbench.ts` 的 `loadWorkbench()` 加载公开入口，宿主在加载前注入 `WorkbenchHost`）。
@@ -42,7 +46,19 @@
 
 根 `bun run dev:web` 单独启动 Vite；开发完整桌面端使用 `bun run dev`，同时启动 Tauri Rust 宿主与 Vite。只构建桌面前端用 `bun run --cwd apps/desktop/web build`。线上工作台沿用 `bun run dev:webWorkbench` 与 `bun run build:webWorkbench`。
 
+## 受控浏览器
+
+状态胶囊、接管面板与侧栏共用 [browserClient.ts](./src/components/builtinTools/browser/browserClient.ts) 管理画面流和输入队列。手动切换标签页时的输入清理与响应顺序见[受控浏览器设计 §3.6](../../../docs/browserUseDesign.md#36-常驻远程状态与接管面板b4)。
+
+## 远程桌面
+
+[查看器与本机确认](./src/components/remoteDesktop/readme.md)使用宿主机能力选择查看方式和快捷键，画面可播放后启用输入。查看器支持按视口缩放、选择可用显示器和 H.264 回退，统计显示实际编码与三端自适应目标。Linux 桌面通过系统浏览器打开线上 Web 首页登录并选择接力设备，构建时使用 `CODA_DESKTOP_WORKBENCH_ORIGIN` 指向线上 Web。
+
 ## 关键约定
+
+- 更新重启、分屏与模块独立窗口的离开流程见[模块分屏设计](../../../docs/moduleSplitDesign.md)。主会话生成次数按[会话目标预算](../../../docs/sessionGoalDesign.md)计算，不能当作实际扣费。每日用量小票区分估算金额和未计价用量，统计口径见[匿名统计服务](../../telemetry/readme.md)。
+
+- 桌面主人及同账号接力的 Bot 单聊、Work、Harness 和 Science 顶层会话共用 [useSessionGoal.ts](./src/components/agent/conversation/useSessionGoal.ts)。[对话输入区](./src/components/agent/conversation.vue)在无目标时也可逐项核实中断操作，保留输入草稿，核实后由主人手动继续。接口与决议语义见[会话目标设计](../../../docs/sessionGoalDesign.md#35-中断后的核实与恢复)。
 
 - **小驼峰与 SFC 顺序**：新建文件与文件夹、自有变量与函数、自有组件标签及组件属性（含第三方组件属性）一律用小驼峰；`.vue` 顶层区块顺序固定为 `<template>` → `<script>` → `<style>`；不手改自动生成的声明文件（见 [AGENTS.md §命名与代码风格](../../../AGENTS.md)）。
 - **应用快捷键**：命令目录与默认键位在 `@coda/contracts/appShortcuts`（对齐 Claude Desktop：⌘, 设置、⌘/ 查看快捷键、⌘N 新建、⌘B 收放左栏、⌘1…⌘5 一级入口、⇧⌘B 在 Coda 与最近模块间切换、⌘ `=` / `-` / `0` 字体大小；Harness 的 ⌘K 搜索、⇧⌘] / ⇧⌘[ 与 Ctrl+Tab / Ctrl+Shift+Tab 切换会话、⇧⌘D 变更面板、Ctrl+`` ` `` 终端面板、`⌘\` 收放右栏、⇧⌘M 放大右栏；Science / News 的 ⇧⌘M；News 伴随抽屉 ⇧⌘N；其他系统把 ⌘ 换成 Ctrl）。`src/lib/appShortcuts.ts` 在 window 冒泡阶段统一识别（页面或编辑器已 `preventDefault` 的按键优先；输入法组字与 Windows / Linux 的 AltGr 打字符不算，非组字态带 ⌘/Ctrl 的按键不受 IME `keyCode === 229` 误拦；终端里不带其他修饰键的 Ctrl+字母等控制字符、富文本（TipTap / ProseMirror）与代码编辑区里的 Ctrl/⌘ + B / I / U 留给焦点处；聊天输入框 `x-sender` 经 `@coda/node-shared/xSenderComposition` 的 `createXSender` + `guardXSenderComposition` 屏蔽其全局 `window` 撤销拦截、接管撤销/重做与常用编辑快捷键并放行 `Ctrl+Tab` / `⌘B` / `⌘N` 等应用快捷键；新手引导期间只响应字体大小），命中后经 `src/lib/menuCommand.ts` 的菜单命令总线交给宿主组件或前台模块页面；字母与常用标点按键盘布局所印字符认键，数字行与反引号键先按物理键位（AZERTY 等布局这一排印的是符号）再按所印字符，其余按物理键位；WebView 自带的页面缩放一律取消；Windows 上 WebView2 自带的页面内查找（Ctrl+F、F3、Ctrl+G）、打印（Ctrl+P）、光标浏览（F7）与前进后退（Alt+←/→、浏览器键）在页面未处理时也取消，Ctrl+R / F5 重新载入保留，与 macOS 的 ⌘R 一致。浏览器宿主（云端接力等）里 Ctrl+N、Ctrl+数字等多被浏览器占用，通用命令只保留一级入口互切，模块命令照常。主人可在「设置 → 通用 → 快捷键」（`src/components/settings/panels/shortcuts.vue`，手机端以外）按「通用」与已安装并启用的各模块分组改键或取消绑定，只列当前用得上的命令（入口栏没有的第 N 个入口不列，也不参与冲突检查），只存与默认不同的项到 `settings.shortcuts`（主人改过的键优先于其他命令的默认键），录制时 Esc 只取消录制；校验要求带 Ctrl 或 ⌘ / Win（F1–F24 除外），拒绝系统保留键（macOS ⌘Q / ⌘W / ⌘H / ⌘M / ⌘R 与编辑键，其他系统 Alt+F4、编辑键与终端复制粘贴）与可同时生效的命令重复。⌘/ 在已开的设置弹窗里就地切到这一栏，否则经 `src/lib/settingsReveal.ts` 挂起切换请求后发出 `settings` 命令，由前台页面打开自己的设置。Work 画布快捷键（`settings.general.canvasShortcuts`）也在这一页的 Work 分组里，「恢复默认」一并复位。宿主经 `appShortcutHint` 把当前键位提供给各模块的提示文字，Harness 终端经 `isAppShortcut`、受控浏览器面板经 `matchAppShortcut`、会话内交互卡片（权限、提问、模型/目标选择、部署等）经 `stopPropagationUnlessAppShortcut` 统一放行已命中的全局与模块应用快捷键（同时继续隔离单键画布快捷键）。macOS 原生菜单的「设置…」「新建」不再带加速键，改键后旧键不会经菜单继续生效，仅在快捷键录制输入（`keyInput.vue`）等显式捕获控件内不响应全局命令，与 Windows / Linux 一致。

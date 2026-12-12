@@ -60,3 +60,18 @@ export type {
 export type { DiffLine, LiteratureSource, RoundtablePreset, RoundtableSeatTemplate } from "./presets";
 
 export const loadSciencePage = () => import("./scienceApp.vue");
+
+// 向桌面宿主提供 TipTap 3 模块供应函数，供未安装 Work 时 `@coda/doc-editors/word` 仍可按需启动。
+export async function loadDocTiptap() {
+  const [core, vue3, starterKit, table, highlight, list, subscript, superscript] = await Promise.all([
+    import("@tiptap/core"),
+    import("@tiptap/vue-3"),
+    import("@tiptap/starter-kit"),
+    import("@tiptap/extension-table"),
+    import("@tiptap/extension-highlight"),
+    import("@tiptap/extension-list"),
+    import("@tiptap/extension-subscript"),
+    import("@tiptap/extension-superscript"),
+  ]);
+  return { core, vue3, starterKit, table, highlight, list, subscript, superscript };
+}

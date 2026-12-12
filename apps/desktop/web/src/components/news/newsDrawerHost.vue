@@ -19,7 +19,7 @@
       :title="shortcutLabel ? `Coda News（${shortcutLabel}）` : 'Coda News'"
       @click="openDrawer">
       <icon-news :size="16" aria-hidden="true" />
-      <span v-if="newsHasUnread" class="unreadDot" aria-hidden="true" />
+      <span v-if="newsHasUnread ?? probeHasUnread" class="unreadDot" aria-hidden="true" />
     </button>
 
     <!-- 模糊独立于面板透明度，否则 WebKit 会先隔离背景，等面板完全显现才突然虚化。 -->
@@ -237,36 +237,56 @@ function onKeydown(event: KeyboardEvent) {
   }
 }
 
-let unreadProbeTimer: ReturnType<typeof setTimeout> | undefined;
+// 仅在模块首次成功回报未读状态前使用宿主探测值。
+const probeHasUnread = ref(false);
+const unreadProbeIntervalMs = 30 * 60_000;
+const newsHeaders = { "x-coda-desktop": "1", "x-coda-workspace": "1" };
+
+async function probeUnread(signal: AbortSignal) {
+  try {
+    await fetch("/api/news/refresh", {
+      method: "POST",
+      headers: { ...newsHeaders, "Content-Type": "application/json" },
+      body: JSON.stringify({ scope: "cloud" }),
+      signal,
+    });
+    if (signal.aborted) return;
+    const res = await fetch("/api/news/editions/latest", { headers: newsHeaders, signal });
+    const payload: { data?: { edition?: { itemCount?: number; readCount?: number } } } | null = res.ok ? await res.json() : null;
+    if (signal.aborted) return;
+    const edition = payload?.data?.edition;
+    if (edition && typeof edition.itemCount === "number" && typeof edition.readCount === "number") {
+      probeHasUnread.value = edition.readCount < edition.itemCount;
+    }
+  } catch {
+    // 提示点只是辅助，探测失败保持原状。
+  }
+}
+
+if (!isRemoteConnection) {
+  watch([newsDrawerEnabled, newsHasUnread], ([enabled, unread], _, onCleanup) => {
+    if (!enabled || unread !== undefined) return;
+    const controller = new AbortController();
+    const probe = async () => {
+      await probeUnread(controller.signal);
+      if (!controller.signal.aborted) timer = setTimeout(probe, unreadProbeIntervalMs);
+    };
+    let timer = setTimeout(probe, 1800);
+    onCleanup(() => {
+      clearTimeout(timer);
+      controller.abort();
+    });
+  }, { immediate: true });
+}
+
 onMounted(() => {
   window.addEventListener("resize", onViewportResize);
   window.addEventListener("keydown", onKeydown);
   document.addEventListener("pointerdown", closeOnOutsidePress, true);
-  if (newsDrawerEnabled.value && !isRemoteConnection && !drawerMounted.value && !onNews.value) {
-    unreadProbeTimer = setTimeout(() => {
-      if (!newsDrawerEnabled.value || drawerMounted.value || onNews.value) return;
-      void fetch("/api/news/editions/latest", {
-        headers: { "x-coda-desktop": "1", "x-coda-workspace": "1" },
-      })
-        .then(res => (res.ok ? res.json() : null))
-        .then((payload: { data?: { edition?: { itemCount?: number; readCount?: number } } } | null) => {
-          if (!newsDrawerEnabled.value || drawerMounted.value || onNews.value) return;
-          const edition = payload?.data?.edition;
-          if (edition && typeof edition.itemCount === "number" && typeof edition.readCount === "number") {
-            newsHasUnread.value = edition.readCount < edition.itemCount;
-          }
-        })
-        .catch(() => {});
-    }, 1800);
-  }
 });
 
 onBeforeUnmount(() => {
   stopResize();
-  if (unreadProbeTimer) {
-    clearTimeout(unreadProbeTimer);
-    unreadProbeTimer = undefined;
-  }
   window.removeEventListener("resize", onViewportResize);
   window.removeEventListener("keydown", onKeydown);
   document.removeEventListener("pointerdown", closeOnOutsidePress, true);

@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     approval::ApprovedCall,
-    files::{FilePolicyProvider, ImageOptions, WorkspaceFiles},
+    files::{FilePolicyProvider, ImageOptions, WorkspaceFiles, WorkspaceMode},
     memory::{MemoryContext, MemoryEmbedder, MemoryStore},
     shell::{ShellMode, ShellRequest, runShell, services},
 };
@@ -16,14 +16,105 @@ pub struct FileExecutor {
     pub policy: FilePolicyProvider,
     pub image: ImageOptions,
 }
-fn finished(approved: &ApprovedCall, result: Result<Value>) -> Result<KernelToolResult> {
-    let result = result.unwrap_or_else(
+/// 只有受信的原生文件执行器能提供。检索一律按只读模式执行。
+pub struct FileSearch {
+    pub(crate) files: Arc<WorkspaceFiles>,
+    pub(crate) policy: FilePolicyProvider,
+    pub(crate) builtin: Option<BuiltinSearch>,
+}
+
+pub(crate) struct BuiltinSearch {
+    pub(crate) timeout: std::time::Duration,
+    pub(crate) onError: fn(SearchError) -> Result<KernelToolResult>,
+}
+
+pub(crate) enum SearchError {
+    BadRequest(String),
+    Timeout,
+}
+pub(super) struct SearchTask {
+    pub(super) approved: ApprovedCall,
+    pub(super) search: FileSearch,
+    pub(super) policy: DriverFilePolicy,
+    pub(super) _guard: Option<Box<dyn Send + Sync>>,
+}
+impl SearchTask {
+    pub(super) fn check(&self) -> Result<()> {
+        self.approved.checkActive()?;
+        self.search.files.checkSearchLease()?;
+        Ok(())
+    }
+
+    fn read(&self, cancel: &CancellationToken) -> Result<KernelToolResult> {
+        // blocking 线程可能排队，真正访问文件前再检查一次。
+        self.check()?;
+        let mut policy = self.policy.asPolicy();
+        policy.mode = WorkspaceMode::ReadOnly;
+        let result = self.search.files.execute(
+            self.approved.name(),
+            self.approved.params(),
+            &policy,
+            &ImageOptions::default(),
+            cancel,
+        );
+        match (result, &self.search.builtin) {
+            (Ok(value), _) => toolResult(value),
+            (Err(message), Some(adapter)) => (adapter.onError)(SearchError::BadRequest(message)),
+            (Err(message), None) => fileResult(Err(anyhow::Error::msg(message))),
+        }
+    }
+
+    pub(super) async fn run(
+        self: &Arc<Self>,
+        group: &CancellationToken,
+    ) -> Result<KernelToolResult> {
+        let task = self.clone();
+        let cancel = group.child_token();
+        let signal = cancel.clone();
+        let mut worker = tokio::task::spawn_blocking(move || task.read(&signal));
+        let joined = if let Some(adapter) = &self.search.builtin {
+            match tokio::time::timeout(adapter.timeout, &mut worker).await {
+                Ok(value) => value,
+                Err(_) => {
+                    // 丢弃 JoinHandle 不会终止阻塞读取。超时只取消本项并等它退出。
+                    cancel.cancel();
+                    let _ = worker.await;
+                    return (adapter.onError)(SearchError::Timeout);
+                }
+            }
+        } else {
+            worker.await
+        };
+        let result = joined
+            .map_err(anyhow::Error::from)
+            .and_then(|result| result);
+        if result.is_err() {
+            group.cancel();
+        }
+        result
+    }
+}
+
+fn fileResult(result: Result<Value>) -> Result<KernelToolResult> {
+    toolResult(result.unwrap_or_else(
         |e| json!({"content":[{"type":"text","text":e.to_string()}],"isError":true}),
-    );
-    Ok(approved.finish(toolResult(result)?, false))
+    ))
+}
+fn finished(approved: &ApprovedCall, result: Result<Value>) -> Result<KernelToolResult> {
+    Ok(approved.finish(fileResult(result)?, false))
 }
 #[async_trait]
 impl ApprovedExecutor for FileExecutor {
+    fn fileSearch(&self, name: &str) -> Option<FileSearch> {
+        matches!(name, "glob" | "grep").then(|| FileSearch {
+            files: self.files.clone(),
+            policy: self.policy.clone(),
+            builtin: None,
+        })
+    }
+    fn effect(&self, name: &str) -> ToolEffect {
+        ToolEffect::files(name)
+    }
     async fn execute(
         &self,
         approved: ApprovedCall,
@@ -33,21 +124,19 @@ impl ApprovedExecutor for FileExecutor {
         let files = self.files.clone();
         let policy = self.policy.clone();
         let image = self.image;
-        tokio::task::spawn_blocking(move || {
-            let current = policy()?;
-            approved.checkActive()?;
-            let result = files
-                .execute(
-                    approved.name(),
-                    approved.params(),
-                    &current.asPolicy(),
-                    &image,
-                    &cancel,
-                )
-                .map_err(anyhow::Error::msg);
-            finished(&approved, result)
-        })
-        .await?
+        let current = tokio::task::spawn_blocking(move || policy()).await??;
+        approved.checkActive()?;
+        let result = files
+            .executeAsync(
+                approved.name().to_owned(),
+                approved.params().clone(),
+                current,
+                image,
+                cancel,
+            )
+            .await
+            .map_err(anyhow::Error::msg);
+        finished(&approved, result)
     }
 }
 pub struct ShellExecutor {
@@ -59,6 +148,12 @@ pub struct ShellExecutor {
 }
 #[async_trait]
 impl ApprovedExecutor for ShellExecutor {
+    fn effect(&self, name: &str) -> ToolEffect {
+        match name {
+            "bashOutput" => ToolEffect::Session,
+            _ => ToolEffect::External,
+        }
+    }
     async fn execute(
         &self,
         approved: ApprovedCall,
@@ -100,6 +195,14 @@ impl ApprovedExecutor for ShellExecutor {
                 let result = services::start(owner, command, &cwd, path.as_deref(), || {
                     cancel.is_cancelled() || approved.checkActive().is_err()
                 });
+                if let Err(error) = &result
+                    && matches!(
+                        error.kind(),
+                        std::io::ErrorKind::Interrupted | std::io::ErrorKind::TimedOut
+                    )
+                {
+                    approved.uncertain();
+                }
                 return finished(&approved, result.map_err(Into::into));
             }
             let timeout = args
@@ -121,6 +224,12 @@ impl ApprovedExecutor for ShellExecutor {
                     }
                 }),
             );
+            // 正常非零退出仍有进程回执；超时、被中断或丢失进程输出则不能假定未生效。
+            if let Err(error) = &result
+                && error.kind() != std::io::ErrorKind::InvalidInput
+            {
+                approved.uncertain();
+            }
             finished(&approved, result.map_err(Into::into))
         })
         .await?
