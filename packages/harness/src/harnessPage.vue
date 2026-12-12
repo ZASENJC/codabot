@@ -1147,8 +1147,8 @@ const agySwitchTarget = computed<"acp:agy" | "tui:agy">(() =>
 );
 
 const ccDraftHostId = ref("");
-// 账号额度由 agy、codex 与远程 TUI 内核提供，dsh 没有；本机外部内核还要看状态里的 `vendorFeatures.usage`。
-const activeQuotaKernel = computed<Exclude<HarnessKernelId, "codacli" | "acp:dsh"> | null>(() => {
+// 仅本机 Antigravity / Codex、远程 Antigravity / Claude Code 支持账号额度；本机还需检查 usage 能力。
+const activeQuotaKernel = computed<Exclude<HarnessKernelId, "codacli" | "acp:dsh" | "tui:codex"> | null>(() => {
   const kernel = activeKernel.value;
   if (kernel === "codacli" || kernel === "acp:dsh") return null;
   if (kernel === "acp:agy" && acpStore.features.value.usage === false) return null;

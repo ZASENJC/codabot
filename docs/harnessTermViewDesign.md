@@ -185,7 +185,9 @@ TV0 实测（§13）：CC 会把正在生成的正文逐行画到屏幕上，比
 - 切换条图标顺序与尺寸见 [设计规范](./designSystem.md)。`agy` 用 `acp/antigravityLogo.svg`；CC 用随包的 `cc/claudeCodeLogo.svg`。`title` 与 `aria-label` 给全名；`agy` 未登录的提示点保留在标志角上。
 - 显示规则：Antigravity 段常驻，草稿态在「本机（ACP，`acp:agy`）/ 远程主机（TUI，`tui:agy`）」之间切换；CC 段常驻（即远程，没有主机时草稿态引导添加主机）；Codex 段在本机探测到 Codex 时出现；DeepSeek 段（`acp:dsh`）只在本机探测到 `dsh` 时出现（见 [`harnessAcpDesign.md`](./harnessAcpDesign.md)）。未打开工程、子会话与引导预览下整条隐藏。
 - 内核标识新增 `tui:claudeCode`（`HarnessKernelId` 与 `HarnessAgentHistory.kernel`）；与 `agy` 一样单会话固定单内核，草稿态可切，已有会话不可切。
-- 顶栏账号额度胶囊：处于 `acp:agy`、`tui:agy` 或 `tui:claudeCode` 时，内核切换条旁展示同高 `26px` 紧凑额度胶囊，点击弹层按需查询账号剩余额度（不后台轮询、不落盘，严格零凭据读取）：`tui:agy` 经 `GET /api/harness/remote/hosts/:hostId/usage?adapter=agy` 通过 SSH `exec` 通道运行 `agy usage --json`（不干扰终端）；`tui:claudeCode` 经 `GET /api/harness/remote/hosts/:hostId/usage?adapter=claudeCode` 先以 `claude auth status --json` 读取非隐私订阅档位，再在空闲且输入框为空、由我控制的远端 CC 终端里按需执行 `/usage` 读屏解析并按 `Esc` 关闭（期间抑制中栏瞬时对话框提示；忙碌、未开终端或遇限流时回退该主机内存缓存并给出提示）。
+- 顶栏账号额度胶囊：处于 `acp:agy`、`acp:codex`、`tui:agy` 或 `tui:claudeCode` 时，内核切换条旁展示同高 `26px` 紧凑额度胶囊，点击弹层按需查询账号剩余额度（不后台轮询、不落盘，严格零凭据读取）：`tui:agy` 经 `GET /api/harness/remote/hosts/:hostId/usage?adapter=agy` 通过 SSH `exec` 通道运行 `agy usage --json`（不干扰终端）；`tui:claudeCode` 经 `GET /api/harness/remote/hosts/:hostId/usage?adapter=claudeCode` 先以 `claude auth status --json` 读取非隐私订阅档位，再在空闲且输入框为空、由我控制的远端 CC 终端里按需执行 `/usage` 读屏解析并按 `Esc` 关闭（期间抑制中栏瞬时对话框提示；忙碌、未开终端或遇限流时回退该主机内存缓存并给出提示）。
+
+账号额度弹层共用内核、位置、套餐与刷新入口。本机 Codex 使用原生登录账号的限额，模型桥不提供该账号的额度。当前模型分组优先显示，顶栏取适用常规窗口中的最低剩余百分比，排除额外用量和其他模型的专属周限额。未知和停用窗口不绘制进度条。弹层打开期间仅在本地更新倒计时；重置时间已过时提示刷新。断开连接或退出登录后清除当前目标的前端快照，刷新失败保留上次数据时注明缓存。
 
 Claude Code 的 `/usage` 就绪判定与额度解析只读取当前面板正文，排除底部的单会话费用汇总。窄终端滚出标题时，从底栏向上跳过空行与底框，在当前区段内确认额度标记，避免把上方历史输出中的百分比或告警当作额度。周限额名称允许在括号前或括号内折行，剩余部分可与百分比同行。重置说明可跟在百分比后或单独显示。
 
