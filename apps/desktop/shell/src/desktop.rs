@@ -118,10 +118,12 @@ pub(crate) fn run(options: crate::LaunchOptions) {
                 hash ^= u64::from(b);
                 hash = hash.wrapping_mul(0x0100_0000_01b3);
             }
+            // Linux 的单实例锁用标识拼 D-Bus 名称，每段不能以数字开头：十六进制哈希前加字母 `h`。
+            let lead = if cfg!(target_os = "linux") { "h" } else { "" };
             context
                 .config_mut()
                 .identifier
-                .push_str(&format!(".{hash:016x}"));
+                .push_str(&format!(".{lead}{hash:016x}"));
         }
     }
     let builder = tauri::Builder::default()
