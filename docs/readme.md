@@ -31,6 +31,8 @@
 
 ## 立项设计
 
+- [0.2.9 候选整合](./integration029.md)（规划中）
+
 - [宿主与 Harness 解耦方案](./codaDecouplingPlan.md)（[累计性能](./codaDecouplingPlan.md#累计性能实测) · [第八批性能](./codaDecouplingPlan.md#本批性能对照)，待实机验收）及 [Runtime 依赖索引](./codaRuntimeDependencies.md)，覆盖生命周期、列表一致性、研讨保存和工具边界。
 
 各立项的阶段状态以文档开头的状态行与 [文档地图](./docMap.md) 为准，这里只列主题。
@@ -105,4 +107,3 @@
 | 工作台、Harness、Science、News、扩展与多语言 | [workbench](../packages/workbench/readme.md)、[harness](../packages/harness/readme.md)、[science](../packages/science/readme.md)、[news](../packages/news/readme.md)、[nodeScaffold](../packages/nodeScaffold/readme.md) 与 [nodes](../packages/nodes/readme.md)、[nodeShared](../packages/nodeShared/readme.md)、[extScaffold](../packages/extScaffold/readme.md) 与 [ext](../packages/ext/readme.md)、[tokens](../packages/tokens/readme.md)、[i18n](../packages/i18n/readme.md)、[modelIcons](../packages/modelIcons/readme.md) |
 
 移动或删除文档时必须同步更新全仓 Markdown 相对链接。
-
