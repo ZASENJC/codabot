@@ -518,7 +518,33 @@ pub fn normalizeEffortForCodex(effort: &str) -> &str {
     }
 }
 
-// ---------- 工具映射 ----------
+// ---------- 工具与轨迹轨道映射 ----------
+
+pub fn classifyCodexToolLane(kind: &str, name: &str) -> &'static str {
+    let lower = name.to_ascii_lowercase();
+    if lower.contains("subagent") || lower.contains("collab") || lower.contains("spawn_agent") {
+        return "delegate";
+    }
+    match kind {
+        "execute" => "execute",
+        "edit" => "edit",
+        "read" => "explore",
+        "search" | "fetch" => "search",
+        _ => {
+            if lower.contains("exec") || lower.contains("shell") || lower.contains("command") || lower.contains("browser") {
+                "execute"
+            } else if lower.contains("patch") || lower.contains("edit") || lower.contains("write") {
+                "edit"
+            } else if lower.contains("search") || lower.contains("grep") || lower.contains("web") {
+                "search"
+            } else if lower.contains("read") || lower.contains("view") || lower.contains("list") {
+                "explore"
+            } else {
+                "execute"
+            }
+        }
+    }
+}
 
 fn mapStatus(raw: Option<&str>) -> String {
     match raw.unwrap_or("in_progress") {
@@ -637,6 +663,7 @@ pub fn mapItemToToolCall(item: &Value) -> Option<AcpToolCall> {
     if id.is_empty() {
         return None;
     }
+    let startedAt = item["startedAtMs"].as_u64();
     let endedAt = item["completedAtMs"].as_u64();
     match itemType {
         "commandExecution" => {
@@ -664,6 +691,9 @@ pub fn mapItemToToolCall(item: &Value) -> Option<AcpToolCall> {
                 media: Vec::new(),
                 resourceLinks: Vec::new(),
                 terminalIds: Vec::new(),
+                lane: Some("execute".to_owned()),
+                startedAt,
+                endedAt,
             })
         }
         "fileChange" => {
@@ -690,6 +720,9 @@ pub fn mapItemToToolCall(item: &Value) -> Option<AcpToolCall> {
                 media: Vec::new(),
                 resourceLinks: Vec::new(),
                 terminalIds: Vec::new(),
+                lane: Some("edit".to_owned()),
+                startedAt,
+                endedAt,
             })
         }
         "mcpToolCall" => {
@@ -698,6 +731,7 @@ pub fn mapItemToToolCall(item: &Value) -> Option<AcpToolCall> {
             let name = format!("mcp__{server}__{tool}");
             let status = mapStatus(item["status"].as_str());
             let output = summarizeMcpResult(item);
+            let lane = classifyCodexToolLane("other", &name);
             Some(AcpToolCall {
                 toolCallId: id,
                 name,
@@ -712,11 +746,15 @@ pub fn mapItemToToolCall(item: &Value) -> Option<AcpToolCall> {
                 media: Vec::new(),
                 resourceLinks: Vec::new(),
                 terminalIds: Vec::new(),
+                lane: Some(lane.to_owned()),
+                startedAt,
+                endedAt,
             })
         }
         "dynamicToolCall" => {
             let tool = item["tool"].as_str().unwrap_or("tool").to_owned();
             let status = mapStatus(item["status"].as_str());
+            let lane = classifyCodexToolLane("other", &tool);
             Some(AcpToolCall {
                 toolCallId: id,
                 name: tool.clone(),
@@ -731,6 +769,9 @@ pub fn mapItemToToolCall(item: &Value) -> Option<AcpToolCall> {
                 media: Vec::new(),
                 resourceLinks: Vec::new(),
                 terminalIds: Vec::new(),
+                lane: Some(lane.to_owned()),
+                startedAt,
+                endedAt,
             })
         }
         "webSearch" => {
@@ -754,6 +795,9 @@ pub fn mapItemToToolCall(item: &Value) -> Option<AcpToolCall> {
                 media: Vec::new(),
                 resourceLinks: Vec::new(),
                 terminalIds: Vec::new(),
+                lane: Some("search".to_owned()),
+                startedAt,
+                endedAt,
             })
         }
         "imageView" => {
@@ -785,6 +829,9 @@ pub fn mapItemToToolCall(item: &Value) -> Option<AcpToolCall> {
                 media: Vec::new(),
                 resourceLinks: Vec::new(),
                 terminalIds: Vec::new(),
+                lane: Some("explore".to_owned()),
+                startedAt,
+                endedAt,
             })
         }
         "collabAgentToolCall" => {
@@ -810,6 +857,9 @@ pub fn mapItemToToolCall(item: &Value) -> Option<AcpToolCall> {
                 media: Vec::new(),
                 resourceLinks: Vec::new(),
                 terminalIds: Vec::new(),
+                lane: Some("delegate".to_owned()),
+                startedAt,
+                endedAt,
             })
         }
         _ => None,
@@ -935,7 +985,11 @@ pub fn replayTurns(turns: &[Value]) -> Vec<AcpMessage> {
                         if assistantParts.is_empty() {
                             assistantTime = itemTs;
                         }
-                        assistantParts.push(AcpMessagePart::Thinking { text });
+                        assistantParts.push(AcpMessagePart::Thinking {
+                            text,
+                            startedAt: item["startedAtMs"].as_u64(),
+                            endedAt: item["completedAtMs"].as_u64(),
+                        });
                     }
                 }
                 "agentMessage" => {

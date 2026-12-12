@@ -750,7 +750,15 @@ pub(super) async fn stream(
             initialGuard: Default::default(),
         });
 
-        let accum = Arc::new(Mutex::new((String::new(), String::new())));
+        struct TurnAccum {
+            thinking: String,
+            thinkingStartedAt: Option<u64>,
+            thinkingEndedAt: Option<u64>,
+            text: String,
+        }
+        let mut partLayout: Vec<Value> = Vec::new();
+        let mut allThinking: Vec<String> = Vec::new();
+        let mut allText: Vec<String> = Vec::new();
         let mut recordedTools: Vec<Value> = Vec::new();
         let mut finalError: Option<(String, String)> = None;
         let mut completed = false;
@@ -759,28 +767,59 @@ pub(super) async fn stream(
             if taskCancel.is_cancelled() {
                 break;
             }
-            if turnIdx > 0 {
-                let mut g = accum.lock();
-                if !g.1.is_empty() && !g.1.ends_with('\n') {
-                    g.1.push_str("\n\n");
-                    sendNdjsonEvent(&tx, &json!({ "type": "text", "delta": "\n\n" }));
-                }
-            }
+            let thinkingBlockId = format!("t:{turnIdx}:thinking");
+            let textBlockId = format!("t:{turnIdx}:text");
+            let turnAccum = Arc::new(Mutex::new(TurnAccum {
+                thinking: String::new(),
+                thinkingStartedAt: None,
+                thinkingEndedAt: None,
+                text: String::new(),
+            }));
 
             let txDelta = tx.clone();
-            let accumDelta = Arc::clone(&accum);
+            let accumDelta = Arc::clone(&turnAccum);
+            let thinkingIdForCb = thinkingBlockId.clone();
+            let textIdForCb = textBlockId.clone();
             let cb: ChatStreamCallback = Arc::new(move |delta| match delta {
                 ChatStreamDelta::Thinking(d) => {
-                    accumDelta.lock().0.push_str(&d);
-                    sendNdjsonEvent(&txDelta, &json!({ "type": "thinking", "delta": d }));
+                    let startedAt = {
+                        let mut g = accumDelta.lock();
+                        let ts = *g
+                            .thinkingStartedAt
+                            .get_or_insert_with(crate::events::nowEpochMs);
+                        g.thinking.push_str(&d);
+                        ts
+                    };
+                    sendNdjsonEvent(
+                        &txDelta,
+                        &json!({
+                            "type": "thinking",
+                            "blockId": thinkingIdForCb,
+                            "delta": d,
+                            "startedAt": startedAt,
+                        }),
+                    );
                 }
                 ChatStreamDelta::Text(d) => {
-                    accumDelta.lock().1.push_str(&d);
-                    sendNdjsonEvent(&txDelta, &json!({ "type": "text", "delta": d }));
+                    {
+                        let mut g = accumDelta.lock();
+                        if g.thinkingStartedAt.is_some() && g.thinkingEndedAt.is_none() {
+                            g.thinkingEndedAt = Some(crate::events::nowEpochMs());
+                        }
+                        g.text.push_str(&d);
+                    }
+                    sendNdjsonEvent(
+                        &txDelta,
+                        &json!({
+                            "type": "text",
+                            "blockId": textIdForCb,
+                            "delta": d,
+                        }),
+                    );
                 }
             });
 
-            let reply = match chatClient
+            let replyRes = chatClient
                 .completeStreamWithTools(
                     &bound,
                     StreamChatRequest {
@@ -796,10 +835,42 @@ pub(super) async fn stream(
                         cancel: &taskCancel,
                     },
                 )
-                .await
-            {
+                .await;
+
+            let reply = match replyRes {
                 Ok(r) => r,
                 Err(err) => {
+                    let (partialThinking, startedAt, endedAt, partialText) = {
+                        let g = turnAccum.lock();
+                        (
+                            g.thinking.clone(),
+                            g.thinkingStartedAt,
+                            g.thinkingEndedAt,
+                            g.text.clone(),
+                        )
+                    };
+                    if !partialThinking.trim().is_empty() {
+                        let endTs = endedAt.unwrap_or_else(crate::events::nowEpochMs);
+                        let startTs = startedAt.unwrap_or(endTs);
+                        let durMs = endTs.saturating_sub(startTs);
+                        partLayout.push(json!({
+                            "id": thinkingBlockId,
+                            "type": "thinking",
+                            "byteLength": partialThinking.len(),
+                            "startedAt": startTs,
+                            "durationMs": durMs,
+                            "collapsed": true,
+                        }));
+                        allThinking.push(partialThinking);
+                    }
+                    if !partialText.trim().is_empty() {
+                        partLayout.push(json!({
+                            "id": textBlockId,
+                            "type": "text",
+                            "byteLength": partialText.len(),
+                        }));
+                        allText.push(partialText);
+                    }
                     if !taskCancel.is_cancelled() && err.code != "CANCELLED" {
                         finalError = Some((err.message, err.code.to_owned()));
                     }
@@ -808,15 +879,85 @@ pub(super) async fn stream(
             };
 
             let (stepText, stepThinking) = extractReplyTextAndThinking(&reply);
-            if let Some(t) = stepThinking
-                && accum.lock().0.trim().is_empty()
-            {
-                accum.lock().0 = t.clone();
-                sendNdjsonEvent(&tx, &json!({ "type": "thinking", "delta": t }));
+            let (turnThinking, thinkingStartedAt, thinkingEndedAt, turnText) = {
+                let mut g = turnAccum.lock();
+                if let Some(t) = stepThinking
+                    && g.thinking.trim().is_empty()
+                {
+                    let ts = *g
+                        .thinkingStartedAt
+                        .get_or_insert_with(crate::events::nowEpochMs);
+                    g.thinking = t.clone();
+                    sendNdjsonEvent(
+                        &tx,
+                        &json!({
+                            "type": "thinking",
+                            "blockId": thinkingBlockId,
+                            "delta": t,
+                            "startedAt": ts,
+                        }),
+                    );
+                }
+                if !stepText.is_empty() && g.text.trim().is_empty() {
+                    g.text = stepText.clone();
+                    sendNdjsonEvent(
+                        &tx,
+                        &json!({
+                            "type": "text",
+                            "blockId": textBlockId,
+                            "delta": stepText,
+                        }),
+                    );
+                }
+                (
+                    g.thinking.clone(),
+                    g.thinkingStartedAt,
+                    g.thinkingEndedAt,
+                    g.text.clone(),
+                )
+            };
+
+            if !turnThinking.trim().is_empty() {
+                let endTs = thinkingEndedAt.unwrap_or_else(crate::events::nowEpochMs);
+                let startTs = thinkingStartedAt.unwrap_or(endTs);
+                let durMs = endTs.saturating_sub(startTs);
+                sendNdjsonEvent(
+                    &tx,
+                    &json!({
+                        "type": "thinking",
+                        "blockId": thinkingBlockId,
+                        "content": turnThinking,
+                        "startedAt": startTs,
+                        "durationMs": durMs,
+                        "done": true,
+                    }),
+                );
+                partLayout.push(json!({
+                    "id": thinkingBlockId,
+                    "type": "thinking",
+                    "byteLength": turnThinking.len(),
+                    "startedAt": startTs,
+                    "durationMs": durMs,
+                    "collapsed": true,
+                }));
+                allThinking.push(turnThinking);
             }
-            if !stepText.is_empty() && accum.lock().1.trim().is_empty() {
-                accum.lock().1 = stepText.clone();
-                sendNdjsonEvent(&tx, &json!({ "type": "text", "delta": stepText }));
+            if !turnText.trim().is_empty() {
+                sendNdjsonEvent(
+                    &tx,
+                    &json!({
+                        "type": "text",
+                        "blockId": textBlockId,
+                        "content": turnText,
+                        "done": true,
+                    }),
+                );
+                partLayout.push(json!({
+                    "id": textBlockId,
+                    "type": "text",
+                    "byteLength": turnText.len(),
+                }));
+                allText.push(turnText);
             }
 
             let toolCalls: Vec<_> = reply
@@ -848,15 +989,21 @@ pub(super) async fn stream(
                 }
                 let argsVal = Value::Object(tc.args.clone());
                 let uiArgs = redactSecrets(&argsVal);
+                let toolBlockId = format!("t:{turnIdx}:tool:{}", tc.id);
+                let toolStartedAt = crate::events::nowEpochMs();
+                let lane = crate::events::toolTrajectoryLane(&tc.name, &argsVal);
                 sendNdjsonEvent(
                     &tx,
                     &json!({
                         "type": "tool",
+                        "blockId": toolBlockId,
                         "tool": {
                             "id": tc.id,
                             "name": tc.name,
                             "status": "running",
                             "args": uiArgs,
+                            "lane": lane,
+                            "startedAt": toolStartedAt,
                         }
                     }),
                 );
@@ -887,14 +1034,24 @@ pub(super) async fn stream(
                                     finalError = Some((msg.clone(), "TOOL_APPROVAL_FAILED".to_owned()));
                                     "error"
                                 };
+                                let durationMs = crate::events::nowEpochMs().saturating_sub(toolStartedAt);
                                 let toolEntry = json!({
                                     "id": tc.id,
                                     "name": tc.name,
                                     "status": statusStr,
                                     "args": uiArgs,
                                     "result": json!({ "error": msg }),
+                                    "lane": lane,
+                                    "startedAt": toolStartedAt,
+                                    "durationMs": durationMs,
                                 });
-                                sendNdjsonEvent(&tx, &json!({ "type": "tool", "tool": toolEntry }));
+                                sendNdjsonEvent(&tx, &json!({ "type": "tool", "blockId": toolBlockId, "tool": toolEntry }));
+                                partLayout.push(json!({
+                                    "id": toolBlockId,
+                                    "type": "tool",
+                                    "startedAt": toolStartedAt,
+                                    "durationMs": durationMs,
+                                }));
                                 recordedTools.push(toolEntry);
                                 break 'turns;
                             }
@@ -984,14 +1141,24 @@ pub(super) async fn stream(
                                 finalError = Some((msg.clone(), "TOOL_APPROVAL_FAILED".to_owned()));
                                 "error"
                             };
+                            let durationMs = crate::events::nowEpochMs().saturating_sub(toolStartedAt);
                             let toolEntry = json!({
                                 "id": tc.id,
                                 "name": tc.name,
                                 "status": statusStr,
                                 "args": uiArgs,
                                 "result": json!({ "error": msg }),
+                                "lane": lane,
+                                "startedAt": toolStartedAt,
+                                "durationMs": durationMs,
                             });
-                            sendNdjsonEvent(&tx, &json!({ "type": "tool", "tool": toolEntry }));
+                            sendNdjsonEvent(&tx, &json!({ "type": "tool", "blockId": toolBlockId, "tool": toolEntry }));
+                            partLayout.push(json!({
+                                "id": toolBlockId,
+                                "type": "tool",
+                                "startedAt": toolStartedAt,
+                                "durationMs": durationMs,
+                            }));
                             recordedTools.push(toolEntry);
                             break 'turns;
                         }
@@ -1024,14 +1191,24 @@ pub(super) async fn stream(
                     ),
                 };
 
+                let durationMs = crate::events::nowEpochMs().saturating_sub(toolStartedAt);
                 let toolEntry = json!({
                     "id": tc.id,
                     "name": tc.name,
                     "status": statusStr,
                     "args": uiArgs,
                     "result": resultVal,
+                    "lane": lane,
+                    "startedAt": toolStartedAt,
+                    "durationMs": durationMs,
                 });
-                sendNdjsonEvent(&tx, &json!({ "type": "tool", "tool": toolEntry }));
+                sendNdjsonEvent(&tx, &json!({ "type": "tool", "blockId": toolBlockId, "tool": toolEntry }));
+                partLayout.push(json!({
+                    "id": toolBlockId,
+                    "type": "tool",
+                    "startedAt": toolStartedAt,
+                    "durationMs": durationMs,
+                }));
                 recordedTools.push(toolEntry);
 
                 kernelMessages.push(Message::Tool {
@@ -1055,10 +1232,8 @@ pub(super) async fn stream(
         approval.close();
 
         let cancelled = !completed && (taskCancel.is_cancelled() || finalError.is_none());
-        let (finalThinking, finalText) = {
-            let g = accum.lock();
-            (g.0.clone(), g.1.clone())
-        };
+        let finalThinking = allThinking.join("\n\n");
+        let finalText = allText.join("\n\n");
 
         let mut stored = existingStored;
         if stored.messages.is_empty()
@@ -1085,6 +1260,7 @@ pub(super) async fn stream(
             "thinking": (!finalThinking.trim().is_empty()).then_some(&finalThinking),
             "thinkingCollapsed": true,
             "tools": (!recordedTools.is_empty()).then_some(&recordedTools),
+            "partLayout": (!partLayout.is_empty()).then_some(&partLayout),
             "modelId": modelId,
             "thinkingLevel": thinkingLevel,
             "quotes": (!attachedQuotes.is_empty()).then_some(&attachedQuotes),
@@ -1092,7 +1268,13 @@ pub(super) async fn stream(
             "error": finalError.as_ref().map(|(m, _)| m),
             "createdAt": nowIsoUtc(),
         }));
-        let _ = tokio::task::spawn_blocking(move || saveStoredSession(&dir, leaseOwned.as_deref(), &mut stored)).await;
+        if !super::sessions::persistStream(&tx, move || {
+            saveStoredSession(&dir, leaseOwned.as_deref(), &mut stored)
+        })
+        .await
+        {
+            return;
+        }
 
         if let Some((message, code)) = finalError {
             sendNdjsonEvent(
@@ -1100,18 +1282,6 @@ pub(super) async fn stream(
                 &json!({ "type": "error", "message": message, "code": code }),
             );
             return;
-        }
-        if !finalThinking.trim().is_empty() {
-            sendNdjsonEvent(
-                &tx,
-                &json!({ "type": "thinking", "content": finalThinking, "done": true }),
-            );
-        }
-        if !finalText.is_empty() {
-            sendNdjsonEvent(
-                &tx,
-                &json!({ "type": "text", "content": finalText, "done": true }),
-            );
         }
         sendNdjsonEvent(
             &tx,

@@ -105,20 +105,28 @@ export function createReplyStream(reply: AgentMessage, options?: ReplyStreamOpti
     }
     if (event.type === "tool") {
       const part = parts.find((part): part is Extract<AgentMessagePart, { type: "tool" }> => part.type === "tool" && part.id === event.blockId);
-      const now = performance.now();
+      const nowEpoch = Date.now();
+      const incomingStart = typeof event.tool.startedAt === "number" && event.tool.startedAt > 0 ? event.tool.startedAt : undefined;
+      const incomingDur = typeof event.tool.durationMs === "number" && event.tool.durationMs >= 0 ? event.tool.durationMs : undefined;
       if (part) {
-        if (part.startedAt === undefined && event.tool.status === "running") part.startedAt = now;
+        if (part.startedAt === undefined && (incomingStart !== undefined || event.tool.status === "running")) {
+          part.startedAt = incomingStart ?? nowEpoch;
+        }
         Object.assign(part.tool, event.tool);
-        if (part.startedAt !== undefined && part.durationMs === undefined && event.tool.status !== "running") {
-          part.durationMs = Math.max(0, Math.round(now - part.startedAt));
+        if (incomingDur !== undefined) {
+          part.durationMs = incomingDur;
+        } else if (part.startedAt !== undefined && part.durationMs === undefined && event.tool.status !== "running") {
+          part.durationMs = Math.max(0, Math.round(nowEpoch - part.startedAt));
         }
       } else {
         finishThinking();
+        const startedAt = incomingStart ?? (event.tool.status === "running" ? nowEpoch : undefined);
         parts.push({
           id: event.blockId,
           type: "tool",
           tool: event.tool,
-          ...(event.tool.status === "running" ? { startedAt: now } : {}),
+          ...(startedAt !== undefined ? { startedAt } : {}),
+          ...(incomingDur !== undefined ? { durationMs: incomingDur } : {}),
         });
       }
       return;
@@ -126,6 +134,15 @@ export function createReplyStream(reply: AgentMessage, options?: ReplyStreamOpti
     const existing = parts.find((part): part is Exclude<AgentMessagePart, { type: "tool" }> => part.type !== "tool" && part.id === event.blockId);
     const part = existing ?? reactive<Exclude<AgentMessagePart, { type: "tool" }>>({ id: event.blockId, type: event.type, content: "" });
     if (!existing) parts.push(part);
+    if (part.type === "thinking") {
+      if (typeof event.startedAt === "number" && event.startedAt > 0 && part.startedAt === undefined) {
+        part.startedAt = event.startedAt;
+      }
+      if (typeof event.durationMs === "number" && event.durationMs >= 0) {
+        part.durationMs = event.durationMs;
+        part.duration = event.durationMs / 1000;
+      }
+    }
     if (part.type === "thinking" && !autoExpandThinking && part.collapsed === undefined) {
       part.collapsed = true;
     }
@@ -134,6 +151,7 @@ export function createReplyStream(reply: AgentMessage, options?: ReplyStreamOpti
       thinkingPart = part;
       thinkingStartedAt = performance.now();
       thinkingDuration = part.duration ?? 0;
+      if (part.startedAt === undefined) part.startedAt = Date.now();
       if (autoExpandThinking) part.collapsed = false;
     }
     if (part.type === "text") finishThinking();
@@ -141,7 +159,18 @@ export function createReplyStream(reply: AgentMessage, options?: ReplyStreamOpti
     flushContent();
     if (event.done) {
       flushContent.flush();
-      if (part.type === "thinking" && thinkingPart === part) finishThinking();
+      if (part.type === "thinking") {
+        if (typeof event.durationMs === "number" && event.durationMs >= 0) {
+          part.durationMs = event.durationMs;
+          part.duration = event.durationMs / 1000;
+          if (thinkingPart === part) {
+            if (autoExpandThinking) part.collapsed = true;
+            thinkingPart = undefined;
+          }
+        } else if (thinkingPart === part) {
+          finishThinking();
+        }
+      }
     }
   }
 
@@ -151,7 +180,7 @@ export function createReplyStream(reply: AgentMessage, options?: ReplyStreamOpti
     finishThinking();
     reply.content = parts.filter(part => part.type === "text").map(part => part.content).join("\n\n");
     reply.streaming = false;
-    const finishedAt = performance.now();
+    const finishedAt = Date.now();
     for (const part of parts) {
       if (part.type === "tool" && part.tool.status === "running") {
         part.tool.status = "interrupted";

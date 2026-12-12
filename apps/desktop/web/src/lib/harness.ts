@@ -35,6 +35,7 @@ import glowField from "@/components/ui/glowField.vue";
 import imageEditor from "@/components/ui/imageEditor/index.vue";
 import imageGenCard from "@/components/ui/imageGenCard.vue";
 import spinnerIcon from "@/components/ui/spinnerIcon.vue";
+import trajectoryGraph from "@/components/ui/trajectoryGraph/trajectoryGraph.vue";
 import dropdownMenu from "@/components/ui/dropdownMenu.vue";
 import dropdownItem from "@/components/ui/dropdownItem.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
@@ -310,6 +311,7 @@ function createHarnessHost(): HarnessHost {
       messageMarkdown,
       browserPane: defineAsyncComponent(() => import("@/components/builtinTools/browser/browserSidebarPane.vue")),
       browserPreview: defineAsyncComponent(() => import("@/components/builtinTools/browser/browserPanel.vue")),
+      trajectoryGraph,
     },
   };
 }

@@ -289,7 +289,23 @@ impl SessionState {
         }
     }
 
+    fn closeTrailingThinking(&mut self, endedAt: u64) {
+        if endedAt == 0 {
+            return;
+        }
+        if let Some(msg) = self.messages.last_mut().filter(|m| m.role == "assistant")
+            && let Some(AcpMessagePart::Thinking {
+                endedAt: end,
+                ..
+            }) = msg.parts.last_mut()
+            && end.is_none()
+        {
+            *end = Some(endedAt);
+        }
+    }
+
     fn pushAssistantText(&mut self, delta: &str, createdAt: u64) {
+        self.closeTrailingThinking(createdAt);
         let msg = self.ensureAssistantMessage(createdAt);
         msg.text.push_str(delta);
         if let Some(AcpMessagePart::Text { text }) = msg.parts.last_mut() {
@@ -303,16 +319,23 @@ impl SessionState {
 
     fn pushAssistantThinking(&mut self, delta: &str, createdAt: u64) {
         let msg = self.ensureAssistantMessage(createdAt);
-        if let Some(AcpMessagePart::Thinking { text }) = msg.parts.last_mut() {
+        if let Some(AcpMessagePart::Thinking { text, endedAt, .. }) = msg.parts.last_mut()
+            && endedAt.is_none()
+        {
             text.push_str(delta);
         } else {
             msg.parts.push(AcpMessagePart::Thinking {
                 text: delta.to_owned(),
+                startedAt: (createdAt > 0).then_some(createdAt),
+                endedAt: None,
             });
         }
     }
 
     fn pushAssistantPart(&mut self, part: AcpMessagePart, createdAt: u64) {
+        if !matches!(part, AcpMessagePart::Thinking { .. }) {
+            self.closeTrailingThinking(createdAt);
+        }
         let msg = self.ensureAssistantMessage(createdAt);
         msg.parts.push(part);
     }
@@ -323,9 +346,16 @@ impl SessionState {
             match step {
                 LiveStep::Emit(event) => out.push(*event),
                 LiveStep::Commit { kind, text } => {
+                    if !matches!(kind, AcpLiveKind::Thinking) {
+                        self.closeTrailingThinking(createdAt);
+                    }
                     let msg = self.ensureAssistantMessage(createdAt);
                     match kind {
-                        AcpLiveKind::Thinking => msg.parts.push(AcpMessagePart::Thinking { text }),
+                        AcpLiveKind::Thinking => msg.parts.push(AcpMessagePart::Thinking {
+                            text,
+                            startedAt: (createdAt > 0).then_some(createdAt),
+                            endedAt: (createdAt > 0).then_some(createdAt),
+                        }),
                         AcpLiveKind::Text => {
                             msg.text.push_str(&text);
                             msg.parts.push(AcpMessagePart::Text { text });
@@ -360,7 +390,9 @@ impl SessionState {
             })
     }
 
-    fn upsertToolCall(&mut self, incoming: AcpToolCall, createdAt: u64) -> AcpToolCall {
+    fn upsertToolCall(&mut self, mut incoming: AcpToolCall, createdAt: u64) -> AcpToolCall {
+        self.closeTrailingThinking(createdAt);
+        let isTerminalStatus = |status: &str| matches!(status, "completed" | "failed");
         // 后台命令可能在主人发了新消息之后才跑完：按 id 在全部消息里找，找不到才挂到最后一条助手消息。
         let existing = self
             .messages
@@ -406,7 +438,34 @@ impl SessionState {
             if !incoming.terminalIds.is_empty() {
                 tool.terminalIds = incoming.terminalIds;
             }
+            tool.lane = Some(
+                super::mapper::acpToolLane(&tool.kind, &tool.name, &tool.args, !tool.diffs.is_empty())
+                    .to_owned(),
+            );
+            if tool.startedAt.is_none() && createdAt > 0 {
+                tool.startedAt = Some(createdAt);
+            }
+            if isTerminalStatus(&tool.status) && tool.endedAt.is_none() && createdAt > 0 {
+                tool.endedAt = Some(createdAt);
+            }
             return tool.clone();
+        }
+        if incoming.lane.is_none() {
+            incoming.lane = Some(
+                super::mapper::acpToolLane(
+                    &incoming.kind,
+                    &incoming.name,
+                    &incoming.args,
+                    !incoming.diffs.is_empty(),
+                )
+                .to_owned(),
+            );
+        }
+        if incoming.startedAt.is_none() && createdAt > 0 {
+            incoming.startedAt = Some(createdAt);
+        }
+        if isTerminalStatus(&incoming.status) && incoming.endedAt.is_none() && createdAt > 0 {
+            incoming.endedAt = Some(createdAt);
         }
         let msg = self.ensureAssistantMessage(createdAt);
         msg.parts.push(AcpMessagePart::Tool {

@@ -47,11 +47,18 @@ struct Relations<'a> {
     users: HashMap<&'a str, Value>,
     permissions: HashMap<&'a str, Value>,
     results: HashMap<&'a str, &'a Value>,
+    resultTimes: HashMap<&'a str, i64>,
     relays: HashMap<&'a str, &'a Value>,
     directs: HashMap<&'a str, &'a Value>,
     links: HashMap<&'a str, &'a Value>,
     goalRounds: HashMap<String, Value>,
     extracted: HashSet<&'a str>,
+}
+
+fn parseTimestampMs(raw: &Value) -> Option<i64> {
+    raw.as_str()
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .map(|t| t.timestamp_millis())
 }
 impl<'a> Relations<'a> {
     fn new(branch: &[&'a Value]) -> Self {
@@ -60,7 +67,11 @@ impl<'a> Relations<'a> {
             let m = &row["message"];
             let d = &row["data"];
             if isMessage(row, "toolResult") {
-                links.results.insert(text(m, "toolCallId"), m);
+                let callId = text(m, "toolCallId");
+                links.results.insert(callId, m);
+                if let Some(ts) = parseTimestampMs(&row["timestamp"]) {
+                    links.resultTimes.insert(callId, ts);
+                }
             }
             if row["type"] != "custom" {
                 continue;
@@ -128,6 +139,7 @@ impl<'a> Relations<'a> {
     }
     fn parts(&self, row: &Value) -> Vec<Value> {
         let id = text(row, "id");
+        let msgTs = parseTimestampMs(&row["timestamp"]);
         let blocks = array(&row["message"]["content"]);
         let dropText =
             self.extracted.contains(id) && blocks.iter().any(|p| p["type"] == "toolCall");
@@ -139,11 +151,25 @@ impl<'a> Relations<'a> {
                 "toolCall"=>{
                     let call=text(b,"id"); let result=self.results.get(call);
                     let status=match result {Some(m) if m["isError"]==true=>"error",Some(_)=>"success",None=>"interrupted"};
-                    let mut tool=json!({"id":call,"name":b["name"],"status":status});
+                    let toolName = text(b, "name");
+                    let argsVal = b.get("arguments").unwrap_or(&Value::Null);
+                    let lane = crate::events::toolTrajectoryLane(toolName, argsVal);
+                    let mut tool=json!({"id":call,"name":b["name"],"status":status,"lane":lane});
                     copyField(&mut tool,"args",b,"arguments");
                     if let Some(q)=self.permissions.get(call) { tool["question"]=q.clone(); }
                     if let Some(m)=result {tool["result"]=json!(resultText(&m["content"]));}
-                    Some(json!({"id":partId,"type":"tool","tool":tool}))
+                    let mut part = json!({"id":partId,"type":"tool","tool":tool});
+                    if let (Some(start), Some(&end)) = (msgTs, self.resultTimes.get(call))
+                        && end >= start
+                        && (end - start) <= 86_400_000
+                    {
+                        let duration = end - start;
+                        part["startedAt"] = json!(start);
+                        part["durationMs"] = json!(duration);
+                        part["tool"]["startedAt"] = json!(start);
+                        part["tool"]["durationMs"] = json!(duration);
+                    }
+                    Some(part)
                 }
                 _=>None,
             }
