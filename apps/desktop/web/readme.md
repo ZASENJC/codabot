@@ -15,7 +15,7 @@
 | `src/stores/` | Pinia Store：`settings.ts`（应用设置与模型列表）、`workspace.ts`（Work 画布工程列表 `coda.projectList` 与清单/编辑状态）、`harnessWorkspace.ts`（Coda Harness 独立工程列表 `coda.harness.projectList`，不写 `.coda.json`、与 Work 隔离）、`desktopUpdate.ts`（桌面更新状态，后台静默检查与下载；就绪弹窗时机见 `docs/development.md`）、`developer.ts`（开发者选项） |
 | `src/types/` | 自动生成的组件类型声明（`components.d.ts`） |
 | `src/main.ts` | 前端启动入口：最先挂载 `webSession` 会话拦截器与 `streamMux` 桌面回环常驻流多路复用，再挂载外部链接接管（`registerExternalLinks`）、执行 WebView 内核能力预检、拉取工作台、Harness、Science 与 News 模块状态并通知桌面宿主就绪 |
-| `src/App.vue` | 根组件：常驻保活 Coda 页面、后台 Work 画布工作台（切到 `/coda` 或 `/harness` 时保持挂载）、各模块页面层（Work 首页与协作空间、Harness、Science、News 各一层，切走后最后停留的页面隐藏保留；保留规则见 `lib/modeRoute.ts` 的 `kept*Route`）、跨模式慢加载超过 120ms 时展示的居中玻璃加载胶囊与桌面全局 `newsDrawerHost` 伴随抽屉 |
+| `src/App.vue` | 根组件：常驻保活 Coda 页面、后台 Work 画布工作台（切到 `/coda` 或 `/harness` 时保持挂载）、各模块页面层（Work 首页与协作空间、Harness、Science、News 各一层，切走后最后停留的页面隐藏保留；保留规则见 `lib/modeRoute.ts` 的 `kept*Route`）、单屏玻璃模式下由共同父层同步 Bot 与前景模块的互补遮罩、跨模式慢加载超过 120ms 时展示的居中玻璃加载胶囊与桌面全局 `newsDrawerHost` 伴随抽屉 |
 
 其他目录：`public/` 存放站点与品牌静态图标资源。
 
