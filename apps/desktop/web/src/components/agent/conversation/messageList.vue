@@ -4,27 +4,15 @@
       <div v-if="!messages.length && !disabled" class="chatEntry assistant">
         <section v-if="scope.kind === 'bot'" class="botIntro" aria-label="开始对话" :aria-busy="intro?.loading || undefined">
           <template v-if="intro?.greeting">
-            <div class="introGreeting">
-              <botAvatar v-if="botFile" :file="botFile" :animate="active" :size="48" />
-              <p>{{ intro.greeting }}</p>
+            <!-- 开场白流式生成时招呼先出来，推荐逐条补上；生成完之前推荐不可点，也不显示“其他”。 -->
+            <p class="introGreeting">{{ intro.greeting }}</p>
+            <div v-if="intro.suggestions?.length" class="introCard" role="group" aria-labelledby="introQuestion">
+              <p id="introQuestion" class="introQuestion">你最想让我先帮你做哪件事？</p>
+              <button v-for="(item, index) in intro.loading ? intro.suggestions : [...intro.suggestions, '']" :key="index" type="button" class="introOption" :style="{ '--optionIndex': index }" :class="{ other: !item }" :disabled="locked || intro.loading" :aria-disabled="modelSaving || undefined" @click="!modelSaving && (item && !draftOccupied ? emit('sendPrompt', item) : emit('fillPrompt', item))">
+                <span class="optionKey" aria-hidden="true">{{ String.fromCharCode(65 + index) }}</span>
+                <span>{{ item || "其他" }}</span>
+              </button>
             </div>
-            <div v-if="intro.suggestions?.length" class="introCard" role="group" aria-label="从这里开始">
-              <div v-for="(item, index) in intro.suggestions" :key="index" class="introOption" :style="{ '--optionIndex': index }">
-                <button type="button" class="introFill" :disabled="locked || intro.loading || remoteRunning"
-                  :title="draftOccupied ? '追加到草稿' : '填入草稿'" :aria-label="(draftOccupied ? '追加到草稿，' : '填入草稿，') + item" @click="emit('fillPrompt', item)">
-                  <span>{{ item }}</span>
-                  <icon-pencil v-if="draftOccupied" :size="15" aria-hidden="true" />
-                </button>
-                <actionButton v-if="!draftOccupied" class="introSend" iconOnly compactTouch :disabled="locked || intro.loading || remoteRunning"
-                  :aria-label="'直接发送，' + item" title="直接发送" @click="emit('sendPrompt', item)">
-                  <icon-arrow-up-right :size="17" aria-hidden="true" />
-                </actionButton>
-              </div>
-            </div>
-            <actionButton v-if="!intro.loading && intro.suggestions?.length" class="writeOwn" compactTouch :disabled="locked" @click="emit('fillPrompt', '')">
-              <icon-pencil :size="15" aria-hidden="true" />
-              {{ draftOccupied ? "继续编辑" : "自己输入" }}
-            </actionButton>
           </template>
           <p v-else-if="intro?.loading" class="introStatus" role="status" aria-busy="true">正在准备开场…</p>
           <p v-else-if="intro?.error" class="introStatus" role="alert">
@@ -267,24 +255,24 @@
                 <template v-if="item.role === 'user' && !item.relay && !item.link">
                   <time v-if="harnessTime(item)" class="messageTimestamp tabularNums" :datetime="harnessTime(item)!.iso" :title="harnessTime(item)!.full">{{ harnessTime(item)!.short }}</time>
                   <actionButton v-if="copyText(item)" iconOnly aria-label="复制消息" title="复制" @click="emit('copy', mentionPlainText(copyText(item), item.mentions))"><icon-copy :size="14" aria-hidden="true" /></actionButton>
-                  <actionButton v-if="!item.entryId && item.error" iconOnly :disabled="locked || remoteRunning" aria-label="重新发送" title="重新发送" @click="emit('resend', item)"><icon-refresh :size="14" aria-hidden="true" /></actionButton>
-                  <actionButton v-if="!item.directTo" iconOnly :disabled="locked || remoteRunning" aria-label="改写消息" title="改写" @click="emit('edit', item)"><icon-pencil :size="14" aria-hidden="true" /></actionButton>
-                  <actionButton v-if="!item.directTo && !isSubAgent && item.entryId" iconOnly :loading="rewindingId === item.id" :disabled="locked || remoteRunning" aria-label="回退到此消息前" title="回退" @click="emit('rewind', item)"><icon-arrow-back-up :size="14" aria-hidden="true" /></actionButton>
+                  <actionButton v-if="!item.entryId && item.error" iconOnly :disabled="historyLocked" aria-label="重新发送" title="重新发送" @click="emit('resend', item)"><icon-refresh :size="14" aria-hidden="true" /></actionButton>
+                  <actionButton v-if="!item.directTo" iconOnly :disabled="historyLocked" aria-label="改写消息" title="改写" @click="emit('edit', item)"><icon-pencil :size="14" aria-hidden="true" /></actionButton>
+                  <actionButton v-if="!item.directTo && !isSubAgent && item.entryId" iconOnly :loading="rewindingId === item.id" :disabled="historyLocked" aria-label="回退到此消息前" title="回退" @click="emit('rewind', item)"><icon-arrow-back-up :size="14" aria-hidden="true" /></actionButton>
                 </template>
                 <template v-else>
                   <time v-if="harnessTime(item)" class="messageTimestamp tabularNums" :datetime="harnessTime(item)!.iso" :title="harnessTime(item)!.full">{{ harnessTime(item)!.short }}</time>
                   <actionButton v-if="copyText(item)" iconOnly aria-label="复制消息" title="复制" @click="emit('copy', mentionPlainText(copyText(item), item.mentions))"><icon-copy :size="14" aria-hidden="true" /></actionButton>
-                  <actionButton v-if="item.role === 'assistant' && !item.report && !isNoticeMessage(item) && !isSubAgent && (item.entryId || item.replyTo)" iconOnly :loading="forkingId === item.id" :disabled="locked || remoteRunning" aria-label="从此回复创建对话分支" title="对话分支" @click="emit('fork', item)"><icon-git-fork :size="14" aria-hidden="true" /></actionButton>
-                  <actionButton v-if="!item.report && !isNoticeMessage(item)" iconOnly :loading="deletingId === item.id" :disabled="locked || remoteRunning" aria-label="删除回复" title="删除" @click="emit('delete', item)"><icon-trash :size="14" aria-hidden="true" /></actionButton>
+                  <actionButton v-if="item.role === 'assistant' && !item.report && !isNoticeMessage(item) && !isSubAgent && (item.entryId || item.replyTo)" iconOnly :loading="forkingId === item.id" :disabled="historyLocked" aria-label="从此回复创建对话分支" title="对话分支" @click="emit('fork', item)"><icon-git-fork :size="14" aria-hidden="true" /></actionButton>
+                  <actionButton v-if="!item.report && !isNoticeMessage(item)" iconOnly :loading="deletingId === item.id" :disabled="historyLocked" aria-label="删除回复" title="删除" @click="emit('delete', item)"><icon-trash :size="14" aria-hidden="true" /></actionButton>
                 </template>
               </template>
               <template v-else>
                 <actionButton v-if="copyText(item)" iconOnly aria-label="复制消息" title="复制消息" @click="emit('copy', mentionPlainText(copyText(item), item.mentions))"><icon-copy :size="14" aria-hidden="true" /></actionButton>
-                <actionButton v-if="item.role === 'user' && !item.relay && !item.link && !item.entryId && item.error" iconOnly :disabled="locked || remoteRunning" aria-label="重新发送" title="重新发送" @click="emit('resend', item)"><icon-refresh :size="14" aria-hidden="true" /></actionButton>
+                <actionButton v-if="item.role === 'user' && !item.relay && !item.link && !item.entryId && item.error" iconOnly :disabled="historyLocked" aria-label="重新发送" title="重新发送" @click="emit('resend', item)"><icon-refresh :size="14" aria-hidden="true" /></actionButton>
                 <template v-if="item.role === 'user' && !item.relay && !item.link && !item.directTo">
-                  <actionButton iconOnly :disabled="locked || remoteRunning" aria-label="编辑消息" title="编辑消息" @click="emit('edit', item)"><icon-pencil :size="14" aria-hidden="true" /></actionButton>
+                  <actionButton iconOnly :disabled="historyLocked" aria-label="编辑消息" title="编辑消息" @click="emit('edit', item)"><icon-pencil :size="14" aria-hidden="true" /></actionButton>
                 </template>
-                <actionButton v-if="!item.report && !isNoticeMessage(item)" iconOnly :loading="deletingId === item.id" :disabled="locked || remoteRunning" aria-label="删除消息" title="删除消息" @click="emit('delete', item)"><icon-trash :size="14" aria-hidden="true" /></actionButton>
+                <actionButton v-if="!item.report && !isNoticeMessage(item)" iconOnly :loading="deletingId === item.id" :disabled="historyLocked" aria-label="删除消息" title="删除消息" @click="emit('delete', item)"><icon-trash :size="14" aria-hidden="true" /></actionButton>
               </template>
             </div>
           </div>
@@ -350,7 +338,8 @@ import { isLongQuoteText, splitLeadingQuotes } from "./quoteReply";
 
 const browserPanel = defineAsyncComponent(() => import("@/components/builtinTools/browser/browserPanel.vue"));
 
-const props = defineProps<{ messages: AgentMessage[]; botFile?: string; directory?: string; active: boolean; disabled: boolean; locked: boolean; busy: boolean; remoteRunning: boolean; compacting: boolean; editingId?: string; deletingId?: string; rewindingId?: string; forkingId?: string; isSubAgent?: boolean; voiceActive: boolean; draftOccupied?: boolean; intro?: AgentIntro; bottomInset?: number }>();
+const props = defineProps<{ messages: AgentMessage[]; directory?: string; active: boolean; disabled: boolean; locked: boolean; modelSaving?: boolean; busy: boolean; remoteRunning: boolean; compacting: boolean; editingId?: string; deletingId?: string; rewindingId?: string; forkingId?: string; isSubAgent?: boolean; voiceActive: boolean; draftOccupied?: boolean; intro?: AgentIntro; bottomInset?: number }>();
+const historyLocked = computed(() => props.locked || props.modelSaving || props.remoteRunning);
 const emit = defineEmits<{ fillPrompt: [prompt: string]; sendPrompt: [prompt: string]; retryIntro: []; copy: [content: string]; resend: [message: AgentMessage]; edit: [message: AgentMessage]; rewind: [message: AgentMessage]; fork: [message: AgentMessage]; delete: [message: AgentMessage]; cancelEdit: [] }>();
 const scope = useAgentScope();
 function readBrowserSessionHint(tool: AgentToolCall): { id?: string; closed?: boolean } {
@@ -1647,13 +1636,8 @@ const welcomeSuggestions = [
       align-items: flex-start;
       gap: var(--uiSpace12);
       width: 100%;
-      padding: var(--uiSpace24) var(--uiSpace12) var(--uiSpace12);
+      padding: var(--uiSpace24) 12px var(--uiSpace12);
       box-sizing: border-box;
-      container: welcome / inline-size;
-      @media (min-width: 961px) and (min-height: 760px) { padding-top: clamp(var(--uiSpace40), 7vh, 84px); }
-      // 窄窗中给右侧资讯入口留出空间。
-      @media (max-width: 960px) { padding-right: var(--uiSpace40); }
-      @container codaPane (max-width: 960px) { padding-right: var(--uiSpace40); }
 
       // 开场依次弹入：招呼、卡片、每条推荐错开出现（流式生成时推荐逐条补上，也逐条入场）。
       .introGreeting, .introCard {
@@ -1664,81 +1648,69 @@ const welcomeSuggestions = [
       .introStatus { animation: messageFade var(--uiDurationSlow) var(--uiEaseOutExpo) both; }
 
       .introGreeting {
-        display: flex;
-        align-items: center;
-        gap: var(--uiSpace16);
-        max-width: 640px;
-        > :not(p) { flex: none; }
-        p {
-          min-width: 0;
-          margin: 0;
-          color: var(--uiTextPrimary);
-          font-size: var(--uiFontTitle);
-          font-weight: 500;
-          line-height: 1.55;
-          white-space: pre-wrap;
-          overflow-wrap: anywhere;
-          text-wrap: pretty;
-        }
-        @container welcome (max-width: 520px) {
-          flex-direction: column;
-          align-items: flex-start;
-          gap: var(--uiSpace12);
-        }
+        margin: 0;
+        padding: 10px 16px;
+        border-radius: var(--uiRadiusMd);
+        background: var(--uiFillSubtle);
+        color: var(--uiTextPrimary);
+        font-size: var(--uiFontBody);
+        line-height: var(--uiLineBody);
       }
 
       .introCard {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr);
-        gap: var(--uiSpace8);
-        width: 100%;
-        padding-top: var(--uiSpace12);
-        @container welcome (min-width: 620px) {
-          grid-template-columns: repeat(2, minmax(0, 1fr));
-          .introOption { --suggestionHeight: 60px; }
-          .introOption:last-child:nth-child(odd) { grid-column: 1 / -1; }
+        display: flex;
+        flex-direction: column;
+        gap: var(--uiSpace4);
+        width: min(100%, 560px);
+        box-sizing: border-box;
+        padding: var(--uiSpace16);
+        border-radius: var(--uiRadiusMd);
+        background: var(--uiFillSubtle);
+        box-shadow: none;
+
+        .introQuestion {
+          margin: 0 0 var(--uiSpace8);
+          color: var(--uiTextPrimary);
+          font-size: var(--uiFontBody);
+          font-weight: 600;
         }
 
         .introOption {
           display: flex;
           align-items: center;
-          min-height: var(--suggestionHeight, var(--uiControlLg));
+          gap: var(--uiSpace12);
+          min-height: 44px;
+          padding: 6px 8px;
+          border: none;
           border-radius: var(--uiRadiusMd);
-          background: var(--uiFillSubtle);
-          transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
-          animation: messageFade var(--uiDurationSlow) var(--uiEaseOutExpo) calc(100ms + var(--optionIndex, 0) * 45ms) both;
-          &:hover { background: var(--uiFillDefault); }
-          .introFill {
-            display: flex;
-            align-self: stretch;
-            flex: 1;
+          background: transparent;
+          color: var(--uiTextPrimary);
+          font: inherit;
+          font-size: var(--uiFontBody);
+          text-align: left;
+          cursor: pointer;
+          transition: background-color var(--uiDurationInstant) var(--uiEaseStandard), transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
+          animation: messageFade var(--uiDurationSlow) var(--uiEaseOutExpo) calc(160ms + var(--optionIndex, 0) * 45ms) both;
+
+          &:hover:not(:disabled), &:focus-visible { outline: none; background: var(--uiFillDefault); }
+          &:active:not(:disabled) { transform: scale(0.98); transition-duration: var(--uiDurationInstant); }
+          &:focus-visible .optionKey { background: var(--uiBrandTint); color: var(--uiBrandText); }
+          &:disabled { color: var(--uiTextDisabled); cursor: not-allowed; }
+          &.other { color: var(--uiTextSecondary); }
+
+          .optionKey {
+            display: inline-flex;
+            flex-shrink: 0;
             align-items: center;
-            gap: var(--uiSpace8);
-            min-width: 0;
-            padding: var(--uiSpace12) var(--uiSpace12) var(--uiSpace12) var(--uiSpace16);
-            border: 0;
-            border-radius: inherit;
-            background: transparent;
-            color: var(--uiTextPrimary);
-            font: inherit;
-            text-align: left;
-            cursor: pointer;
-            span { flex: 1; overflow-wrap: anywhere; }
-            svg { color: var(--uiTextSecondary); flex: none; }
-            &:focus-visible { outline: none; background: var(--uiFocusPlate); }
-            &:disabled { color: var(--uiTextDisabled); cursor: default; }
-          }
-          .introSend {
-            flex: none;
-            margin: var(--uiSpace4) var(--uiSpace8) var(--uiSpace4) 0;
+            justify-content: center;
+            width: 28px;
+            height: 28px;
+            border-radius: var(--uiRadiusSm);
+            background: var(--uiFillDefault);
             color: var(--uiTextSecondary);
-            &:hover:not(:disabled), &:focus-visible { color: var(--uiAccent); }
+            font-size: var(--uiFontLabel);
           }
         }
-      }
-
-      @media (prefers-reduced-motion: reduce) {
-        .introGreeting, .introCard, .introCard .introOption { animation: none; }
       }
 
       .introStatus {

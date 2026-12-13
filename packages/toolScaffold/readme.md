@@ -174,12 +174,13 @@ await createToolConfig({
 
 工具包的静态提示词在 `buildV2.ts` 的 `createToolConfig({ ..., prompt: "工具操作规则", configRules: [...] }, import.meta.url)` 中声明。`prompt` 为可选字符串，最多 20000 个字符，支持多行文本；未声明时默认为空字符串 `""`。宿主把包级 `prompt` 与工具描述合并后在回合中注入。
 
-现有 18 个原生内置插件/工具组（实现于 [`crates/codaRuntime/src/builtinTools/`](../../crates/codaRuntime/readme.md)，专属视图于 `apps/desktop/web/src/components/builtinTools/`，标识清单以 `packages/bot/src/index.ts` 的 `builtinToolPlugins` 为准）：
+原生内置插件（在仓库根目录用 `bun run map --tools` 查询注册位置与编译特性，实现于 [`crates/codaRuntime/src/builtinTools/`](../../crates/codaRuntime/readme.md)，专属视图于 `apps/desktop/web/src/components/builtinTools/`，标识清单以 `packages/bot/src/index.ts` 的 `builtinToolPlugins` 为准）：
 
 - `askUser`：提问器，通过 `services: ["question"]` 一次发送一个或多个问题，支持单选/多选选项（`multiple` 与 `defaultValue`）或最多 12 项动态表单字段（含字段级 `defaultValue`），等待用户回答或明确跳过后继续执行。
 - `biliEyes`：B 站冲浪，支持扫码登录管理、个性化推荐流、全站热门、分区排行榜、WBI 搜索、视频详情、弹幕热力分析、CC/AI 字幕文稿提取、评论读取、UP 主投稿查询与关键帧截取。
 - `browser`：网页浏览器，操作本机独立 Chrome 或 Edge 并在对话卡片中实时预览与交互；高层动作 `action: "task"` 把多步网页操作交给配置项 `controlModel`（默认 `"auto"`，优先轻量模型）驱动的独立子循环，见 [`docs/browserUseDesign.md`](../../docs/browserUseDesign.md) `B-D13`。
 - `canvas`：工作台操作，通过 `services: ["canvas"]` 提供 `getCanvas`、`findCanvasNodes`、`getCanvasNodes`、`getCanvasEdges`、`getNodeTools`、`addCanvas`、`switchCanvas`、`renameCanvas`、`addNode`、`deleteNodes`、`moveNodes`、`renameNodes`、`connectNodes`、`deleteEdges`、`selectNodes`、`arrangeCanvas`、`fitCanvas` 与 `nodeTools`。
+- [`documents`](../../crates/codaRuntime/src/builtinTools/documents.rs)：原生文档会话（`docsSession`），提供 `docInspect`、`docRead`、`docRender`、`docEdit`、`docCreate` 与 `docProposeChanges`。
 - `ffmpeg`：FFmpeg 媒体处理，提供 `ffprobe`、`ffmpeg` 与 `transcribeAudio`。
 - `files`：工作区文件，提供 `read`、`write`、`edit`、`ls`、`glob`、`grep` 与 `downloadImage`，可开启只读模式。
 - `fishPet`：大肥鱼桌宠，提供伴侣状态联动、Token 投喂升级、互动、台词气泡、对话卡片与本地透明角色桌宠窗口（首次安装且无记录时默认写入 `fishPet.disabled`）。

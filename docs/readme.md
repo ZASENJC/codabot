@@ -17,7 +17,7 @@
 
 - [文档地图](./docMap.md)：按任务类型决定先读哪些文档、查不到时按什么顺序补信息；各立项的当前状态也以它为索引。
 - [功能架构地图](./featureMap.md) · [查询命令](./featureMap.ts) — 用 `bun run map 文档保存` 从功能名、API 或路径定位代码，按需列出本地依赖、包和工具。用 `bun run map --section docs/developerWhitepaper.md 2.4` 定位具体章节。
-- [项目地图](./projectMap.md)：执行设备、宿主与回合、产品状态、插件和构建边界。详细清单按当前检出版本查询。
+- [项目地图](./projectMap.md)：执行设备、宿主与回合、产品状态、插件和构建边界。[Runtime 依赖索引](./codaRuntimeDependencies.md#模块总览)可按模块查直接上游和下游。详细清单按当前检出版本查询。
 - [使用教程](https://qcn7xdsqgc4z.feishu.cn/docx/RXFqdgR2Xo0dXZxGfd0cZCGgnwf)：日常操作与创作流程。
 - [开发与扩展指南](./development.md)：源码运行、插件扩展、桌面打包和更新发布。
 - [贡献指南](../CONTRIBUTING.md)：开发环境准备、代码定位与验证命令。
@@ -32,7 +32,7 @@
 
 ## 立项设计
 
-- [0.2.9 整合与验收](./integration029.md)（已合入 `dev`，实机待验）
+- [0.2.9 版本边界与验收](./integration029.md)（区分原预发布包与后续修复）
 - [Windows 开始菜单快捷方式](./windowsStartMenuShortcutDesign.md)
 
 - [宿主与 Harness 解耦方案](./codaDecouplingPlan.md)（[累计性能](./codaDecouplingPlan.md#累计性能实测) · [第八批性能](./codaDecouplingPlan.md#本批性能对照)，待实机验收）及 [Runtime 依赖索引](./codaRuntimeDependencies.md)，覆盖生命周期、列表一致性、研讨保存和工具边界。

@@ -41,6 +41,7 @@
 
 [内置会话组件](./src/components/agent/index.vue) 在发出历史列表和改名请求前读取 [AgentScope](./src/components/agent/scope.ts) 中的可选回调。Harness 借此协调宿主与左栏回执，未提供回调的页面保留本地处理。内置编程对话通过可选的 `AgentScope.sessionStart` 渲染 Harness 提供的新会话视图，不导入模块内部组件。
 
+- **首页思考强度**的模型详情和滑块共用 [useConversationModel](./src/components/agent/conversation/useConversationModel.ts) 保存队列。确认模型时只更新当前卡片需要的模型标识，对话结算与历史轮询独立处理。
 - **Bot 文档预览**由 `botDocPreviewDrawer.vue` 承载，`docQuestion.vue` 管理提问和引用。单聊草稿、跨文档引用定位、修订请求与并排阅读见[文档引擎总纲 §5.1](../../../docs/codaDocsDesign.md#51-在-bot-预览中提问)。
 - [安装版模块加载器](./src/lib/moduleBundleInstalled.ts) 为同一窗口复用宿主依赖。Work、Science 按需提供文档引擎，并行加载 Harness 不替换已就绪的编辑器。编辑器载入失败时清理本次模块请求，下次打开可重试。
 
