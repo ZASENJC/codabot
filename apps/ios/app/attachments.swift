@@ -189,7 +189,8 @@ extension BotPage: PHPickerViewControllerDelegate, UIDocumentPickerDelegate {
         ]
         if computer {
             if audio {
-                actions.append(UIAction(title: "音频", image: icon("waveform")) { [weak self] _ in self?.pickFile([.audio]) })
+                actions.append(UIAction(title: "录制原声", image: icon("waveform.badge.mic")) { [weak self] _ in self?.recordClip() })
+                actions.append(UIAction(title: "音频文件", image: icon("waveform")) { [weak self] _ in self?.pickFile([.audio]) })
             }
             actions.append(UIAction(title: "PDF 与 Office 文档", image: icon("doc.richtext")) { [weak self] _ in
                 let office = ["doc", "docx", "xls", "xlsx", "ppt", "pptx"].compactMap { UTType(filenameExtension: $0) }

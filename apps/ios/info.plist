@@ -46,7 +46,7 @@
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>在同一网络内与您选择的电脑建立加密接力连接。</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>在您开始语音输入时录音并转成文字。</string>
+	<string>按您的选择将语音转成可编辑文字，或录制可试听的原声附件。您确认发送后才会提交附件。</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>使用系统语音识别将您的语音转成可编辑的消息。</string>
 	<key>UIApplicationSceneManifest</key>

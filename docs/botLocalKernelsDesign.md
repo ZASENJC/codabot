@@ -69,6 +69,8 @@
 
 Codex 原生通道发送 WAV 或 MP3。AIFF、FLAC、OGG、AAC、M4A 等容器先由[本机兼容处理](../crates/codaRuntime/src/desktop/execution/localKernel/audio.rs)按文件头识别，使用电脑已有的 FFmpeg 将第一条音轨转换为单声道 24 kHz PCM WAV，保留原件。转换只使用隔离临时目录中的文件，Unix 下目录创建时即限制为当前用户可访问，退出后清理。识别音频帧时跳过合法 ID3 标签，原始与交付内容分开累计大小。FFmpeg 不可用、转换失败或转换后超限时提示使用 WAV、MP3 或较短片段，不截短音频。Antigravity 仍接收原音频。
 
+原生 iOS 电脑单聊支持[录制原声](./iosNativeDesign.md#录制原声)，确认后以 WAV 附件进入草稿，沿用音频通道上限。
+
 单图上限 16 MiB，普通文件上限 10 MiB，解码或抽取后每份正文上限 512 KiB。音频不做语音转写，无法读取时给出错误。已上传的文件在草稿恢复时复用。原始附件按 Bot 引用保留在本机，使用 `codaUserMessage` 回放和重发。自动交接和查原话仅带名称，不再次发送历史附件字节。对方 CLI 的原生历史可能保存文件内容。
 
 ## 验收

@@ -143,6 +143,7 @@ final class BotPage: ConversationPage {
     override func stopWatching() {
         super.stopWatching()
         portraits?.update(directory: "", bots: [])
+        (attachmentPicker as? VoiceClipPage)?.discard()
         attachmentPicker = nil
         importing = false
         generation = UUID()
@@ -387,6 +388,7 @@ final class BotPage: ConversationPage {
         roomMembers = []
         posting = queued[currentFile] != nil
         field.text = draft[currentFile]?.0 ?? ""
+        (attachmentPicker as? VoiceClipPage)?.discard()
         attachmentPicker = nil
         importing = false
         files = draft[currentFile]?.1 ?? []
@@ -848,7 +850,7 @@ final class BotPage: ConversationPage {
     }
 
     override func submit() {
-        guard hasInput, !currentFile.isEmpty else { return }
+        guard hasInput, !currentFile.isEmpty, attachmentPicker == nil else { return }
         let selected = kernel
         let menu = native ? nativeMenu[menuKey] : nil
         let catalogKey = menuKey
@@ -864,7 +866,7 @@ final class BotPage: ConversationPage {
         if modelId.isEmpty && !room && (selected == "codacli" || selected == "codexCoda") { pickModel(); return }
         if selected != "codacli" {
             let mib = 1024 * 1024
-            guard files.reduce(0, { $0 + $1.data.count }) <= 20 * mib else { showError(ServiceError("每条消息的附件合计不能超过 20 MiB")); return }
+            guard files.reduce(0, { $0 + $1.data.count }) <= attachmentBudget else { showError(ServiceError("每条消息的附件合计不能超过 20 MiB")); return }
             for file in files {
                 let audio = file.mime.hasPrefix("audio/")
                 if file.mime.hasPrefix("video/") || (audio && (selected == "codexCoda" || menu?.selected?.audio == false))
@@ -1049,11 +1051,38 @@ final class BotPage: ConversationPage {
         }
         modelButton.isEnabled = modelButton.isEnabled && !removing && !posting && !importing && dictation == nil
         kernelButton?.isEnabled = modelButton.isEnabled
-        paperclip?.isEnabled = canWrite && !removing && !posting && !importing && files.count < Attachment.countLimit
+        paperclip?.isEnabled = canWrite && !removing && !posting && !importing && dictation == nil && files.count < Attachment.countLimit
+    }
+
+    func recordClip() {
+        guard api.device != nil, !room, supportsAudio, paperclip.isEnabled, dictation == nil else { return }
+        field.resignFirstResponder()
+        let context = generation, key = menuKey
+        let page = VoiceClipPage()
+        page.modalPresentationStyle = .pageSheet
+        if let sheet = page.sheetPresentationController {
+            sheet.detents = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? [.large()] : [.medium(), .large()]
+            sheet.prefersGrabberVisible = true
+            sheet.prefersScrollingExpandsWhenScrolledToEdge = true
+        }
+        page.accept = { [weak self] picker, clip in
+            guard let self, context == generation, key == menuKey, canWrite, supportsAudio,
+                  attachmentPicker === picker, !posting, !removing, !importing, dictation == nil else {
+                throw ServiceError("对话状态已变化，暂时无法加入草稿")
+            }
+            guard files.count < Attachment.countLimit,
+                  files.reduce(clip.data.count, { $0 + $1.data.count }) <= attachmentBudget else {
+                throw ServiceError("当前内核每次最多 \(Attachment.countLimit) 个附件，合计 \(attachmentBudget / 1024 / 1024) MiB，请减少附件或缩短录音")
+            }
+            files.append(clip)
+            configureAttachments()
+            updateActions()
+        }
+        presentAttachmentPicker(page)
     }
 
     func presentAttachmentPicker(_ picker: UIViewController) {
-        guard paperclip.isEnabled else { return }
+        guard paperclip.isEnabled, presentedViewController == nil, attachmentPicker == nil else { return }
         attachmentPicker = picker
         present(picker, animated: true)
     }
@@ -1106,9 +1135,16 @@ final class BotPage: ConversationPage {
         }
     }
 
+    private var attachmentBudget: Int {
+        kernel == "codacli" ? Attachment.byteLimit : 20 * 1024 * 1024
+    }
+
+    private var supportsAudio: Bool {
+        kernel != "codexCoda" && (!native || nativeMenu[menuKey]?.selected?.audio != false)
+    }
+
     private func configureAttachmentMenu() {
         let remaining = max(0, Attachment.countLimit - files.count)
-        let supportsAudio = kernel != "codexCoda" && (!native || nativeMenu[menuKey]?.selected?.audio != false)
         paperclip.menu = attachmentMenu(remaining: remaining, computer: api.device != nil && !room, audio: supportsAudio)
     }
 
@@ -1171,7 +1207,7 @@ final class BotPage: ConversationPage {
     }
 
     private func dictate() {
-        guard canWrite, !posting, !currentFile.isEmpty else { return }
+        guard canWrite, !posting, !currentFile.isEmpty, attachmentPicker == nil else { return }
         if dictation != nil { finishSpeech(); return }
         let id = UUID()
         dictation = id
