@@ -6,7 +6,7 @@
 
 [开场](./app/welcome.swift)将角色建议填入草稿。[Bot 对话](./app/bot.swift)负责内核和模型菜单，选项和媒体能力来自[宿主事件](../../docs/botLocalKernelsDesign.md#原生模型与对话)。
 
-[对话页](./app/conversation.swift)按消息标识提供[查找定位](./app/chatFind.swift)和侧滑操作，角色和群聊移除走[双向删除](../../docs/botContinuity.md#双向删除)。
+[对话页](./app/conversation.swift)按消息标识提供[查找定位](./app/chatFind.swift)、左滑删除和长按菜单。[Markdown 解析](./app/messageMarkdown.swift)和[气泡排版](./app/markdownBody.swift)负责[消息正文与复制](../../docs/iosNativeDesign.md#消息正文与复制)。角色和群聊移除走[双向删除](../../docs/botContinuity.md#双向删除)。
 
 [账号设置](./app/settings.swift)显示浏览器回调后的[登录进度](../../docs/botContinuity.md#登录处理)。
 
@@ -15,15 +15,19 @@
 | 位置 | 职责 |
 | --- | --- |
 | `app/application.swift`、`app/controls.swift` | 五入口导航、设备选择、iPad 分栏、系统菜单定位、编辑器和通用列表 |
-| `app/transport.swift`、`bridge.h`、`src/lib.rs` | 进程内调用、受限分块通道、取消与宿主生命周期 |
+| [触控反馈](./app/touchFeedback.swift) | 前台窗口的 UIKit 触感、菜单及确认操作 |
+| [会话侧栏](./app/sessionSidebar.swift) · [会话卡片](./app/sessionCards.swift) | 模块一级页右划展开、卡片与底部操作，复用 [Bot](./app/bot.swift) 列表和宽屏分栏 |
+| `app/transport.swift`、`bridge.h`、`src/lib.rs` | 进程内调用、受限分块通道、取消、宿主生命周期与[容器变更后的会话恢复](../../docs/iosNativeDesign.md#43-覆盖安装后的会话恢复) |
 | `app/clientApi.swift`、`app/pixelFrames.json` | 跨端契约和设计资源的生成结果，不直接修改 |
-| `app/moduleDock.swift`、`app/composerLight.swift`、`app/pixelStatus.swift` | 原生标签栏、模块菜单和拖放编辑、输入与录音动效、像素状态 |
+| `app/moduleDock.swift`、`app/composerLight.swift`、`app/pixelStatus.swift` | 底栏图标、横滑玻璃胶囊、模块菜单和拖放编辑、输入与录音动效、像素状态 |
 | `app/botPortraits.swift` | 按当前执行端和角色目录读取自定义头像，供列表、开场和群聊消息复用 |
-| `app/modelMenu.swift`、`app/providerEditor.swift` | 原生模型选择、供应商配置、读取模型目录和确认单个模型测试 |
+| `app/modelMenu.swift`、`app/providerEditor.swift` | 圆形模型菜单、[品牌图标](./app/modelIcon.swift)与[共用别名](../../packages/modelIcons/readme.md)、供应商配置与连接测试 |
 | `app/bot.swift`、`app/conversation.swift`、`app/settings.swift` | 角色、房间、模型、交互卡与回复校验、记忆与账号 |
-| `app/attachments.swift`、`app/attachmentStrip.swift`、`app/voiceClip.swift` | 系统照片与文件选择、草稿附件预览与移除、语音输入和电脑单聊的[原声录制](../../docs/iosNativeDesign.md#录制原声) |
+| `app/attachments.swift`、`app/attachmentStrip.swift`、`app/voiceClip.swift` | 系统照片与文件选择、草稿附件预览与移除、长按输入区转写和电脑单聊的[原声录制](../../docs/iosNativeDesign.md#录制原声) |
 | `app/work.swift`、`app/harness.swift`、`app/terminal.swift`、`app/science.swift`、`app/news.swift` | 电脑接力界面，程序与项目在电脑执行 |
 | `buildRust.sh`、`src/bin/iosRelease.rs` | Xcode 构建阶段、iOS 本地构建与签名导出 |
+
+[应用图标](./app/appIcon.icon/icon.json)使用 Icon Composer，图层来自[品牌矢量标识](../../brand/logo/mark/logoMark.svg)。外观见[原生界面](../../docs/designSystem.md#133-原生-ios-与-ipados)。
 
 ## 开发
 

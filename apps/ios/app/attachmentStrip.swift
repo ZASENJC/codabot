@@ -50,8 +50,8 @@ final class AttachmentStrip: UIScrollView {
     private func makeChip(_ file: Attachment) -> AttachmentChip {
         let item = AttachmentChip(file)
         let path = file.path
-        item.open.addAction(UIAction { [weak self] _ in self?.preview?(path) }, for: .primaryActionTriggered)
-        item.close.addAction(UIAction { [weak self] _ in self?.remove?(path) }, for: .primaryActionTriggered)
+        item.open.addAction(touchAction { [weak self] _ in self?.preview?(path) }, for: .primaryActionTriggered)
+        item.close.addAction(touchAction(.stop) { [weak self] _ in self?.remove?(path) }, for: .primaryActionTriggered)
         return item
     }
 

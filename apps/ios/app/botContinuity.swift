@@ -109,6 +109,7 @@ final class BotContinuity {
                     guard let self, version == token else { return }
                     binding = false
                     self.primaryDevice = nil
+                    TouchFeedback.play(.success, from: page)
                     bindingState = .unbound
                     update("未绑定主工作机", ready: false)
                 } catch {
@@ -219,6 +220,7 @@ final class BotContinuity {
                     case "ready":
                         approval?.dismiss(animated: true)
                         approval = nil
+                        if explicit, let presenter { TouchFeedback.play(.success, from: presenter) }
                         binding = false
                         explicit = false
                         primaryDevice = connection.device
@@ -236,7 +238,7 @@ final class BotContinuity {
                         update("等待电脑批准 · \(code)", ready: false)
                         if approval == nil {
                             let alert = UIAlertController(title: "校验码  \(code)", message: "在电脑的「设置 → 设备互联 → Bot 主工作机」核对并批准。", preferredStyle: .alert)
-                            alert.addAction(UIAlertAction(title: "取消", style: .cancel) { [weak self] _ in
+                            alert.addAction(dialogAction(title: "取消", style: .cancel) { [weak self] _ in
                                 self?.stop()
                                 self?.update("绑定已取消", ready: false)
                             })

@@ -107,7 +107,7 @@ private final class PaperProject: ListPage {
             guard let self else { return }
             let nav = navigationController
             nav?.popToRootViewController(animated: true)
-            nav?.topViewController?.showError(error)
+            nav?.topViewController?.showError(error, feedback: false)
         }
         source = { [weak self] in
             guard let self else { return [] }
@@ -229,8 +229,8 @@ private final class DiscussionPage: ConversationPage {
         navigationItem.rightBarButtonItem = buttonItem("square.and.arrow.down", "保存知识卡") { [weak self] in self?.saveCard() }
         if !refs.isEmpty { navigationItem.prompt = "已引用 \(refs.count) 篇文献" }
         if round {
-            modelButton.setTitle("选择席位", for: .normal)
-            _ = addTool("at", "追问席位") { [weak self] in self?.follow() }
+            showModel("", title: "选择席位", symbol: "person.3.fill")
+            _ = addTool("at", "追问席位") { [weak self] in TouchFeedback.play(.tap); self?.follow() }
         }
         canWrite = false
         performTask { [self] in try await loadHistory(); canWrite = true }
@@ -289,7 +289,7 @@ private final class DiscussionPage: ConversationPage {
                 }
             } catch { showError(error); return }
             moderator = ["modelId": ids[0]]
-            modelButton.setTitle("\(ids.count) 个席位", for: .normal)
+            showModel("", title: "\(ids.count) 个席位", symbol: "person.3.fill")
         }
     }
 
@@ -317,6 +317,7 @@ private final class DiscussionPage: ConversationPage {
     private func run(_ op: Endpoint, _ body: Record) {
         guard !busy else { return }
         do { try lease.require() } catch { showError(error); return }
+        TouchFeedback.play(.press)
         busy = true
         setStatus("正在讨论…")
         field.text = ""
@@ -409,6 +410,7 @@ private final class DiscussionPage: ConversationPage {
             body["targetSeatName"] = target?["roleName"]
             let reply = try await api.json(.scienceRoundtableSteer, body)
             guard reply.flag("accepted") else { throw ServiceError("当前阶段无法插话，请在本轮结束后追问") }
+            TouchFeedback.play(.press, from: self)
             if field.text.trimmed == text { field.text = ""; textViewDidChange(field) }
             lines.append(Line(text, role: "user"))
             render(true)
@@ -428,6 +430,7 @@ private final class DiscussionPage: ConversationPage {
                 payload["paperSlugs"] = self.refs.map { $0.text("slug") }
                 if self.round { payload["seats"] = self.lastRound.rows("seats").map { $0.filter { ["seatId", "roleName", "modelId", "thinkingLevel"].contains($0.key) } } }
                 _ = try await self.api.json(.scienceKnowledgeSaveCard, payload)
+                TouchFeedback.play(.success, from: self)
                 self.setStatus("已存入知识卡")
                 self.changed?()
             }

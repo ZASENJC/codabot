@@ -87,49 +87,57 @@ struct Line {
     }
 }
 
-extension String {
-    func renderedMarkdown(font: UIFont) -> NSAttributedString {
-        let result = NSMutableAttributedString()
-        let components = self.components(separatedBy: String(repeating: "\u{60}", count: 3))
-        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: UIColor.label]
-        for (index, part) in components.enumerated() {
-            if !index.isMultiple(of: 2) {
-                let code = part.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
-                let content = code.count > 1 && code[0].count < 30 ? String(code[1]) : part
-                result.append(NSAttributedString(string: content, attributes: [
-                    .font: UIFont.monospacedSystemFont(ofSize: font.pointSize * 0.87, weight: .regular),
-                    .foregroundColor: UIColor.label, .backgroundColor: UIColor.secondarySystemFill
-                ]))
-            } else if let parsed = try? AttributedString(markdown: part, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) {
-                let text = NSMutableAttributedString(attributedString: NSAttributedString(parsed))
-                let all = NSRange(location: 0, length: text.length)
-                text.addAttributes(attrs, range: all)
-                text.enumerateAttribute(.inlinePresentationIntent, in: all) { value, range, _ in
-                    guard let value = value as? NSNumber else { return }
-                    let intent = InlinePresentationIntent(rawValue: value.uintValue)
-                    if intent.contains(.code) {
-                        text.addAttribute(.font, value: UIFont.monospacedSystemFont(ofSize: font.pointSize * 0.9, weight: .regular), range: range)
-                    } else if intent.contains(.stronglyEmphasized) {
-                        text.addAttribute(.font, value: UIFont.boldSystemFont(ofSize: font.pointSize), range: range)
-                    }
-                }
-                text.enumerateAttribute(.link, in: all) { value, range, _ in
-                    guard let url = value as? URL, ["https", "http"].contains(url.scheme?.lowercased() ?? "") else {
-                        text.removeAttribute(.link, range: range)
-                        return
-                    }
-                }
-                result.append(text)
-            } else {
-                result.append(NSAttributedString(string: part, attributes: attrs))
-            }
-        }
-        return result
+private extension Line {
+    var markdownSource: String? {
+        guard question == nil, file == nil, !text.isEmpty,
+              ["user", "assistant", "text", "member"].contains(role) else { return nil }
+        return text
     }
 }
 
-private final class Bubble: UITableViewCell {
-    private let body = UITextView()
+private final class Bubble: UITableViewCell, UITextViewDelegate {
+    var removeMessage: (() -> Void)? { didSet { updateMenu() } }
+    var showReference: (() -> Void)?
+    private var source: String?
+    private var messageID: String?
+
+    private func updateMenu() {
+        var actions: [UIAccessibilityCustomAction] = []
+        if let source {
+            actions.append(UIAccessibilityCustomAction(name: "复制 Markdown") { _ in Self.copyMarkdown(source); return true })
+        }
+        if let removeMessage {
+            actions.append(UIAccessibilityCustomAction(name: "删除消息") { _ in removeMessage(); return true })
+        }
+        accessibilityCustomActions = actions
+        body.setActions(actions)
+    }
+
+    static func copyMarkdown(_ text: String) {
+        UIPasteboard.general.string = text
+        TouchFeedback.play(.success)
+        UIAccessibility.post(notification: .announcement, argument: "Markdown 已复制")
+    }
+
+    static func actions(source: String?, remove: (() -> Void)?) -> [UIMenuElement] {
+        var actions: [UIMenuElement] = []
+        if let source {
+            actions.append(UIAction(title: "复制 Markdown", image: icon("doc.on.doc")) { _ in copyMarkdown(source) })
+        }
+        if let remove {
+            actions.append(UIAction(title: "删除消息", image: icon("trash"), attributes: .destructive) { _ in remove() })
+        }
+        return actions
+    }
+
+    func textView(_ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
+        let extra = Self.actions(source: source, remove: removeMessage)
+        return extra.isEmpty ? nil : UIMenu(children: suggestedActions + extra)
+    }
+
+    @objc private func locateReference() { showReference?() }
+
+    private let body = MarkdownBody()
     private let label = UILabel()
     private let note = UILabel()
     private let badge = UIImageView()
@@ -155,13 +163,7 @@ private final class Bubble: UITableViewCell {
             item.numberOfLines = 2
             item.adjustsFontForContentSizeCategory = true
         }
-        body.isScrollEnabled = false
-        body.isEditable = false
-        body.adjustsFontForContentSizeCategory = true
-        body.textContainer.lineFragmentPadding = 0
-        body.textContainerInset = .zero
-        body.backgroundColor = .clear
-        body.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        note.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(locateReference)))
         stack.axis = .vertical
         stack.spacing = 4
         stack.addArrangedSubview(label)
@@ -220,8 +222,11 @@ private final class Bubble: UITableViewCell {
         note.textColor = contrast
         label.text = line.name
         label.isHidden = line.name.isEmpty
-        let caption = [line.note.nilIfEmpty, restriction].compactMap { $0 }.joined(separator: " · ")
-        note.text = caption.nilIfEmpty ?? (line.reference != nil ? "查看引用" : nil)
+        if line.reference?.nilIfEmpty != nil {
+            note.text = MessageMarkdown.preview(line.note).nilIfEmpty ?? "查看引用"
+        } else {
+            note.text = [line.note.nilIfEmpty, restriction].compactMap { $0 }.joined(separator: " · ").nilIfEmpty
+        }
         note.isHidden = note.text == nil
         badge.isHidden = mine || secondary || line.question != nil || line.file != nil || error
         portraitId = badge.isHidden ? nil : (line.avatar ?? defaultAvatar)
@@ -231,24 +236,29 @@ private final class Bubble: UITableViewCell {
             } ?? roleImage(name) ?? ClientProduct.bot.logo
         } else { badge.image = nil }
         leading.constant = badge.isHidden ? 16 : 52
-        glass.isUserInteractionEnabled = !action && line.reference == nil
-        body.isSelectable = !action
-        let font = UIFont.preferredFont(forTextStyle: secondary ? .footnote : .body)
+        glass.isUserInteractionEnabled = !action
+        note.isUserInteractionEnabled = showReference != nil
+        note.accessibilityTraits = showReference == nil ? .staticText : .button
+        note.accessibilityHint = showReference == nil ? nil : "在对话中定位引用"
+        let font = UIFont.preferredFont(forTextStyle: secondary ? .footnote : .body, compatibleWith: traitCollection)
         let key = line.role + "\u{0}" + line.text
-        if rendered != key || fontSize != font.pointSize {
-            let text: NSAttributedString
-            if mine || action || error || secondary {
-                text = NSAttributedString(string: line.text, attributes: [
-                    .font: font, .foregroundColor: mine ? UIColor.white : error ? UIColor.systemRed : secondary ? UIColor.secondaryLabel : UIColor.label
-                ])
-            } else { text = line.text.renderedMarkdown(font: font) }
-            body.attributedText = text
+        let reset = messageID != line.id
+        if reset || rendered != key || fontSize != font.pointSize {
+            let blocks: [MessageMarkdown.Block]
+            source = line.markdownSource
+            if let source {
+                blocks = MessageMarkdown(font: font, mine: mine).blocks(source)
+            } else {
+                let ink: UIColor = mine ? .white : error ? .systemRed : secondary ? .secondaryLabel : .label
+                blocks = [.init(kind: .prose, text: NSAttributedString(string: line.text, attributes: [.font: font, .foregroundColor: ink]))]
+            }
+            body.apply(blocks, mine: mine, selectable: !action, delegate: self, reset: reset)
             rendered = key
+            messageID = line.id
             fontSize = font.pointSize
+            updateMenu()
         }
-        let limit = CGSize(width: 592, height: CGFloat.greatestFiniteMagnitude)
-        let measured = body.attributedText.boundingRect(with: limit, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
-        let width = max(measured.width, label.isHidden ? 0 : label.intrinsicContentSize.width,
+        let width = max(body.preferredWidth, label.isHidden ? 0 : label.intrinsicContentSize.width,
                         note.isHidden ? 0 : note.intrinsicContentSize.width)
         idealWidth = min(620, max(44, ceil(width) + 30))
         measure(contentView.bounds.width)
@@ -259,8 +269,7 @@ private final class Bubble: UITableViewCell {
     private func measure(_ available: CGFloat) {
         let width = min(idealWidth, floor(0.78 * max(100, available)))
         fit.constant = width
-        let textSize = body.sizeThatFits(CGSize(width: width - 28, height: CGFloat.greatestFiniteMagnitude))
-        textHeight.constant = max(20, ceil(textSize.height))
+        textHeight.constant = max(20, body.height(for: width - 28))
     }
     override func systemLayoutSizeFitting(_ targetSize: CGSize, withHorizontalFittingPriority horizontal: UILayoutPriority,
                                           verticalFittingPriority vertical: UILayoutPriority) -> CGSize {
@@ -303,6 +312,7 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
     var liveTask: Task<Void, Never>?
     private var rendering: Task<Void, Never>?
     private var fieldHeight: NSLayoutConstraint!
+    private var fieldWidth: CGFloat = 0
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
 
     init(_ api: API) {
@@ -324,7 +334,9 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         table.estimatedRowHeight = 76
         table.register(Bubble.self, forCellReuseIdentifier: "bubble")
         field.backgroundColor = .clear
-        field.textContainerInset = .init(top: 10, left: 4, bottom: 10, right: 4)
+        field.textContainer.lineFragmentPadding = 0
+        field.textContainerInset = .init(top: 11, left: 3, bottom: 11, right: 3)
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         field.font = .preferredFont(forTextStyle: .body)
         field.adjustsFontForContentSizeCategory = true
         field.accessibilityLabel = "消息"
@@ -335,54 +347,46 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
             page.field.font = .preferredFont(forTextStyle: .body, compatibleWith: page.traitCollection)
             page.placeholder.font = page.field.font
             page.textViewDidChange(page.field)
+            page.table.reloadData()
         }
         placeholder.textColor = .placeholderText
         placeholder.isUserInteractionEnabled = false
         placeholder.translatesAutoresizingMaskIntoConstraints = false
         field.addSubview(placeholder)
         NSLayoutConstraint.activate([
-            placeholder.leadingAnchor.constraint(equalTo: field.frameLayoutGuide.leadingAnchor, constant: 9),
-            placeholder.topAnchor.constraint(equalTo: field.frameLayoutGuide.topAnchor, constant: 10),
-            placeholder.trailingAnchor.constraint(lessThanOrEqualTo: field.frameLayoutGuide.trailingAnchor, constant: -8)
+            placeholder.leadingAnchor.constraint(equalTo: field.frameLayoutGuide.leadingAnchor, constant: 3),
+            placeholder.topAnchor.constraint(equalTo: field.frameLayoutGuide.topAnchor, constant: 11),
+            placeholder.trailingAnchor.constraint(lessThanOrEqualTo: field.frameLayoutGuide.trailingAnchor, constant: -3)
         ])
         fieldHeight = field.heightAnchor.constraint(equalToConstant: 44)
         fieldHeight.isActive = true
         composer.axis = .vertical
         composer.isLayoutMarginsRelativeArrangement = true
-        composer.directionalLayoutMargins = .init(top: 4, leading: 11, bottom: 10, trailing: 11)
-        composer.spacing = 2
-        composer.addArrangedSubview(field)
+        composer.directionalLayoutMargins = .init(top: 6, leading: 8, bottom: 6, trailing: 8)
+        composer.spacing = 4
         composer.addArrangedSubview(tools)
         tools.alignment = .center
-        tools.spacing = 8
+        tools.spacing = 6
+        tools.addArrangedSubview(field)
         var picker = UIButton.Configuration.glass()
         picker.cornerStyle = .capsule
-        picker.image = icon("chevron.down")
-        picker.preferredSymbolConfigurationForImage = .init(pointSize: 10, weight: .semibold)
-        picker.imagePadding = 6
-        picker.imagePlacement = .trailing
-        picker.contentInsets = .init(top: 4, leading: 13, bottom: 4, trailing: 13)
-        picker.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
-            var attributes = attributes
-            attributes.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .systemFont(ofSize: 15), maximumPointSize: 19)
-            return attributes
-        }
-        picker.titleLineBreakMode = .byTruncatingTail
+        picker.contentInsets = .zero
+        picker.preferredSymbolConfigurationForImage = .init(pointSize: 18, weight: .medium)
         modelButton.configuration = picker
+        let modelWidth = modelButton.widthAnchor.constraint(equalToConstant: 40)
+        modelWidth.priority = UILayoutPriority(999)
+        modelWidth.isActive = true
         modelButton.heightAnchor.constraint(equalToConstant: 40).isActive = true
-        modelButton.titleLabel?.lineBreakMode = .byTruncatingTail
-        modelButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        modelButton.setTitle("选择模型", for: .normal)
+        showModel("")
         modelButton.addAction(UIAction { [weak self] _ in self?.pickModel() }, for: .primaryActionTriggered)
         modelMenu.menu = UIMenu(children: [ModelMenu.deferred { [weak self] in
             guard let self, canWrite, !busy else { return [] }
             return try await modelActions()
         }])
-        tools.addArrangedSubview(UIView())
         tools.addArrangedSubview(modelButton)
         stop.setImage(icon("stop.circle.fill"), for: .normal)
         stop.accessibilityLabel = "停止"
-        stop.addAction(UIAction { [weak self] _ in self?.stopTurn() }, for: .touchUpInside)
+        stop.addAction(touchAction(.stop) { [weak self] _ in self?.stopTurn() }, for: .touchUpInside)
         send.configurationUpdateHandler = { button in
             var style = UIButton.Configuration.filled()
             style.image = icon("arrow.up")
@@ -427,14 +431,26 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        let available = tools.bounds.width
-        guard available > 0 else { return }
-        let compact = available < 316
-        let spacing: CGFloat = compact ? 4 : 8
-        guard tools.spacing != spacing else { return }
-        tools.spacing = spacing
-        let margin: CGFloat = compact ? 7 : 13
-        modelButton.configuration?.contentInsets = .init(top: 4, leading: margin, bottom: 4, trailing: margin)
+        let spacing: CGFloat = tools.bounds.width < 316 ? 4 : 6
+        if tools.spacing != spacing { tools.spacing = spacing }
+        if field.bounds.width != fieldWidth { sizeDraft() }
+    }
+
+    private func sizeDraft() {
+        guard let font = field.font, field.bounds.width > 0 else { return }
+        fieldWidth = field.bounds.width
+        let minimum = max(44, ceil(font.lineHeight) + 22)
+        let fit = field.sizeThatFits(CGSize(width: fieldWidth, height: .greatestFiniteMagnitude))
+        let height = max(minimum, min(160, ceil(fit.height)))
+        if fieldHeight.constant != height { fieldHeight.constant = height }
+    }
+
+    func showModel(_ id: String, title: String? = nil, symbol: String? = nil) {
+        let label = title ?? (id.isEmpty ? "选择模型" : modelName(id))
+        let image = symbol.flatMap(icon) ?? ModelIcon.image(for: id) ?? ModelIcon.image(for: label) ?? icon("sparkles")
+        modelButton.configuration?.image = image
+        modelButton.accessibilityLabel = label
+        modelButton.toolTip = label
     }
 
     @objc func resume() {}
@@ -489,7 +505,7 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
     }
 
     func textViewDidChange(_ textView: UITextView) {
-        fieldHeight.constant = min(160, max(44, field.sizeThatFits(CGSize(width: max(1, field.bounds.width), height: .greatestFiniteMagnitude)).height))
+        sizeDraft()
         updateActions()
     }
     func textViewDidBeginEditing(_ textView: UITextView) { updateActions() }
@@ -510,11 +526,12 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
 
     func selectModel(_ id: String) async throws {
         modelId = id
-        modelButton.setTitle(modelName(id), for: .normal)
+        showModel(id)
     }
     var conversationContext: String { "" }
     func pickModel() {
         guard modelButton.isEnabled, !modelButton.isHidden else { return }
+        TouchFeedback.play(.tap)
         modelMenu.reveal()
     }
     func modelActions() async throws -> [UIMenuElement] {
@@ -551,7 +568,7 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
             let changed = displayed.indices.compactMap { i -> IndexPath? in
                 let a = previous[i], b = displayed[i]
                 if a.id == b.id && a.text == b.text && a.role == b.role && a.note == b.note &&
-                    a.name == b.name && a.avatar == b.avatar && a.reference == b.reference &&
+                    a.name == b.name && a.avatar == b.avatar && a.reference == b.reference && a.removal == b.removal &&
                     a.question.flatMap(questionRestriction) == b.question.flatMap(questionRestriction) {
                     return nil
                 }
@@ -644,6 +661,10 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         guard displayed.indices.contains(indexPath.row),
               let cell = tableView.dequeueReusableCell(withIdentifier: "bubble", for: indexPath) as? Bubble else { return UITableViewCell() }
         let line = displayed[indexPath.row]
+        cell.removeMessage = removalAction(for: line)
+        cell.showReference = line.reference?.nilIfEmpty.map { reference in
+            { [weak self] in self?.locateReference(reference) }
+        }
         cell.apply(line, defaultAvatar: displayedAvatar, portraits: portraits, restriction: line.question.flatMap(questionRestriction))
         return cell
     }
@@ -668,21 +689,50 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         sheet(page)
     }
 
-    func actionsForMessage(_ line: Line) -> UISwipeActionsConfiguration? { nil }
+    func removalAction(for line: Line) -> (() -> Void)? { nil }
+
+    func refreshMessageActions() {
+        for index in table.indexPathsForVisibleRows ?? [] where displayed.indices.contains(index.row) {
+            let cell = table.cellForRow(at: index) as? Bubble
+            cell?.removeMessage = removalAction(for: displayed[index.row])
+        }
+    }
 
     func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
+        guard displayed.indices.contains(indexPath.row), let remove = removalAction(for: displayed[indexPath.row]) else { return nil }
+        let action = UIContextualAction(style: .destructive, title: "删除") { _, _, complete in
+            complete(false)
+            remove()
+        }
+        action.image = icon("trash")
+        let swipe = UISwipeActionsConfiguration(actions: [action])
+        swipe.performsFirstActionWithFullSwipe = false
+        return swipe
+    }
+
+    func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath,
+                   point: CGPoint) -> UIContextMenuConfiguration? {
         guard displayed.indices.contains(indexPath.row) else { return nil }
-        return actionsForMessage(displayed[indexPath.row])
+        let line = displayed[indexPath.row]
+        let extra = Bubble.actions(source: line.markdownSource, remove: removalAction(for: line))
+        guard !extra.isEmpty else { return nil }
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { actions in
+            UIMenu(children: actions + extra)
+        }
     }
 
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         guard displayed.indices.contains(indexPath.row) else { return }
         let line = displayed[indexPath.row]
-        if let file = line.file { openFile(file) }
+        if let file = line.file { TouchFeedback.play(.tap); openFile(file) }
         else if let q = line.question { openQuestion(q) }
-        else if let reference = line.reference, let index = displayed.firstIndex(where: { $0.id == reference }) {
-            tableView.scrollToRow(at: IndexPath(row: index, section: 0), at: .middle, animated: true)
-        }
+        else if let reference = line.reference { locateReference(reference) }
+    }
+
+    private func locateReference(_ reference: String) {
+        guard !reference.isEmpty, let index = displayed.firstIndex(where: { $0.id == reference }) else { return }
+        TouchFeedback.play(.selection)
+        table.scrollToRow(at: IndexPath(row: index, section: 0), at: .middle, animated: true)
     }
 
     private func canAnswer(_ card: Record, context: String) -> Bool {
@@ -714,6 +764,7 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         let id = q.text("callId")
         guard !answering.contains(id), canAnswer(q, context: context) else { return }
         // 界面展示时与实际提交前都要核对请求，电脑可能在这期间处理或收回。
+        TouchFeedback.play(.tap)
         askQuestion(q) { [weak self] input in
             self?.performTask { [weak self] in
                 guard let self, canAnswer(q, context: context), answering.insert(id).inserted else { return }
@@ -724,6 +775,7 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
                     return
                 }
                 guard context == conversationContext else { return }
+                TouchFeedback.play(.success, from: self)
                 lines.removeAll { $0.question != nil && $0.id == id }
                 render()
             }
@@ -757,22 +809,22 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         }
         for name in options {
             let reject = permission && name == "拒绝"
-            alert.addAction(UIAlertAction(title: name, style: reject ? .destructive : .default) { _ in
+            alert.addAction(dialogAction(title: name, style: reject ? .destructive : .default) { _ in
                 reply(["answer": name])
             })
         }
         if options.isEmpty && !permission {
             alert.addTextField()
-            alert.addAction(UIAlertAction(title: "回答", style: .default) { [weak alert] _ in
+            alert.addAction(dialogAction(title: "回答", style: .default) { [weak alert] _ in
                 if let value = alert?.textFields?.first?.text?.trimmed.nilIfEmpty { reply(["answer": value]) }
             })
         }
         if permission && !options.contains("拒绝") {
-            alert.addAction(UIAlertAction(title: "拒绝", style: .destructive) { _ in reply(["cancelled": true]) })
+            alert.addAction(dialogAction(title: "拒绝", style: .destructive) { _ in reply(["cancelled": true]) })
         } else if !permission {
-            alert.addAction(UIAlertAction(title: "跳过", style: .destructive) { _ in reply(["skipped": true]) })
+            alert.addAction(dialogAction(title: "跳过", style: .destructive) { _ in reply(["skipped": true]) })
         }
-        alert.addAction(UIAlertAction(title: "稍后", style: .cancel))
+        alert.addAction(dialogAction(title: "稍后", style: .cancel))
         present(alert, animated: true)
     }
 }

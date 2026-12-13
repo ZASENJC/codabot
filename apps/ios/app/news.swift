@@ -154,8 +154,8 @@ private final class ArticlePage: TextPage {
         let saved = article.number("bookmarkedAt") > 0
         let later = article.number("readLaterAt") > 0
         let menu = UIMenu(children: [
-            UIAction(title: later ? "移出稍后读" : "稍后读", image: icon("clock")) { [weak self] _ in self?.toggle("readLater", !later) },
-            UIAction(title: "打开原文", image: icon("safari")) { [weak self] _ in
+            touchAction(title: later ? "移出稍后读" : "稍后读", image: icon("clock")) { [weak self] _ in self?.toggle("readLater", !later) },
+            touchAction(title: "打开原文", image: icon("safari")) { [weak self] _ in
                 guard let self, let url = URL(string: article.text("url")), ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return }
                 present(SFSafariViewController(url: url), animated: true)
             }
@@ -173,6 +173,7 @@ private final class ArticlePage: TextPage {
         performTask { [self] in
             defer { pending = false }
             try await update(key, value)
+            TouchFeedback.play(.selection, from: self)
         }
     }
     private func update(_ key: String, _ value: Bool) async throws {

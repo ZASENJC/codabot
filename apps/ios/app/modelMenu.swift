@@ -1,6 +1,6 @@
 import UIKit
 
-/// 系统菜单借用原按钮的玻璃、标题和尺寸。弹出后保留工具栏按钮，收起时回到原控件。
+/// 系统菜单沿用原按钮的玻璃、图标和尺寸。弹出后保留工具栏按钮，收起时回到原控件。
 @MainActor
 final class ModelPicker: UpperMenuAnchor {
     private weak var source: UIButton?
@@ -24,7 +24,6 @@ final class ModelPicker: UpperMenuAnchor {
         guard let source, source.window != nil, source.isEnabled, isHidden else { return }
         let start = source.convert(source.bounds, to: superview)
         configuration = source.configuration
-        setTitle(source.currentTitle, for: .normal)
         isHidden = false
         guard !UIAccessibility.isReduceMotionEnabled else {
             performPrimaryAction()
@@ -81,8 +80,8 @@ enum ModelMenu {
                         choose: @escaping (String) -> Void) -> [UIMenuElement] {
         let groups = Dictionary(grouping: models, by: \.providerLabel)
         func action(_ model: ClientModel, subtitle: Bool) -> UIAction {
-            let item = UIAction(title: model.label.nilIfEmpty ?? model.modelId,
-                                state: model.modelId == selected ? .on : .off) { _ in choose(model.modelId) }
+            let item = touchAction(.selection, title: model.label.nilIfEmpty ?? model.modelId,
+                                image: ModelIcon.image(for: model.modelId), state: model.modelId == selected ? .on : .off) { _ in choose(model.modelId) }
             if subtitle { item.subtitle = model.providerLabel.nilIfEmpty }
             return item
         }
@@ -103,7 +102,7 @@ enum ModelMenu {
                          apply: @escaping ([String]) -> Void) -> [UIMenuElement] {
         var picked = selected
         let items = rows.map { row in
-            let action = UIAction(title: row.title, attributes: .keepsMenuPresented,
+            let action = touchAction(.selection, title: row.title, attributes: .keepsMenuPresented,
                                   state: selected.contains(row.id) ? .on : .off) { item in
                 if picked.contains(row.id) {
                     picked.removeAll { $0 == row.id }
@@ -116,7 +115,7 @@ enum ModelMenu {
             if row.detail != row.title { action.subtitle = row.detail.nilIfEmpty }
             return action
         }
-        let done = UIAction(title: "完成", image: icon("checkmark")) { _ in apply(picked) }
+        let done = touchAction(.press, title: "完成", image: icon("checkmark")) { _ in apply(picked) }
         return [UIMenu(title: title, options: .displayInline, children: items), done]
     }
 }

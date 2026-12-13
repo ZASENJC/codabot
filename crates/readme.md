@@ -1,6 +1,6 @@
 # 客户端 Rust 核心模块目录（`crates`）
 
-原生 iOS 的组合入口在 [apps/ios](../apps/ios/readme.md)，按特性复用本目录的运行时。旧 iOS 接力适配只服务原有 Tauri 外壳。跨端接口生成见[开发白皮书](../docs/developerWhitepaper.md)。
+原生 iOS 的组合入口在 [apps/ios](../apps/ios/readme.md)，按特性复用本目录的运行时。[会话恢复](../docs/iosNativeDesign.md#43-覆盖安装后的会话恢复)在原生宿主启动阶段完成。旧 iOS 接力适配只服务原有 Tauri 外壳。跨端接口生成见[开发白皮书](../docs/developerWhitepaper.md)。
 
 本目录存放客户端原生 Rust 核心 crate，与桌面外壳及原生 iOS 入口共同登记在根 `Cargo.toml` workspace 下并共用根 `Cargo.lock`。客户端 Rust 开发、锁语义、跨语言契约与内嵌规则唯一以 [`docs/developerWhitepaper.md`](../docs/developerWhitepaper.md) 与 [`AGENTS.md`](../AGENTS.md) 为准。
 
