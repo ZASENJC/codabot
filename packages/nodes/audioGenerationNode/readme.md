@@ -55,3 +55,5 @@ bun run --cwd packages/nodes/audioGenerationNode build
 
 - `repository`：`https://github.com/ZASENJC/codabot`
 - `license`：`MIT`
+
+添加人声时显示排除风格的字符数。任务栏根据提交时的草稿提示如何精简参数；普通 502 不推断具体原因，待查询任务先核对原任务。

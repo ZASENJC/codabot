@@ -30,8 +30,8 @@
       <div v-else class="audioEmpty" role="img" aria-label="暂无生成音频"><icon-music-bolt :size="48" stroke="1.25" aria-hidden="true" /></div>
     </div>
     <musicResults v-if="data.musicResult?.kind === 'text'" :result="data.musicResult" :selected="data.musicSelected ?? 0" :files="files" @select="selectMusicResult" />
-    <div v-if="actionableTask" class="taskBar nodrag nopan">
-      <div><strong>{{ taskStateLabel(actionableTask.state) }}</strong><p v-if="actionableTask.error">{{ actionableTask.error.replaceAll(actionableTask.requestId, '') }}</p></div>
+    <div v-if="actionableTask" class="taskBar nodrag nopan" role="status">
+      <div><strong>{{ taskStateLabel(actionableTask.state) }}</strong><p v-if="actionableTask.error">{{ musicErrorText(actionableTask) }}</p></div>
     </div>
     <template #bottom>
       <el-card class="promptCard" shadow="never" :bodyStyle="{ padding: '14px 16px 12px' }">
@@ -280,6 +280,20 @@ const showMusicAssets = computed(() => audioAssets.value.length > 0 && audioAsse
 const actionableTask = computed(() => data.value.musicHistory.find(task => task.requestId === data.value.musicTaskId && task.state !== "succeeded") ?? (["待查询", "提交中", "failed", "cancelled", "已停止跟踪"].includes(data.value.musicHistory[0]?.state ?? "") ? data.value.musicHistory[0] : undefined));
 const musicContainer = ref<HTMLElement>();
 function pauseOtherPlayers(active?: HTMLAudioElement) { musicContainer.value?.querySelectorAll("audio").forEach(audio => { if (audio !== active) audio.pause(); }); player.value?.pause(); }
+function musicErrorText(task: MusicHistory) {
+  const message = (task.error ?? "").replaceAll(task.requestId, "").trim();
+  const unknown = task.state === "待查询";
+  const generic502 = /^站点媒体请求被拒绝（HTTP 502）(?:：(?:error code: 502|上游返回错误（HTTP 502）))?$/i.test(message);
+  const rejected = message.includes("The music service rejected the request parameters.") || message.includes("音乐服务拒绝了请求参数。");
+  if (!rejected && !generic502) return message;
+  const reason = rejected ? "音乐服务拒绝了请求参数。" : "音乐服务返回 502，未说明具体原因。";
+  const check = unknown ? "请先查询原任务，确认未生成后再提交。" : "";
+  const tags = task.draft?.negativeTags?.trim();
+  if (tags && (rejected || task.draft.op === "add_vocals")) {
+    return reason + check + `本次「排除风格」共 ${Array.from(tags).length} 个字符，可尝试只保留最重要的几个关键词。`;
+  }
+  return reason + check + (rejected ? "请检查提示词、歌词和音乐风格，精简过长的内容。" : "");
+}
 function taskStateLabel(state: string) { return ({ failed: "任务失败", cancelled: "已取消", pending: "等待中", running: "生成中", "待查询": "等待查询", "提交中": "提交中" } as Record<string, string>)[state] ?? state; }
 const { supported: transcriptionSupported, title: transcriptionTitle, processing: transcribing, transcribe, cancel: cancelTranscription, cancelAndWait: cancelTranscriptionAndWait } = useAudioTranscription(outputFile);
 let disposed = false;

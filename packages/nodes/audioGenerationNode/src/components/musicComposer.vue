@@ -155,7 +155,7 @@
         :key="field.key"
         class="field"
         :class="{ fullSpan: field.kind === 'text' && field.key !== 'title' && field.key !== 'negativeTags' }">
-        <span class="fieldLabel">{{ fieldLabel(field.key, field.label) }}</span>
+        <span class="fieldLabel">{{ fieldLabel(field.key, field.label) }}<template v-if="field.key === 'negativeTags' && draft.op === 'add_vocals'">（{{ Array.from(draft.negativeTags ?? "").length }} 字符）</template></span>
         <textarea v-if="field.kind === 'text' && field.key !== 'title' && field.key !== 'negativeTags'" v-model="values[field.key]" :disabled="disabled" rows="2" :placeholder="fieldPlaceholder(field.key)" />
         <input v-else-if="field.kind === 'text'" v-model="values[field.key]" :disabled="disabled" :placeholder="`输入${fieldLabel(field.key, field.label)}…`" />
         <select v-else-if="field.kind === 'key'" v-model="values[field.key]" :disabled="disabled">
