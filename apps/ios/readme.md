@@ -6,7 +6,7 @@
 
 [开场](./app/welcome.swift)将角色建议填入草稿。[Bot 对话](./app/bot.swift)负责内核和模型菜单，选项和媒体能力来自[宿主事件](../../docs/botLocalKernelsDesign.md#原生模型与对话)。
 
-[对话页](./app/conversation.swift)按消息标识提供[查找定位](./app/chatFind.swift)和侧滑操作，角色和群聊移除走[双向删除](../../docs/botContinuity.md#双向删除)。
+[对话页](./app/conversation.swift)按消息标识提供[查找定位](./app/chatFind.swift)和长按删除菜单，角色和群聊移除走[双向删除](../../docs/botContinuity.md#双向删除)。
 
 [账号设置](./app/settings.swift)显示浏览器回调后的[登录进度](../../docs/botContinuity.md#登录处理)。
 
@@ -16,7 +16,7 @@
 | --- | --- |
 | `app/application.swift`、`app/controls.swift` | 五入口导航、设备选择、iPad 分栏、系统菜单定位、编辑器和通用列表 |
 | [触控反馈](./app/touchFeedback.swift) | 前台窗口的 UIKit 触感、菜单及确认操作 |
-| [会话侧栏](./app/sessionSidebar.swift) | 紧凑宽度下的左侧转场与滑动手势，列表复用 [Bot](./app/bot.swift) |
+| [会话侧栏](./app/sessionSidebar.swift) · [会话卡片](./app/sessionCards.swift) | 跨模块左滑、卡片与底部操作，复用 [Bot](./app/bot.swift) 列表和宽屏分栏 |
 | `app/transport.swift`、`bridge.h`、`src/lib.rs` | 进程内调用、受限分块通道、取消、宿主生命周期与[容器变更后的会话恢复](../../docs/iosNativeDesign.md#43-覆盖安装后的会话恢复) |
 | `app/clientApi.swift`、`app/pixelFrames.json` | 跨端契约和设计资源的生成结果，不直接修改 |
 | `app/moduleDock.swift`、`app/composerLight.swift`、`app/pixelStatus.swift` | 底栏图标、横滑玻璃胶囊、模块菜单和拖放编辑、输入与录音动效、像素状态 |

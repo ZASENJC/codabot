@@ -101,7 +101,7 @@ final class HostPage: ListPage {
     }
 }
 
-private final class Screen: TerminalView {
+private final class Screen: TerminalView, SessionSwipeExclusion {
     var checkPaste: ((String) -> Void)?
     override func paste(_ sender: Any?) {
         if let text = UIPasteboard.general.string { checkPaste?(text) }

@@ -128,7 +128,27 @@ extension String {
     }
 }
 
-private final class Bubble: UITableViewCell {
+private final class Bubble: UITableViewCell, UITextViewDelegate {
+    var removeMessage: (() -> Void)? {
+        didSet {
+            let actions = removeMessage.map { remove in
+                [UIAccessibilityCustomAction(name: "删除消息") { _ in remove(); return true }]
+            }
+            accessibilityCustomActions = actions
+            body.accessibilityCustomActions = actions
+        }
+    }
+
+    // 长按正文时保留系统的复制与选取操作。
+    func textView(_ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
+        guard let removeMessage else { return nil }
+        return UIMenu(children: suggestedActions + [Self.deleteAction(removeMessage)])
+    }
+
+    static func deleteAction(_ remove: @escaping () -> Void) -> UIAction {
+        UIAction(title: "删除消息", image: icon("trash"), attributes: .destructive) { _ in remove() }
+    }
+
     private let body = UITextView()
     private let label = UILabel()
     private let note = UILabel()
@@ -157,6 +177,7 @@ private final class Bubble: UITableViewCell {
         }
         body.isScrollEnabled = false
         body.isEditable = false
+        body.delegate = self
         body.adjustsFontForContentSizeCategory = true
         body.textContainer.lineFragmentPadding = 0
         body.textContainerInset = .zero
@@ -552,7 +573,7 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
             let changed = displayed.indices.compactMap { i -> IndexPath? in
                 let a = previous[i], b = displayed[i]
                 if a.id == b.id && a.text == b.text && a.role == b.role && a.note == b.note &&
-                    a.name == b.name && a.avatar == b.avatar && a.reference == b.reference &&
+                    a.name == b.name && a.avatar == b.avatar && a.reference == b.reference && a.removal == b.removal &&
                     a.question.flatMap(questionRestriction) == b.question.flatMap(questionRestriction) {
                     return nil
                 }
@@ -645,6 +666,7 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         guard displayed.indices.contains(indexPath.row),
               let cell = tableView.dequeueReusableCell(withIdentifier: "bubble", for: indexPath) as? Bubble else { return UITableViewCell() }
         let line = displayed[indexPath.row]
+        cell.removeMessage = removalAction(for: line)
         cell.apply(line, defaultAvatar: displayedAvatar, portraits: portraits, restriction: line.question.flatMap(questionRestriction))
         return cell
     }
@@ -669,11 +691,21 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         sheet(page)
     }
 
-    func actionsForMessage(_ line: Line) -> UISwipeActionsConfiguration? { nil }
+    func removalAction(for line: Line) -> (() -> Void)? { nil }
 
-    func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
-        guard displayed.indices.contains(indexPath.row) else { return nil }
-        return actionsForMessage(displayed[indexPath.row])
+    func refreshMessageActions() {
+        for index in table.indexPathsForVisibleRows ?? [] where displayed.indices.contains(index.row) {
+            let cell = table.cellForRow(at: index) as? Bubble
+            cell?.removeMessage = removalAction(for: displayed[index.row])
+        }
+    }
+
+    func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath,
+                   point: CGPoint) -> UIContextMenuConfiguration? {
+        guard displayed.indices.contains(indexPath.row), let remove = removalAction(for: displayed[indexPath.row]) else { return nil }
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { actions in
+            UIMenu(children: actions + [Bubble.deleteAction(remove)])
+        }
     }
 
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {

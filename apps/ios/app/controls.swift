@@ -152,10 +152,10 @@ class ListPage: UITableViewController {
     var portraits: BotPortraits?
     private var operation = UUID()
 
-    init(_ title: String, empty: String? = nil, source: (() async throws -> [Section])? = nil) {
+    init(_ title: String, empty: String? = nil, style: UITableView.Style = .insetGrouped, source: (() async throws -> [Section])? = nil) {
         self.source = source
         self.emptyMessage = empty
-        super.init(style: .insetGrouped)
+        super.init(style: style)
         self.title = title
     }
 

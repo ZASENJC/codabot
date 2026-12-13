@@ -66,6 +66,7 @@ final class BotPage: ConversationPage {
     private var roomMembers: [Record] = []
     private var posting = false
     private var removing = false
+    private var removalContext: UUID?
     private weak var sidebarList: ListPage?
     private var room: Bool { current["members"] is [String] }
     var currentFile: String { current.text("file") }
@@ -83,17 +84,21 @@ final class BotPage: ConversationPage {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        let sidebar = SessionSidebar(self)
         navigationItem.leftBarButtonItem = buttonItem("sidebar.left", "会话与设置") { [weak self] in
             guard let self else { return }
             if let split = splitViewController, !split.isCollapsed {
                 if split.displayMode == .secondaryOnly { split.show(.primary) } else { split.hide(.primary) }
-            } else { sidebar.open() }
+            } else { root?.openSessions() }
         }
         navigationItem.rightBarButtonItems = [
             buttonItem("square.and.pencil", "新建角色或群聊") { [weak self] in self?.create() },
             buttonItem("ellipsis", "会话选项") { [weak self] in self?.options() }
         ]
+        // 标题栏第一次布局时角色尚未载入，给后续切换保留弹性宽度。
+        let titleWidth = location.widthAnchor.constraint(equalToConstant: traitCollection.horizontalSizeClass == .regular ? 180 : 114)
+        titleWidth.priority = .defaultHigh
+        titleWidth.isActive = true
+        location.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         navigationItem.titleView = location
         location.enableTouchMenu()
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (page: BotPage, _: UITraitCollection) in
@@ -311,7 +316,7 @@ final class BotPage: ConversationPage {
         location.configuration = config
         location.accessibilityLabel = config.title
         location.accessibilityValue = config.subtitle
-        location.sizeToFit()
+        location.invalidateIntrinsicContentSize()
         location.menu = UIMenu(children: [
             touchAction(.selection, title: local ? "切换到电脑 Bot" : "回到手机 Bot", image: icon(local ? "desktopcomputer" : "iphone")) { [weak self] _ in self?.root?.switchBot() },
             touchAction(title: "选择接力电脑", image: icon("network")) { [weak self] _ in
@@ -593,37 +598,34 @@ final class BotPage: ConversationPage {
         render()
     }
 
-    func sessionList(sidebar: Bool) -> ListPage {
-        let page = ListPage("会话")
-        page.portraits = portraits
-        if sidebar { sidebarList = page }
-        page.source = { [weak self, weak page] in
-            guard let self else { return [] }
-            let list = try await api.json(.botList).rows("bots")
-            bots = list
-            let entries = list.map { bot -> Item in
-                let selected = bot.text("file") == self.currentFile
-                let roleIcon = bot["members"] == nil ? bot.text("avatar", "codaAvatar") : "person.2"
-                return Item(bot.text("name", "Coda"), bot.text("preview"),
-                            symbol: roleIcon,
-                            accessory: selected ? .checkmark : .disclosureIndicator) { [weak self, weak page] in
-                    if sidebar { self?.select(bot); page?.splitViewController?.show(.secondary) }
-                    else {
-                        page?.dismiss(animated: true) { [weak self] in
-                            guard let self, self.currentFile != bot.text("file") else { return }
-                            self.select(bot)
-                        }
-                    }
-                }
-            }
-            return [Section(api.device == nil ? "本机" : root?.computer.text("name") ?? "电脑", entries)]
+    func sessionPanel(column: Bool) -> SessionPanel {
+        let name = api.device == nil ? "本机" : root?.computer.text("name", "电脑") ?? "电脑"
+        let panel = SessionPanel(column: column, location: name)
+        let list = panel.cards
+        list.portraits = portraits
+        if column { sidebarList = list }
+        let choose: (String) -> Void = { [weak panel] file in panel?.perform?(.conversation(file)) }
+        list.sections = list.entries(bots, current: currentFile, choose: choose)
+        list.source = { [weak self, weak list] in
+            guard let self, let list else { return [] }
+            let latest = try await api.json(.botList).rows("bots")
+            try Task.checkCancellation()
+            try api.validate()
+            bots = latest
+            return list.entries(latest, current: currentFile, choose: choose)
         }
-        page.navigationItem.rightBarButtonItem = buttonItem("gearshape", "设置") { [weak self, weak page] in
-            guard let self, let root else { return }
-            if sidebar { page?.navigationController?.pushViewController(SettingsPage(root), animated: true) }
-            else { page?.dismiss(animated: true) { [weak self] in self?.settings() } }
+        return panel
+    }
+
+    func openSession(_ destination: SessionDestination) {
+        guard (try? api.validate()) != nil else { return }
+        switch destination {
+        case .create: create()
+        case .settings: settings()
+        case .conversation(let file):
+            guard file != currentFile, let bot = bots.first(where: { $0.text("file") == file }) else { return }
+            select(bot)
         }
-        return page
     }
 
     private func create() {
@@ -745,12 +747,13 @@ final class BotPage: ConversationPage {
         !posting && !importing && dictation == nil && queued[file] == nil
     }
 
-    override func actionsForMessage(_ line: Line) -> UISwipeActionsConfiguration? {
+    override func removalAction(for line: Line) -> (() -> Void)? {
         let token = generation, file = currentFile
         guard let target = line.removal, canRemove(file: file, token: token) else { return nil }
-        let action = UIContextualAction(style: .destructive, title: "删除") { [weak self] _, _, complete in
-            complete(false)
-            guard let self, canRemove(file: file, token: token), lines.contains(where: { $0.removal == target }) else { return }
+        return { [weak self] in
+            guard let self, presentedViewController == nil, viewIfLoaded?.window != nil,
+                  canRemove(file: file, token: token), lines.contains(where: { $0.removal == target }) else { return }
+            TouchFeedback.play(.tap)
             var body: Record = ["directory": directory, "sessionFile": file]
             let hint: String
             switch target {
@@ -768,10 +771,6 @@ final class BotPage: ConversationPage {
                 }
             }
         }
-        action.image = icon("trash")
-        let config = UISwipeActionsConfiguration(actions: [action])
-        config.performsFirstActionWithFullSwipe = false
-        return config
     }
 
     private func removeMessage(_ body: Record, target: Line.Removal, file: String, token: UUID) async throws {
@@ -1087,6 +1086,12 @@ final class BotPage: ConversationPage {
 
     override func updateActions() {
         super.updateActions()
+        // 回复结束时，原有文字行可能没有重绘。同步更新长按和辅助功能入口。
+        let context = canRemove(file: currentFile, token: generation) ? generation : nil
+        if context != removalContext {
+            removalContext = context
+            refreshMessageActions()
+        }
         if removing {
             field.isEditable = false
             send.isEnabled = false

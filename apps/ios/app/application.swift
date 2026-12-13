@@ -61,6 +61,8 @@ private final class StartupPage: UIViewController {
 
 final class RootTabs: UIViewController, UISplitViewControllerDelegate {
     private let dock = ModuleDock()
+    private lazy var sidebar = SessionSidebar(self)
+    private(set) weak var sessionOwner: BotPage?
     private var selectedIndex = 0 { didSet { display() } }
     private var active: UIViewController?
     private var terminalVisible = false
@@ -80,6 +82,7 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
         botPage = BotPage(root: self, api: API())
+        sessionOwner = botPage
         pages = ClientProduct.allCases.map { product in
             UINavigationController(rootViewController: product == .bot ? botPage : UIViewController())
         }
@@ -94,7 +97,7 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
                 split.preferredPrimaryColumnWidthFraction = 0.32
                 if i == 0 {
                     split.displayModeButtonVisibility = .never
-                    split.setViewController(UINavigationController(rootViewController: botPage.sessionList(sidebar: true)), for: .primary)
+                    split.setViewController(sessionColumn(botPage), for: .primary)
                     split.setViewController(nav, for: .secondary)
                 } else {
                     split.setViewController(nav, for: .primary)
@@ -126,10 +129,41 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
         return split.viewController(for: .secondary) == nil ? .primary : proposed
     }
 
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        if let window = view.window { sidebar.attach(to: window) }
+    }
+
+    var allowsEdgeOpen: Bool {
+        pages[selectedIndex].viewControllers.count == 1 && columns.isEmpty
+    }
+
+    func openSessions() { sidebar.open() }
+
+    private func sessionColumn(_ page: BotPage) -> UINavigationController {
+        let panel = page.sessionPanel(column: true)
+        panel.perform = { [weak self, weak page] destination in
+            if let page { self?.routeSession(destination, from: page) }
+        }
+        let navigation = UINavigationController(rootViewController: panel)
+        navigation.setNavigationBarHidden(true, animated: false)
+        return navigation
+    }
+
+    func routeSession(_ destination: SessionDestination, from page: BotPage) {
+        guard sessionOwner === page, presentedViewController == nil else { return }
+        if case .settings = destination { sheet(SettingsPage(self)); return }
+        chooseModule(.bot)
+        columns.first?.show(.secondary)
+        page.openSession(destination)
+    }
+
     private func showBot(_ page: BotPage) {
+        if sessionOwner !== page { sidebar.sourceChanged() }
+        sessionOwner = page
         pages[0].setViewControllers([page], animated: false)
         if let split = columns.first {
-            split.setViewController(UINavigationController(rootViewController: page.sessionList(sidebar: true)), for: .primary)
+            split.setViewController(sessionColumn(page), for: .primary)
             split.show(.secondary)
         }
         page.updateLocation()
