@@ -49,6 +49,9 @@ const clientBotSync = z.strictObject({
   changed: z.int(), pending: z.int(), total: z.int(), conflicts: z.int(),
   changedKeys: z.array(z.string()), pendingKeys: z.array(z.string()), missingAttachments: z.int().optional(),
 }).meta({ id: "ClientBotSync" });
+const clientKernelAccess = z.strictObject({
+  kernel: z.string(), detected: z.boolean(), remembered: z.boolean(), devices: z.int(), revision: z.string(),
+}).meta({ id: "ClientKernelAccess" });
 const clientKernelChoice = z.strictObject({
   key: z.string(), name: z.string(), image: z.boolean().optional(), audio: z.boolean().optional(),
 }).meta({ id: "ClientKernelChoice" });
@@ -103,7 +106,7 @@ const newsCompanion = z.strictObject({
 }).meta({ id: "NewsCompanion" });
 
 export const clientSchemas = {
-  clientLoginProgress, clientBotRevision, clientBotSync, clientKernelChoice, clientKernelCatalog,
+  clientLoginProgress, clientBotRevision, clientBotSync, clientKernelAccess, clientKernelChoice, clientKernelCatalog,
   providerProbe, providerTestResult, clientReleaseNotes, harnessDevice, harnessPairRequest, harnessHandback, harnessRelayState, harnessPairInput,
   harnessTerminalInput, harnessTerminalSize, harnessSessionAddress, workspaceDocumentSave, scienceSeat, newsCompanion,
   clientCapabilities, clientModule, relayPair, workspaceTodoChange, clientSession, clientLease, clientReadState, clientModel,
@@ -132,5 +135,6 @@ export type ClientModel = z.infer<typeof clientModel>;
 export type ClientLoginProgress = z.infer<typeof clientLoginProgress>;
 export type ClientBotRevision = z.infer<typeof clientBotRevision>;
 export type ClientBotSync = z.infer<typeof clientBotSync>;
+export type ClientKernelAccess = z.infer<typeof clientKernelAccess>;
 export type ClientKernelChoice = z.infer<typeof clientKernelChoice>;
 export type ClientKernelCatalog = z.infer<typeof clientKernelCatalog>;

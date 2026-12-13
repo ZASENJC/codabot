@@ -65,6 +65,9 @@
     "clientBotSync": {
       "$ref": "#/definitions/ClientBotSync"
     },
+    "clientKernelAccess": {
+      "$ref": "#/definitions/ClientKernelAccess"
+    },
     "clientKernelChoice": {
       "$ref": "#/definitions/ClientKernelChoice"
     },
@@ -388,6 +391,7 @@
     "clientLoginProgress",
     "clientBotRevision",
     "clientBotSync",
+    "clientKernelAccess",
     "clientKernelChoice",
     "clientKernelCatalog",
     "providerProbe",
@@ -5013,6 +5017,36 @@
         "conflicts",
         "changedKeys",
         "pendingKeys"
+      ],
+      "additionalProperties": false
+    },
+    "ClientKernelAccess": {
+      "type": "object",
+      "properties": {
+        "kernel": {
+          "type": "string"
+        },
+        "detected": {
+          "type": "boolean"
+        },
+        "remembered": {
+          "type": "boolean"
+        },
+        "devices": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "revision": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kernel",
+        "detected",
+        "remembered",
+        "devices",
+        "revision"
       ],
       "additionalProperties": false
     },

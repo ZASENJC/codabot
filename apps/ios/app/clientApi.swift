@@ -60,6 +60,7 @@ struct Endpoint {
     static let botGroupSend = Endpoint(method: "POST", path: "/api/bot/group/send")
     static let botGroupStop = Endpoint(method: "POST", path: "/api/bot/group/stop")
     static let botList = Endpoint(method: "GET", path: "/api/bot/list")
+    static let botKernelAccess = Endpoint(method: "POST", path: "/api/bot/kernelAccess")
     static let botMembersSave = Endpoint(method: "POST", path: "/api/bot/members/save")
     static let botMemoryRead = Endpoint(method: "GET", path: "/api/bot/memory")
     static let botMemoryWrite = Endpoint(method: "PUT", path: "/api/bot/memory")
@@ -168,6 +169,14 @@ struct ClientBotSync: Codable {
     var changedKeys: [String]
     var pendingKeys: [String]
     var missingAttachments: Int? = nil
+}
+
+struct ClientKernelAccess: Codable {
+    var kernel: String
+    var detected: Bool
+    var remembered: Bool
+    var devices: Int
+    var revision: String
 }
 
 struct ClientKernelChoice: Codable {

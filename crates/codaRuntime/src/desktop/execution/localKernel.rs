@@ -8,6 +8,7 @@ mod options;
 mod questions;
 use super::super::recall::{Injector, Recall};
 use super::*;
+use crate::bot::kernelAccess;
 use crate::harnessAccess::hashToken;
 use crate::history::work::branchStats;
 use crate::modelBridge::ModelBridge;
@@ -135,14 +136,11 @@ impl LocalTurn<'_> {
             "agy" => "Antigravity 官方账号",
             _ => bail!("未知本地内核"),
         };
-        let file = if let Some(permit) = &self.request.context.botPermit {
-            format!("{}{}.json", self.kernel, hashToken(&permit.peer))
-        } else {
-            format!("{}.json", self.kernel)
-        };
-        // 旧的文字或附件授权不包含模块操作。
-        let consent = br#"{"version":3,"attachments":true,"modules":true}"#;
-        if root.read(&file, 128).is_ok_and(|v| v == consent) {
+        let file = kernelAccess::grantName(
+            self.kernel,
+            self.request.context.botPermit.as_ref().map(|p| p.peer.as_str()),
+        );
+        if root.read(&file, 128).is_ok_and(|v| kernelAccess::grantId(&v).is_some()) {
             return Ok(());
         }
         let channel = channel.context("请在本机对话页确认授权")?;
@@ -173,7 +171,7 @@ impl LocalTurn<'_> {
             "未授权本地内核，消息没有发送"
         );
         if remember {
-            root.write(&file, consent, coda_core::storage::WriteMode::Atomic, None)?;
+            kernelAccess::remember(root, &file)?;
         }
         Ok(())
     }
@@ -246,8 +244,8 @@ impl LocalTurn<'_> {
             ])
             .to_string(),
         );
-        let owner = hashToken(&format!("{}:{}", exec.file, sessionId));
-        let relative = format!("botKernels/{owner}/{key}");
+        let owner = kernelAccess::directory(&exec.file, &sessionId);
+        let relative = format!("{owner}/{key}");
         ScopedFiles::openUnleased(&exec.host.data)?.mkdir(&relative, true)?;
         let root = exec.host.data.join(relative);
         let target = RunTarget {

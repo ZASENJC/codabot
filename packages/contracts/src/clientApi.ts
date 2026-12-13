@@ -11,6 +11,7 @@ export const clientApi = {
   botGroupSend: {"method":"POST","path":"/api/bot/group/send","channel":"bot"},
   botGroupStop: {"method":"POST","path":"/api/bot/group/stop","channel":"bot"},
   botList: {"method":"GET","path":"/api/bot/list","channel":"bot"},
+  botKernelAccess: {"method":"POST","path":"/api/bot/kernelAccess","channel":"desktop"},
   botMembersSave: {"method":"POST","path":"/api/bot/members/save","channel":"bot"},
   botMemoryRead: {"method":"GET","path":"/api/bot/memory","channel":"bot"},
   botMemoryWrite: {"method":"PUT","path":"/api/bot/memory","channel":"bot"},

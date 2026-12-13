@@ -7,4 +7,6 @@ pub(crate) mod characterCard;
 pub(crate) mod files;
 #[cfg(feature = "bot")]
 pub(crate) mod inbound;
+#[cfg(feature = "harness")]
+pub(crate) mod kernelAccess;
 pub mod registry;

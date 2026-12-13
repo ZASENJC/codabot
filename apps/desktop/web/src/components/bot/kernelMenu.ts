@@ -1,5 +1,7 @@
 import { computed, shallowReactive, type Ref } from "vue";
 import type { BotKernel, BotKernelCatalog } from "@coda/contracts/agent/types";
+import { clientApi } from "@coda/contracts/clientApi";
+import type { ClientKernelAccess } from "@coda/contracts/clientPolicy";
 
 export const kernelLabels = {
   codacli: "Coda",
@@ -7,6 +9,22 @@ export const kernelLabels = {
   codexCoda: "Codex · Coda 模型",
   agy: "Antigravity",
 } satisfies Record<BotKernel, string>;
+
+export type KernelAccess = ClientKernelAccess & { kernel: Exclude<BotKernel, "codacli"> };
+
+export async function readKernelAccess(file: string, forget?: KernelAccess, signal?: AbortSignal) {
+  const endpoint = clientApi.botKernelAccess;
+  const response = await fetch(endpoint.path, {
+    method: endpoint.method,
+    headers: { "Content-Type": "application/json", "x-coda-workspace": "1", "x-coda-desktop": "1" },
+    body: JSON.stringify({ file, forget: forget?.kernel, revision: forget?.revision }),
+    signal: signal ?? AbortSignal.timeout(15000),
+  });
+  const result = await response.json() as { data?: ClientKernelAccess[]; message?: string };
+  if (!response.ok || !Array.isArray(result.data)) throw new Error(result.message || "无法读取内核授权");
+  return result.data.filter((item): item is KernelAccess =>
+    item.kernel === "codex" || item.kernel === "codexCoda" || item.kernel === "agy");
+}
 
 export type NativeSelection = { catalog?: BotKernelCatalog; model?: string; effort?: string };
 

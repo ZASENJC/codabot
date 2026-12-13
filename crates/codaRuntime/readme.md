@@ -70,6 +70,8 @@
 
 [Harness 工程工具](./src/registry/operations/harness.rs)供单聊与对外 MCP 共用。[工程范围与分页](./src/routes/harnessGit/project.rs)和[原生 Git 读取](./src/routes/harnessGit.rs)见[本机工程](../../docs/botLocalKernelsDesign.md#harness-本机工程)。
 
+[外部内核分享授权](./src/bot/kernelAccess.rs)与单聊答卡共用记录，桌面[本机查询和撤回](./src/routes/bot/kernelAccess.rs)不启动内核，见[授权管理](../../docs/botLocalKernelsDesign.md#查看和撤回分享授权)。
+
 [单聊外部内核](./src/desktop/execution/localKernel.rs)在现有回合内接入本机 Codex 和 agy。[原生选项](./src/desktop/execution/localKernel/options.rs)按本次会话目录核对模型，[提问适配](./src/desktop/execution/localKernel/questions.rs)转交普通表单。[单聊附件](./src/desktop/execution/localKernel/attachments.rs)按上传目录和模型能力读取，[音频兼容](./src/desktop/execution/localKernel/audio.rs)复用宿主 FFmpeg 解析与进程管理。[回忆授权](./src/desktop/recall.rs)与[模块调用](./src/desktop/execution/localKernel/actions.rs)分开注册到 MCP，单个匹配的工具直接带回参数声明。[资讯](./src/registry/operations/news.rs)复用本机读取、刷新和阅读状态路由，生命周期和交接约束见[立项设计](../../docs/botLocalKernelsDesign.md)。
 
 ### Bot 登记与资料

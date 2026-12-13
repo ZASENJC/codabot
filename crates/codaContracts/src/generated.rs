@@ -510,6 +510,8 @@ pub struct ClientContracts {
     pub client_bot_sync: ClientBotSync,
     #[serde(rename = "clientCapabilities")]
     pub client_capabilities: ClientCapabilities,
+    #[serde(rename = "clientKernelAccess")]
+    pub client_kernel_access: ClientKernelAccess,
     #[serde(rename = "clientKernelCatalog")]
     pub client_kernel_catalog: ClientKernelCatalog,
     #[serde(rename = "clientKernelChoice")]
@@ -742,6 +744,16 @@ pub struct ClientContracts {
     pub workspace_document_save: WorkspaceDocumentSave,
     #[serde(rename = "workspaceTodoChange")]
     pub workspace_todo_change: WorkspaceTodoChange,
+}
+#[doc = "`ClientKernelAccess`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ClientKernelAccess {
+    pub detected: bool,
+    pub devices: i64,
+    pub kernel: ::std::string::String,
+    pub remembered: bool,
+    pub revision: ::std::string::String,
 }
 #[doc = "`ClientKernelCatalog`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]

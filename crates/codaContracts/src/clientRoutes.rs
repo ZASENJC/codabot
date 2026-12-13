@@ -31,6 +31,7 @@ pub fn channel(method: &str, path: &str) -> Option<Channel> {
         ("POST", "/api/bot/group/send") => Some(Channel::Bot),
         ("POST", "/api/bot/group/stop") => Some(Channel::Bot),
         ("GET", "/api/bot/list") => Some(Channel::Bot),
+        ("POST", "/api/bot/kernelAccess") => Some(Channel::Desktop),
         ("POST", "/api/bot/members/save") => Some(Channel::Bot),
         ("GET", "/api/bot/memory") => Some(Channel::Bot),
         ("PUT", "/api/bot/memory") => Some(Channel::Bot),
