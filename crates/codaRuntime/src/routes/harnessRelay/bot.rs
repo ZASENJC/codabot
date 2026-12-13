@@ -46,7 +46,10 @@ pub(super) async fn dispatch(
                 .as_str()
                 .filter(|s| crate::bot::registry::isValidBotFile(s))
                 .ok_or_else(bad)?;
-            let meta = control.desktopHost.readBotMeta(file).map_err(|_| unavailable())?;
+            let meta = control
+                .desktopHost
+                .readBotMeta(file)
+                .map_err(|_| unavailable())?;
             if !meta.is_object() || meta["members"].is_array() {
                 return Err(bad());
             }
@@ -78,21 +81,51 @@ pub(super) async fn dispatch(
             Ok(Out::Data(json!({"answer":result})))
         }
         Op::BotTurn => {
-            if !matches!(
-                input["localKernel"].as_str(),
-                Some("agy" | "codex" | "codexCoda")
-            ) || input["modelId"]
+            let file = input["sessionFile"]
                 .as_str()
-                .is_some_and(|id| id.trim_start().starts_with("custom:"))
-                || input["sessionFile"]
+                .filter(|f| crate::bot::registry::isValidBotFile(f))
+                .ok_or_else(bad)?;
+            let role = control
+                .desktopHost
+                .readBotMeta(file)
+                .map_err(|_| unavailable())?;
+            let stopping = input["stop"] == true;
+            // 内置内核沿用缺省值。签名通道只承载一条手动新消息或同设备的停止，不能夹带目标、重发或权限。
+            let fields = input.as_object().ok_or_else(bad)?;
+            let allowed = if stopping {
+                fields
+                    .keys()
+                    .all(|k| matches!(k.as_str(), "sessionFile" | "stop"))
+            } else {
+                fields.keys().all(|k| {
+                    matches!(
+                        k.as_str(),
+                        "sessionFile"
+                            | "prompt"
+                            | "clientRequestId"
+                            | "attachments"
+                            | "modelId"
+                            | "thinkingLevel"
+                            | "contextWindow"
+                            | "maxOutputTokens"
+                            | "localKernel"
+                            | "kernelModel"
+                            | "kernelEffort"
+                    )
+                })
+            };
+            if !role.is_object()
+                || role["members"].is_array()
+                || !allowed
+                || input
+                    .get("localKernel")
+                    .is_some_and(|v| !matches!(v.as_str(), Some("agy" | "codex" | "codexCoda")))
+                || input["modelId"]
                     .as_str()
-                    .is_none_or(|file| !crate::bot::registry::isValidBotFile(file))
-                || input.get("stop").is_some()
-                || input.get("goal").is_some()
-                || input.get("append").is_some()
+                    .is_some_and(|id| id.trim_start().starts_with("custom:"))
             {
                 return Err(TurnError::forbidden(
-                    "仅可在主工作机开启单聊，不能使用电脑自定义供应商",
+                    "仅可在主工作机使用单聊，不能使用电脑自定义供应商",
                 )
                 .into());
             }

@@ -8,7 +8,7 @@
 
 [对话页](./app/conversation.swift)按持久化消息标识提供侧滑操作，角色和群聊移除走[双向删除](../../docs/botContinuity.md#双向删除)。
 
-[主工作机](./app/botContinuity.swift)负责绑定、前台同步和切换前对齐，[执行端选择](./app/application.swift)按稳定角色标识接续，Rust 维护授权与合并。见[对话同步](../../docs/botContinuity.md)。
+[主工作机](./app/botContinuity.swift)负责绑定、前台同步和切换前对齐，[执行端选择](./app/application.swift)按稳定角色标识接续。已绑定设备使用签名接口操作主工作机的三种单聊内核，Rust 维护授权与合并。见[对话同步](../../docs/botContinuity.md)。
 
 | 位置 | 职责 |
 | --- | --- |

@@ -75,6 +75,7 @@ impl Turns {
             pending.insert(
                 id,
                 Pending {
+                    botPeer: None,
                     harnessEpoch: None,
                     key: Key::bot(&turn.thread),
                     source: context.source.clone(),

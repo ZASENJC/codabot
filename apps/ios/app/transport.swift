@@ -140,7 +140,8 @@ struct API: Equatable {
     }
 
     private func request(_ path: String, _ method: String, _ body: Record?, _ query: [String: String],
-                         bytes: Data? = nil, event: ((Record) throws -> Void)? = nil) async throws -> Data {
+                         bytes: Data? = nil, onOpen: (() async -> Void)? = nil,
+                         event: ((Record) throws -> Void)? = nil) async throws -> Data {
         try validate()
         var components = URLComponents()
         components.path = path
@@ -160,6 +161,10 @@ struct API: Equatable {
         let (status, _) = try await call.next()
         try validate()
         let ok = (200...299).contains(status)
+        if ok, let onOpen {
+            await onOpen()
+            try validate()
+        }
         var buffer = Data()
         func emit(_ bytes: Data) throws {
             if bytes.allSatisfy({ $0 <= 32 }) { return }
@@ -231,8 +236,8 @@ struct API: Equatable {
     }
 
     func stream(_ endpoint: Endpoint, _ body: Record? = nil, query: [String: String] = [:],
-                event: @escaping (Record) throws -> Void) async throws {
-        _ = try await request(endpoint.path, endpoint.method, body, query, event: event)
+                onOpen: (() async -> Void)? = nil, event: @escaping (Record) throws -> Void) async throws {
+        _ = try await request(endpoint.path, endpoint.method, body, query, onOpen: onOpen, event: event)
     }
 
     func data(_ endpoint: Endpoint, query: [String: String]) async throws -> Data {

@@ -171,6 +171,11 @@ impl MobileHost {
             account,
             ticket: String::new(),
         };
+        let _pairGuard = if path == "/api/bot/relay/pair" {
+            Some(self.companion.pairing.lock().await)
+        } else {
+            None
+        };
         connection.check().await?;
         let bound = match store.read("primary", 1024) {
             Ok(bytes) => bytes == target.as_bytes(),
@@ -178,7 +183,6 @@ impl MobileHost {
             Err(err) => return Err(crate::turnError::turnError(err)),
         };
         if path == "/api/bot/relay/pair" {
-            let _guard = self.companion.pairing.lock().await;
             if value["forget"] == true {
                 if bound {
                     store

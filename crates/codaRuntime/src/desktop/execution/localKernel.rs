@@ -154,15 +154,16 @@ impl LocalTurn<'_> {
             "当前未开启完全访问。"
         };
         let question = json!({
-            "title":format!("允许「{name}」使用{channelName}？"),
-            "question":format!("「{name}」将通过{channelName}对话。本次及后续发送的附件、必要的单聊记录（含之前的离线对话）、角色信息和按需检索的跨会话记忆可能交给模型服务，CLI 也可能保留历史。{mode}可调用当前 Bot 已获准的模块工具，相关结果也可能发送给模型。Coda 工具保留原审查，原生工具由 CLI 控制，继承完全访问时可直接读写文件和执行命令，不经 Coda 逐项审查。是否允许此 Bot 使用该通道？"),
-            "options":["允许","拒绝"],"permission":true,"relayOnce":true,
+            "title":format!("允许「{name}」使用 {channelName}？"),
+            "question":format!("必要的单聊记录（含之前的离线对话）、角色信息、当前附件、按需检索的记忆与工具结果可能交给 {channelName} 的模型服务，CLI 也可能保留历史。\n\n{mode} Coda 模块工具沿用桌面授权。原生工具由 CLI 控制，继承完全访问时可直接读写文件和执行命令，不经 Coda 逐项审查。\n\n选择“允许”会记住此 Bot 的决定，“允许一次”只在本轮有效。"),
+            "options":["允许","允许一次","拒绝"],"permission":true,"relayOnce":true,
         });
         let (answer, _) = channel
             .askOwner(&id, question, &self.signals.cancelled)
             .await
             .map_err(|e| anyhow!(e))?;
-        let approved = answer["answer"] == "允许" && answer["skipped"] != true;
+        let remember = answer["answer"] == "允许";
+        let approved = (remember || answer["answer"] == "允许一次") && answer["skipped"] != true;
         self.tx
             .send(frame(if approved { "success" } else { "error" }))
             .await?;
@@ -170,7 +171,9 @@ impl LocalTurn<'_> {
             approved && !self.signals.cancelled.is_cancelled(),
             "未授权本地内核，消息没有发送"
         );
-        root.write(&file, consent, coda_core::storage::WriteMode::Atomic, None)?;
+        if remember {
+            root.write(&file, consent, coda_core::storage::WriteMode::Atomic, None)?;
+        }
         Ok(())
     }
 

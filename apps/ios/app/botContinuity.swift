@@ -14,14 +14,27 @@ final class BotContinuity {
     private var binding = false
     private(set) var ready = false
     private(set) var status = "未绑定主工作机"
-    private(set) var bound = false
+    private enum BindingState { case checking, unbound, bound }
+    private var bindingState = BindingState.checking
+    var bound: Bool { bindingState == .bound }
+
+    /// nil 表示尚未确认绑定或签名通道暂时不可用。只有明确未绑定才使用普通接力。
+    func signedChannel(for connection: API) -> Bool? {
+        guard connection.device != nil else { return false }
+        guard connection == api else { return nil }
+        switch bindingState {
+        case .unbound: return false
+        case .bound where ready: return true
+        default: return nil
+        }
+    }
     var changed: ((Set<String>, Bool) -> Void)?
 
     deinit { task?.cancel(); pending?.cancel(); merging?.cancel() }
 
     func connect(_ next: API?) {
         guard api != next || task == nil else { return }
-        if api != next { bound = false }
+        if api != next { bindingState = .checking }
         stop()
         api = next
         guard let next else { update("本机对话", ready: false); return }
@@ -42,6 +55,7 @@ final class BotContinuity {
         approval = nil
         binding = false
         ready = false
+        if !bound { bindingState = .checking }
     }
 
     func request(_ connection: API, from presenter: UIViewController, host: String) {
@@ -78,7 +92,7 @@ final class BotContinuity {
             page?.performTask { [weak self] in
                 _ = try await api.json(.botRelayPair, ["forget": true])
                 guard let self, self.api == api else { return }
-                bound = false
+                bindingState = .unbound
                 update("未绑定主工作机", ready: false)
             }
         }
@@ -183,12 +197,13 @@ final class BotContinuity {
                         approval = nil
                         binding = false
                         explicit = false
-                        bound = true
+                        bindingState = .bound
                         if !ready { update("正在同步对话", ready: true) }
                         let result = try await synchronize(connection)
                         guard token == version else { return }
                         interval = result.pending > 0 || result.conflicts > 0 ? 12 : 45
                     case "pending":
+                        bindingState = .checking
                         guard explicit, let presenter, Date().timeIntervalSince(started) < 175 else {
                             throw ServiceError("请重新绑定主工作机并在电脑批准")
                         }
@@ -204,11 +219,14 @@ final class BotContinuity {
                             presenter.present(alert, animated: true)
                         }
                         interval = 3
-                    default:
-                        bound = false
+                    case "unbound":
+                        bindingState = .unbound
                         update("未绑定主工作机", ready: false)
                         task = nil
                         return
+                    default:
+                        bindingState = .checking
+                        throw ServiceError("无法确认主工作机绑定状态")
                     }
                 } catch is CancellationError { return }
                 catch {
@@ -219,7 +237,7 @@ final class BotContinuity {
                     update(error.localizedDescription, ready: false)
                     if explicit { presenter?.showError(error); explicit = false }
                     if let failure = error as? ServiceError, [401, 403, 404].contains(failure.status) {
-                        bound = false
+                        bindingState = .checking
                         task = nil
                         return
                     }

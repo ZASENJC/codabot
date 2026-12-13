@@ -9,8 +9,8 @@ pub use paired::PairedRoots;
 pub mod single;
 
 use crate::{
-    request::{RequestContext, RequestSource},
     events::{self, EventWriter, StreamKind},
+    request::{RequestContext, RequestSource},
 };
 use async_trait::async_trait;
 use axum::{
@@ -165,13 +165,15 @@ pub trait TurnExecution: Send + Sync {
     }
     fn pendingQuestion(&self) -> bool;
     #[cfg(feature = "harness")]
-    fn harnessOwner(&self) -> Option<crate::interactions::Owner> { None }
+    fn harnessOwner(&self) -> Option<crate::interactions::Owner> {
+        None
+    }
     /// 由历史权威跟踪事件；收据须和首次 userMessage（含 id）或 accepted 一起记入实际线程。
     async fn record(&self, event: &Value, receipt: Option<Uuid>) -> Result<(), TurnError>;
 }
 
 pub struct TurnOutput {
-    deviceTurn:bool,
+    deviceTurn: bool,
     writer: EventWriter,
     execution: Arc<dyn TurnExecution>,
     receipt: Option<Uuid>,
@@ -242,7 +244,7 @@ impl TurnOutput {
             .then_some(self.receipt)
             .flatten();
         self.execution.record(&event, receipt).await?;
-        if self.deviceTurn && event["type"]=="question"{
+        if self.deviceTurn && event["type"] == "question" {
             crate::interactions::projectDeviceCard(&mut event);
         }
         if event["type"] == "userMessage"
@@ -297,6 +299,7 @@ fn sessionName(name: &str) -> String {
 
 struct Running {
     source: RequestSource,
+    botPeer: Option<String>,
     harnessEpoch: Option<Uuid>,
     lease: Option<String>,
     ending: CancellationToken,
@@ -332,6 +335,7 @@ enum Slot {
 struct Pending {
     key: Key,
     source: RequestSource,
+    botPeer: Option<String>,
     harnessEpoch: Option<Uuid>,
     localOwner: bool,
     lease: Option<String>,
@@ -461,6 +465,7 @@ impl Turns {
             Pending {
                 key,
                 source: context.source.clone(),
+                botPeer: context.botPermit.as_ref().map(|p| p.peer.clone()),
                 harnessEpoch: context.harnessEpoch,
                 localOwner: context.localOwner,
                 lease: context.lease.clone(),
@@ -485,6 +490,7 @@ impl Turns {
         }
         let active = Arc::new(Running {
             source: req.context.source.clone(),
+            botPeer: req.context.botPermit.as_ref().map(|p| p.peer.clone()),
             harnessEpoch: req.context.harnessEpoch,
             lease: req.context.lease.clone(),
             ending: CancellationToken::new(),
@@ -580,6 +586,12 @@ impl Turns {
 
     async fn stop(&self, key: &Key, context: &RequestContext) -> Response {
         let isWork = matches!(key, Key::Work(_, _));
+        let mayStopBot = |peer: Option<&str>| match (peer, context.botPermit.as_ref()) {
+            (None, None) => true,
+            (Some(_), None) => context.localOwner && matches!(context.source, RequestSource::Local),
+            (Some(key), Some(proof)) => context.botKernelOwner() && proof.peer == key,
+            (None, Some(_)) => false,
+        };
         // 可信接力发起的在途任务不归普通同账号接力。电脑本机收回后可从本机页面停止，
         // 当前获准的手机则只能走已核验代次的 controlHarness。
         let canStop =
@@ -609,10 +621,21 @@ impl Turns {
             {
                 return context.error(TurnError::forbidden("不能停止其他客户端的对话"));
             }
+            let active = self.runs.lock().unwrap().get(key).cloned();
+            if !isWork
+                && (requests
+                    .clone()
+                    .any(|item| !mayStopBot(item.botPeer.as_deref()))
+                    || active
+                        .as_ref()
+                        .is_some_and(|item| !mayStopBot(item.botPeer.as_deref())))
+            {
+                return context.error(TurnError::forbidden("请在发起此对话的设备或电脑上停止"));
+            }
             for item in requests {
                 item.signals.stop();
             }
-            self.runs.lock().unwrap().get(key).cloned()
+            active
         };
         if let Some(active) = active {
             if matches!(context.source, RequestSource::Paired(_)) && context.source != active.source
@@ -650,7 +673,8 @@ impl Turns {
             Ok(input) => input,
             Err(err) => return context.error(err),
         };
-        if input.localKernel.is_some() && !context.botKernelOwner() {
+        if (input.localKernel.is_some() || context.botPermit.is_some()) && !context.botKernelOwner()
+        {
             return context.error(TurnError::forbidden("仅限本机主人或已授权的主工作机接力"));
         }
         let paired = matches!(context.source, RequestSource::Paired(_));
@@ -762,9 +786,23 @@ impl Turns {
         tokio::spawn(async move {
             let _worker = worker;
             let _bgGuard = bgGuard;
-            turns
-                .serve(request, signals, pending, appendTarget, writer, head)
-                .await;
+            // 已批准的手机回合独立于响应连接存活，但只能在同一份设备授权下运行。
+            let revoked = request
+                .context
+                .botPermit
+                .as_ref()
+                .map(|p| p.revoked.clone());
+            let stop = signals.clone();
+            let execution = turns.serve(request, signals, pending, appendTarget, writer, head);
+            tokio::pin!(execution);
+            if let Some(revoked) = revoked {
+                tokio::select! {biased;
+                    _=revoked.cancelled()=>{stop.stop();execution.await;}
+                    _=&mut execution=>{}
+                }
+            } else {
+                execution.await;
+            }
         });
         match ready.await {
             Ok(Ok(())) => response,
@@ -824,6 +862,8 @@ impl Turns {
             let guard = active.admission.clone().lock_owned().await;
             if signals.cancelled.is_cancelled()
                 || active.source != request.context.source
+                || active.botPeer.as_deref()
+                    != request.context.botPermit.as_ref().map(|p| p.peer.as_str())
                 || active.harnessEpoch != request.context.harnessEpoch
                 || active.localOwner != request.context.localOwner
             {
@@ -848,6 +888,13 @@ impl Turns {
                 break;
             }
             if !ending {
+                // 已签名回合不可被新的普通发送打断，特别是仍在等待真人授权的阶段。
+                if active.botPeer.is_some()
+                    || request.context.botPermit.is_some()
+                    || request.input.localKernel.is_some()
+                {
+                    break;
+                }
                 if request.input.append
                     || request.input.goal.is_some()
                     || !active.execution.pendingQuestion()
@@ -863,7 +910,7 @@ impl Turns {
         }
         let execution = prepared.execution;
         let mut output = TurnOutput {
-            deviceTurn:request.context.botPermit.is_some(),
+            deviceTurn: request.context.botPermit.is_some(),
             writer: writer.clone(),
             execution: execution.clone(),
             receipt: request.input.clientRequestId,
@@ -897,7 +944,13 @@ impl Turns {
                 Slot::Existing(_) if request.background.is_some() || execution.relayedMessage() => {
                     Err(crate::steering::relayBusy())
                 }
-                Slot::Existing(_) if request.input.localKernel.is_some() => Err(TurnError::busy("请等待当前回复完成后再切换内核")),
+                Slot::Existing(active)
+                    if active.botPeer.is_some()
+                        || request.context.botPermit.is_some()
+                        || request.input.localKernel.is_some() =>
+                {
+                    Err(TurnError::busy("请等待当前回复完成后再发送或切换内核"))
+                }
                 Slot::Existing(_) if request.input.linkMessageId.is_some() => Err(Self::linkBusy()),
                 Slot::Existing(active) => Self::append(active, &request, &mut output).await,
                 Slot::New(lease) => {
@@ -979,8 +1032,10 @@ impl Turns {
                 "对话正在进行中，请先停止当前回复",
             ));
         }
-        if active.source != req.context.source || active.harnessEpoch != req.context.harnessEpoch
-            || active.localOwner != req.context.localOwner {
+        if active.source != req.context.source
+            || active.harnessEpoch != req.context.harnessEpoch
+            || active.localOwner != req.context.localOwner
+        {
             return Err(TurnError::busy("这轮对话由其他设备发起，请等本轮结束"));
         }
         if active.execution.relayedMessage() {

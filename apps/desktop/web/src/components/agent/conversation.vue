@@ -1189,7 +1189,7 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
       if (!accepted && !forwarded) {
         messages.value = messages.value.filter(item => item !== reply);
       }
-      const restored = (needsRecovery || (localKernel && attachments.length > 0)) && !accepted && !forwarded && await restoreUnsentDraft();
+      const restored = (needsRecovery || Boolean(localKernel)) && !accepted && !forwarded && await restoreUnsentDraft();
       if (directResendSource && source) source.error = message;
       else if (userMessage && !restored) userMessage.error = message;
       toast.error(message);

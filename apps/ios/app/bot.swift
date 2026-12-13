@@ -15,6 +15,15 @@ final class BotPage: ConversationPage {
     private weak var welcome: Welcome?
     private weak var attachmentPicker: UIViewController?
     private var queued: [String: Task<Void, Never>] = [:]
+    private final class Delivery {
+        enum Phase { case uploading, opening, running }
+        let signed: Bool
+        var phase = Phase.uploading
+        var stopped = false
+        init(signed: Bool) { self.signed = signed }
+    }
+    private var sending: [String: Delivery] = [:]
+    private var turnChannel: [String: Bool] = [:]
     private var restoring: Task<Void, Never>?
     private let location = UIButton(type: .system)
     private let speech = SpeechInput()
@@ -140,6 +149,8 @@ final class BotPage: ConversationPage {
         restoring?.cancel()
         queued.values.forEach { $0.cancel() }
         queued.removeAll()
+        sending.removeAll()
+        turnChannel.removeAll()
     }
 
     private func identity(_ bot: Record) -> String {
@@ -362,7 +373,7 @@ final class BotPage: ConversationPage {
         updatePrompt()
         latestSequence = 0
         roomMembers = []
-        posting = false
+        posting = queued[currentFile] != nil
         field.text = draft[currentFile]?.0 ?? ""
         attachmentPicker = nil
         importing = false
@@ -374,7 +385,7 @@ final class BotPage: ConversationPage {
         lines = []
         modelId = ""
         modelButton.setTitle(room ? "群成员" : "选择模型", for: .normal)
-        busy = bot.flag("running")
+        busy = bot.flag("running") || posting
         canWrite = false
         textViewDidChange(field)
         updateLocation()
@@ -393,15 +404,19 @@ final class BotPage: ConversationPage {
         let api = api
         let target = ClientSession(directory: directory, sessionFile: file)
         let params = ["directory": target.directory, "sessionFile": target.sessionFile]
-        let signed = !room && api.device != nil && root?.continuity.ready == true
-        func snapshot() async throws -> Record {
-            if signed { return try await api.json(.botRelaySnapshot, ["sessionFile": file]) }
-            return try await api.json(.agentGet, query: params)
+        let connection = root?.continuity, group = room
+        func snapshot() async throws -> (Record, Bool?) {
+            let channel = group ? nil : connection?.signedChannel(for: api)
+            if channel == true { return (try await api.json(.botRelaySnapshot, ["sessionFile": file]), true) }
+            return (try await api.json(.agentGet, query: params), channel)
         }
         liveTask = Task { [weak self] in
             do {
-                let session = try await snapshot()
+                let (session, channel) = try await snapshot()
                 guard self?.generation == token else { return }
+                if session.flag("running"), let channel, self?.turnChannel[file] == nil {
+                    self?.turnChannel[file] = channel
+                }
                 self?.applyHistory(session)
                 if self?.room == true {
                     while !Task.isCancelled && self != nil {
@@ -416,8 +431,11 @@ final class BotPage: ConversationPage {
                 } else {
                     while self?.busy == true && self?.queued[file] == nil {
                         try await Task.sleep(for: .seconds(2))
-                        let latest = try await snapshot()
+                        let (latest, route) = try await snapshot()
                         guard self?.generation == token else { return }
+                        if latest.flag("running"), let route, self?.turnChannel[file] == nil {
+                            self?.turnChannel[file] = route
+                        }
                         self?.applyHistory(latest)
                     }
                 }
@@ -482,6 +500,7 @@ final class BotPage: ConversationPage {
             showModelName()
         }
         busy = session.flag("running") || queued[currentFile] != nil
+        if !busy { turnChannel[currentFile] = nil }
         if busy, let card = lines.last(where: { $0.question != nil })?.question {
             showPending(card)
         } else if busy && lines.last?.role == "assistant" {
@@ -821,7 +840,12 @@ final class BotPage: ConversationPage {
         let selected = kernel
         let menu = native ? nativeMenu[menuKey] : nil
         let catalogKey = menuKey
-        if selected != "codacli" && root?.continuity.ready != true {
+        guard let signed = room || api.device == nil ? false : root?.continuity.signedChannel(for: api) else {
+            root?.continuity.refresh()
+            showError(ServiceError("正在检查主工作机连接，请在连接恢复后发送"))
+            return
+        }
+        if selected != "codacli" && !signed {
             root?.bindBot(from: self)
             return
         }
@@ -844,6 +868,8 @@ final class BotPage: ConversationPage {
         let requestId = UUID().uuidString.lowercased()
         let origin = api
         let dir = directory
+        let delivery = Delivery(signed: signed)
+        if !group { sending[file] = delivery }
         posting = true
         if !group {
             liveTask?.cancel()
@@ -866,6 +892,8 @@ final class BotPage: ConversationPage {
             var problem: Error?
             defer {
                 self?.queued[file] = nil
+                self?.sending[file] = nil
+                if completed { self?.turnChannel[file] = nil }
                 if accepted { self?.root?.continuity.afterTurn() }
                 if !group { self?.endBackground() }
                 if self?.currentFile == file {
@@ -876,7 +904,8 @@ final class BotPage: ConversationPage {
                         self?.observe()
                     } else if problem == nil { self?.setStatus("") }
                 }
-                if let problem, !(problem is CancellationError) {
+                if delivery.stopped && !accepted && problem == nil { problem = CancellationError() }
+                if let problem, !(problem is CancellationError) || delivery.stopped {
                     if !accepted {
                         if self?.currentFile == file {
                             if let text = self?.field.text { self?.field.text = message + (text.isEmpty ? "" : "\n" + text) }
@@ -888,11 +917,16 @@ final class BotPage: ConversationPage {
                             self?.draft[file] = (message + old.0, localFiles + old.1)
                         }
                     }
-                    self?.showError(problem)
+                    if !(problem is CancellationError) { self?.showError(problem) }
                 }
             }
             do {
                 let attachments = try await origin.upload(localFiles, directory: dir)
+                try origin.validate()
+                guard !delivery.stopped else { throw CancellationError() }
+                if !group, origin.device != nil, self?.root?.continuity.signedChannel(for: origin) != signed {
+                    throw ServiceError("主工作机或授权状态已变化，草稿已保留，请重新发送")
+                }
                 var body: Record = ["sessionFile": file, "prompt": message, "clientRequestId": requestId]
                 if !attachments.isEmpty { body["attachments"] = attachments }
                 if group {
@@ -905,7 +939,23 @@ final class BotPage: ConversationPage {
                         body["kernelModel"] = menu.model
                         if !menu.effort.isEmpty { body["kernelEffort"] = menu.effort }
                     }
-                    try await origin.stream(selected == "codacli" ? .bot : .botRelayTurn, body) { [weak self] frame in
+                    let endpoint: Endpoint = signed ? .botRelayTurn : .bot
+                    delivery.phase = .opening
+                    self?.turnChannel[file] = signed
+                    try await origin.stream(endpoint, body, onOpen: { [weak self] in
+                        // 回合已在宿主登记。若在打开连接期间点击过停止，现在才能可靠地送达。
+                        delivery.phase = .running
+                        if delivery.stopped {
+                            do {
+                                _ = try await origin.json(endpoint, ["sessionFile": file, "stop": true])
+                            } catch {
+                                // 停止失败与初次发送互相独立。继续读原流的接受回执，不能据此把已发送消息退回草稿。
+                                if self?.generation == token && !Task.isCancelled {
+                                    self?.showError(ServiceError("停止未确认，仍在读取本轮回复。请核对会话后再试。"))
+                                }
+                            }
+                        }
+                    }) { [weak self] frame in
                         if frame.text("type") == "kernelCatalog" {
                             if let self, generation == token, menuKey == catalogKey, native,
                                let data = try? JSONSerialization.data(withJSONObject: frame),
@@ -933,16 +983,31 @@ final class BotPage: ConversationPage {
     }
 
     override func stopTurn() {
-        let file = currentFile
+        let file = currentFile, token = generation
+        let delivery = sending[file]
+        delivery?.stopped = true
+        if let delivery, delivery.phase != .running {
+            setStatus("正在停止…")
+            if delivery.phase == .uploading { queued[file]?.cancel() }
+            return
+        }
+        // 已发起的回合固定使用原连接和发送通道，暂时同步失败不能降级为普通请求。
+        let route = delivery?.signed ?? turnChannel[file] ?? root?.continuity.signedChannel(for: api)
+        if !room && api.device != nil && route == nil {
+            showError(ServiceError("主工作机连接尚未就绪"))
+            return
+        }
+        let signed = route == true
         func stop(_ member: String?) {
             performTask { [self] in
+                guard file == currentFile && token == generation else { return }
                 var input: Record = ["sessionFile": file]
                 if room {
                     input["memberFile"] = member
                     _ = try await api.json(.botGroupStop, input)
                 } else {
                     input["stop"] = true
-                    _ = try await api.json(.bot, input)
+                    _ = try await api.json(signed ? .botRelayTurn : .bot, input)
                 }
             }
         }
