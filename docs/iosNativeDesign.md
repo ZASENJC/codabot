@@ -78,7 +78,7 @@ Swift 在主线程更新界面。Rust 在自己的异步运行时执行 I/O 和�
 
 ### 4.3 覆盖安装后的会话恢复
 
-系统更新应用时可能为数据容器分配新的 UUID。[本机宿主](../crates/codaRuntime/src/history/ios.rs)在接受请求前解析本次授予的 Bot 根目录，与创建会话时的工作区路径保持一致。旧容器标记和会话头只用来核对身份，兼容 iOS 对同一数据目录有无 `/private` 前缀的两种写法。容器父目录与应用内目录布局必须相同，旧会话须来自标记所指的容器。没有旧标记时，只接受同一个旧容器内已登记的角色。已迁入当前容器的会话可跳过。
+[覆盖安装](https://developer.apple.com/library/archive/technotes/tn2285/)时系统可能为数据容器分配新的 UUID。[本机宿主](../crates/codaRuntime/src/history/ios.rs)在接受请求前解析本次授予的 Bot 根目录，与创建会话时的工作区路径保持一致。旧容器标记和会话头只用来核对身份，兼容 iOS 对同一数据目录有无 `/private` 前缀的两种写法。容器父目录与应用内目录布局必须相同，旧会话须来自标记所指的容器。没有旧标记时，只接受同一个旧容器内已登记的角色。已迁入当前容器的会话可跳过。
 
 读写只在当前沙盒中进行。迁移只处理已登记且文件名有效、会话头可解析并带工作区的 Coda v2 会话。缺失的文件、无法识别的会话头和其他版本会跳过，不阻止更新标记。待提交和重发日志按原工作区恢复，校验通过后只替换会话头的工作区，原样保留其后的记录。每份文件用原字节的摘要做条件原子写入，整批成功后才更新容器标记。迁移对象归属不符或校验失败时停止恢复，保留文件。
 
@@ -252,4 +252,4 @@ Swift 在主线程更新界面。Rust 在自己的异步运行时执行 I/O 和�
 
 平台依据见 Apple 的 [UIKit](https://developer.apple.com/documentation/uikit)、[后台时间限制](https://developer.apple.com/documentation/uikit/extending-your-app-s-background-execution-time)、[Xcode 与 SDK 支持范围](https://developer.apple.com/xcode/system-requirements) 及 Rust 的 [Apple iOS 交叉编译说明](https://doc.rust-lang.org/rustc/platform-support/apple-ios.html)。应用最低版本与构建工具版本分开管理。
 
-**验收状态**　已完成 iPhone 和 iPad 模拟器构建与启动检查、通用 iOS 设备目标未签名构建、共享契约生成与路由校验。模拟器检查覆盖角色、群聊创建、手动记忆、重开会话、深浅色和模块网格。真实设备签名、系统录音、账号和付费路径、四模块跨机读写、内核与远程终端的联合验收尚未完成。
+**验收状态**　已完成 iPhone 和 iPad 模拟器构建与启动检查、通用 iOS 设备目标未签名构建、共享契约生成与路由校验。模拟器检查覆盖角色、群聊创建、手动记忆、重开会话、深浅色和模块网格。iPhone 开发签名覆盖安装后已验证会话恢复，原会话标识与原正文对应字节的摘要一致。透明图标已检查 Xcode 的浅色与深色预览。真机透明桌面、系统录音、账号和付费路径、四模块跨机读写、内核与远程终端的联合验收尚未完成。
