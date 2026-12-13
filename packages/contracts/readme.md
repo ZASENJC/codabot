@@ -4,7 +4,7 @@
 
 ## 公开入口
 
-主工作机的工作台领取和回执使用桌面入口。本机管理和受信设备入口从 C4 清单生成，变更和待同步角色由 `ClientBotSync` 传递，消息删除、角色移除与保留预览共用 Bot 通道入口，`ClientBotRevision` 逐个绑定删除预览与会话文件，调用位置见[对话同步](../../docs/botContinuity.md)。
+`ClientLoginProgress` 供两端展示[登录进度](../../docs/botContinuity.md#登录处理)。主工作机的工作台领取和回执使用桌面入口。本机管理和受信设备入口从 C4 清单生成，变更和待同步角色由 `ClientBotSync` 传递，消息删除、角色移除与保留预览共用 Bot 通道入口，`ClientBotRevision` 逐个绑定删除预览与会话文件，调用位置见[对话同步](../../docs/botContinuity.md)。
 
 | 入口 | 源码 | 职责 |
 | --- | --- | --- |

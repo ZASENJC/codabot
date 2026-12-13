@@ -56,6 +56,9 @@
     "compactionResult": {
       "$ref": "#/definitions/CompactionResult"
     },
+    "clientLoginProgress": {
+      "$ref": "#/definitions/ClientLoginProgress"
+    },
     "clientBotRevision": {
       "$ref": "#/definitions/ClientBotRevision"
     },
@@ -382,6 +385,7 @@
     "abortRun",
     "compactSession",
     "compactionResult",
+    "clientLoginProgress",
     "clientBotRevision",
     "clientBotSync",
     "clientKernelChoice",
@@ -4924,6 +4928,24 @@
       },
       "required": [
         "entryId"
+      ],
+      "additionalProperties": false
+    },
+    "ClientLoginProgress": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "type": "string"
+        },
+        "completing": {
+          "type": "boolean"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "state"
       ],
       "additionalProperties": false
     },

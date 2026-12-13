@@ -511,6 +511,8 @@ pub struct ClientContracts {
     pub client_kernel_choice: ClientKernelChoice,
     #[serde(rename = "clientLease")]
     pub client_lease: ClientLease,
+    #[serde(rename = "clientLoginProgress")]
+    pub client_login_progress: ClientLoginProgress,
     #[serde(rename = "clientModel")]
     pub client_model: ClientModel,
     #[serde(rename = "clientModule")]
@@ -768,6 +770,16 @@ pub struct ClientLease {
     pub directory: ::std::string::String,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub force: ::std::option::Option<bool>,
+}
+#[doc = "`ClientLoginProgress`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ClientLoginProgress {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub completing: ::std::option::Option<bool>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub message: ::std::option::Option<::std::string::String>,
+    pub state: ::std::string::String,
 }
 #[doc = "`ClientModel`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]

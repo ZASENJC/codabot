@@ -72,6 +72,14 @@ pub(super) async fn handle(
         Op::Me => view(&account.me().await.map_err(fail)?)?,
         Op::Poll => {
             let outcome = account.poll().await.map_err(fail)?;
+            if let PollOutcome::Pending { completing } = outcome {
+                let progress = coda_contracts::ClientLoginProgress {
+                    state: "pending".into(),
+                    completing: Some(completing),
+                    message: None,
+                };
+                return Ok((view(&progress)?, "成功"));
+            }
             if matches!(
                 outcome,
                 PollOutcome::Authenticated {
@@ -113,7 +121,9 @@ pub(super) async fn handle(
             )?
         }
     };
-    if control.nativeBot && matches!(op, Op::Status | Op::Poll)
+    if control.nativeBot
+        && (matches!(op, Op::Status) && data["signedIn"] == true
+            || matches!(op, Op::Poll) && data["state"] == "authenticated")
         && let Ok(view) = account.currentAccount().await
         && let Some(snapshot) = view.snapshot {
         let _ = crate::continuity::claim(&control.data, &snapshot);

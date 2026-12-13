@@ -25,6 +25,8 @@
 
 [角色删除](./src/components/bot/botRemoveDialog.vue)在桌面与移动页面共用逐会话版本预览。单聊、群聊的删除确认说明[双向传播范围](../../../docs/botContinuity.md#双向删除)。
 
+[账号面板](./src/components/settings/panels/account.vue)区分浏览器授权和[本机凭据处理](../../../docs/botContinuity.md#登录处理)。面板关闭时收到的登录回调由[桌面协议](./src/lib/desktopProtocol.ts)继续轮询。
+
 [工作台转接](./src/lib/botWorkbench.ts)承接本地 Bot 与签名手机回合的页面操作，参见[主工作机工作台](../../../docs/botContinuity.md#工作台操作)。
 
 「设置 → 设备互联」下的[设备授权](./src/components/harnessRelay.vue)分别展示 Bot 和 Harness 的批准与撤销入口，见[主工作机](../../../docs/botContinuity.md)。

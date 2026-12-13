@@ -110,7 +110,10 @@ final class SettingsPage: ListPage, SFSafariViewControllerDelegate {
         guard polling == nil else { return }
         let api = API()
         polling = Task { [weak self] in
-            defer { self?.polling = nil }
+            defer {
+                self?.polling = nil
+                self?.navigationItem.prompt = nil
+            }
             do {
                 let login = try await api.json(.desktopAccountStart, site.map { ["siteId": $0] } ?? [:])
                 guard let url = URL(string: login.text("verificationUri")), url.scheme == "https" else {
@@ -123,14 +126,19 @@ final class SettingsPage: ListPage, SFSafariViewControllerDelegate {
                 self?.present(browser, animated: true)
                 while !Task.isCancelled && self != nil {
                     try await Task.sleep(for: .seconds(1))
-                    let outcome = try await api.json(.desktopAccountPoll, [:])
-                    switch outcome.text("state") {
-                    case "pending": continue
+                    let outcome: ClientLoginProgress = try await api.typed(.desktopAccountPoll, body: [:])
+                    switch outcome.state {
+                    case "pending":
+                        if outcome.completing == true {
+                            self?.navigationItem.prompt = "正在验证账号并保存本机登录状态…"
+                            if self?.safari?.presentingViewController != nil { self?.safari?.dismiss(animated: true) }
+                        }
+                        continue
                     case "authenticated":
                         self?.safari?.dismiss(animated: true)
                         self?.changed()
                         return
-                    default: throw ServiceError(outcome.text("message", "登录已过期，请重试"))
+                    default: throw ServiceError(outcome.message?.nilIfEmpty ?? "登录已过期，请重试")
                     }
                 }
             } catch is CancellationError {
