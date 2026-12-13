@@ -18,6 +18,8 @@ Coda 是一个产品系列，以 **Coda Bot** 为主体，连接系列内的所�
 | **Coda for Science** | `science` | 面向科研工作者；范围由单独立项确定（D9） | 仅桌面：Coda Bot 模块、独立 App | 作为模块可关可删 |
 | **Coda News** | `news` | 面向 AI 编程间隙的科技/AI 资讯、早晚报刊物与 Harness 脉搏守望伴侣（`N-D1`～`N-D12`） | 仅桌面：N1 为 Coda Bot 桌面内置模块（`/news` 与全局伴随抽屉），不在移动端、线上 Web 与独立 App 中安装该模块，iOS 可接力桌面资讯 | N1 支持「设置 → 模块」开关隐藏；N2 补齐按需下载签名包与删除 |
 
+表中的平台指模块安装与执行位置。[原生 iOS](./iosNativeDesign.md) 有独立的 UIKit 操作页，可连接电脑使用 Work 协作空间、Harness、Science 和 News。
+
 接力中继、线上 Web 后端、官网、统计、反馈与资讯聚合等服务端（`apps/relay`、`apps/lite`、`apps/site`、`apps/telemetry`、`apps/feedback`、`apps/news`）服务整个系列，不属于任何一个产品。`AGENTS.md` 按部署单元划分，本文按客户端产品划分，两者互不替代。
 
 ## 2. 总体结构
@@ -103,7 +105,7 @@ flowchart TB
 
 ### 4.1 Coda Bot
 
-桌面本机主人可在单聊输入栏选择 Codex 或 Antigravity。页面和聊天记录归 Bot，Rust 适配与 Harness 共用，独立授权，不依赖其前端包。[单聊立项与验收](./botLocalKernelsDesign.md)
+桌面本机主人和已获主工作机授权的 iOS 用户可在电脑单聊输入栏选择 Codex 或 Antigravity。页面和聊天记录归 Bot，Rust 适配与 Harness 共用，独立授权，不依赖其前端包。[单聊立项与验收](./botLocalKernelsDesign.md)
 
 - **现状**：
   - Coda（`/coda`）、Work（`/work`、`/workbench`、`/workspace`）、Harness（`/harness`）、Science（`/science`）与 News（`/news`）通过左侧垂直居中竖向一级入口胶囊（`modeSwitch.vue`）按路由切换（`apps/desktop/web/src/lib/appMode.ts`）。

@@ -8,6 +8,8 @@
 
 客户端（Tauri 桌面、Android 与原生 iOS）的全部原生业务运行时核心，整合 `coda-core`、`coda-docs`、`coda-kernel`、`coda-host`、`coda-plugin-host` 及按 Cargo feature 可选链接的 `coda-work`、`coda-harness`、`coda-science`、`coda-news`，对外提供对话回合、科研工作区原生后端、资讯聚合与伴读引擎、工具与插件宿主、内外部 MCP、媒体任务引擎、手机端回环网关及原生 HTTP 路由（含 `/api/workbench/*`、`/api/harness/*` 与 `/api/science/*` 通用模块包分发），由桌面外壳 [`apps/desktop/shell/src/native.rs`](../../apps/desktop/shell/src/native.rs) 与移动端 [`apps/desktop/shell/src/mobile.rs`](../../apps/desktop/shell/src/mobile.rs) 统一装配。完整开发规则、锁模型与跨语言内嵌清单唯一以 [`docs/developerWhitepaper.md`](../../docs/developerWhitepaper.md) 为准。
 
+[依赖索引](../../docs/codaRuntimeDependencies.md#当前依赖边界)列出当前源码中的双向引用。排查对话合并时同时查看 [continuity](./src/continuity/) 与 [desktop](./src/desktop/)，排查工具绑定时对照 [operationBinding](./src/operationBinding.rs) 与 [registry](./src/registry/)。
+
 ## 装配与生命周期
 
 ### 宿主生命周期

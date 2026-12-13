@@ -14,6 +14,7 @@
 3. **当前多端运行形态**：
    - **Tauri 2 桌面端（Windows / macOS / Linux）**：单 Rust 宿主架构（`apps/desktop/shell` + `crates/*`，安装包不含 Bun），对话内核进程内链接 `codacli`（`crates/codaKernel`），全部业务路由、MCP、回合与 19 个**原生内置插件**（18 个工具组与一个界面插件）（含工作区文件工具 `"files"`、权限连接器 `"permissionConnector"`、Coda for Work 协作空间 35 工具组 `"workspace"`（唯一目录 `crates/codaWork/src/toolCatalog.rs`，另经作用域授权 `coda_wst_` 与 ACP 注入开放，见 [`workWorkspaceToolkitDesign.md`](./workWorkspaceToolkitDesign.md)）、Coda for Work 协作空间可自由开关的纯界面内置插件 `"notionImport"`（0 大模型工具）及仅 `harness` feature 编入的远程 VPS 工具组 `harnessRemote`（24 个 `vps*` 工具），组 ID 以 `packages/bot/src/index.ts` 的 `builtinToolPlugins` 为准）由 `crates/codaRuntime/src/builtinTools/` 原生承载，专属 `.vue` 卡片、浮窗与配置面板在 `apps/desktop/web/src/components/builtinTools/` 按需懒加载（路线见 [`nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md)，**新内置工具严禁再建 TS 子包**）；用户导入或经 `pluginBuilder` 生成的**自定义/第三方 v2 工具插件**（`.tool.js`）运行于 `crates/codaPluginHost` 的 QuickJS 沙箱。**旧版 v1 工具插件、受限模块运行时（`ModuleRuntime`）、DSH 兼容与客户端 Bun 后端已全面退役，不得恢复**。
    - **Android 客户端**：同样采用进程内单 Rust 宿主架构（`apps/desktop/mobile` Kotlin 前台服务 + `apps/desktop/shell/src/mobile.rs` + `crates/codaMobile` + `crates/codaRuntime/src/mobile/`，APK 不含 `libbun.so` 或 `server.js`），卡牌舞台 MVP 未连接电脑时运行本机 `Platform::Phone` 纯聊天回合，凭据经 `AndroidKeyStore` AES-256-GCM 硬件密封；连接电脑时代理至桌面 Rust 宿主。原生 iOS 由 `apps/ios` 直接调用 `MobileHost::startNative`，不启动 WebView 网关。手机本机不加载插件或对外 MCP。
+   - **原生 iOS / iPadOS** 使用 [Swift / UIKit](../apps/ios/app/application.swift) 和 [coda-ios 静态库](../apps/ios/Cargo.toml)。本机仅启用 Runtime 的 `bot` 特性。四模块经电脑接力，执行位置由[原生请求入口](../crates/codaRuntime/src/mobile/native.rs)确定。
    - **线上 Web 工作台（`apps/lite/server`）**：多用户 OIDC BFF，仅提供 Coda Cloud 与跨端接力入口，不运行桌面工具或团队插件。
 
 ---
@@ -50,7 +51,7 @@
 | [`coda-mobile`](../crates/codaMobile/readme.md)（`crates/codaMobile`） | `coda-core`（可选 `relay`） | 移动端协议校验、Android Kotlin 前台服务桥（`MobileHandle`）、iOS 登录与回环接力适配 |
 | [`coda-remote-desktop`](../crates/codaRemoteDesktop/readme.md)（`crates/codaRemoteDesktop`） | — | 宿主机桌面远程控制独立媒体工作进程（Windows、macOS、Linux X11 / Wayland 采集与 H.264 与可选 HEVC / AV1 编码、`str0m` WebRTC 推流及 `control` 数据通道，仅桌面 `product-bot` 档链接，Android/iOS 与独立 App 档零链接） |
 | [`coda-runtime`](../crates/codaRuntime/readme.md)（`crates/codaRuntime`） | `contracts`、`core`、`docs`、`host`、`kernel`、`plugin-host` 及可选产品 crate | 桌面、Android 与 iOS 全部业务实现：对话回合与历史、审查与授权卡、模型上下文投影与 `rusqlite` 记忆库、原生内置工具（`builtinTools`）与 CDP/FFmpeg/ASR 执行器、自定义 v2 插件编译安装（`oxc`）、内外部 MCP、媒体任务引擎及全部原生 HTTP 路由 |
-| [`coda-desktop`](../apps/desktop/shell/readme.md)（`apps/desktop/shell`） | 桌面连 `coda-runtime`/`coda-core`/`coda-docs`/`coda-contracts`；移动连 `coda-mobile` | Tauri 2 外壳与**唯一组合根**（`src/native.rs`）：装配全部权威实例、注入静态页与原生路由启动回环网关，管理窗口、菜单、剪贴板、更新交接与幂等停机排空 |
+| [`coda-desktop`](../apps/desktop/shell/readme.md)（`apps/desktop/shell`） | 桌面连 `coda-runtime`/`coda-core`/`coda-docs`/`coda-contracts`；移动连 `coda-mobile` | Tauri 2 外壳与**桌面组合根**（`src/native.rs`）：装配全部权威实例、注入静态页与原生路由启动回环网关，管理窗口、菜单、剪贴板、更新交接与幂等停机排空 |
 | [`coda-ios`](../apps/ios/readme.md)（`apps/ios`） | `coda-runtime` 的 `bot` 组合与 `coda-core` | Swift / UIKit 的本机 Rust 静态库，数据目录、任务和签名接力由 Rust 控制 |
 
 ### 2.3 凭据隔离与钥匙串硬错误准则

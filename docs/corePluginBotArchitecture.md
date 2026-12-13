@@ -1,8 +1,8 @@
 # 新版本内核、插件与 Bot 架构关系图
 
-桌面与 Android 客户端均为进程内单 Rust 宿主（`crates/codaRuntime`，旧 Bun 后端已退役）；原生内置工具组在 `crates/codaRuntime/src/builtinTools/` 实现（工作区文件工具为 `files`，文档会话工具为 [`documents`](../crates/codaRuntime/src/builtinTools/documents.rs)，Work 协作空间 35 工具组 `workspace` 受 `work` 构建特性门控，远程 VPS 24 工具组 `harnessRemote` 受 `harness` 构建特性门控），各工具专属 `.vue` 卡片、面板与浏览器状态视图在 `apps/desktop/web/src/components/builtinTools/` 按需懒加载（构建路线见 [`nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md)），QuickJS 沙箱（`crates/codaPluginHost` + C1 门禁）专用于用户自定义/第三方 v2 工具插件与 `@coda/bot` 纯策略求值。图示不代表已安装客户端或线上部署版本。
+桌面、Android 与原生 iOS 客户端均为进程内单 Rust 宿主（`crates/codaRuntime`，旧 Bun 后端已退役）；原生内置工具组在 `crates/codaRuntime/src/builtinTools/` 实现（工作区文件工具为 `files`，文档会话工具为 [`documents`](../crates/codaRuntime/src/builtinTools/documents.rs)，Work 协作空间 35 工具组 `workspace` 受 `work` 构建特性门控，远程 VPS 24 工具组 `harnessRemote` 受 `harness` 构建特性门控），各工具专属 `.vue` 卡片、面板与浏览器状态视图在 `apps/desktop/web/src/components/builtinTools/` 按需懒加载（构建路线见 [`nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md)），QuickJS 沙箱（`crates/codaPluginHost` + C1 门禁）专用于用户自定义/第三方 v2 工具插件与 `@coda/bot` 纯策略求值。图示不代表已安装客户端或线上部署版本。
 
-Coda 默认与 Work 共用 codacli。桌面单聊还可选用[本地外部内核](./botLocalKernelsDesign.md)。Bot 核心提供身份与策略。三种内核共用[角色人设解析](../packages/bot/src/index.ts)，[交接与增量笔记](./botLocalKernelsDesign.md#上下文交接)由宿主按线程管理。宿主负责装配和持久化，插件通过各自的接口提供能力。产品层面的划分（Coda Bot、Coda Harness、Coda for Work、Coda for Science，以及共用内核 codacli）见 [产品系列与模块架构](./productFamily.md)；本文只描述内核与插件的关系。“共享 Agent 内核”是自研内核 codacli（N0a 起取代 pi），桌面经 `crates/codaKernel` 进程内链接。
+Coda 默认与 Work 共用 codacli。桌面本机和经主工作机批准的 iOS 电脑单聊还可选用[本地外部内核](./botLocalKernelsDesign.md)。Bot 核心提供身份与策略。三种内核共用[角色人设解析](../packages/bot/src/index.ts)，[交接与增量笔记](./botLocalKernelsDesign.md#上下文交接)由宿主按线程管理。宿主负责装配和持久化，插件通过各自的接口提供能力。产品层面的划分（Coda Bot、Coda Harness、Coda for Work、Coda for Science，以及共用内核 codacli）见 [产品系列与模块架构](./productFamily.md)；本文只描述内核与插件的关系。“共享 Agent 内核”是自研内核 codacli（N0a 起取代 pi），桌面经 `crates/codaKernel` 进程内链接。
 
 ## 总体关系
 
@@ -17,6 +17,9 @@ flowchart TB
   nodes["节点插件<br/>画布节点 · 节点函数"]
   teams["团队插件<br/>成员分工 · 任务协作"]
 
+  ios["UIKit 对话页"] -->|手机本机| phone["手机 Rust 宿主"]
+  phone -->|本机 Bot| kernel
+  ios -->|选择电脑执行| coda
   coda -->|本机或可信主工作机单聊| native["本机 Codex / agy"]
   native -->|回合授权| recall["只读 MCP · 单聊历史与记忆"]
   native -->|独立回合授权| actions["按需检索 · 模块工具"]
@@ -154,6 +157,7 @@ flowchart LR
 - Bot 文件工具写入限定在当前 Bot 的 `cd-<uuid>/` 与顶层 `shared/`、`assets/`、`skill/`；其他 Bot 的专属目录可读，协作复制使用 `copyBotFile`。内部会话、清单和登记文件受写保护。shell 的能力另外由权限模式约束。
 - Bot 操作 Work 经 `workbenchCall` 下发到当前对话页面，再由页面回传结果；必须核对最近项目、工作区授权与工程占用。转达、群聊成员回合与例行任务没有这条页面通道。
 - Bot 与 Work 共享执行实现，分别保存会话；主人记忆可共享，个人与群聊记忆按作用域读写。
+- [原生 iOS](../apps/ios/readme.md) 本机使用内置内核。电脑单聊的外部进程运行在电脑上。[Bot 主工作机](./botContinuity.md)与 [Harness 设备授权](./iosNativeDesign.md#64-harness)分别审批。
 - Android 独立运行时只做模型对话，不启用本机工具；连接电脑后使用电脑宿主上的能力和数据。
 - 设备互联与 Web 接力把请求交给执行设备。云端中继不承担 Bot 内核，也不保存工程副本。
 

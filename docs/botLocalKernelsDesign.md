@@ -1,6 +1,6 @@
 # Coda Bot 单聊本地内核
 
-状态：本地开发，实机待验。范围见 [Bot 规则](./rules/bot.md)和[产品规则](./rules/products.md)。外部内核运行在电脑，桌面主人或[已授权 iOS 主工作机接力](./botContinuity.md)可以手动发起单聊。Harness 的工程切换仍按 [A-D4](./harnessAcpDesign.md)新开对话。
+单聊内核已合入 dev，实机待验。范围见 [Bot 规则](./rules/bot.md)和[产品规则](./rules/products.md)。外部内核运行在电脑，桌面主人或[已授权 iOS 主工作机接力](./botContinuity.md)可以手动发起单聊。Harness 的工程切换仍按 [A-D4](./harnessAcpDesign.md)新开对话。
 
 ## 用户路径
 

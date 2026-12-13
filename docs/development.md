@@ -113,7 +113,7 @@ macOS 系统助手随桌面包构建，构建机需提供 macOS 26+ Speech SDK�
 
 ### 跨平台开发与 Windows 验证
 
-硬性约定见[开发规范](../AGENTS.md)中的“跨平台与桌面发布”。日常开发在 macOS 上进行，Windows、Linux、Android 与之共用 `dev` 一条主线：差异写进平台适配层，由 Windows 测试机验证，不靠分支同步。
+硬性约定见[开发规范](../AGENTS.md)中的“跨平台与桌面发布”。日常开发在 macOS 上进行，Windows、Linux、Android 和原生 iOS 与之共用 `dev` 一条主线：差异写进平台适配层，由 Windows 测试机验证，不靠分支同步。
 
 改动涉及平台分支、`native/`、`installer/`、打包脚本或新依赖时，在 Windows 测试机检出同一提交，依次运行：
 
@@ -500,6 +500,7 @@ apps/
     shell/             Tauri Rust 桌面外壳、构建与发布脚本
     mobile/            Android 客户端
     updateServer/      独立更新文件服务器
+  ios/                 Swift / UIKit 客户端与 coda-ios 静态库，复用根 Cargo workspace
   lite/
     server/            线上 Web 工作台后端（OIDC BFF）
   relay/               跨端接力中继服务（Cloudflare Worker）

@@ -4,7 +4,7 @@
 
 > Coda Bot 按产品系列组织（见 [`productFamily.md`](./productFamily.md)）：本体是 Coda，产品系列的其他产品作为模块装进来，Coda 与 Work、Harness、Science、News 不是并列的“两种模式”。`/harness` 独立页面来自独立前端包 `@coda/harness`。
 
-Coda Bot 的本体是个人 Agent（bot），所有交互都可以通过和 bot 对话完成。目前前端可启用的一级入口模块包含 **Work**（Coda for Work）、**Harness**（Coda Harness）、**Science**（Coda for Science）与 **News**（Coda News），均仅桌面：
+Coda Bot 的本体是个人 Agent（bot），所有交互都可以通过和 bot 对话完成。目前前端可启用的一级入口模块包含 **Work**（Coda for Work）、**Harness**（Coda Harness）、**Science**（Coda for Science）与 **News**（Coda News），模块安装在桌面。[原生 iOS](./iosNativeDesign.md) 可接力使用四个模块，其中 Work 开放协作空间。手机独立 Bot、[主工作机同步](./botContinuity.md)与[电脑单聊内核](./botLocalKernelsDesign.md)分别按执行设备判断。
 
 - **Coda**（入口 ID `bot`）：用自然语言和 bot 聊天。bot 默认就是用户的助手，问题直接回答，事情用自己工作区（顶层 `~/.coda`，每个 Coda 拥有独立的 `cd-<uuid>` 专属文件夹）里的工具直接做，不把任务交给 Work；只有主人明确要求“在 Work 中打开”某个工程时，才带主人去 Work。
 - **协作空间工具**：Coda Bot 内置 `"workspace"` 折叠工具组（35 个小驼峰工具）与 `workspaceDeployer`（「协作空间向导」）预设（需 Work 启用），支持经 `builtinTools/workspace/cfDeployCard.vue` 内存提交 Cloudflare API Token（零入模，并在聊天输入框拦截疑似 API Token 粘贴/发送）以及经 `builtinTools/workspace/openWorkspaceCard.vue` 跳转至协作空间；工作区文件工具组的 ID 是 `"files"`（`builtinTools/files.rs`）。
