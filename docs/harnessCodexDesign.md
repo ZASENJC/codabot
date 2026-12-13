@@ -1,5 +1,7 @@
 # Coda Harness 本机 Codex CLI 接入与会话性能优化
 
+> 本文所述本机守卫约束原始内核、终端与配置路由。经电脑逐台批准的交互会话使用[可信接力专用接口](./iosNativeDesign.md)，不直接访问上述路由。
+
 > 状态：HC1–HC3 由 [PR #109](https://github.com/ZASENJC/codabot/pull/109) 交付至 `dev`，HC4 部分完成。立项分支为 `plan/harnessCodex`。阶段进度与验收范围见第 4 节。
 
 ## 1. 目标与范围

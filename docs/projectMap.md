@@ -26,6 +26,7 @@ flowchart TB
     ui["Vue 页面与产品包"]
     desktop["桌面 Tauri 与回环网关"]
     phone["Android 移动网关"]
+    ios["iOS / iPadOS UIKit 与 Rust 宿主"]
     routes["ControlRoutes 与 NativeDispatch"]
     turn["回合与驱动"]
     domains["产品服务"]
@@ -40,15 +41,22 @@ flowchart TB
     sync["协作空间 / News"]
   end
   ui -->|桌面| desktop
-  ui -->|手机本机| phone
+  ui -->|Android 本机| phone
   ui -->|线上 Web| lite
   ui -->|跨端接力| relay
   relay <-->|桌面发起的连接| desktop
   desktop --> routes
   phone -->|本机允许的端点| routes
+  ios -->|本机 Bot| localBot["手机内置内核"]
+  localBot -->|在线请求| model
+  ios -->|设备接力| relay
+  ios -.->|签名请求与历史同步| relay
   routes --> turn
   routes --> domains
-  turn --> kernel
+  turn -->|内置回合| kernel
+  turn -->|电脑单聊| external["Codex / agy"]
+  external -->|授权后查询与操作| broker["宿主回合工具与审查"]
+  broker --> domains
   turn -->|文档工具| docs
   domains --> docs
   domains --> media
@@ -66,12 +74,32 @@ flowchart TB
 | 桌面本机 | WebView 经回环网关访问进程内路由，开发时页面可由 Vite 提供 | [网关](../crates/codaCore/src/gateway.rs)、[宿主装配](../apps/desktop/shell/src/native.rs) |
 | 桌面连接另一台电脑 | 本机网关按执行设备转发，远端持有工程与会话 | [连接路由](../crates/codaRuntime/src/routes/connection)、[跨设备交接](./crossDeviceHandoff.md) |
 | Android 本机 | 手机网关托管页面和手机专用接口，部分请求进入共享路由 | [移动网关](../crates/codaRuntime/src/mobile/gateway.rs)、[平台桥](../crates/codaMobile/readme.md) |
+| iOS / iPadOS 本机 | UIKit 通过静态库调用手机 Rust 宿主，本机 Bot 使用内置内核 | [传输](../apps/ios/app/transport.swift) → [静态库](../apps/ios/src/lib.rs) → [原生请求](../crates/codaRuntime/src/mobile/native.rs) |
+| iOS 电脑执行 | 切到电脑 Bot 后由电脑运行回合。四个模块也在电脑执行 | [设备与页面选择](../apps/ios/app/application.swift) · [签名](../crates/codaRuntime/src/mobile/signing.rs) · [可信设备](./crossDeviceHandoff.md#原生-ios-与可信设备) |
 | 局域网互联 / 跨端接力 | 局域网直连桌面，接力经中继交给桌面。两者来源与权限不同 | [接力服务](../apps/relay/readme.md)、[来源判断](../crates/codaRuntime/src/routes/guard.rs) |
 | 线上 Web | Lite 提供页面和云端接口，云端请求没有桌面本机工程目录 | [Lite](../apps/lite/readme.md)、[云端说明](./cloudRuntime.md) |
 
 桌面程序从 [main.rs](../apps/desktop/shell/src/main.rs) 进入。编译插件、文档处理、MCP stdio、远控媒体等工作模式可在这里分流。看到进程却找不到窗口时，先确认它运行的是哪种模式。
 
 正常桌面启动沿 [desktop.rs](../apps/desktop/shell/src/desktop.rs) → [child.rs](../apps/desktop/shell/src/child.rs) → [native.rs](../apps/desktop/shell/src/native.rs) 查找。外壳管理窗口和生命周期，`Native::start` 装配服务、路由与静态页面。退出、更新交接和后台资源释放从 `child.rs` 追踪。
+
+### 执行位置与对话同步
+
+手机可以在本机继续聊天，同时与绑定的电脑同步历史。看到同一段消息时，先确认这一轮由哪台设备运行，再追查同步结果。
+
+```mermaid
+flowchart LR
+  page["UIKit 对话页"] -->|本机执行| local["手机 Bot"]
+  page -->|切换前对齐| prepare["prepareHandoff"]
+  prepare -->|电脑执行| host["电脑 Bot"]
+  local --> phoneHistory["手机历史"]
+  host --> hostHistory["电脑历史"]
+  phoneHistory <--> merge["签名同步与增量合并"]
+  merge <--> hostHistory
+```
+
+- [BotContinuity](../apps/ios/app/botContinuity.swift) 协调同步与切换。[手机宿主](../crates/codaRuntime/src/mobile/companion.rs)处理签名通道。消息、删除记录和附件按[合并原则](./botContinuity.md#合并原则)处理，草稿、模型偏好和记忆仍归执行设备。
+- [四个接力模块](./iosNativeDesign.md#6-四个接力模块)通过原生页面访问电脑。Work 只开放协作空间。Harness 设备授权和 Bot 主工作机绑定分别管理。
 
 ## Rust 宿主与对话回合
 
@@ -85,26 +113,48 @@ sequenceDiagram
   participant R as ControlRoutes
   participant D as NativeDispatch
   participant T as Turns 与 Driver
+  participant CLI as 本机外部内核
   participant K as codaKernel
   participant A as 审查与交互
   participant X as 工具执行器
+  participant W as 主工作机 Work 执行窗口
   P->>R: POST /api/bot
   R->>D: 交给回合分发
   D->>T: 建立回合，准备会话与历史
-  T->>K: 运行模型循环
-  K-->>T: 文本或工具调用
-  opt 请求工具
-    T->>A: 提交调用
-    opt 需要用户确认
-      A-->>P: 授权事件
-      P->>A: 用户决定
+  alt 本机主人或已授权 iOS 主工作机单聊选择外部内核
+    T->>T: 校验来源、准备增量和只读回忆授权
+    T->>CLI: Codex 或 agy 原生会话
+    opt 按需调用模块
+      CLI->>T: 查询可用声明并提交工具和参数
+      T->>A: 当前 Bot 绑定、来源与权限审查
+      A->>X: 许可有效后执行
+      opt 手机请求操作桌面画布
+        X->>W: 发送请求编号
+        W->>X: 领取并回传执行结果
+      end
+      X-->>CLI: 经宿主脱敏返回
     end
-    A-->>T: 审查结果
-    opt 已获许可
-      T->>X: 执行
-      X-->>T: 工具结果
+    CLI-->>T: 流式回复，保存到当前单聊
+  else 内置内核
+    T->>K: 运行模型循环
+    K-->>T: 文本或工具调用
+    opt 请求工具
+      T->>A: 提交调用
+      opt 需要用户确认
+        A-->>P: 授权事件
+        P->>A: 用户决定
+      end
+      A-->>T: 审查结果
+      opt 已获许可
+        T->>X: 执行
+        opt 手机请求操作桌面画布
+          X->>W: 发送请求编号
+          W->>X: 领取并回传执行结果
+        end
+        X-->>T: 工具结果
+      end
+      T->>K: 继续回合
     end
-    T->>K: 继续回合
   end
   T-->>P: readAgentEvents 读取 NDJSON 事件与结束状态
 ```
@@ -115,9 +165,14 @@ sequenceDiagram
 | 常驻订阅未恢复 | [streamMux.ts](../apps/desktop/web/src/lib/streamMux.ts) 的 `isMuxCandidate` | 同源只读 GET 流的路径匹配与 [网关复用](../crates/codaCore/src/gateway/streamMux.rs)，与单聊 POST 分开排查 |
 | 模型请求过长或摘要不完整 | [请求构造](../crates/codaRuntime/src/context/request.rs) | [压缩](../crates/codaRuntime/src/context/compact.rs) 与 [内核传输](../crates/codaKernel/src/transport.rs) 分别检查历史输入和模型预算 |
 | 回合结束后重开内容不同 | [驱动历史](../crates/codaRuntime/src/driver/history.rs) | [会话历史](../crates/codaRuntime/src/history/mod.rs) 与 [内核存档](../crates/codaKernel/src/session.rs) 区分回合内状态与持久化 |
+| Bot 查看 Harness 工程 | [模块工具](../crates/codaRuntime/src/registry/operations/harness.rs) | [工程过滤与分页](../crates/codaRuntime/src/routes/harnessGit/project.rs) → [原生 Git](../crates/codaRuntime/src/routes/harnessGit.rs) |
 | 工具可见但无法调用 | [工具目录](../crates/codaRuntime/src/registry/tools.rs) | [审批](../crates/codaRuntime/src/approval/mod.rs) → [工具执行](../crates/codaRuntime/src/driver/tools.rs) |
 
-继续深入可查[内核适配](../crates/codaKernel/readme.md)、[记忆与上下文](./memoryAndContext.md)和 [Runtime 依赖快照](./codaRuntimeDependencies.md)。跨层箭头表示排查顺序，精确函数签名与调用关系以当前源码为准。
+[单聊与群聊同步](./botContinuity.md)只在两端保存历史。[索引与提交](../crates/codaRuntime/src/continuity/store.rs)、[版本合并](../crates/codaRuntime/src/continuity/merge.rs)、[分块与回执](../crates/codaRuntime/src/continuity/transfer.rs)由手机协调。单聊切换与回忆见[本地内核立项](./botLocalKernelsDesign.md)。继续深入可查[内核适配](../crates/codaKernel/readme.md)、[记忆与上下文](./memoryAndContext.md)和 [Runtime 依赖快照](./codaRuntimeDependencies.md)。跨层箭头表示排查顺序，精确函数签名与调用关系以当前源码为准。
+
+### Runtime 引用关系
+
+上图描述请求和事件。修改 Rust 接口时，从[依赖总览](./codaRuntimeDependencies.md#模块总览)反查调用方。[当前互引](./codaRuntimeDependencies.md#当前依赖边界)涉及对话同步、桌面与路由、工具与操作绑定。分层按强连通分量计算，同层模块也可能互相依赖。
 
 ## 产品和状态归属
 

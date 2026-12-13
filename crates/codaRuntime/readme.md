@@ -1,10 +1,14 @@
 # `coda-runtime`（`crates/codaRuntime`）
 
+原生移动入口 `mobile/native.rs` 按 C4 通道把请求送到当前设备或固定的电脑，`mobile/signing.rs` 绑定当前账号和目标设备。iOS 启动时通过 [history/ios.rs](./src/history/ios.rs) 核对容器路径别名与已登记角色，处理[覆盖安装后的会话恢复](../../docs/iosNativeDesign.md#43-覆盖安装后的会话恢复)。电脑的 `routes/harnessRelay/` 负责设备授权与单会话接管。详见[原生 iOS 设计](../../docs/iosNativeDesign.md)。
+
 本机用量账本仅按目录提供的单价估算文本用量，各类 Token 缺价时分别计入未计价量，详见 [用量说明](../../docs/botMode.md)。
 
 协作文档续期和解锁须带首次取得的 `acquiredAt`，解锁返回实际结果，详见[协作空间设计](../../docs/workWorkspaceDesign.md)。记忆失效与分叉裁剪见[上下文与记忆](../../docs/memoryAndContext.md)，主会话生成预算见[会话目标](../../docs/sessionGoalDesign.md)。
 
-客户端（Tauri 桌面与 Android）的全部原生业务运行时核心，整合 `coda-core`、`coda-docs`、`coda-kernel`、`coda-host`、`coda-plugin-host` 及按 Cargo feature 可选链接的 `coda-work`、`coda-harness`、`coda-science`、`coda-news`，对外提供对话回合、科研工作区原生后端、资讯聚合与伴读引擎、工具与插件宿主、内外部 MCP、媒体任务引擎、手机端回环网关及原生 HTTP 路由（含 `/api/workbench/*`、`/api/harness/*` 与 `/api/science/*` 通用模块包分发），由桌面外壳 [`apps/desktop/shell/src/native.rs`](../../apps/desktop/shell/src/native.rs) 与移动端 [`apps/desktop/shell/src/mobile.rs`](../../apps/desktop/shell/src/mobile.rs) 统一装配。完整开发规则、锁模型与跨语言内嵌清单唯一以 [`docs/developerWhitepaper.md`](../../docs/developerWhitepaper.md) 为准。
+客户端（Tauri 桌面、Android 与原生 iOS）的全部原生业务运行时核心，整合 `coda-core`、`coda-docs`、`coda-kernel`、`coda-host`、`coda-plugin-host` 及按 Cargo feature 可选链接的 `coda-work`、`coda-harness`、`coda-science`、`coda-news`，对外提供对话回合、科研工作区原生后端、资讯聚合与伴读引擎、工具与插件宿主、内外部 MCP、媒体任务引擎、手机端回环网关及原生 HTTP 路由（含 `/api/workbench/*`、`/api/harness/*` 与 `/api/science/*` 通用模块包分发），由桌面外壳 [`apps/desktop/shell/src/native.rs`](../../apps/desktop/shell/src/native.rs) 与移动端 [`apps/desktop/shell/src/mobile.rs`](../../apps/desktop/shell/src/mobile.rs) 统一装配。完整开发规则、锁模型与跨语言内嵌清单唯一以 [`docs/developerWhitepaper.md`](../../docs/developerWhitepaper.md) 为准。
+
+[依赖索引](../../docs/codaRuntimeDependencies.md#当前依赖边界)列出当前源码中的双向引用。排查对话合并时同时查看 [continuity](./src/continuity/) 与 [desktop](./src/desktop/)，排查工具绑定时对照 [operationBinding](./src/operationBinding.rs) 与 [registry](./src/registry/)。
 
 ## 装配与生命周期
 
@@ -59,6 +63,22 @@
 `productState/bundle.rs` 负责签名包规格、目录指针、移除标志、验签与内容哈希。产品可用性和下载管理共用验证逻辑，安装缓存与写入仍归原管理服务。
 
 ## 对话、身份与权限
+
+[交互登记](./src/interactions.rs)同时处理[主工作机工作台](../../docs/botContinuity.md#工作台操作)的本机一次性领取、回执与取消。
+
+[账号入口](./src/routes/account.rs)只在有效登录状态下认领对话，见[登录处理](../../docs/botContinuity.md#登录处理)。
+
+[本机连接状态](./src/routes/connection/mod.rs)向手机提供已登录账号的主工作机标识，[手机接力](./src/mobile/companion.rs)在解除本机绑定时单独核对原目标，见[离线和手动断开](../../docs/botContinuity.md#离线和手动断开)。
+
+[对话合并](./src/continuity/)处理可见消息和附件，与列表共用[旧会话候选](./src/desktop/reads/bots.rs)，支持[原件补传](../../docs/botContinuity.md#存量对话与附件)，按已确认的前缀传增量，冲突或重发时核对完整视图。[消息删除](./src/history/work/delete.rs)一并处理显示行及原始标识，保留相邻回复边界。[手机](./src/mobile/companion.rs)与[电脑](./src/routes/harnessRelay/bot.rs)复用设备证明而分开授权，签名回合的停止及撤权由[回合管理](./src/turn/mod.rs)核对来源，边界见[主工作机](../../docs/botContinuity.md)。
+
+[Harness 工程工具](./src/registry/operations/harness.rs)供单聊与对外 MCP 共用。[工程范围与分页](./src/routes/harnessGit/project.rs)和[原生 Git 读取](./src/routes/harnessGit.rs)见[本机工程](../../docs/botLocalKernelsDesign.md#harness-本机工程)。
+
+[设置路由](./src/routes/settings/mod.rs)按角色核对桌面内核选择和运行占用，[MCP 页面控制](./src/desktop/mcpSource/control.rs)和[写入校验](./src/registry/mcpSource.rs)隔离本机内核和权限选项，见[本地内核立项](../../docs/botLocalKernelsDesign.md#回忆)。
+
+[外部内核分享授权](./src/bot/kernelAccess.rs)与单聊答卡共用记录，桌面[本机查询和撤回](./src/routes/bot/kernelAccess.rs)不启动内核，见[授权管理](../../docs/botLocalKernelsDesign.md#查看和撤回分享授权)。
+
+[单聊外部内核](./src/desktop/execution/localKernel.rs)在现有回合内接入本机 Codex 和 agy。[交接](./src/desktop/execution/localKernel/handoff.rs)核对人设、已知前缀和[笔记预算](../../docs/botLocalKernelsDesign.md#上下文交接)。[原生选项](./src/desktop/execution/localKernel/options.rs)按本次会话目录核对模型，[提问适配](./src/desktop/execution/localKernel/questions.rs)转交普通表单。[单聊附件](./src/desktop/execution/localKernel/attachments.rs)按上传目录和模型能力读取，[音频兼容](./src/desktop/execution/localKernel/audio.rs)复用宿主 FFmpeg 解析与进程管理。[回忆授权](./src/desktop/recall.rs)与[模块调用](./src/desktop/execution/localKernel/actions.rs)分开注册到 MCP，单个匹配的工具直接带回参数声明。[资讯](./src/registry/operations/news.rs)复用本机读取、刷新和阅读状态路由，生命周期和交接约束见[立项设计](../../docs/botLocalKernelsDesign.md)。
 
 ### Bot 登记与资料
 

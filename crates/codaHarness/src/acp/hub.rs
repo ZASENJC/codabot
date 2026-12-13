@@ -477,6 +477,20 @@ pub struct AcpHub {
 }
 
 impl AcpHub {
+    pub fn botInputCapabilities(&self) -> AcpPromptCapabilities {
+        self.meta.lock().promptCapabilities.clone()
+    }
+
+    /// 单聊独占的进程使用宿主本轮权限，不持久化，也不读取 Harness 权限预设。
+    pub fn forBot(root: PathBuf, version: &str, full: bool) -> Arc<Self> {
+        let hub = Self::new(root, version, Arc::new(super::agy::AgyVendor));
+        {
+            let mut settings = hub.settings.lock();
+            settings.fullAccess = full;
+        }
+        hub
+    }
+
     /// 创建指定供应商的中枢；持久化文件按供应商分开（`agy` 沿用 `acp*.json`，`dsh` 用 `dsh*.json`）。
     pub fn new(
         harnessDir: PathBuf,
@@ -3323,6 +3337,11 @@ impl AcpHub {
     }
 
     /// 仅在前端需要完整详情时复制一次可见消息，重连和配置同步无需构造详情。
+    pub(super) fn relayView(&self, sessionId: &str) -> Result<(AcpSessionDetail, bool), AcpError> {
+        let fullAccess = self.settings.lock().fullAccess;
+        Ok((self.buildSessionDetail(sessionId)?, fullAccess))
+    }
+
     fn buildSessionDetail(&self, sessionId: &str) -> Result<AcpSessionDetail, AcpError> {
         let pendingPermissions = self
             .pendingPermissions

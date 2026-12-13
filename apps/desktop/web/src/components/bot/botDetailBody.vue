@@ -142,6 +142,7 @@
 </template>
 
 <script setup lang="ts">
+import { clientApi } from "@coda/contracts/clientApi";
 import axios from "axios";
 import { computed, nextTick, reactive, ref, shallowRef, watch } from "vue";
 import { IconCheck, IconClock, IconCopy, IconFileText, IconFolder, IconFolderOpen, IconPlus, IconRadar } from "@tabler/icons-vue";
@@ -347,7 +348,7 @@ watch(() => [tab.value === "library" ? bot.file : undefined, bot.modified, bot.w
   const current = ++generation;
   loading.value = !files.value.length;
   try {
-    const session = await botRequest<AgentConversation>("get", "/api/agent/get", { directory: scope.directory(), sessionFile: file });
+    const session = await botRequest<AgentConversation>("get", clientApi.agentGet.path, { directory: scope.directory(), sessionFile: file });
     if (current !== generation) return;
     files.value = libraryOf(session.messages, scope.directory(), bot.storeId, bot.workspace);
     loadError.value = "";

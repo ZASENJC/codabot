@@ -101,6 +101,7 @@
       <template #dropdown>
         <template v-if="menuBot">
           <dropdownItem command="detail" :icon="IconInfoCircle">详情</dropdownItem>
+          <dropdownItem v-if="menuBot.file === current && !showCreate" command="find" :icon="IconSearch">查找对话<span class="findHint">{{ appShortcutHintFor("bot.find") }}</span></dropdownItem>
           <dropdownItem command="rename" :icon="IconPencil">重命名</dropdownItem>
           <dropdownItem v-if="!menuBot.members && hostCapabilities.agentTools" command="bindWorkspace" :icon="IconFolder">{{ menuBot.workspace ? `更换工作区（${workspaceDisplayName(menuBot.workspace)}）` : "绑定工作区" }}</dropdownItem>
           <dropdownItem v-if="!menuBot.members && menuBot.workspace && hostCapabilities.agentTools" command="clearWorkspace" :icon="IconFolderOff">解绑工作区</dropdownItem>
@@ -136,8 +137,9 @@
 </template>
 
 <script setup lang="ts">
+import { clientApi } from "@coda/contracts/clientApi";
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from "vue";
-import { IconFolder, IconFolderMinus, IconFolderOff, IconFolderOpen, IconFolderPlus, IconFolderShare, IconInfoCircle, IconPencil, IconTrash, IconX } from "@tabler/icons-vue";
+import { IconFolder, IconFolderMinus, IconFolderOff, IconFolderOpen, IconFolderPlus, IconFolderShare, IconInfoCircle, IconPencil, IconSearch, IconTrash, IconX } from "@tabler/icons-vue";
 import { confirmDialog } from "@/components/ui/confirmDialog";
 import { toast } from "@/components/ui/toast";
 import type { ResolvedDialogFile } from "@/lib/codaFiles";
@@ -147,6 +149,7 @@ import { workspaceDisplayName } from "@/lib/codaFiles";
 import { hostCapabilities } from "@/lib/host";
 import { requireLogin, sessionUser } from "@/lib/webSession";
 import { hasInsetTitlebar } from "@/lib/platform";
+import { appShortcutHintFor } from "@/lib/appShortcuts";
 import { appMode, pendingBotFile, pendingBotNewsDraft, pendingCfDeployPrompt, workbenchAvailable } from "@/lib/appMode";
 import { paneContext } from "@/lib/paneContext";
 import { agentScopeKey } from "@/components/agent/scope";
@@ -375,7 +378,7 @@ async function ensureWorkspaceDeployerBot(): Promise<BotSummary | undefined> {
   if (existing) return existing;
   if (workbenchAvailable.value) {
     try {
-      const created = await botRequest<BotSummary>("post", "/api/bot/create", {
+      const created = await botRequest<BotSummary>("post", clientApi.botCreate.path, {
         name: "协作空间向导",
         preset: "workspaceDeployer",
       });
@@ -496,8 +499,9 @@ async function removeBot(file: string) {
   if (!bot || bot.isDefault) return;
   const selection = await removeDialogRef.value?.open([bot]);
   if (!selection) return;
-  await botRequest("delete", "/api/bot/remove", {
+  await botRequest("delete", clientApi.botRemove.path, {
     file: bot.file,
+    expectedRevision: selection.revisions[bot.file],
     retainMemoryIds: selection.retainMemoryIdsByBot[bot.file] ?? [],
     retainSkills: selection.retainSkillsByBot[bot.file] ?? [],
   });
@@ -515,8 +519,9 @@ async function removeBots(files: string[]) {
   if (!selection) return;
   const failures: unknown[] = [];
   for (const target of targets) {
-    await botRequest("delete", "/api/bot/remove", {
+    await botRequest("delete", clientApi.botRemove.path, {
       file: target.file,
+      expectedRevision: selection.revisions[target.file],
       retainMemoryIds: selection.retainMemoryIdsByBot[target.file] ?? [],
       retainSkills: selection.retainSkillsByBot[target.file] ?? [],
     }).catch(err => failures.push(err));
@@ -550,6 +555,7 @@ async function runCommand(command: unknown) {
     }
     const { file } = target;
     if (command === "detail") showDetail(file);
+    else if (command === "find" && current.value === file) chatRefs.get(file)?.openFind();
     else if (command === "rename") renamingCard.value = `bot:${file}`;
     else if (command === "bindWorkspace") {
       const chosen = await workspacePickerRef.value?.chooseDirectory();
@@ -577,7 +583,7 @@ async function load() {
   loading.value = true;
   error.value = "";
   try {
-    const state = await botRequest<{ directory: string }>("get", "/api/bot/state");
+    const state = await botRequest<{ directory: string }>("get", clientApi.botState.path);
     botDirectory.value = state.directory;
     await loadBots();
     directory.value = state.directory;
@@ -601,6 +607,12 @@ onBeforeUnmount(() => clearInterval(poll));
 </script>
 
 <style scoped lang="scss">
+.findHint {
+  margin-left: auto;
+  padding-left: var(--uiSpace16);
+  color: var(--uiTextSecondary);
+  font-size: var(--uiFontLabel);
+}
 .botMode {
   --heroSize: 116px;
   position: fixed;

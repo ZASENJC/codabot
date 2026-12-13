@@ -41,7 +41,7 @@ Coda 是以 **Coda Bot** 为主体的模块化产品家族。桌面端可在 **�
 
 | 产品 | 定位与核心能力 | 运行形态与现状 |
 | --- | --- | --- |
-| **Coda Bot** | 全平台个人 Agent（主应用）。支持查资料、处理文件、操控浏览器、定时巡检与多角色群聊协作。 | 桌面、Android 与线上 Web（Web 提供 Coda Cloud 轻量会话与跨端接力） |
+| **Coda Bot** | 全平台个人 Agent（主应用）。支持查资料、处理文件、操控浏览器、定时巡检与多角色群聊协作。 | 桌面、Android、[原生 iOS / iPadOS](./apps/ios/readme.md) 与线上 Web（Web 提供 Coda Cloud 轻量会话与跨端接力） |
 | **Coda for Work** | 节点画布工作台与团队协作空间，串联文本/图片/视频/配音/音乐创作、TODO、在线文档、运维知识库（含审稿箱与 MCP）及调研表。在工作台切换到「文件」可查看和编辑本地 Word、Excel、PDF 与 PPT。 | 桌面模块（`/work`、`/workbench`、`/workspace`），支持离线 SQLite 与自建 Cloudflare Worker（`apps/workspace`）；公网 CF 一键部署待进一步验收 |
 | **Coda Harness** | 面向专业开发者与 vibe coding 用户的编程 Agent，支持独立全屏与终端 CLI（`coda`）。 | 桌面模块（`/harness`）与 Release CLI 归档；独立桌面 App 构建底座已就绪；远程 VPS 侧边栏、远程联调、[远程终端会话视图](./docs/harnessTermViewDesign.md)（Claude Code、Codex、Antigravity）、会话指令与本机外部内核（`agy`、`dsh`、[Codex](./docs/harnessCodexDesign.md)），部分平台与真实 VPS 待实机复验 |
 | **Coda for Science** | 科研论文独立工作区：聚合公开学术信源与本地 Zotero 只读桥接、OCR 审校、多模型圆桌讨论及可溯源科研绘图。 | 桌面模块（`/science`）与 macOS arm64 独立 App 已落地；付费多模态生成与 Win / Linux 独立安装包验收中 |
@@ -60,7 +60,8 @@ Coda 是以 **Coda Bot** 为主体的模块化产品家族。桌面端可在 **�
 </p>
 
 - **分级权限审查**：每次工具调用均经本地策略审查；危险操作直接拒绝，高风险操作（删除保护、插件能力授权、云端部署）强制弹授权卡，媒体生成首次需选模；其余按「自动 / 每次询问 / 完全访问」控制，无人值守定时任务拒绝需授权操作（详见 [Bot 权限与运行说明](./docs/botMode.md)）。
-- **本地数据主权**：本机对话（桌面 / Android）与跨端接力的工程、会话和记忆留在本地；线上 Web（Coda Cloud）为独立云端会话，正文加密存储，生成结果 24 小时自动清理（详见 [跨端工程交接](./docs/crossDeviceHandoff.md)）。
+- **手机和电脑接续对话**。iPhone 或 iPad 可独立使用 Bot。绑定[主工作机](./docs/botContinuity.md)后，手机与电脑可合并单聊、群聊和附件。选择电脑执行时，还可使用电脑上的 [Codex 或 Antigravity](./docs/botLocalKernelsDesign.md)。
+- **本地数据主权**：本机对话（桌面、Android、iOS / iPadOS）与跨端接力的工程、会话和记忆留在本地；线上 Web（Coda Cloud）为独立云端会话，正文加密存储，生成结果 24 小时自动清理（详见 [跨端工程交接](./docs/crossDeviceHandoff.md)）。
 - **推理与记忆请求去向**：推理与向量索引请求仅发往所选服务（在线网关或本机/内网自定义供应商）；未选用向量模型（或向量模型不可用）时，对话记忆检索回退本地关键词（详见 [记忆系统](./docs/memoryAndContext.md)）。
 - **系统钥匙串保管凭据**：账号令牌、离线模型 API Key 与局域网私钥由系统钥匙串保管，不落明文配置或日志；从旧版升级保留的历史备份文件在手动清理前仍留在数据目录，切勿直接对外分享（详见 [架构白皮书](./docs/developerWhitepaper.md)）。
 - **在线网关或离线自带 Key（BYOK）**：支持登录账号使用统一网关，也可完全离线接入 OpenAI `/v1` 兼容接口（如 Ollama）或 Anthropic Messages；桌面登录后账号接力默认开启，普通设备可在「设备互联」中关闭，主工作区保持开启。局域网配对和远程桌面控制另行设置，详见[跨端交接](docs/crossDeviceHandoff.md#4-跨端接力)。
@@ -74,6 +75,7 @@ Coda 是以 **Coda Bot** 为主体的模块化产品家族。桌面端可在 **�
 | **macOS** | Apple Silicon（不支持 Intel） | 主要开发与实测平台；提供 `.dmg` 安装包（`Coda Bot.app`） |
 | **Windows** | 64 位（x64）安装包 | 发布链路内置启动检查，尚未完成全量验收 |
 | **Linux** | 64 位（x64）DEB / RPM / Flatpak | 尚未完成全量验收 |
+| **iOS / iPadOS** | 26 及以上 | [原生工程与本地签名导出](./apps/ios/readme.md)，支持本机 Bot 和电脑接力，跨设备联验待完成 |
 | **Android** | ARM64，Android 8 及以上 | 卡牌舞台 MVP 支持本机 Coda 对话，亦可连接电脑使用，见 [Android 说明](./apps/desktop/mobile/readme.md) |
 | **线上 Web** | 桌面或手机浏览器 | 提供 Coda Cloud 轻量会话与跨端接力入口（不含 Work / Harness / Science / News） |
 
@@ -205,7 +207,7 @@ bun run --cwd packages/ext/myViewer build
 
 ### 全仓系统架构
 
-客户端（Tauri 2 桌面与 Android）全面收敛为**单 Rust 宿主架构**：运行时零 Bun 依赖，编译期由纯 Rust `coda-bundler`（基于 `oxc`）完成转译与内嵌；线上 Web 与边缘 Cloudflare Workers 独立部署，各应用间严禁穿透源码导入。
+客户端（Tauri 2 桌面、Android 和原生 iOS）全面收敛为**单 Rust 宿主架构**：运行时零 Bun 依赖，编译期由纯 Rust `coda-bundler`（基于 `oxc`）完成转译与内嵌；线上 Web 与边缘 Cloudflare Workers 独立部署，各应用间严禁穿透源码导入。
 
 <p align="center">
   <picture>
@@ -236,6 +238,7 @@ bun run --cwd packages/ext/myViewer build
 | **Tauri 2 桌面外壳** | [`apps/desktop/shell`](./apps/desktop/shell/readme.md)（组合根、窗口、更新交接与独立 App 组装） |
 | **客户端统一前端** | [`apps/desktop/web`](./apps/desktop/web/readme.md)（Vue 3 前端、自有 UI 原语、内置工具懒加载组件） |
 | **产品前端模块** | [`packages/workbench`](./packages/workbench/readme.md)（Work）· [`packages/harness`](./packages/harness/readme.md)（Harness）· [`packages/science`](./packages/science/readme.md)（Science）· [`packages/news`](./packages/news/readme.md)（News） |
+| **iOS / iPadOS** | [Swift / UIKit](./apps/ios/readme.md) · [Rust 静态库](./apps/ios/src/lib.rs) · [执行设备与同步](./docs/projectMap.md#从页面到执行设备) |
 | **Android 移动端壳** | [`apps/desktop/mobile`](./apps/desktop/mobile/readme.md) · [`crates/codaMobile`](./crates/codaMobile/readme.md)（Kotlin 前台服务 + 进程内 Rust 宿主） |
 | **客户端 Rust 核心** | [`crates/`](./crates/readme.md)（内核、插件宿主、原生文档、新闻、远控媒体与远端助手等）。用 `bun run map --crates` 查本地依赖，`bun run map --routes` 查前端登记路由及实现文件 |
 | **策略、契约与 Token** | [`packages/bot`](./packages/bot/readme.md) · [`packages/contracts`](./packages/contracts/readme.md) · [`packages/tokens`](./packages/tokens/readme.md) |

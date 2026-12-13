@@ -38,6 +38,12 @@ pub(crate) enum McpPlugin {
     Native(Box<ReadyPlugin>),
 }
 
+pub(crate) struct McpFeatures {
+    pub nativeMedia: bool,
+    #[cfg(feature = "harness")]
+    pub harnessProjects: bool,
+}
+
 pub(crate) struct McpCatalogListing {
     pub(crate) workbench: Workbench,
     pub(crate) selected: McpTools,
@@ -96,7 +102,7 @@ impl McpCatalog {
         plugins: Option<&Arc<PluginRuntime>>,
         profile: &Profile,
         conf: &Value,
-        hasNativeMedia: bool,
+        features: McpFeatures,
     ) -> Result<McpCatalogListing> {
         let workbench = profile.workbench();
         let mode = resolveWorkspaceMode(data, bundleTools, conf)?;
@@ -105,6 +111,12 @@ impl McpCatalog {
         let catalog = &mut discovered.catalog;
 
         // 1. 独立 MCP 管理工具（即使插件损坏或 Bun 未连接，也必须保留）。
+        #[cfg(feature = "harness")]
+        if features.harnessProjects {
+            catalog.tools.push(registrationFromRaw(Source::Mcp, &super::operations::harness::descriptor())?);
+        }
+        #[cfg(feature="news")]
+        catalog.tools.push(registrationFromRaw(Source::Mcp,&super::operations::news::descriptor())?);
         for raw in mcpIndependentDescriptors(workbench) {
             catalog.tools.push(registrationFromRaw(Source::Mcp, &raw)?);
         }
@@ -124,7 +136,7 @@ impl McpCatalog {
                 bundleTools,
                 plugins,
                 conf,
-                hasNativeMedia,
+                features.nativeMedia,
             )
             .await;
         let bindings = bindPlugins(&mut discovered);
@@ -172,6 +184,9 @@ pub(crate) fn validateUpdateSettingsPatch(args: &Value) -> Result<(), String> {
     let Some(patch) = args.get("patch").and_then(Value::as_object) else {
         return Err("设置 patch 必须是对象".into());
     };
+    if patch.contains_key("botLocalKernels") || patch.contains_key("botPermissionMode") {
+        return Err("Bot 内核和权限模式只能由主人在电脑上选择".into());
+    }
     if patch.contains_key("mcp") || patch.contains_key("stores") {
         return Err("不能通过 MCP 修改连接凭证或项目列表".into());
     }

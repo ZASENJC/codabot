@@ -297,6 +297,11 @@ impl Profile {
             && self.sender().owner
     }
 
+    pub(crate) fn phoneMemory(&self) -> bool {
+        cfg!(target_os = "ios") && self.platform == Platform::Phone && self.ownerMemory()
+            && matches!(self.channel(), Some(BotChannel::Page { device: Device::Local, .. } | BotChannel::GroupRoom { .. }))
+    }
+
     pub fn ownerMemory(&self) -> bool {
         self.ownerContext() && self.memoryEnabled && !self.ownerWordsOnly()
     }
@@ -435,7 +440,7 @@ impl Profile {
         let Some(channel) = self.channel() else {
             return Ok(None);
         };
-        if self.chatOnly() || !self.memoryEnabled {
+        if (self.chatOnly() && !self.phoneMemory()) || !self.memoryEnabled {
             return Ok(None);
         }
         let relay = match channel {
@@ -508,12 +513,17 @@ impl Profile {
                 isDefault: id.isDefault,
                 preset: id.preset,
                 persona: id.persona,
+                room: id.room.filter(|_| isGroupRoom),
+                groupRoomMode: id.groupRoomMode.filter(|_| isGroupRoom),
+                groupAddressed: id.groupAddressed.filter(|_| isGroupRoom),
+                groupPeers: id.groupPeers.filter(|_| isGroupRoom),
+                groupPreemptedNotice: id.groupPreemptedNotice.filter(|_| isGroupRoom),
                 ..Default::default()
             });
             input.workbench = None;
             input.science = None;
         }
-        if self.chatOnly() || !self.ownerMemory() {
+        if (self.chatOnly() && !self.phoneMemory()) || !self.ownerMemory() {
             input.pinned = None;
         }
         if self.qqMemory() == QqMemory::None {
@@ -530,7 +540,11 @@ impl Profile {
             output.systemPrompt.push_str("\n\n# Restricted device\nThis turn comes from a locally paired restricted device. It belongs to the owner, but the device can only chat: there are no files, terminal, workbench, plugins, external MCP, memory or QQ capabilities, and it cannot change settings or authorization on the computer. If those are needed, ask the owner to do it on the computer itself; never claim you have done them.");
         }
         if self.restricted() || input.chatOnly {
-            output.runtimeContext.clear();
+            // 手机没有插件或工程。只保留当前房间身份和允许的记忆，不注入桌面绑定说明。
+            output.runtimeContext.retain(|section| {
+                !self.restricted() && ((self.phoneMemory() && section.starts_with("<pinned_memory "))
+                    || (isGroupRoom && (section.starts_with("<group_members>") || section.starts_with("<group_preempted_notice>"))))
+            });
         }
         Ok(output)
     }

@@ -1,5 +1,7 @@
 # `coda-contracts`（`crates/codaContracts`）
 
+`src/clientRoutes.rs` 与 `generated.rs` 同步生成。它提供原生调用通道、产品登记和操作权限级别，实际设备及会话鉴权由运行时负责。生成入口见[共享契约](../../packages/contracts/readme.md)。
+
 客户端 C1–C4 跨语言契约的 Rust 生成类型库，位于客户端 crate 依赖图的最底层（只依赖 `serde`、`serde_json` 及生成代码所需的 `chrono`、`regress`）。完整契约规则与重新生成流程唯一以 [`docs/developerWhitepaper.md` 第 3 章](../../docs/developerWhitepaper.md#3-跨语言契约体系c1c4与原生内置工具规范) 为准。
 
 ## 文件与导出

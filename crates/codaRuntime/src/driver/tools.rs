@@ -29,6 +29,10 @@ pub trait ApprovedExecutor: Send + Sync {
     fn effect(&self, _name: &str) -> ToolEffect {
         ToolEffect::External
     }
+    /// 同一工具可同时提供读取与写入。先核对动作参数，只有实际副作用才需要持久化开始标记。
+    fn callEffect(&self, call: &ToolCall) -> Result<ToolEffect> {
+        Ok(self.effect(&call.name))
+    }
     fn changesBinding(&self, _call: &ToolCall) -> bool {
         false
     }
@@ -96,6 +100,56 @@ impl DriverTools {
 
     pub(crate) fn iterDescriptors(&self) -> impl Iterator<Item = &Value> {
         self.entries.iter().map(|entry| &entry.descriptor)
+    }
+
+    /// 本机外部内核使用同一份注册、Schema、权限票据和真实执行器。
+    #[cfg(feature = "harness")]
+    pub(crate) async fn moduleCall(
+        &self,
+        approval: &TurnApproval,
+        call: ToolCall,
+        cancel: CancellationToken,
+        start: impl FnOnce() -> Result<()>,
+        finish: impl FnOnce() -> Result<()>,
+        update: UpdateSink,
+    ) -> Result<KernelToolResult> {
+        let tool = self
+            .entries
+            .iter()
+            .find(|t| t.definition.name == call.name)
+            .ok_or_else(|| anyhow!("此工具未启用或不属于当前 Bot"))?;
+        ensure!(
+            self.revision == call.revision && !cancel.is_cancelled(),
+            "回合已结束"
+        );
+        if let Some(message) = formatSchemaErrors(&call.name, &tool.validator, &call.params) {
+            return Err(anyhow!(message));
+        }
+        let effect = tool.executor.callEffect(&call)?;
+        approval.review(&call, &cancel).await?;
+        let mut approved = approval.take(&call)?;
+        approved.checkActive()?;
+        let pending = if effect == ToolEffect::External {
+            start()?;
+            Some(approved.trackModule())
+        } else {
+            None
+        };
+        approved.checkActive()?;
+        ensure!(!cancel.is_cancelled(), "工具调用已取消");
+        let result = tool
+            .executor
+            .execute(approved, cancel.clone(), update)
+            .await?;
+        ensure!(
+            !cancel.is_cancelled() && approval.receiptActive(&call, &cancel, false),
+            "工具权限已变更，请先核对执行结果"
+        );
+        if let Some(uncertain) = pending {
+            ensure!(!uncertain.is_cancelled(), "执行结果未知，请先核对");
+            finish()?;
+        }
+        Ok(redactResult(result))
     }
 
     pub fn descriptors(&self) -> Vec<Value> {
@@ -258,7 +312,9 @@ impl Callbacks {
                 .fileSearch(&call.name)
                 .ok_or_else(|| anyhow!("TOOL_PAIR_UNAVAILABLE"))?;
             ensure!(
-                search.files.independentSearch(&call.name, &call.params, isSecond),
+                search
+                    .files
+                    .independentSearch(&call.name, &call.params, isSecond),
                 "TOOL_PAIR_UNAVAILABLE"
             );
             Ok((call, search))
@@ -354,10 +410,14 @@ impl e::ToolHost for Callbacks {
                 self.deny(call, message);
                 return Ok(true);
             }
-            match self
-                .history()?
-                .checkCall(&call, executor.effect(&call.name), self.host.as_ref())
-            {
+            let effect = match executor.callEffect(&call) {
+                Ok(effect) => effect,
+                Err(error) => {
+                    self.deny(call, error.to_string());
+                    return Ok(true);
+                }
+            };
+            match self.history()?.checkCall(&call, effect, self.host.as_ref()) {
                 Err(KernelError("TOOL_ALREADY_APPLIED")) => {
                     self.deny(call, "主人已核实该操作已生效，已跳过重复执行。如主人确需再次执行相同操作，请让主人在新会话中重新授权。".into());
                     return Ok(true);
@@ -458,12 +518,8 @@ impl e::ToolHost for Callbacks {
             }
             let (mut approved, guard) = self.enter(&call, &cancel).await?;
             let history = self.history()?;
-            let dispatch = history.start(
-                run,
-                &call,
-                executor.effect(&call.name),
-                self.host.as_ref(),
-            )?;
+            let dispatch =
+                history.start(run, &call, executor.callEffect(&call)?, self.host.as_ref())?;
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
             let child = cancel.child_token();
             if let Some(dispatch) = &dispatch {

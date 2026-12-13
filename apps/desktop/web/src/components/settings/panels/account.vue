@@ -153,7 +153,7 @@
                 <img v-if="siteLogos[siteId]" class="mobileAuthLogo" :src="siteLogos[siteId]" alt="" />
                 <div class="mobileAuthTitleWrap">
                   <h2 id="mobileAuthTitle" class="mobileAuthTitle">{{ `登录 ${siteName(siteId)}` }}</h2>
-                  <p class="mobileAuthSub">在浏览器打开账号中心完成登录，完成后回到本应用自动同步</p>
+                  <p class="mobileAuthSub" role="status">{{ pending?.completing ? "浏览器已返回，正在验证账号并保存到本机" : "在浏览器打开账号中心完成登录，完成后回到本应用自动同步" }}</p>
                 </div>
               </div>
 
@@ -171,6 +171,7 @@
                   </button>
                   <button
                     type="button"
+                    v-if="!pending.completing && pending.verificationUri"
                     class="mobileSecondaryBtn"
                     :disabled="busy"
                     @click="openAuthorization(pending.verificationUri)"
@@ -301,9 +302,10 @@
             <section v-else-if="pending" class="authorizationInfo">
               <div class="authHeader">
                 <spinnerIcon class="loadingSpinner" :size="18" />
-                <h3 class="authTitle">等待浏览器完成登录</h3>
+                <h3 class="authTitle" role="status">{{ pending.completing ? "正在完成本机登录" : "等待浏览器完成登录" }}</h3>
               </div>
-              <div v-if="pending.userCode" class="settingRow">
+              <p v-if="pending.completing" class="completionHint">浏览器已返回，正在验证账号并安全保存凭据。若系统请求确认，请在本机完成。</p>
+              <div v-if="!pending.completing && pending.userCode" class="settingRow">
                 <div class="settingRowText">
                   <span class="settingRowTitle">设备验证码</span>
                 </div>
@@ -311,7 +313,7 @@
                   <strong class="userCode">{{ pending.userCode }}</strong>
                 </div>
               </div>
-              <div class="entitlementLinks">
+              <div v-if="!pending.completing && pending.verificationUri" class="entitlementLinks">
                 <a class="linkBtn" :href="pending.verificationUri" target="_blank" rel="noopener noreferrer">
                   <span>重新在浏览器打开授权链接</span>
                   <icon-external-link :size="14" aria-hidden="true" />
@@ -419,6 +421,7 @@ import {
   IconUpload,
 } from "@tabler/icons-vue";
 import { createIdentityClient, type IdentityUser } from "@coda/identity/client";
+import type { ClientLoginProgress } from "@coda/contracts/clientPolicy";
 import { tenantLabels, type SiteEntitlement, type TenantId } from "@coda/identity/types";
 import {
   clearBrokenAccountAvatar,
@@ -457,7 +460,8 @@ const fetchRequest = Object.assign(
 ) as typeof fetch;
 const client = createIdentityClient(fetchRequest, "/api/desktop/account");
 
-type Authorization = { verificationUri: string; userCode: string; expiresAt: number };
+type Authorization = { verificationUri: string; userCode?: string; expiresAt: number };
+type PendingLogin = Partial<Authorization> & { completing?: boolean };
 type SiteEntry = { id: TenantId; label: string; available: boolean };
 
 const siteLogos: Partial<Record<TenantId, string>> = { coda: "/favicon.svg", siteA: "/aitreezLogo.png", siteB: "/xpeachLogo.png" };
@@ -471,7 +475,7 @@ const siteId = ref<TenantId>("coda");
 const enabled = ref(false);
 const user = ref<IdentityUser>();
 const entitlement = ref<SiteEntitlement | null>(null);
-const pending = ref<Authorization | null>(null);
+const pending = ref<PendingLogin | null>(null);
 const busy = ref(false);
 const loaded = ref(false);
 const error = ref("");
@@ -771,8 +775,8 @@ function start(targetSiteId: TenantId = siteId.value) {
   });
 }
 
-function openAuthorization(url: string) {
-  if (disposed) return;
+function openAuthorization(url?: string) {
+  if (disposed || !url) return;
   window.open(url, "_blank", "noopener,noreferrer");
 }
 
@@ -795,8 +799,12 @@ function switchAccount(targetSiteId: TenantId) {
 
 function poll() {
   return perform(async current => {
-    const result = await request<{ state: string; user?: IdentityUser; message?: string }>("poll", true, { siteId: siteId.value });
+    const result = await request<ClientLoginProgress & { user?: IdentityUser }>("poll", true, { siteId: siteId.value });
     if (current !== generation) return;
+    if (result.state === "pending") {
+      pending.value = { ...pending.value, completing: result.completing === true };
+      return;
+    }
     if (result.state === "authenticated" && result.user) {
       retryPoll = false;
       user.value = result.user;
@@ -808,7 +816,7 @@ function poll() {
       emitAccountAuthenticated(true);
       syncOwnSnapshot({ enabled: true, signedIn: true, tenant, user: { ...result.user, tenant } });
       emit("authenticated", result.user);
-    } else if (result.state !== "pending") {
+    } else {
       pending.value = null;
       error.value = result.message || (result.state === "denied" ? "已拒绝登录" : "登录请求已失效，请重新发起");
     }
@@ -909,6 +917,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   disposed = true;
+  generation++;
   clearTimeout(timer);
   window.removeEventListener("coda:account-login", onAccountLogin);
   window.removeEventListener("coda:account-authenticated", onAccountAuthenticated);
@@ -1652,5 +1661,11 @@ onBeforeUnmount(() => {
 html.dark .accountPanel .channelSegment .segmentItem.active {
   background: var(--uiFillStrong);
   box-shadow: none;
+}
+.completionHint {
+  margin: 0;
+  color: var(--uiTextSecondary);
+  font-size: var(--uiFontBodySm);
+  line-height: var(--uiLineBodySm);
 }
 </style>

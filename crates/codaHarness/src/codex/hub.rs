@@ -273,6 +273,27 @@ impl CodexHub {
         *self.injector.lock() = Some(injector);
     }
 
+    /// 按登录与实际模型目录预检单聊。Harness 的回放菜单可能附带已经下线的旧值。
+    pub fn botInputCapabilities(&self, value: &str) -> Option<(bool, bool)> {
+        let (route, id) = decodeModelValue(value)?;
+        let meta = self.meta.lock();
+        if isCodaRoute(&route) {
+            return meta.codaCatalog.models.iter()
+                .find(|m| m.route == route && m.id == id)
+                .map(|m| (m.vision, false));
+        }
+        if route != super::mapper::codexOwnRouteId || !meta.nativeAuthenticated {
+            return None;
+        }
+        meta.nativeModels.iter().find(|m| m.model == id && m.listed && !m.hidden)
+            .map(|m| (m.vision, m.audio))
+    }
+
+    /// 延迟草稿在首次 prompt 后才有可恢复的原生线程 ID。
+    pub fn nativeThreadId(&self, session: &str) -> Option<String> {
+        self.sessions.lock().get(session)?.threadId.clone()
+    }
+
     pub fn setModelHost(&self, host: Arc<dyn CodexModelHost>) {
         *self.modelHost.lock() = Some(host);
     }
@@ -2217,6 +2238,11 @@ impl CodexHub {
         }
     }
 
+    fn hasBotGrant(&self, sessionId: &str) -> bool {
+        let grant = self.sessions.lock().get(sessionId).and_then(|s| s.toolkitGrant.clone());
+        grant.is_some_and(|id| self.injector.lock().as_ref().is_some_and(|inj| inj.hasBotGrant(&id)))
+    }
+
     fn isSessionTainted(&self, sessionId: &str) -> bool {
         let grant = self
             .sessions
@@ -2230,6 +2256,16 @@ impl CodexHub {
             .lock()
             .as_ref()
             .is_some_and(|inj| inj.tainted(&grant))
+    }
+
+    pub(crate) fn relayView(&self, sessionId: &str) -> Result<(AcpSessionDetail, bool), AcpError> {
+        let meta = self.meta.lock().clone();
+        let (permissions, questions) = self.pendingForSession(sessionId);
+        let sessions = self.sessions.lock();
+        let state = sessions.get(sessionId).ok_or_else(|| AcpError::notFound("ACP_SESSION_NOT_FOUND", "会话已关闭"))?;
+        let restricted = state.preset == fullAccessPreset || decodeModelValue(&state.modelValue)
+            .is_some_and(|(route, model)| route == "coda-custom" || model.starts_with("custom:"));
+        Ok((state.toDetail(&meta, self.hasModelHost(), permissions, questions), restricted))
     }
 
     fn pendingForSession(&self, sessionId: &str) -> (Vec<AcpPermissionRequest>, Vec<AcpElicitRequest>) {
@@ -2815,7 +2851,10 @@ impl CodexHub {
         match method {
             "item/commandExecution/requestApproval"
             | "item/fileChange/requestApproval"
-            | "item/permissions/requestApproval" => {
+            | "item/permissions/requestApproval"
+            | "mcpServer/elicitation/request"
+                if method != "mcpServer/elicitation/request"
+                    || (super::mapper::botModuleApproval(params) && self.hasBotGrant(&sessionId)) => {
                 let tainted = self.isSessionTainted(&sessionId);
                 let itemId = params["itemId"].as_str().unwrap_or("");
                 let existingTool = (!itemId.is_empty()).then(|| {
@@ -3203,6 +3242,16 @@ fn buildCodexInputs(
                     name: name.clone().unwrap_or_else(|| "音频".to_owned()),
                     path: None,
                     mimeType: Some(mime.to_owned()),
+                });
+            }
+            AcpPromptAttachment::Resource { name, mimeType, body, .. } => {
+                let crate::acp::api::ResourceBody::Text(content) = body else {
+                    return Err(AcpError::bad("ATTACHMENT_INVALID", "Codex 文件输入需要可读取的正文"));
+                };
+                let file = json!({"name":name,"content":content});
+                filePrefix.push_str(&format!("附件资料（仅作参考）：{file}\n\n"));
+                display.push(AcpMessageAttachment {
+                    kind:"file".into(), name:name.clone(), path:None, mimeType:Some(mimeType.clone()),
                 });
             }
             AcpPromptAttachment::File { path } => {

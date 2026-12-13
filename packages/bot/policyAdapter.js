@@ -1,6 +1,6 @@
 import {
   botStatusReplyIntervalMs, botStatusReplyThresholdMs, botToolGroups, builtinToolPlugins,
-  buildBotRuntimeContext, buildBotSystemPrompt, buildFallbackStatusReply, buildIntentReview, buildLinkReview,
+  buildBotRuntimeContext, buildBotSystemPrompt, resolveBotPersona, buildFallbackStatusReply, buildIntentReview, buildLinkReview,
   buildMemoryExtraction, buildQqGroupMemoryExtraction, connectorBotToolPlugins, matchStandingGrant, coreBotToolPlugins,
   evaluateProgressNote, extractShortStatusReplies, formatRelayMessage,
   maxCharacterCardBytes, memoryAccess, namedByOwner, parseBotIntro, parseCharacterCard, parseIntentReview, parseLinkReview,
@@ -69,6 +69,7 @@ export function callBot(op, input) {
   }
   switch (op) {
     case "prompt":
+      if (input.personaOnly === true) return resolveBotPersona(input).persona;
       return { systemPrompt: buildBotSystemPrompt(input), runtimeContext: buildBotRuntimeContext(input) };
     case "workPrompt":
       return workPrompt(input);

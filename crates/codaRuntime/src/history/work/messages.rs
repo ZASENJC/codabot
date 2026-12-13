@@ -184,6 +184,10 @@ impl<'a> Relations<'a> {
         let message = &row["message"];
         let mut item = json!({"id":id,"entryId":id,"role":role,"content":"","parts":[],"cancelled":false,"at":row["timestamp"]});
         if role == "assistant" {
+            if message["api"]=="botLocalKernel"
+                && matches!(message["provider"].as_str(),Some("codex"|"codexCoda"|"agy")) {
+                item["kernel"]=message["provider"].clone();
+            }
             let cancelled = message["stopReason"] == "aborted";
             item["cancelled"] = json!(cancelled);
             if !cancelled {
@@ -234,6 +238,17 @@ fn customMessage(r: &Value) -> Option<Value> {
     let d = &r["data"];
     let mut item = json!({"id":id,"entryId":id,"role":"assistant","content":"","parts":[],"at":r["timestamp"]});
     match (text(r, "type"), text(r, "customType")) {
+        ("custom", "codaSyncDisplay") if matches!(d["source"].as_str(), Some("report" | "relay" | "error")) => {
+            let content = d["content"].as_str()?;
+            item["role"]=json!(if d["user"]==true{"user"}else{"assistant"});
+            item["syncSource"]=d["source"].clone();
+            item["cancelled"]=json!(d["cancelled"]==true);
+            item["content"]=json!(content);
+            item["parts"]=json!([{"id":format!("{id}:0"),"type":"text","content":content}]);
+            if let Some(data)=attachments::userData(&json!({"messageId":id,"content":content,"attachments":d["attachments"]})) {
+                item["attachments"]=data["attachments"].clone();
+            }
+        }
         ("custom", "codaStatusReply") if validStatus(d) => {
             let content = jsTrim(text(d, "content"));
             item["statusReply"] = json!(true);

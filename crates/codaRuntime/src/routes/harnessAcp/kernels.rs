@@ -19,7 +19,7 @@ pub(in crate::routes) struct Kernels {
 }
 
 impl Kernels {
-    pub(super) fn hub(
+    pub(in crate::routes) fn hub(
         &self,
         vendor: AcpVendorId,
         data: &Path,

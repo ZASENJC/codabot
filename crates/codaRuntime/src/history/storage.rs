@@ -198,7 +198,7 @@ impl HistoryDirectory {
         History::document(&self.workspace, tree, bytes, selection, Some(disk))
     }
 
-    fn createWith(
+    pub(crate) fn createWith(
         &self,
         file: &str,
         parentFile: Option<&str>,
@@ -341,6 +341,54 @@ impl HistoryDirectory {
             Some(marker) => marker.view(&source, &self.workspace),
             None => Ok(source),
         }
+    }
+
+    /// 只给空闲同步索引做短时缓存提示。存在未合并日志时必须读取完整视图。
+    pub(crate) fn syncStamp(&self, file: &str) -> Option<coda_core::storage::FileMeta> {
+        if !validFile(file) {
+            return None;
+        }
+        let files = self.lease.scope(&self.directory).ok()?;
+        for suffix in ["pending", "resend"] {
+            if !files
+                .stat(&format!("{file}.{suffix}"))
+                .is_err_and(|e| e.code() == "ENOENT")
+            {
+                return None;
+            }
+        }
+        files.stat(file).ok()
+    }
+
+    /// 实例身份只取自受租约保护的会话头。旧格式仍由完整会话读取器判定。
+    pub(crate) fn syncIdentity(&self, file: &str) -> Result<String> {
+        use std::io::{BufRead, BufReader, Read};
+        if !validFile(file) {
+            return Err(super::invalid);
+        }
+        let files = self.lease.scope(&self.directory)?;
+        let line = files.readStreaming(file, |input| {
+            let mut line = String::new();
+            BufReader::new(input.take(64 * 1024)).read_line(&mut line)?;
+            Ok(line)
+        })?;
+        if line.ends_with('\n')
+            && let Ok(value) = legacy::strictValue(line.trim_end())
+            && value["type"] == "session"
+            && value["format"] == "codaSession"
+            && value["version"] == 2
+            && value["workspace"] == self.workspace
+            && let Some(id) = value["id"].as_str().filter(|s| !s.is_empty())
+        {
+            return Ok(id.to_owned());
+        }
+        self.read(file)?
+            .work
+            .rows()
+            .first()
+            .and_then(|row| row["id"].as_str())
+            .map(str::to_owned)
+            .ok_or(super::invalid)
     }
 
     /// 展示合并后的 pending 视图但不产生磁盘副作用。空 rows 表示损坏且无法投影。

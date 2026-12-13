@@ -147,7 +147,7 @@
 1. **工具边界与 6 处登记点**：
    - 群成员禁开：`messageBot`、`botGroupMembers`、`todoPlan`、`mailbox`、`harnessRemote`、`workspaceCfPreflight`/`workspaceCfDeploy`、`updateGoal`、`workbench`/`openInHarness`/`openInScience`；
    - 新增 `replyInGroup`、`interruptGroupMember` 同步登记：`tools.rs`（`hostReserved` + 仅 `BotChannel::GroupRoom` 可见）、`plugins/installer.rs`、`tools/entries.rs`、`delegation/team.rs`、`botToolLabels.ts`、`packages/bot/src/index.ts`（`autoTools` 排除 `interruptGroupMember` 并移入 `autoModeTools`；`taintSafeTools` 收录 `replyInGroup` 并排除 `interruptGroupMember`）。
-2. **跨端与守卫**：`/api/bot/group/*` 列入 `routes/guard.rs` `pairedLocalOnly`（`Paired` 403）并在 `Platform::Phone` 本机拒绝；登记 `frontendApi.json`；`POST /api/agent` 拒收群聊文件返回 `400`；接力模式自定义模型成员临时回退账号默认在线模型并加角标（D6）；卡片按 `origin` 同源可点、异源只读提示。
+2. **跨端与守卫**：`/api/bot/group/*` 列入 `routes/guard.rs` `pairedLocalOnly`（`Paired` 403）并在 Android 本机拒绝，iOS 通过原生入口复用房间和成员队列，成员不开放桌面工具；登记 `frontendApi.json`；`POST /api/agent` 拒收群聊文件返回 `400`；接力模式自定义模型成员临时回退账号默认在线模型并加角标（D6）；卡片按 `origin` 同源可点、异源只读提示。
 3. **资源托管**：浏览器归属按 `ownerSessionId = "group:{groupId}:{memberFile}:{runId}"` 隔离，RAII Drop 守卫必关浏览器、必发 `memberStreamEnd`；全员 worker 纳入 `turns.shutdown`；删群/删成员/移出/改名/`workspaceSave` 均同步校验/通知 `GroupRoom`；队列满 16 条淘汰序：`最旧非 @ 广播` → `最旧成员级联 @` → 全为主人显式消息返 `429 QUEUE_FULL`。
 
 ---

@@ -578,3 +578,74 @@ impl MemoryStore {
             .collect())
     }
 }
+
+#[cfg(feature = "harness")]
+impl MemoryStore {
+    /// 外部内核只读视图。排除群作用域，也排除来源为群的个人记忆和档案。
+    pub(crate) async fn recallForBot(
+        self: &Arc<Self>,
+        context: &MemoryContext,
+        query: &str,
+        model: Option<&crate::model::BoundModel>,
+        bots: &Value,
+    ) -> MemoryResult<Vec<Value>> {
+        let allowed = |file: &str| {
+            file.starts_with("workspace:")
+                || file == "__shared__"
+                || (bots[file].is_object() && !bots[file]["members"].is_array())
+        };
+        let scopes = context
+            .readable(None)
+            .into_iter()
+            .filter(|s| !s.starts_with("room:"))
+            .collect::<Vec<_>>();
+        let options = SearchOptions {
+            crossSession: context.canReadCrossSession(None),
+            includeEphemeral: true,
+        };
+        let embedder = match model {
+            Some(m) => self.embedder(m).await?,
+            None => None,
+        };
+        let (items, _, _) = self
+            .searchHybridItems(
+                &scopes,
+                context.sessionSource(),
+                query,
+                options,
+                embedder,
+                context.leaseClient(),
+            )
+            .await?;
+        let visible = |scope: &str, source: &Option<String>| {
+            let origin = source.as_deref();
+            if let Some(file) = scope.strip_prefix("agent:") {
+                // 旧版个人条目可能是群内以成员身份写入，无法证明来源时不向 CLI 返回。
+                return allowed(file) && origin.and_then(|v| v.strip_prefix("solo:")) == Some(file);
+            }
+            (scope == "owner" || scope.starts_with("workspace:"))
+                && origin.is_none_or(|v| allowed(v.strip_prefix("solo:").unwrap_or(v)))
+        };
+        // 只返回正文。同文强化会更新 why 等证据，来源可能不同于原始正文。
+        Ok(items
+            .into_iter()
+            .filter_map(|item| match item {
+                SearchItem::High(row) if visible(&row.scope, &row.source) => Some(row.content),
+                SearchItem::Ephemeral(row) if visible(&row.scope, &row.source) => Some(row.content),
+                // 个人摘要与派生技能可能混合多个来源，只有独立工程档案可直接交接。
+                SearchItem::SessionSummary {
+                    botFile,
+                    l0Abstract,
+                    ..
+                } if botFile.starts_with("workspace:") => Some(l0Abstract),
+                SearchItem::SkillRef {
+                    botFile: Some(file),
+                    abstractText,
+                    ..
+                } if file.starts_with("workspace:") => Some(abstractText),
+                _ => None,
+            })
+            .map(|content| json!({"content":content}))
+            .collect())
+    }
+}

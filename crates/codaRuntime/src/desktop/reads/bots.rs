@@ -210,22 +210,7 @@ fn groupRunning(host: &DesktopHost, file: &str, group: bool) -> bool {
     }
 }
 
-fn buildListCards(
-    host: &DesktopHost,
-    home: &Path,
-    client: &str,
-    reg: &Value,
-    paired: bool,
-) -> Result<Vec<Value>, TurnError> {
-    let files = ScopedFiles::openUnleased(home).map_err(turnError)?;
-    let workbench = matches!(host.workbench().map_err(turnError)?, Workbench::Enabled);
-    let dir = HistoryDirectory::open(
-        home.to_str()
-            .ok_or_else(|| TurnError::bad("工作目录无效"))?,
-        ".agent/sessions",
-        client,
-    )
-    .map_err(turnError)?;
+pub(crate) fn candidateFiles(home: &Path) -> Result<Vec<String>, TurnError> {
     // 与 HistoryDirectory::list 一致，仅枚举候选名，实际历史按授权能力读取；目录读锁会等待所有活跃子文件。
     let mut entries = Vec::new();
     match std::fs::read_dir(home.join(".agent/sessions")) {
@@ -248,7 +233,30 @@ fn buildListCards(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(turnError(e)),
     }
-    let names = entries.iter().map(String::as_str).collect::<HashSet<_>>();
+    Ok(entries)
+}
+
+fn buildListCards(
+    host: &DesktopHost,
+    home: &Path,
+    client: &str,
+    reg: &Value,
+    paired: bool,
+) -> Result<Vec<Value>, TurnError> {
+    let files = ScopedFiles::openUnleased(home).map_err(turnError)?;
+    let workbench = matches!(host.workbench().map_err(turnError)?, Workbench::Enabled);
+    let dir = HistoryDirectory::open(
+        home.to_str()
+            .ok_or_else(|| TurnError::bad("工作目录无效"))?,
+        ".agent/sessions",
+        client,
+    )
+    .map_err(turnError)?;
+    let entries = candidateFiles(home)?;
+    let names = entries.iter()
+        .filter(|file| reg["bots"][file.as_str()].is_object())
+        .map(String::as_str)
+        .collect::<HashSet<_>>();
     let mut bots = Vec::new();
     for file in &entries {
         let active = host.runs.get(home, file);
@@ -269,7 +277,7 @@ fn buildListCards(
                 Err(_) => continue,
             },
         };
-        if work.parentSession().is_some() {
+        if work.parentSession().is_some() || work.archived() {
             continue;
         }
         let (name, preview) = summary(&work, leaf.as_deref(), paired)?;
@@ -357,7 +365,7 @@ pub(crate) fn readBotSummary(
             Err(_) => return Ok(None),
         },
     };
-    if work.parentSession().is_some() {
+    if work.parentSession().is_some() || work.archived() {
         return Ok(None);
     }
     let (name, preview) = summary(&work, leaf.as_deref(), false)?;
@@ -370,7 +378,7 @@ pub(crate) fn readBotSummary(
     let meta = &regVal["bots"][file];
     let mut existingMembers = HashSet::new();
     for m in strings(&meta["members"]) {
-        if files.stat(&format!(".agent/sessions/{m}")).is_ok() {
+        if regVal["bots"][m].is_object() && files.stat(&format!(".agent/sessions/{m}")).is_ok() {
             existingMembers.insert(m);
         }
     }

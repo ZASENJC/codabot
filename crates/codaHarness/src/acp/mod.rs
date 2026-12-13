@@ -40,6 +40,14 @@ pub enum KernelHub {
 }
 
 impl KernelHub {
+    /// 读取已绑定连接的会话，不走重新加载、认证或补建连接的路径。
+    pub fn relayView(&self, sessionId: &str) -> Result<(api::AcpSessionDetail, bool), AcpError> {
+        match self {
+            Self::Acp(h) => h.relayView(sessionId),
+            Self::Codex(h) => h.relayView(sessionId),
+        }
+    }
+
     pub fn openStream(&self) -> AcpEventStream {
         match self {
             Self::Acp(h) => h.openStream(),

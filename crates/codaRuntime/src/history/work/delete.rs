@@ -190,7 +190,9 @@ pub fn deleteMessages(
                 .filter(|r| ids.contains(r.id.as_str()))
                 .collect();
             if targets.len() != ids.len()
-                || targets.iter().any(|r| !r.message("user") && !r.reply())
+                || targets
+                    .iter()
+                    .any(|r| !r.message("user") && !r.reply() && !r.custom("codaSyncDisplay"))
             {
                 return Err(bad);
             }
@@ -247,13 +249,13 @@ pub fn deleteMessages(
             "custom" => match r.name.as_deref() {
                 Some(
                     "codaAttachments" | "codaUserMessage" | "codaRelay" | "codaDirectTalk"
-                    | "codaLinkMessage" | "codaRequestReceipt" | "codaGoalRound"
-                    | "codaGroupUser",
+                    | "codaLinkMessage" | "codaRequestReceipt" | "codaGoalRound" | "codaGroupUser"
+                    | "codaSyncOrigin",
                 ) => r
                     .link("messageId")
                     .is_some_and(|v| removed.contains(v.as_str())),
                 Some("codaPermissionAnswer") => toolRows.contains(id),
-                Some("codaToolStart" | "codaToolDecision") => r
+                Some("codaToolStart" | "codaToolDecision" | "codaModuleReceipt") => r
                     .link("intentId")
                     .is_some_and(|intent| removed.contains(intent.as_str())),
                 Some("codaTiming") => timingChanged,

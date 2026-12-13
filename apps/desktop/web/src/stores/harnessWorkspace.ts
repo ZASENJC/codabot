@@ -13,7 +13,7 @@ function folderDisplayName(directory: string): string {
 }
 
 // Coda Harness 独立工程列表（与 Work 的 coda.projectList 完全隔离）：
-// 只经 /api/workspaces/check 校验本地目录，不创建 .coda.json，不写入 Work 首页与接力列表。
+// 仅电脑保存的本机列表可经可信 Harness 接力选择，不创建 .coda.json，不写入 Work 首页或普通接力列表。
 export const useHarnessWorkspaceStore = defineStore("harnessWorkspace", () => {
   const project = ref<HarnessWorkspaceProject | null>(null);
   const projectList = ref<HarnessWorkspaceProject[]>([]);

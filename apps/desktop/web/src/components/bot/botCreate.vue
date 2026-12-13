@@ -131,6 +131,7 @@
 </template>
 
 <script setup lang="ts">
+import { clientApi } from "@coda/contracts/clientApi";
 import spinnerIcon from "@/components/ui/spinnerIcon.vue";
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { IconArrowUp, IconCamera, IconFileImport, IconFolder } from "@tabler/icons-vue";
@@ -371,7 +372,7 @@ async function submit() {
   if (!canSubmit.value) return;
   saving.value = true;
   try {
-    const bot = await botRequest<BotSummary>("post", "/api/bot/create", {
+    const bot = await botRequest<BotSummary>("post", clientApi.botCreate.path, {
       name: name.value.trim(),
       preset: activePreset.value?.id,
       ...(!isGroup.value && !activePreset.value && importedCard.value ? { persona: importedCard.value.persona } : {}),

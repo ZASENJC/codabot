@@ -7,7 +7,7 @@
         <span class="coreMark"><botAvatar neutral :size="26" /></span>
         <span class="nodeCaption">
           <strong>Coda Bot</strong>
-          <span>KERNEL · CORE</span>
+          <span>PERSONAL AGENT</span>
         </span>
       </div>
 

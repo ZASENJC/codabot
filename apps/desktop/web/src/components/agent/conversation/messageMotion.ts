@@ -68,7 +68,9 @@ export function useMessageMotion(options: {
     const totalSize = instance.getTotalSize();
     const space = options.track.value?.parentElement;
     if (space) space.style.height = `${totalSize}px`;
-    const target = Math.max(Math.max(element.scrollHeight, totalSize) - height, 0);
+    // 空会话的推荐在消息轨道之外。输入框或附件增高时保持开场阅读位置。
+    const intro = !options.messages.value.length && element.querySelector(".botIntro");
+    const target = intro ? element.scrollTop : Math.max(Math.max(element.scrollHeight, totalSize) - height, 0);
     if (Math.abs(element.scrollTop - target) > 0.5) element.scrollTop = target;
     instance.scrollOffset = element.scrollTop;
     lastTop = element.scrollTop;
@@ -87,7 +89,7 @@ export function useMessageMotion(options: {
     const prevHeight = lastHeight;
     lastHeight = nextHeight;
     if (prevHeight <= 0 || Math.abs(nextHeight - prevHeight) < 0.5) return false;
-    if (atLatestMessage.value) {
+    if (atLatestMessage.value || !options.messages.value.length && element.querySelector(".botIntro")) {
       return syncBottom(nextHeight);
     }
     const instance = options.virtualizer.value;

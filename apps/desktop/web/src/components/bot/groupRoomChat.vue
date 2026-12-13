@@ -373,6 +373,7 @@ const uploading = ref(false);
 const dragOver = ref(false);
 const mentionQuery = ref<string | null>(null);
 const highlightedId = ref<string | null>(null);
+const searchTarget = ref("");
 const nowTick = ref(Date.now());
 let countdownTimer: ReturnType<typeof setInterval> | undefined;
 
@@ -478,14 +479,14 @@ function cardAsTool(card: GroupPendingCard): AgentToolCall {
 function scrollToBottom() {
   void nextTick(() => {
     const el = scroller.value;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (el && !searchTarget.value) el.scrollTop = el.scrollHeight;
   });
 }
 
 watch(() => messages.value.length, scrollToBottom);
 watch(() => streamingMembers.value.map(m => m.streamText.length).join(","), () => {
   const el = scroller.value;
-  if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 140) {
+  if (el && !searchTarget.value && el.scrollHeight - el.scrollTop - el.clientHeight < 140) {
     el.scrollTop = el.scrollHeight;
   }
 });
@@ -689,6 +690,11 @@ defineExpose({
   insertMention,
   canEvict,
   currentMessages: () => messages.value,
+  locateResult: (id: string) => {
+    searchTarget.value = id;
+    if (id) jumpToMessage(id);
+    else highlightedId.value = null;
+  },
 });
 </script>
 

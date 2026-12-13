@@ -35,7 +35,9 @@ pub(super) fn failWith(error: OfflineProviderError, keepUpstream: bool) -> Fail 
         && (status == StatusCode::BAD_GATEWAY || error.code() == "UPSTREAM_UNREACHABLE");
     TurnError {
         status,
-        message: if status.is_server_error() && !upstream {
+        message: if error.code() == "PROVIDER_VAULT_UNAVAILABLE" {
+            "无法访问系统凭据存储，请解锁设备后重试".into()
+        } else if status.is_server_error() && !upstream {
             "服务暂时不可用，请稍后再试".into()
         } else {
             error.message().to_owned()

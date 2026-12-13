@@ -42,6 +42,7 @@ export const appShortcuts = [
   { id: "zoomIn", scope: "global", label: "放大字体", binding: `${mod}+Equal / ${shiftMod}+Equal / ${mod}+NumpadAdd`, repeat: true },
   { id: "zoomOut", scope: "global", label: "缩小字体", binding: `${mod}+Minus / ${mod}+NumpadSubtract`, repeat: true },
   { id: "zoomReset", scope: "global", label: "复位字体大小", binding: `${mod}+Digit0 / ${mod}+Numpad0` },
+  { id: "bot.find", scope: "bot", label: "查找当前对话", binding: `${mod}+KeyF`, description: "按正文、附件名和内核定位已加载的消息" },
   { id: "harness.search", scope: "harness", label: "搜索", binding: `${mod}+KeyK`, description: "会话、文件、工程与命令" },
   { id: "harness.nextSession", scope: "harness", label: "下一个会话", binding: `${shiftMod}+BracketRight / Ctrl+Tab`, repeat: true },
   { id: "harness.prevSession", scope: "harness", label: "上一个会话", binding: `${shiftMod}+BracketLeft / Ctrl+Shift+Tab`, repeat: true },
@@ -164,7 +165,10 @@ export function appShortcutCandidates(event: AppShortcutKeyEvent): string[] {
   const physical = shortcutFromEvent(event);
   const key = event.code.startsWith("Numpad") || event.key.length !== 1 ? "" : event.key.toLowerCase();
   const code = /^[a-z]$/.test(key) ? `Key${key.toUpperCase()}` : /^\d$/.test(key) ? `Digit${key}` : punctuationCodes[key];
-  const printed = code ? shortcutFromEvent({ ...event, code }) : physical;
+  // DOM KeyboardEvent 的修饰键是原型访问器，展开事件对象会丢掉它们。
+  const printed = code && code !== event.code ? shortcutFromEvent({
+    code, key: event.key, ctrlKey: event.ctrlKey, altKey: event.altKey, shiftKey: event.shiftKey, metaKey: event.metaKey,
+  }) : physical;
   if (!/^(?:Digit\d|Backquote)$/.test(event.code)) return [printed];
   return printed === physical ? [physical] : [physical, printed];
 }

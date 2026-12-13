@@ -377,7 +377,7 @@ impl MemberCatalog {
                 },
                 fileGrant: self.fileGrant,
                 memory: self.memory.map(|m| (host.memory().clone(), m)),
-                model,
+                model: Some(model),
                 policy: self.policy,
                 pages: tools.pages,
                 ownerWords: trigger.ownerWords.clone(),

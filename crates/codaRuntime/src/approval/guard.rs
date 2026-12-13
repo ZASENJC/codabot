@@ -11,6 +11,8 @@ use std::sync::LazyLock;
 /// 读到即让本回合带污点的工具：它们返回远端终端、远端命令、公网协作空间或受控浏览器的不可信内容，可能夹带提示注入。
 /// 工作区镜像目录里「待审阅」文件的读取，在 H2a 实现后也并入这里。
 const taintSources: &[&str] = &[
+    "news",
+    "harnessProject",
     "vpsTerminalSnapshot",
     "vpsTerminalWait",
     "vpsAgentTranscript",
@@ -34,6 +36,7 @@ const taintSources: &[&str] = &[
 /// 结果来自本机文件或用户数据的工具：其输出记入本机内容指纹。
 /// 远端（vps*）与网页（web_fetch、web_search、browser）的结果不在此列。
 const localSources: &[&str] = &[
+    "harnessProject",
     "bash",
     "bashOutput",
     "read",

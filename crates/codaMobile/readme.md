@@ -1,5 +1,7 @@
 # coda-mobile
 
+这里的 iOS 登录与接力仅供旧 Tauri 外壳兼容。新的 [apps/ios](../../apps/ios/readme.md) 直接使用 [codaRuntime 的手机宿主](../codaRuntime/readme.md)。
+
 Tauri 2 移动端共用 Rust 接口、Android 插件桥接、iOS 登录插件桥接与 iOS 云端接力回环转接层。Android 宿主与打包见 [`apps/desktop/mobile/readme.md`](../../apps/desktop/mobile/readme.md)。
 
 ## 模块

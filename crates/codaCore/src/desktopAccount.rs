@@ -405,7 +405,9 @@ pub struct PendingAuthView {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum PollOutcome {
-    Pending,
+    Pending {
+        completing: bool,
+    },
     Authenticated {
         user: DesktopAccountUser,
         tenant: Tenant,
@@ -1953,9 +1955,22 @@ impl DesktopAccountAuthority {
         }
     }
 
+    /// 仅表示回调已开始处理，不是登录凭据，也不能据此认领会话或启用接力。
+    fn completingLogin(&self) -> bool {
+        self.inflightExchanges.load(Ordering::SeqCst) > 0
+    }
+
     pub async fn poll(&self) -> Result<PollOutcome, DesktopAccountError> {
-        self.waitInflightExchanges().await;
-        let mut inner = self.stateLock.lock().await;
+        // 回调可能正在等待系统凭据存储。轮询只观察状态，不中断或重复令牌交换。
+        if self.completingLogin() {
+            return Ok(PollOutcome::Pending { completing: true });
+        }
+        let Ok(mut inner) = tokio::time::timeout(Duration::from_secs(2), self.stateLock.lock()).await else {
+            return Ok(PollOutcome::Pending { completing: self.completingLogin() });
+        };
+        if self.completingLogin() {
+            return Ok(PollOutcome::Pending { completing: true });
+        }
         self.ensureLoadedLocked(&mut inner).await?;
 
         if let Some(account) = inner
@@ -1996,7 +2011,7 @@ impl DesktopAccountAuthority {
             }
             return Ok(PollOutcome::Expired);
         }
-        Ok(PollOutcome::Pending)
+        Ok(PollOutcome::Pending { completing: false })
     }
 
     pub async fn logout(&self) -> Result<LogoutResult, DesktopAccountError> {

@@ -8,7 +8,7 @@
             <p class="introGreeting">{{ intro.greeting }}</p>
             <div v-if="intro.suggestions?.length" class="introCard" role="group" aria-labelledby="introQuestion">
               <p id="introQuestion" class="introQuestion">你最想让我先帮你做哪件事？</p>
-              <button v-for="(item, index) in intro.loading ? intro.suggestions : [...intro.suggestions, '']" :key="index" type="button" class="introOption" :style="{ '--optionIndex': index }" :class="{ other: !item }" :disabled="locked || intro.loading" :aria-disabled="modelSaving || undefined" @click="!modelSaving && (item ? emit('sendPrompt', item) : emit('fillPrompt', ''))">
+              <button v-for="(item, index) in intro.loading ? intro.suggestions : [...intro.suggestions, '']" :key="index" type="button" class="introOption" :style="{ '--optionIndex': index }" :class="{ other: !item }" :disabled="locked || intro.loading" :aria-disabled="modelSaving || undefined" @click="!modelSaving && (item && !draftOccupied ? emit('sendPrompt', item) : emit('fillPrompt', item))">
                 <span class="optionKey" aria-hidden="true">{{ String.fromCharCode(65 + index) }}</span>
                 <span>{{ item || "其他" }}</span>
               </button>
@@ -52,6 +52,7 @@
             :data-message-id="item.id"
             :data-live-message="item.streaming || item.id === browserMessages.liveMessageId || undefined"
             class="messageRow"
+            :data-search-hit="item.id === searchHit || undefined"
             :style="{ transform: `translateY(${row.start}px)` }"
             :class="{ userMessage: item.role === 'user' && !item.relay && !item.link && !item.goalRound, editingMessage: editingId === item.id, enteringMessage: enteringIds.has(item.id), flyingMessage: flyingIds.has(item.id), streamingMessage: scope.kind === 'bot' && item.streaming }">
             <div v-if="timeLabels.has(item.id)" class="messageTime">{{ timeLabels.get(item.id) }}</div>
@@ -77,6 +78,9 @@
                   <span class="thinkingLabel">正在思考…</span>
                 </div>
                 <div class="messageContent">
+                  <div v-if="scope.kind === 'bot' && item.kernel && !item.report" class="kernelOrigin" data-quote-skip="1">
+                    <span>{{ kernelLabels[item.kernel] }}</span>
+                  </div>
                   <div v-if="item.report" class="reportHeader" data-quote-skip="1"><icon-users-group :size="14" />{{ item.report.kind === "group" ? `在群聊「${item.report.name}」里被叫到` : `${item.report.name} 上报` }}</div>
                   <div v-if="item.relay" class="relayHeader" data-quote-skip="1">
                     <component :is="item.relay.kind === 'timer' ? IconClock : IconMessageForward" :size="14" aria-hidden="true" />
@@ -321,6 +325,7 @@ import { mentionPlainText } from "../mentionText";
 import toolMessage from "../toolMessage.vue";
 import type { AgentIntro, AgentMessage, AgentMessagePart } from "../types";
 import { useAgentScope } from "../scope";
+import { kernelLabels } from "@/components/bot/kernelMenu";
 import botAvatar from "@/components/bot/botAvatar.vue";
 import chatLocator, { type LocatorItem } from "@/components/bot/chatLocator.vue";
 import { narrowScreen, touchInput } from "@/lib/viewport";
@@ -333,7 +338,7 @@ import { isLongQuoteText, splitLeadingQuotes } from "./quoteReply";
 
 const browserPanel = defineAsyncComponent(() => import("@/components/builtinTools/browser/browserPanel.vue"));
 
-const props = defineProps<{ messages: AgentMessage[]; directory?: string; active: boolean; disabled: boolean; locked: boolean; modelSaving?: boolean; busy: boolean; remoteRunning: boolean; compacting: boolean; editingId?: string; deletingId?: string; rewindingId?: string; forkingId?: string; isSubAgent?: boolean; voiceActive: boolean; intro?: AgentIntro; bottomInset?: number }>();
+const props = defineProps<{ messages: AgentMessage[]; directory?: string; active: boolean; disabled: boolean; locked: boolean; modelSaving?: boolean; busy: boolean; remoteRunning: boolean; compacting: boolean; editingId?: string; deletingId?: string; rewindingId?: string; forkingId?: string; isSubAgent?: boolean; voiceActive: boolean; draftOccupied?: boolean; intro?: AgentIntro; bottomInset?: number }>();
 const historyLocked = computed(() => props.locked || props.modelSaving || props.remoteRunning);
 const emit = defineEmits<{ fillPrompt: [prompt: string]; sendPrompt: [prompt: string]; retryIntro: []; copy: [content: string]; resend: [message: AgentMessage]; edit: [message: AgentMessage]; rewind: [message: AgentMessage]; fork: [message: AgentMessage]; delete: [message: AgentMessage]; cancelEdit: [] }>();
 const scope = useAgentScope();
@@ -1249,7 +1254,17 @@ function scrollToLatest() {
     if (props.active && atLatestMessage.value) syncBottom();
   });
 }
-defineExpose({ scrollToBottom: scrollToLatest });
+const searchHit = ref("");
+function locateResult(id: string) {
+  searchHit.value = id;
+  if (id) scrollToMessage(id);
+}
+function searchMessages(): AgentMessage[] {
+  return displayedMessages.value.map(item => ({
+    id: item.id, role: item.role, kernel: item.kernel, content: copyText(item), attachments: item.attachments,
+  }));
+}
+defineExpose({ scrollToBottom: scrollToLatest, locateResult, searchMessages });
 
 // bot 对话里用户本人发出超过三条时，右缘显示定位条；窄屏与触屏没有悬停，不显示。
 // 每条用户消息一条刻度；预览气泡的正文取它之后、下一条用户消息之前 Coda 第一段最终回复（去掉 Markdown 标记）。
@@ -1397,21 +1412,22 @@ watch([() => props.active, messageList], async ([active, element], _previous, on
     const items = instance.getVirtualItems();
     const measured = items.every(item => {
       const row = element.querySelector<HTMLDivElement>(`.messageRow[data-index="${item.index}"]`);
-      const height = instance.itemSizeCache.get(item.key);
-      return row && height !== undefined && Math.abs(row.offsetHeight - height) < 1;
+      // 实测行高恰好等于预估值时，虚拟列表没有高度差，不一定写入尺寸缓存。
+      return row && Math.abs(row.offsetHeight - item.size) < 1;
     });
     const atLastRow = !displayedMessages.value.length || items.at(-1)?.index === displayedMessages.value.length - 1;
-    if (!element.clientHeight || !atLastRow || !measured || !instance.isAtEnd(1)) {
+    if (!element.clientHeight) {
       motionFrame = requestAnimationFrame(() => { void position(); });
       return;
     }
-    // 图片读取、自定义卡片列表等异步内容会在测量后继续改变行高：等行高连续几帧不变且可见区的媒体读完再显示，超时也显示。
+    // 从视口首次可见开始计时。行高、贴底位置或媒体迟迟不稳定时仍要显示已加载的历史。
     const now = performance.now();
     revealStart ||= now;
-    const signature = `${instance.getTotalSize()}|${items.map(item => instance.itemSizeCache.get(item.key)).join(",")}`;
+    const signature = `${instance.getTotalSize()}|${items.map(item => item.size).join(",")}`;
     stableFrames = signature === layoutSignature ? stableFrames + 1 : 0;
     layoutSignature = signature;
-    const settled = stableFrames >= revealFrames && (scope.kind !== "bot" || isMobile || customCardToolsReady.value) && !mediaPending(element);
+    const settled = atLastRow && measured && (!displayedMessages.value.length || instance.isAtEnd(1)) && stableFrames >= revealFrames
+      && (scope.kind !== "bot" || isMobile || customCardToolsReady.value) && !mediaPending(element);
     if (!settled && now - revealStart < revealLimitMs) {
       motionFrame = requestAnimationFrame(() => { void position(); });
       return;
@@ -1462,6 +1478,11 @@ const welcomeSuggestions = [
     }
 
     // 外层裁剪轨道的位移：变换后的内容也会计入滚动高度，不裁剪时滚动会追着位移走，动画就抵消了。
+    .messageRow[data-search-hit] > .chatEntry {
+      border-radius: var(--uiRadiusMd);
+      background: var(--uiFillSubtle);
+    }
+
     .messageSpace {
       position: relative;
       width: 100%;
@@ -1699,6 +1720,25 @@ const welcomeSuggestions = [
         margin: 0;
         color: var(--uiTextSecondary);
         font-size: var(--uiFontBodySm);
+      }
+    }
+
+    .kernelOrigin {
+      display: flex;
+      align-items: center;
+      gap: var(--uiSpace6);
+      margin-bottom: var(--uiSpace4);
+      color: var(--uiTextTertiary);
+      font-size: var(--uiFontCaption);
+      line-height: var(--uiLineCaption);
+      font-weight: 500;
+      user-select: none;
+      &::before {
+        content: "";
+        width: 5px;
+        height: 5px;
+        background: var(--uiTextTertiary);
+        border-radius: var(--uiRadiusFull);
       }
     }
 

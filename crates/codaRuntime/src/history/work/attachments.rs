@@ -179,7 +179,7 @@ fn readable(path: &str, mime: &str) -> Option<String> {
         return Some(normalized.into());
     }
     let (kind, sub) = mime.split_once('/')?;
-    (matches!(kind, "image" | "video")
+    (matches!(kind, "image" | "audio" | "video")
         && !sub.is_empty()
         && sub
             .bytes()

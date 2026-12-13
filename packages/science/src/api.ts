@@ -1,3 +1,5 @@
+import { clientApi } from "@coda/contracts/clientApi";
+import type { ScienceSeat } from "@coda/contracts/clientPolicy";
 import axios from "axios";
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
 import type { TrajectoryLane } from "@coda/contracts/agent/toolCalls";
@@ -503,10 +505,7 @@ export type RoundtableWorkflowConfig = {
   workflowInstructions?: string;
 };
 
-export type RoundtableSeatConfig = {
-  seatId: string;
-  roleName: string;
-  modelId: string;
+export type RoundtableSeatConfig = ScienceSeat & {
   thinkingLevel: ThinkingLevel;
 };
 
@@ -979,21 +978,21 @@ export function answerScienceChatApproval(
   },
   signal?: AbortSignal,
 ) {
-  return sciencePost<{ accepted: boolean }>("/api/science/chat/answer", payload, signal);
+  return sciencePost<{ accepted: boolean }>(clientApi.scienceChatAnswer.path, payload, signal);
 }
 
 export const scienceApi = {
   // 工程列表与工作区初始化
   listProjects: (signal?: AbortSignal) =>
-    scienceGet<ScienceProjectSummary[]>("/api/science/projects", undefined, signal),
+    scienceGet<ScienceProjectSummary[]>(clientApi.scienceProjects.path, undefined, signal),
   createProject: (payload: CreateScienceProjectRequest, signal?: AbortSignal) =>
     sciencePost<ScienceProjectSummary>("/api/science/projects/create", payload, signal),
   openProject: (directory: string, signal?: AbortSignal) =>
-    sciencePost<ScienceProjectSummary>("/api/science/projects/open", { directory }, signal),
+    sciencePost<ScienceProjectSummary>(clientApi.scienceProjectsOpen.path, { directory }, signal),
   removeProject: (directory: string, signal?: AbortSignal) =>
     sciencePost<{ removed: boolean }>("/api/science/projects/remove", { directory }, signal),
   getWorkspaceTree: (directory: string, signal?: AbortSignal) =>
-    scienceGet<ScienceWorkspaceTree>("/api/science/workspace/tree", { directory }, signal),
+    scienceGet<ScienceWorkspaceTree>(clientApi.scienceWorkspaceTree.path, { directory }, signal),
 
   // Zotero 只读桥接
   getZoteroStatus: (dataDir?: string, signal?: AbortSignal) =>
@@ -1019,7 +1018,7 @@ export const scienceApi = {
   importLiterature: (payload: ImportLiteratureRequest, signal?: AbortSignal) =>
     sciencePost<{ paper: SciencePaper; jobId?: string }>("/api/science/literature/import", payload, signal),
   getPaperDetail: (directory: string, slug: string, signal?: AbortSignal) =>
-    scienceGet<{ paper: SciencePaper; fulltext?: string; hasPdf: boolean }>("/api/science/literature/paper", { directory, slug }, signal),
+    scienceGet<{ paper: SciencePaper; fulltext?: string; hasPdf: boolean }>(clientApi.scienceLiteraturePaper.path, { directory, slug }, signal),
   paperPdfUrl: (directory: string, slug: string, page?: number) => {
     const base = `/api/science/literature/pdf?directory=${encodeURIComponent(directory)}&slug=${encodeURIComponent(slug)}`;
     return page && page > 0 ? `${base}#page=${page}` : base;
@@ -1103,14 +1102,14 @@ export const scienceApi = {
       lossyBlockers?: string[];
       editableTargetPath?: string;
       upgradeTargetPath?: string;
-    }>("/api/science/knowledge/read", { directory, path }, signal),
+    }>(clientApi.scienceKnowledgeRead.path, { directory, path }, signal),
   saveKnowledge: (
     payload: { directory: string; path: string; content: string; expectedRevision?: string; createOnly?: boolean },
     signal?: AbortSignal,
   ) =>
     sciencePost<{ path: string; revision?: string; backupPath?: string | null }>("/api/science/knowledge/save", payload, signal),
   saveKnowledgeCard: (payload: SaveKnowledgeCardRequest, signal?: AbortSignal) =>
-    sciencePost<{ item: ScienceMarkdownItem; path: string }>("/api/science/knowledge/saveCard", payload, signal),
+    sciencePost<{ item: ScienceMarkdownItem; path: string }>(clientApi.scienceKnowledgeSaveCard.path, payload, signal),
   importManuscript: (
     payload: { directory: string; filename: string; contentBase64: string },
     signal?: AbortSignal,
@@ -1176,11 +1175,11 @@ export const scienceApi = {
 
   // 会话、单模型对话与异构圆桌
   listSessions: (directory: string, signal?: AbortSignal) =>
-    scienceGet<ScienceSessionSummary[]>("/api/science/sessions", { directory }, signal),
+    scienceGet<ScienceSessionSummary[]>(clientApi.scienceSessions.path, { directory }, signal),
   createSession: (payload: { directory: string; title?: string; mode?: "single" | "roundtable" }, signal?: AbortSignal) =>
-    sciencePost<ScienceSessionSummary>("/api/science/sessions/create", payload, signal),
+    sciencePost<ScienceSessionSummary>(clientApi.scienceSessionsCreate.path, payload, signal),
   getSessionHistory: (directory: string, sessionId: string, signal?: AbortSignal) =>
-    scienceGet<{ session: ScienceSessionSummary; messages: ScienceChatMessage[] }>("/api/science/sessions/history", { directory, sessionId }, signal),
+    scienceGet<{ session: ScienceSessionSummary; messages: ScienceChatMessage[] }>(clientApi.scienceSessionsHistory.path, { directory, sessionId }, signal),
   archiveSession: (payload: { directory: string; sessionId: string; archived: boolean }, signal?: AbortSignal) =>
     sciencePost<ScienceSessionSummary>("/api/science/sessions/archive", payload, signal),
   renameSession: (payload: { directory: string; sessionId: string; title: string }, signal?: AbortSignal) =>
@@ -1198,11 +1197,11 @@ export const scienceApi = {
       quotes?: ScienceQuote[];
     },
     signal: AbortSignal,
-  ) => readScienceStream<ScienceChatStreamEvent>("/api/science/chat/stream", payload, signal),
+  ) => readScienceStream<ScienceChatStreamEvent>(clientApi.scienceChatStream.path, payload, signal),
   answerChatApproval: answerScienceChatApproval,
   answerScienceChatApproval,
   stopChat: (directory: string, sessionId: string) =>
-    sciencePost<{ stopped: boolean }>("/api/science/chat/stop", { directory, sessionId }),
+    sciencePost<{ stopped: boolean }>(clientApi.scienceChatStop.path, { directory, sessionId }),
   streamRoundtable: (
     payload: {
       directory: string;
@@ -1225,7 +1224,7 @@ export const scienceApi = {
     const trimmedInstructions = payload.workflowInstructions?.trim();
     const maxIterations = Math.max(1, Math.min(5, Math.trunc(payload.maxIterations ?? 1)));
     return readScienceStream<RoundtableStreamEvent>(
-      "/api/science/roundtable/start",
+      clientApi.scienceRoundtableStart.path,
       {
         ...payload,
         moderator: enableSynthesis ? payload.moderator : null,
@@ -1250,7 +1249,7 @@ export const scienceApi = {
       targetSeatName?: string;
     },
     signal?: AbortSignal,
-  ) => sciencePost<{ accepted: boolean; id?: string }>("/api/science/roundtable/steer", payload, signal),
+  ) => sciencePost<{ accepted: boolean; id?: string }>(clientApi.scienceRoundtableSteer.path, payload, signal),
   streamRoundtableFollowUp: (
     payload: {
       directory: string;
@@ -1263,9 +1262,9 @@ export const scienceApi = {
       quotes?: ScienceQuote[];
     },
     signal: AbortSignal,
-  ) => readScienceStream<RoundtableStreamEvent>("/api/science/roundtable/followUp", payload, signal),
+  ) => readScienceStream<RoundtableStreamEvent>(clientApi.scienceRoundtableFollowUp.path, payload, signal),
   stopRoundtable: (directory: string, sessionId: string, roundId?: string) =>
-    sciencePost<{ stopped: boolean }>("/api/science/roundtable/stop", { directory, sessionId, roundId }),
+    sciencePost<{ stopped: boolean }>(clientApi.scienceRoundtableStop.path, { directory, sessionId, roundId }),
 
   // 科研绘图版本留痕
   getFigureDetail: (

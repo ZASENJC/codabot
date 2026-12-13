@@ -19,8 +19,9 @@
       :voiceActive="voiceActive"
       :intro="intro"
       :bottomInset="scope.kind === 'bot' ? dockHeight : 0"
-      @fillPrompt="input?.fillPrompt($event)"
-      @sendPrompt="sendPrompt"
+      :draftOccupied="input?.draftOccupied || choosingIntro || goalMode"
+      @fillPrompt="fillSuggestion($event)"
+      @sendPrompt="fillSuggestion($event, true)"
       @retryIntro="emit('retryIntro')"
       @copy="copyMessage"
       @resend="sendMessage($event)"
@@ -105,12 +106,15 @@
         :contextWindow="contextWindow"
         :placeholder="placeholder"
         :inputHistory="inputHistory"
-        :showGoalToggle="showGoalToggle"
+        :localKernel="externalKernel"
+        :showGoalToggle="showGoalToggle && !externalKernel"
         :goalToggleDisabled="hasActiveGoal || contentLocked || remoteRunning || editingId !== undefined"
         @modelPicked="saveModel"
         @submit="submitMessage"
         @stop="stopMessage('user')"
-        @openKeyboard="!editingId && list?.scrollToBottom()" />
+        @openKeyboard="!editingId && list?.scrollToBottom()">
+        <kernelPicker v-if="kernelKey" v-model:saving="switchingKernel" v-model:selection="nativeSelection" :model="kernel" :file="kernelKey" :disabled="locked || remoteRunning || busy || goalMode || hasActiveGoal || modelSaving" />
+      </messageInput>
     </div>
     <goalStartDialog
       v-model="goalConfirmVisible"
@@ -122,11 +126,15 @@
 </template>
 
 <script setup lang="ts">
+import { settings } from "@/stores/settings";
+import kernelPicker from "@/components/bot/kernelPicker.vue";
+import { useNativeSelection } from "@/components/bot/kernelMenu";
+import { clientApi } from "@coda/contracts/clientApi";
 import spinnerIcon from "@/components/ui/spinnerIcon.vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import { locale, translate } from "@coda/i18n/vue";
 import { computed, inject, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
-import { runWorkbenchCall } from "@/lib/modeRoute";
+import { sendWorkbenchResult } from "@/lib/botWorkbench";
 import { isDesktop, isMobile, isRemoteConnection, isTauriShell } from "@/lib/platform";
 import { clientId, confirmLeaseLost } from "@/lib/projectLease";
 import axios from "axios";
@@ -156,7 +164,7 @@ import botProgress from "@/components/bot/botProgress.vue";
 import goalStartDialog from "@/components/bot/goalStartDialog.vue";
 import goalStatusBar from "@/components/bot/goalStatusBar.vue";
 import { isGoalTerminal, maxGoalObjectiveChars, minGoalObjectiveChars } from "@/components/bot/goalDisplay";
-import { findBot, findBotByRef, loadBots, setLiveBotActivity } from "@/components/bot/botState";
+import { confirmMessageRemoval, findBot, findBotByRef, loadBots, setLiveBotActivity } from "@/components/bot/botState";
 import { toolLabel } from "@/components/bot/botToolLabels";
 import { notifyAttention } from "@/lib/notifications";
 import { useAgentScope } from "./scope";
@@ -166,6 +174,16 @@ const emit = defineEmits<{ session: [file: string]; sent: [prompt: string]; mode
 const workspaceStore = useWorkspaceStore();
 const scope = useAgentScope();
 const directory = scope.directory();
+const kernelKey = computed(() => scope.kind === "bot" && props.sessionFile && isTauriShell && isDesktop && !isMobile && !isRemoteConnection
+  ? props.sessionFile : "");
+const switchingKernel = ref(false);
+const kernel = computed<"codacli" | "codex" | "codexCoda" | "agy">(() => {
+  const id = (settings.value.botLocalKernels as Record<string, unknown> | undefined)?.[kernelKey.value];
+  return kernelKey.value && (id === "codex" || id === "codexCoda" || id === "agy") ? id : "codacli";
+});
+const externalKernel = computed(() => kernelKey.value && kernel.value !== "codacli" ? kernel.value : undefined);
+const nativeSession = computed(() => kernelKey.value && (props.initialSession?.historyId ?? kernelKey.value));
+const { selection: nativeSelection, input: nativeInput, receive: receiveCatalog } = useNativeSelection(nativeSession, kernel);
 const createCanvasContext = inject<(() => CanvasContext | undefined) | undefined>("canvas", undefined);
 // 正在生成的回复与排队中的追加没有稳定 ID，在页面里另行分配。
 function normalizeSessionMessage(message: AgentMessage): AgentMessage {
@@ -512,11 +530,11 @@ const {
   onSettled: () => emit("settled"),
 });
 
-const sendBlocked = computed(() => recoveryBlocked.value || !!writingGoal.value);
+const sendBlocked = computed(() => switchingKernel.value || recoveryBlocked.value || !!writingGoal.value);
 // 保存模型只拦截发送和会话写操作，不影响草稿编辑、目标开关和开场卡。
 const contentLocked = computed(() => interactionLocked.value || sendBlocked.value);
 const locked = computed(() => contentLocked.value || modelSaving.value);
-const appendable = computed(() => scope.kind === "bot" && (busy.value || remoteRunning.value) && !asking.value && !props.disabled && !sendBlocked.value);
+const appendable = computed(() => !externalKernel.value && scope.kind === "bot" && (busy.value || remoteRunning.value) && !asking.value && !props.disabled && !sendBlocked.value);
 
 defineExpose({
   receiveEvent,
@@ -535,6 +553,8 @@ defineExpose({
   // 输入框里还有未发送的文字、附件、提及或引用：宿主代发消息前据此拒绝，避免覆盖或夹带主人的草稿
   hasDraft: () => Boolean(input.value?.hasUserDraft()),
   focusInput: () => input.value?.focus(),
+  searchMessages: () => list.value?.searchMessages() ?? [],
+  locateResult: (id: string) => list.value?.locateResult(id),
   scrollToBottom: () => list.value?.scrollToBottom(),
   isBusy: () => busy.value,
   sendBlocked,
@@ -554,7 +574,6 @@ defineExpose({
     )),
 });
 
-// 启动推荐：点选后直接发送。
 // 宿主扩展点（Harness 远程联调，harnessRemoteLinkDesign §9.2）：把一条远端来信作为新回合发出，不经输入框、不碰主人的草稿。
 // 现在不能发（忙、在编辑、在追加）返回 false；服务端没接下（联调会话正忙、来信已被别处投递）时撤下这条消息，由 Harness 页面按事件流里的来信状态再投。
 function sendLink(link: { messageId: string; text: string; source: string; kind: "ask" | "tell"; hostId?: string }) {
@@ -571,6 +590,34 @@ function sendLink(link: { messageId: string; text: string; source: string; kind:
   return true;
 }
 
+// 开场正文只追加草稿。单独的发送按钮在恢复草稿后再次核对，不能带走既有附件、引用或别的会话。
+const choosingIntro = ref(false);
+async function fillSuggestion(prompt: string, send = false) {
+  const editor = input.value;
+  if (!editor || locked.value || choosingIntro.value) return;
+  if (scope.kind !== "bot") return editor.fillPrompt(prompt);
+  if (!prompt) return editor.focus();
+  const file = activeSessionFile();
+  const selected = kernel.value;
+  const current = () => props.active && !locked.value && !remoteRunning.value && editingId.value === undefined &&
+    input.value === editor && activeSessionFile() === file && kernel.value === selected && !messages.value.length;
+  if (!current()) return;
+  choosingIntro.value = true;
+  try {
+    const applied = await editor.fillPrompt(prompt, {
+      append: true,
+      accept: () => current() && (!send || (!editor.draftOccupied && !editor.hasUserDraft() && !goalMode.value)),
+    });
+    if (!send || !applied || !current() || goalMode.value) return;
+    const draft = editor.getDraft();
+    if (draft.attachments.length || draft.mentions.length || draft.quotes.length || draft.mentionedIds.length ||
+        draft.rawPrompt.trim() !== prompt.trim()) return;
+    await submitMessage();
+  } finally {
+    choosingIntro.value = false;
+  }
+}
+
 async function sendPrompt(prompt: string) {
   if (locked.value || !input.value) return;
   if (!(await input.value.fillPrompt(prompt))) return;
@@ -580,7 +627,7 @@ async function sendPrompt(prompt: string) {
 function submitMessage() {
   if (modelSaving.value || sendBlocked.value) return;
   if (runLocalCommand()) return;
-  if (busy.value || (scope.kind === "bot" && remoteRunning.value)) return appendMessage();
+  if (busy.value || (scope.kind === "bot" && remoteRunning.value)) return appendable.value ? appendMessage() : undefined;
   if (editingId.value) return sendMessage(messages.value.find(item => item.id === editingId.value));
   if (sessionGoalEligible.value && goalMode.value) {
     openGoalStartConfirm();
@@ -611,11 +658,16 @@ async function copyMessage(content: string) {
 
 async function deleteMessage(item: AgentMessage) {
   if (locked.value || remoteRunning.value || item.streaming || item.report) return;
+  if (scope.kind === "bot" && (item.entryId || item.replyTo)) {
+    const file = props.sessionFile;
+    if (!await confirmMessageRemoval(Boolean(item.replyTo)) || file !== props.sessionFile || !props.active
+      || locked.value || remoteRunning.value || !messages.value.some(m => m.id === item.id && m.entryId === item.entryId)) return;
+  }
   deletingId.value = item.id;
   try {
     if (item.entryId || item.replyTo) {
       if (!directory || !props.sessionFile) throw new Error("请重新打开对话后再删除");
-      const { data } = await axios.delete<{ code: number; data: AgentConversation; message?: string }>("/api/agent/message", {
+      const { data } = await axios.delete<{ code: number; data: AgentConversation; message?: string }>(clientApi.agentMessage.path, {
         data: {
           directory, sessionFile: props.sessionFile,
           ...(item.replyTo ? { replyTo: item.replyTo } : { entryIds: [item.entryId!] }),
@@ -724,7 +776,7 @@ function stopMessage(reason: "user" | "detach" = "user") {
   const sessionFile = activeSessionFile();
   // Coda 的回复在服务端独立运行，断开连接不会停止，须显式通知服务端。
   if (scope.kind === "bot" && sessionFile) {
-    void fetch("/api/bot", {
+    void fetch(clientApi.bot.path, {
       method: "POST",
       headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-coda-workspace": "1", "x-coda-lease": clientId() },
       body: JSON.stringify({ sessionFile, stop: true }),
@@ -811,30 +863,6 @@ async function sendCanvasResult(event: Extract<AgentEvent, { type: "canvasCall" 
   }
 }
 
-// Coda 的工作台调用：在后台的 Work 工作台执行，结果回传给本轮对话。
-async function sendWorkbenchResult(event: Extract<AgentEvent, { type: "workbenchCall" }>, signal: AbortSignal) {
-  let body: string;
-  try {
-    const result = await runWorkbenchCall(event, signal);
-    body = JSON.stringify({ callId: event.callId, result: result ?? null });
-  } catch (error) {
-    body = JSON.stringify({ callId: event.callId, error: (error instanceof Error && error.message ? error.message : translate("工作台操作失败")).slice(0, 8000) });
-  }
-  const cancelled = signal.aborted;
-  if (cancelled) body = JSON.stringify({ callId: event.callId, error: translate("工作台操作已取消") });
-  const response = await fetch("/api/bot/workbenchResult", {
-    method: "POST",
-    headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-coda-workspace": "1", "x-coda-lease": clientId() },
-    body,
-    keepalive: cancelled,
-    signal: cancelled ? AbortSignal.timeout(5000) : signal,
-  });
-  if (!response.ok) {
-    const error = await response.json().catch(() => null);
-    throw new Error(error?.message || "工作台操作结果回传失败");
-  }
-}
-
 // 追加到达时回复刚结束，改作新消息发出：message 是列表里已有的那条追加；accepted 表示新一轮已在服务端登记
 // （收到 session、accepted 或 userMessage），同时调用 started，之后排着的追加就能排进这一轮。
 // 登记前失败或被停止时 sendMessage 不提示，把错误写进 failure 交回追加调用方，由它退回文字与发送对象。
@@ -871,9 +899,30 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
     toast.warning(`会话目标描述需在 ${minGoalObjectiveChars}–${maxGoalObjectiveChars} 字之间`);
     return;
   }
+  const localKernel = externalKernel.value;
+  const nativeOwner = nativeSession.value;
+  const requestedNative = nativeInput.value;
+  if (localKernel && (goalRequest || resend || remoteRunning.value)) return toast.warning("请等当前回合结束或切回 Coda");
+  if (localKernel && mentions.length) return toast.warning("外部内核不支持提及，请改用附件或切回 Coda");
+  if (localKernel && attachments.length) {
+    const choice = nativeSelection.value.catalog?.models.find(m => m.key === requestedNative.kernelModel);
+    let total = 0;
+    for (const item of attachments) {
+      const audio = item.mimeType.startsWith("audio/");
+      if (item.mimeType.startsWith("video/")) return toast.warning("外部内核不支持视频附件，请切回 Coda");
+      if ((audio && choice?.audio === false) || (item.mimeType.startsWith("image/") && choice?.image === false))
+        return toast.warning("当前原生模型不支持此附件，请在内核菜单里选择其他模型");
+      if (audio && localKernel === "codexCoda") return toast.warning("Codex 的 Coda 模型通道不支持音频，请换用支持音频的原生模型");
+      const limit = audio ? (localKernel === "agy" ? 16 : 12) : item.mimeType.startsWith("image/") ? 16 : 10;
+      const size = item.file?.size ?? 0;
+      if (size > limit * 1024 * 1024) return toast.warning(`${item.name} 超过 ${limit} MiB 上限`);
+      total += size;
+    }
+    if (total > 20 * 1024 * 1024) return toast.warning("外部内核每条消息的附件合计不能超过 20 MiB");
+  }
   const model = selectedModelChoice.value;
   if (!directory) return toast.warning("请先打开项目");
-  if (!model) return toast.warning("请先选择模型");
+  if (!model && (!localKernel || localKernel === "codexCoda")) return toast.warning("请先选择模型");
 
   const savedDraft = !source && !resend && hasUserBubble ? instance.snapshotDraft() : undefined;
   const requestController = new AbortController();
@@ -887,7 +936,7 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
   busy.value = true;
   compacting.value = false;
   const now = new Date().toISOString();
-  const reply = reactive<AgentMessage>({ id: crypto.randomUUID(), role: "assistant", content: "", parts: [], streaming: true, at: now });
+  const reply = reactive<AgentMessage>({ id: crypto.randomUUID(), role: "assistant", kernel: localKernel, content: "", parts: [], streaming: true, at: now });
   const userMessage = resend?.message ?? (hasUserBubble ? reactive<AgentMessage>({ id: crypto.randomUUID(), role: "user", content: prompt, attachments, mentions, at: now }) : undefined);
   let ownsStream = !remoteRunning.value;
   let forwarded = false;
@@ -898,6 +947,8 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
     source.error = undefined;
     if (ownsStream) messages.value.push(reply);
   }
+  // 外部内核首次授权在接收原话前发卡，重发也要给授权卡留出可见的回复气泡。
+  if (localKernel && source && ownsStream && !messages.value.includes(reply)) messages.value.push(reply);
   const clientRequestId = crypto.randomUUID();
   let posted = false;
   let accepted = false;
@@ -921,18 +972,18 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
     requestController.signal.throwIfAborted();
     if (scope.kind === "bot" && userMessage) pendingSends.remember(clientRequestId, userMessage, source?.unconfirmed ? source.id : undefined);
     posted = true;
-    const response = await fetch(scope.kind === "bot" ? "/api/bot" : "/api/agent", {
+    const response = await fetch(scope.kind === "bot" ? clientApi.bot.path : "/api/agent", {
       method: "POST",
       headers: {
         "Accept-Language": locale.value, "Content-Type": "application/json", "x-coda-workspace": "1", "x-coda-lease": clientId(),
-        ...(scope.surface === "harness" && isTauriShell && isDesktop && !isMobile && !isRemoteConnection
+        ...(localKernel || scope.surface === "harness" && isTauriShell && isDesktop && !isMobile && !isRemoteConnection
           && !goalRequest && !source && !resend ? { "x-coda-desktop": "1" } : {}),
       },
       body: JSON.stringify({
         prompt, mentions, attachments: attachments.map(({ name, path, mimeType }) => ({ name, path, mimeType })),
         ...(scope.kind === "bot"
           ? {
-            clientRequestId,
+            clientRequestId, localKernel, ...requestedNative,
             ...(goalRequest ? { goal: goalRequest } : {}),
           }
           : {
@@ -943,13 +994,17 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
             ...(scope.surface === "harness" && userMessage?.link?.messageId ? { linkMessageId: userMessage?.link?.messageId } : {}),
             ...(goalRequest ? { goal: goalRequest } : {}),
           }),
-        modelId: model.modelId, thinkingLevel: reasoningEffort.value || undefined, sessionFile: activeSessionFile(), resendFrom,
+        modelId: model?.modelId, thinkingLevel: reasoningEffort.value || undefined, sessionFile: activeSessionFile(), resendFrom,
         contextWindow: contextLimit.value, maxOutputTokens: outputLimit.value,
         canvas: canvasContext?.id && canvasDirectory ? { id: canvasContext.id, tools: canvasContext.tools } : undefined,
       }),
       signal: requestController.signal,
     });
     for await (const event of readAgentEvents(response, requestController.signal)) {
+      if (event.type === "kernelCatalog") {
+        if (nativeOwner && nativeOwner === nativeSession.value && event.kernel === localKernel) receiveCatalog(event);
+        continue;
+      }
       if (resend && !resend.accepted && (event.type === "session" || event.type === "accepted" || event.type === "userMessage")) {
         resend.accepted = true;
         resend.started();
@@ -1112,7 +1167,9 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
     const restoreUnsentDraft = async () => {
       if (!savedDraft || !userMessage || input.value !== instance || editingId.value !== undefined || instance.hasUserDraft()) return false;
       messages.value = messages.value.filter(item => item !== userMessage);
-      await instance.restoreDraft(savedDraft, { focus: props.active });
+      // 上传成功的项已有工作区路径，未完成的项仍保留 File。重发只需上传后者。
+      const restoredDraft = localKernel ? { ...savedDraft, attachments: attachments.map(item => ({ ...item })) } : savedDraft;
+      await instance.restoreDraft(restoredDraft, { focus: props.active });
       return true;
     };
     if (requestController.signal.aborted) {
@@ -1143,7 +1200,7 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
       if (!accepted && !forwarded) {
         messages.value = messages.value.filter(item => item !== reply);
       }
-      const restored = needsRecovery && !accepted && !forwarded && await restoreUnsentDraft();
+      const restored = (needsRecovery || Boolean(localKernel)) && !accepted && !forwarded && await restoreUnsentDraft();
       if (directResendSource && source) source.error = message;
       else if (userMessage && !restored) userMessage.error = message;
       toast.error(message);
@@ -1160,7 +1217,7 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
     // Coda 的提问随回复留在服务端，回到对话后照常作答，只在主人点停止时结束。
     if (scope.kind !== "bot" || stopRequested) {
       for (const callId of pendingQuestions.values()) {
-        void fetch("/api/agent/answer", {
+        void fetch(clientApi.agentAnswer.path, {
           method: "POST", headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-coda-workspace": "1", "x-coda-lease": clientId() },
           body: JSON.stringify({ directory, callId, cancelled: true }), keepalive: true,
         }).catch(() => {});
@@ -1221,7 +1278,7 @@ async function appendMessage() {
     const clientRequestId = crypto.randomUUID();
     pendingSends.remember(clientRequestId, userMessage);
     try {
-      const response = await fetch("/api/bot", {
+      const response = await fetch(clientApi.bot.path, {
         method: "POST",
         headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-coda-workspace": "1", "x-coda-lease": clientId() },
         body: JSON.stringify({ prompt, clientRequestId, modelId: model.modelId, thinkingLevel: reasoningEffort.value || undefined, sessionFile: props.sessionFile, append: true }),

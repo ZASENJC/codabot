@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-    request::RequestSource,
     interactions::{PageKind, parseAnswerBody, validUuid},
+    request::RequestSource,
 };
 
 pub(super) async fn handle(
@@ -17,7 +17,7 @@ pub(super) async fn handle(
             .await?;
         return Ok(host
             .interactions()
-            .answer(&target.workspace, &id, &context.source, &input)?
+            .answer(&target.workspace, &id, context, &input)?
             .unwrap_or(Value::Null));
     }
     let invalid = || TurnError::bad("参数错误");
@@ -25,6 +25,12 @@ pub(super) async fn handle(
         .as_str()
         .filter(|s| validUuid(s))
         .ok_or_else(invalid)?;
+    if action == WorkAction::WorkbenchClaim {
+        if body.as_object().is_none_or(|value| value.len() != 1) {
+            return Err(invalid());
+        }
+        return host.interactions().claimWorkbench(context, id).await;
+    }
     if body.get("error").is_some_and(|e| {
         !e.as_str()
             .is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 8000)
@@ -55,7 +61,7 @@ pub(super) async fn handle(
         workspace.as_deref(),
         kind,
         id,
-        &context.source,
+        context,
         body,
     )?;
     Ok(Value::Null)

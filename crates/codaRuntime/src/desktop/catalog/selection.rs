@@ -29,6 +29,7 @@ impl RegisteredTools {
         input: &mut CatalogInput,
         claims: &Claims,
         single: Option<SingleSelection<'_>>,
+        external: bool,
     ) -> Result<SelectedTools> {
         let (run, mut snapshot, asker) = if let Some(selection) = single {
             let tools = crate::tools::singleAgentTools(
@@ -50,6 +51,18 @@ impl RegisteredTools {
                     .displayFrom(raw);
             }
             (None, fixedSnapshot(tools), selection.asker)
+        } else if external {
+            let list = crate::tools::kernelModuleTools(
+                &input.profile,
+                &self.catalog,
+                &claims.bindings(),
+                &input.policy,
+            )?;
+            (
+                None,
+                fixedSnapshot(list),
+                input.pages.question.clone().map(|q| q as Arc<dyn Asker>),
+            )
         } else if input.isMember() {
             let tools = self.memberTools(input, claims)?;
             (

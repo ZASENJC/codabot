@@ -1,5 +1,7 @@
 # Coda Harness 远程 VPS 侧边栏、真实 TUI 操控与本地工作树镜像设计
 
+> 本文所述本机守卫约束原始内核、终端与配置路由。经电脑逐台批准的交互会话使用[可信接力专用接口](./iosNativeDesign.md)，不直接访问上述路由。
+
 > 状态（2026-12-10）：H1a-1 至 H3、远程工具包 T1–T4、远程联调 L1–L4（含 `L-D13`）与远程终端会话视图 TV0–TV5（含 `TV-D14`～`TV-D20`）均已合入 `dev` 并默认开放，镜像同步已改为全手动（§6.2）；决策 `H-D1`～`H-D23` 已拍板；Mac / Windows 实机验收待做（§10.1 各阶段「进度」、§10.3），M6 独立 `Coda Harness` App 发布验收尚未开始，须待用户同意与真机。远程工具包、远程联调与远程终端会话视图分见 [`harnessRemoteToolkitDesign.md`](./harnessRemoteToolkitDesign.md)、[`harnessRemoteLinkDesign.md`](./harnessRemoteLinkDesign.md)、[`harnessTermViewDesign.md`](./harnessTermViewDesign.md)。
 > 权威边界：全仓通用红线服从 [`AGENTS.md`](../AGENTS.md)（其「工具化与 MCP」已登记本能力的例外：全局 MCP 令牌看不到，对外只经作用域授权开放），客户端单 Rust 宿主、凭据隔离、锁语义与跨语言契约服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)，客户端构建链去 Bun 与原生内置工具规范服从 [`docs/nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md)，产品系列归属与双安装形态规则服从 [`docs/productFamily.md`](./productFamily.md) 第 1–6 节，前端视觉与交互服从 [`docs/designSystem.md`](./designSystem.md)。本文档是 **Coda Harness 远程 VPS 工作区、真实 SSH TUI 侧边栏、原生 TUI 操控、本地工作树镜像同步与单向隔离架构** 的唯一设计文档。
 
@@ -139,7 +141,7 @@ flowchart TB
 | **模块关闭与删除行为** | 关闭界面或删除前端包前，先弹窗提示并优雅断开活跃 SSH 连接、暂停后台同步（受管 tmux 会话在远端继续运行；保留 `<data>/harness/`、钥匙串凭据与本地镜像文件夹）；Work / Science 独立 App 通过 `--no-default-features` 完全裁剪本能力 | 常驻启用，使用独立数据目录（`data-harness`）与独立钥匙串条目 |
 | **同机共存** | 两种形态数据目录不同、各存一套主机档案与同步绑定；同一本地目录的同步绑定由跨 App 绑定锁互斥，后绑定方返回 `409` 并提示占用方 | 同左 |
 | **Work 覆盖层嵌入（`embedded: true`）** | 已移除（2026-12-08）：Work 画布工作台不再内嵌 Harness 覆盖层，`harnessPage` 的 `embedded` 模式一并删除 | 无 Work 覆盖层 |
-| **非本机调用边界** | 线上 Web（`--mode web`）、Android、同账号接力与局域网配对设备一律不能使用：`/api/harness/remote` 列入 `routes/guard.rs` 的 `relayLocalOnly` 与 `pairedLocalOnly`，路由再过要求 `RequestSource::Local` 的严格守卫（含 GET 与事件流）；工具组不在这些来源的回合展开，对外 `/mcp` 只认本机签发的作用域授权、全局令牌看不到（§8.1） | 同左，仅限本机桌面主人 |
+| **非本机调用边界** | 线上 Web（`--mode web`）、Android、同账号接力与局域网配对设备均不得直接调用原始路由：`/api/harness/remote` 列入 `routes/guard.rs` 的 `relayLocalOnly` 与 `pairedLocalOnly`，路由再过要求 `RequestSource::Local` 的严格守卫（含 GET 与事件流）；工具组不在这些来源的回合展开，对外 `/mcp` 只认本机签发的作用域授权、全局令牌看不到（§8.1） | 同左，仅限本机桌面主人 |
 
 ---
 

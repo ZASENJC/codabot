@@ -6,7 +6,7 @@
     </template>
 
     <div class="removeDialogBody">
-      <p class="warningLead">{{ warningLead }}</p>
+      <p class="warningLead">{{ warningLead }}{{ deletionNotice }}</p>
 
       <div v-if="state.loading" class="previewLoading" role="status">正在检查可保留的核心记忆…</div>
 
@@ -74,7 +74,9 @@ import actionButton from "@/components/ui/actionButton.vue";
 import checkBox from "@/components/ui/checkBox.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
-import { botRequest, errorMessage, type BotSummary } from "./botState";
+import { clientApi } from "@coda/contracts/clientApi";
+import type { ClientBotRevision } from "@coda/contracts/clientPolicy";
+import { botRequest, deletionNotice, errorMessage, type BotSummary } from "./botState";
 
 type RetainableMemory = {
   id: string;
@@ -92,6 +94,7 @@ type RetainableSkill = {
   description: string;
 };
 export type BotRemoveSelection = {
+  revisions: Record<string, string>;
   retainMemoryIdsByBot: Record<string, string[]>;
   retainSkillsByBot: Record<string, string[]>;
 };
@@ -116,6 +119,7 @@ const state = reactive<{
   skills: [],
 });
 
+let confirmedRevisions: Record<string, string> = {};
 const selectedMemoryIds = ref<Set<string>>(new Set());
 const selectedSkillKeys = ref<Set<string>>(new Set());
 let openSeq = 0;
@@ -196,11 +200,11 @@ function confirm() {
       (retainSkillsByBot[skill.botFile] ??= []).push(skill.slug);
     }
   }
-  settle({ retainMemoryIdsByBot, retainSkillsByBot });
+  settle({ revisions: confirmedRevisions, retainMemoryIdsByBot, retainSkillsByBot });
 }
 
-async function loadPreview(seq: number, singleBotFiles: string[]) {
-  if (!singleBotFiles.length) {
+async function loadPreview(seq: number, files: string[]) {
+  if (!files.length) {
     if (seq !== openSeq) return;
     state.loading = false;
     state.previewError = "";
@@ -211,16 +215,23 @@ async function loadPreview(seq: number, singleBotFiles: string[]) {
   state.previewError = "";
   state.previewReady = false;
   try {
+    const revisions: Record<string, string> = {};
     const memById = new Map<string, RetainableMemory>();
     const skillByKey = new Map<string, RetainableSkill>();
-    for (let offset = 0; offset < singleBotFiles.length; offset += previewChunkSize) {
+    for (let offset = 0; offset < files.length; offset += previewChunkSize) {
       if (seq !== openSeq) return;
-      const chunk = singleBotFiles.slice(offset, offset + previewChunkSize);
+      const chunk = files.slice(offset, offset + previewChunkSize);
       const preview = await botRequest<{
+        revisions: ClientBotRevision[];
         memories: RetainableMemory[];
         skills: RetainableSkill[];
-      }>("get", "/api/bot/removePreview", { files: chunk.join(",") });
+      }>("get", clientApi.botRemovePreview.path, { files: chunk.join(",") });
       if (seq !== openSeq) return;
+      for (const file of chunk) {
+        const revision = preview.revisions?.find(row => row.file === file)?.revision;
+        if (!revision) throw new Error("无法确认会话版本，请更新执行端后重试");
+        revisions[file] = revision;
+      }
       for (const mem of preview.memories ?? []) {
         if (!memById.has(mem.id)) memById.set(mem.id, mem);
       }
@@ -229,6 +240,7 @@ async function loadPreview(seq: number, singleBotFiles: string[]) {
       }
     }
     if (seq !== openSeq) return;
+    confirmedRevisions = revisions;
     state.memories = Array.from(memById.values());
     state.skills = Array.from(skillByKey.values());
     selectedMemoryIds.value = new Set(state.memories.map(m => m.id));
@@ -249,8 +261,8 @@ async function loadPreview(seq: number, singleBotFiles: string[]) {
 
 function retryPreview() {
   if (!activeSession || state.loading) return;
-  const singleBotFiles = state.targets.filter(b => !b.members).map(b => b.file);
-  void loadPreview(activeSession.seq, singleBotFiles);
+  const files = state.targets.map(b => b.file);
+  void loadPreview(activeSession.seq, files);
 }
 
 function open(targets: BotSummary[]): Promise<BotRemoveSelection | null> {
@@ -267,10 +279,10 @@ function open(targets: BotSummary[]): Promise<BotRemoveSelection | null> {
   selectedSkillKeys.value = new Set();
   state.visible = true;
 
-  const singleBotFiles = targets.filter(b => !b.members).map(b => b.file);
+  const files = targets.map(b => b.file);
   return new Promise(resolve => {
     activeSession = { seq, resolve };
-    void loadPreview(seq, singleBotFiles);
+    void loadPreview(seq, files);
   });
 }
 

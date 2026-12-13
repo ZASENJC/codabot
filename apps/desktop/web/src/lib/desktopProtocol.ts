@@ -1,3 +1,5 @@
+import { clientApi } from "@coda/contracts/clientApi";
+import type { ClientLoginProgress } from "@coda/contracts/clientPolicy";
 import axios from "axios";
 import { t, translate } from "@coda/i18n/vue";
 import { h } from "vue";
@@ -18,6 +20,8 @@ export function registerDesktopProtocol() {
   const labels = { node: "节点", ext: "文件扩展", tool: "工具", skill: "技能", agent: "Agent" };
   const pending = new Set<string>();
   let queue = Promise.resolve();
+  let loginGeneration = 0;
+  let disposed = false;
 
   const handleInstall = (event: WindowEventMap["coda:install-plugin"]) => {
     const request = event.detail;
@@ -35,31 +39,38 @@ export function registerDesktopProtocol() {
   };
   const handleLogin = (event: WindowEventMap["coda:account-login"]) => {
     const request = event.detail;
-    if (!request || (request.siteId !== "siteA" && request.siteId !== "siteB") || typeof request.id !== "string") return;
+    if (!request || !["coda", "siteA", "siteB"].includes(request.siteId) || typeof request.id !== "string") return;
     queueMicrotask(() => {
+      if (disposed) return;
+      const generation = ++loginGeneration;
       if (event.defaultPrevented) return;
-      const key = `login:${request.siteId}:${request.id}`;
-      if (pending.has(key)) return;
-      pending.add(key);
-      queue = queue.then(() => completeLogin(request)).catch(error => {
-        toast.error(error instanceof Error ? error.message : "账号操作未完成");
-      }).finally(() => pending.delete(key));
+      void completeLogin(request, generation).catch(error => {
+        if (generation === loginGeneration) toast.error(error instanceof Error ? error.message : "账号操作未完成");
+      });
     });
   };
   window.addEventListener("coda:install-plugin", handleInstall);
   window.addEventListener("coda:account-login", handleLogin);
 
-  async function completeLogin(request: AccountLoginRequest) {
-    const { data } = await axios.post<{ code: number; data: { state: string }; message?: string }>("/api/desktop/account/poll", { siteId: request.siteId }, {
-      headers: { "x-coda-desktop": "1", "x-coda-workspace": "1" },
-      timeout: 30000,
-    });
-    if (data?.code !== 200) throw new Error(data?.message || "账号请求未完成");
-    if (data.data.state === "authenticated") {
-      selectSite(request.siteId);
-      window.dispatchEvent(new CustomEvent("coda:account-authenticated", { detail: { signedIn: true } }));
-    } else if (data.data.state !== "pending") {
-      throw new Error(data.data.state === "denied" ? "已拒绝登录" : "登录请求已失效，请重新发起");
+  async function completeLogin(request: AccountLoginRequest, generation: number) {
+    // 设置面板未挂载时接续协议回调，不阻塞独立的插件安装队列。
+    while (generation === loginGeneration) {
+      const { data } = await axios.post<{ code: number; data: ClientLoginProgress & { tenant?: string }; message?: string }>(
+        clientApi.desktopAccountPoll.path, { siteId: request.siteId }, {
+          headers: { "x-coda-desktop": "1", "x-coda-workspace": "1" },
+          timeout: 30000,
+        },
+      );
+      if (generation !== loginGeneration) return;
+      if (data?.code !== 200) throw new Error(data?.message || "账号请求未完成");
+      const { state, tenant, message } = data.data;
+      if (state === "authenticated") {
+        if (tenant === "coda" || tenant === "siteA" || tenant === "siteB") selectSite(tenant);
+        window.dispatchEvent(new CustomEvent("coda:account-authenticated", { detail: { signedIn: true } }));
+        return;
+      }
+      if (state !== "pending") throw new Error(message || (state === "denied" ? "已拒绝登录" : "登录请求已失效，请重新发起"));
+      await new Promise(resolve => setTimeout(resolve, 2000));
     }
   }
 
@@ -108,6 +119,8 @@ export function registerDesktopProtocol() {
     }
   }
   return () => {
+    disposed = true;
+    loginGeneration++;
     window.removeEventListener("coda:install-plugin", handleInstall);
     window.removeEventListener("coda:account-login", handleLogin);
   };

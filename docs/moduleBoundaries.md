@@ -1,6 +1,10 @@
 # 双端模块边界
 
+原生 iOS 的 Swift 界面与 Rust 入口在 [apps/ios](../apps/ios/readme.md)。它与 Vue 客户端共用接口与 Rust 业务，四个模块只消费电脑接力，没有桌面模块包。
+
 目标是共享核心业务，分别组装轻量在线版和完整客户端。线上 Web 只保留 Coda Cloud（轻量对话与持久媒体任务；Rust 网关 MVP 阶段只开放文本，媒体目录为空、新媒体任务返回 501，见 [多用户后端](./cloudRuntime.md#api-入口)）与跨端接力入口；工作台、Agent、插件安装和本机工具只在客户端。
+
+Bot 可调用的桌面模块工具由 [Rust 宿主](./botLocalKernelsDesign.md#模块调用)统一装配。[Harness 本机工程](./botLocalKernelsDesign.md#harness-本机工程)与 Work 页面工程各自使用原有登记来源。
 
 ## 当前共享边界
 

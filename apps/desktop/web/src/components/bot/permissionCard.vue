@@ -2,7 +2,10 @@
   <div class="permissionCard" role="group" :aria-label="tool.question?.title" @keydown="stopPropagationUnlessAppShortcut" @keyup.stop>
     <div class="permissionHeader">
       <icon-shield-check class="permissionIcon" :size="16" aria-hidden="true" />
-      <span class="permissionText">{{ tool.question?.question }}</span>
+      <span class="permissionText">
+        <strong v-if="tool.name === 'localKernel' && tool.question?.title">{{ tool.question.title }}</strong>
+        {{ tool.question?.question }}
+      </span>
     </div>
     <details v-if="details" class="permissionDetails">
       <summary>查看要执行的内容</summary>
@@ -24,6 +27,7 @@
 </template>
 
 <script setup lang="ts">
+import { clientApi } from "@coda/contracts/clientApi";
 import { computed, ref } from "vue";
 import { IconShieldCheck } from "@tabler/icons-vue";
 import { permissionChoices } from "@coda/bot";
@@ -52,7 +56,7 @@ const stateText = computed(() => {
   if (answer === null || tool.status === "interrupted") return "已停止";
   if (answer === permissionChoices.deny) return "已拒绝";
   if (!answer) return "授权等待已结束";
-  const granted = answer === permissionChoices.allowTurn ? "本轮都允许" : "已允许";
+  const granted = answer === permissionChoices.allowTurn ? "本轮都允许" : answer === "允许一次" ? "已允许一次" : "已允许";
   return { running: `${granted}，正在执行…`, error: `${granted}，执行失败`, success: granted }[tool.status];
 });
 
@@ -61,7 +65,7 @@ async function answer(choice: string) {
   if (!callId || submitting.value || !waiting.value) return;
   submitting.value = choice;
   try {
-    await botRequest("post", "/api/agent/answer", { directory: scope.directory(), callId, answer: choice });
+    await botRequest("post", clientApi.agentAnswer.path, { directory: scope.directory(), callId, answer: choice });
     // 授权后工具可能还要执行一阵，此时不再算等主人答卡，主人可以追加消息。
     if (tool.question?.callId === callId) Object.assign(tool.question, { answered: true, permissionAnswer: choice });
   } catch (error) {
@@ -103,7 +107,11 @@ async function answer(choice: string) {
       color: var(--uiTextSecondary);
     }
 
-    .permissionText { overflow-wrap: anywhere; }
+    .permissionText {
+      overflow-wrap: anywhere;
+      white-space: pre-line;
+      strong { display: block; margin-bottom: var(--uiSpace6); font-size: var(--uiFontControl); font-weight: 550; }
+    }
   }
 
   .permissionDetails {

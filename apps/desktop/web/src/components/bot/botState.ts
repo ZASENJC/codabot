@@ -1,11 +1,23 @@
+import { clientApi } from "@coda/contracts/clientApi";
 import { computed, reactive, ref, watch } from "vue";
 import axios from "axios";
 import { toast } from "@/components/ui/toast";
+import { confirmDialog } from "@/components/ui/confirmDialog";
 import type { BotPresetId } from "@coda/bot";
 import { parseCustomModelKey } from "@coda/contracts/customModel";
 import { magpieDefaultModel, saveSettings, settings } from "@/stores/settings";
 import { notifyAttention } from "@/lib/notifications";
 import { avatarFaces } from "./avatarFaces";
+
+export const deletionNotice = "已绑定设备会同步删除。若两端同时修改，合并时会保留冲突内容。";
+
+export async function confirmMessageRemoval(reply: boolean) {
+  return confirmDialog.confirm(
+    (reply ? "将删除这条提问对应的回复，保留原消息。" : "将删除这条消息及其附件引用。") + deletionNotice,
+    reply ? "删除回复" : "删除消息",
+    { type: "warning", confirmButtonText: "删除", cancelButtonText: "取消" },
+  ).then(() => true, () => false);
+}
 
 // 与服务端 utils/bot/registry 与 bots 的返回保持一致。
 export type BotSchedule = { kind: "daily"; time: string } | { kind: "once"; at: string } | { kind: "interval"; minutes: number };
@@ -76,7 +88,7 @@ export function markGroupDoneNotified(file: string) {
 
 export async function loadBots() {
   const current = ++generation;
-  const list = await botRequest<{ bots: BotSummary[]; folders: BotFolder[]; dockOrder?: string[] }>("get", "/api/bot/list");
+  const list = await botRequest<{ bots: BotSummary[]; folders: BotFolder[]; dockOrder?: string[] }>("get", clientApi.botList.path);
   if (current === generation) {
     const groupBusyMembers = new Set(list.bots.flatMap(bot => bot.members && bot.running ? bot.members : []));
     if (initializedRunningSnapshot) {
@@ -261,7 +273,7 @@ export function canPickMember(file: string) {
 export const renamingCard = ref<string>();
 
 export async function renameBot(directory: string | undefined, file: string, name: string) {
-  await botRequest("patch", "/api/agent/rename", { directory, sessionFile: file, name });
+  await botRequest("patch", clientApi.agentRename.path, { directory, sessionFile: file, name });
   await loadBots();
 }
 
@@ -281,7 +293,7 @@ export async function updateBotAvatar(
 }
 
 export async function addGroupMembers(file: string, members: string[]) {
-  const updated = await botRequest<BotSummary>("post", "/api/bot/members/save", { file, members });
+  const updated = await botRequest<BotSummary>("post", clientApi.botMembersSave.path, { file, members });
   await loadBots();
   return updated;
 }

@@ -108,6 +108,7 @@
 </template>
 
 <script setup lang="ts">
+import { clientApi } from "@coda/contracts/clientApi";
 import axios from "axios";
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
@@ -295,8 +296,9 @@ async function runAction(command: string) {
     } else if (command === "remove" && !bot.isDefault) {
       const selection = await removeDialogRef.value?.open([bot]);
       if (!selection) return;
-      await botRequest("delete", "/api/bot/remove", {
+      await botRequest("delete", clientApi.botRemove.path, {
         file: bot.file,
+        expectedRevision: selection.revisions[bot.file],
         retainMemoryIds: selection.retainMemoryIdsByBot[bot.file] ?? [],
         retainSkills: selection.retainSkillsByBot[bot.file] ?? [],
       });
@@ -348,7 +350,7 @@ async function create() {
   if (!newName.value.trim() || creating.value) return;
   creating.value = true;
   try {
-    const bot = await botRequest<BotSummary>("post", "/api/bot/create", {
+    const bot = await botRequest<BotSummary>("post", clientApi.botCreate.path, {
       name: newName.value.trim(),
       ...(newAvatarDraft.value?.avatar ? { avatar: newAvatarDraft.value.avatar } : {}),
       ...(newAvatarDraft.value?.dataUrl ? { avatarDataBase64: newAvatarDraft.value.dataUrl } : {}),
@@ -429,7 +431,7 @@ async function load() {
   if (loading.value) return;
   loading.value = true;
   try {
-    const state = await botRequest<{ directory: string }>("get", "/api/bot/state");
+    const state = await botRequest<{ directory: string }>("get", clientApi.botState.path);
     directory.value = state.directory;
     botDirectory.value = state.directory;
     await loadBots();

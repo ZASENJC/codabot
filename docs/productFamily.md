@@ -16,7 +16,9 @@ Coda 是一个产品系列，以 **Coda Bot** 为主体，连接系列内的所�
 | **Coda Harness** | `harness` | 面向专业开发者的编程 Agent，界面与易用性同时照顾 vibe coding 用户；经 ACP 内核接入本机 DeepSeek Harness，旧 DSH 兼容层不恢复（D11） | 仅桌面：Coda Bot 模块、独立 App、终端 CLI | 作为模块可关可删 |
 | **Coda for Work** | `work` | 工作台画布、工作管理与 workspace，面向专业用户与协作任务用户；协作先限定为单人跨设备（D10） | 仅桌面：Coda Bot 模块、独立 App | 作为模块可关可删 |
 | **Coda for Science** | `science` | 面向科研工作者；范围由单独立项确定（D9） | 仅桌面：Coda Bot 模块、独立 App | 作为模块可关可删 |
-| **Coda News** | `news` | 面向 AI 编程间隙的科技/AI 资讯、早晚报刊物与 Harness 脉搏守望伴侣（`N-D1`～`N-D12`） | 仅桌面：N1 为 Coda Bot 桌面内置模块（`/news` 与全局伴随抽屉），不进线上 Web、移动端与独立 App | N1 支持「设置 → 模块」开关隐藏；N2 补齐按需下载签名包与删除 |
+| **Coda News** | `news` | 面向 AI 编程间隙的科技/AI 资讯、早晚报刊物与 Harness 脉搏守望伴侣（`N-D1`～`N-D12`） | 仅桌面：N1 为 Coda Bot 桌面内置模块（`/news` 与全局伴随抽屉），不在移动端、线上 Web 与独立 App 中安装该模块，iOS 可接力桌面资讯 | N1 支持「设置 → 模块」开关隐藏；N2 补齐按需下载签名包与删除 |
+
+表中的平台指模块安装与执行位置。[原生 iOS](./iosNativeDesign.md) 有独立的 UIKit 操作页，可连接电脑使用 Work 协作空间、Harness、Science 和 News。
 
 接力中继、线上 Web 后端、官网、统计、反馈与资讯聚合等服务端（`apps/relay`、`apps/lite`、`apps/site`、`apps/telemetry`、`apps/feedback`、`apps/news`）服务整个系列，不属于任何一个产品。`AGENTS.md` 按部署单元划分，本文按客户端产品划分，两者互不替代。
 
@@ -59,7 +61,7 @@ flowchart TB
   class codaCore,runtime,kernel,pluginHost,cli core
 ```
 
-上图是目标形态。现状：桌面与 Android 均为单 Rust 宿主，产品后端拆为 `crates/codaWork`（`coda-work`）、`crates/codaHarness`（`coda-harness`）、`crates/codaScience`（`coda-science`）与 `crates/codaNews`（`coda-news`），由 `crates/codaRuntime` 按构建档特性组装（3.3 第 2 条、7.6）；Coda News 在 N1 是 Coda Bot 桌面内置模块（4.6）；独立桌面 App 只有 Coda for Science 已在 macOS arm64 本机验证（4.5），Coda for Work 与 Coda Harness 的独立 App 待分别立项。
+上图是目标形态。现状：桌面、Android 与原生 iOS 均为单 Rust 宿主，产品后端拆为 `crates/codaWork`（`coda-work`）、`crates/codaHarness`（`coda-harness`）、`crates/codaScience`（`coda-science`）与 `crates/codaNews`（`coda-news`），由 `crates/codaRuntime` 按构建档特性组装（3.3 第 2 条、7.6）；Coda News 在 N1 是 Coda Bot 桌面内置模块（4.6）；独立桌面 App 只有 Coda for Science 已在 macOS arm64 本机验证（4.5），Coda for Work 与 Coda Harness 的独立 App 待分别立项。
 
 ## 3. 模块与独立 App 规则
 
@@ -69,7 +71,7 @@ flowchart TB
 
 1. **后端常驻、前端下载。** 模块的后端能力一律链接进 Coda Bot 宿主并常驻，Coda 与对外 MCP 同样在用，不随模块删除。可下载、可删除的只有前端签名包。没有外部模块进程（D11）。
 2. **一级入口。** 一级入口由 Coda 加上已安装且启用的模块组成，顺序固定为 Coda → Work → Harness → Science → News（`packages/contracts/src/productModules.ts` 的 `productModuleOrder` 为 `["work", "harness", "science", "news"]`）。模块不可用时，它的入口和路由都不出现，路由守卫回到 `/coda`。各端的入口：
-   - 手机端只有 Coda。
+   - Android 只有 Coda。原生 iOS 启动显示 Coda 和模块收纳入口，按需固定其余模块，Coda 可在手机上独立运行，四个模块经接力使用电脑已安装启用的能力，Work 仅开放协作空间。见[原生 iOS 设计](./iosNativeDesign.md)。
    - 线上 Web 只留 Coda（Coda Cloud 与跨端接力入口）；Work、Harness、Science 与 News 均不进线上 Web（D7、D10，见 7.7）。
    - 接力页面按桌面的 `hostCapabilities` 决定。
 3. **关闭与删除。** 统一沿用 Work 已实现的做法（见 [`packages/workbench/readme.md`](../packages/workbench/readme.md)“签名包、下载与删除”“开关与现状”）：
@@ -103,6 +105,8 @@ flowchart TB
 
 ### 4.1 Coda Bot
 
+桌面本机主人和已获主工作机授权的 iOS 用户可在电脑单聊输入栏选择 Codex 或 Antigravity。页面和聊天记录归 Bot，Rust 适配与 Harness 共用，独立授权，不依赖其前端包。[单聊立项与验收](./botLocalKernelsDesign.md)
+
 - **现状**：
   - Coda（`/coda`）、Work（`/work`、`/workbench`、`/workspace`）、Harness（`/harness`）、Science（`/science`）与 News（`/news`）通过左侧垂直居中竖向一级入口胶囊（`modeSwitch.vue`）按路由切换（`apps/desktop/web/src/lib/appMode.ts`）。
   - 首次启动直接落在 Coda，本机设备另有一次性的设置引导（`components/setupGuide/`，介绍各入口并记在设置 `setupGuideDone`）；设备互联、接力、线上 Web 与手机不出现引导。
@@ -131,11 +135,11 @@ flowchart TB
 | 会话存储 | Coda v2 JSONL，存在工作区里（随工程与 `~/.coda` 走，接力可读）；终端程序保留自己的 SQLite |
 | 身份、人设、权限模式、记忆、外部 MCP 客户端 | Coda 宿主（`packages/bot`、`crates/codaRuntime`；原 `apps/desktop/server` 已退役），M3 不迁移 |
 
-  - **进程内链接**：Tauri 主进程以 Cargo 依赖（固定提交）链入 `coda` 库与 `coda-protocol`，不通过子进程或 `coda serve` 的 HTTP 接口。Android 同样链入。
+  - **进程内链接**：Tauri 主进程以 Cargo 依赖（固定提交）链入 `coda` 库与 `coda-protocol`，不通过子进程或 `coda serve` 的 HTTP 接口。Android 与原生 iOS 同样链入。
   - **两侧边界仍是 C3 v2**：`@coda/agent-kernel`、`@coda/contracts` 的 `kernelEvent` 与 `sessionFile`。
   - **Rust 侧适配**：`crates/codaKernel` 是适配层，保留会话 codec 与宿主接口（`ModelGateway` 预检、`ToolHost` 审查与执行、`abort` 语义），模型循环由 codacli 的 `Engine` 执行。codacli 的嵌入接口允许宿主替换模型传输、工具宿主回调与会话存储，在 Windows x64、macOS arm64、Linux x64、Android arm64 上编译运行；在 Coda Bot 内不依赖 DPAPI，凭据统一由 `codaCore` 存入系统钥匙串。
 - **现状**：
-  - Tauri 桌面统一使用 codacli，开发者设置显示内核状态并支持批量转换。旧会话在首次续写前校验并转换为 Coda v2，无法无损转换时只读。Android 本机运行单 Rust 宿主纯对话（`Platform::Phone`），也可连接电脑使用。
+  - Tauri 桌面统一使用 codacli，开发者设置显示内核状态并支持批量转换。旧会话在首次续写前校验并转换为 Coda v2，无法无损转换时只读。Android 与原生 iOS 本机通过 `Platform::Phone` 运行纯聊天，不启动桌面工具。iOS 另支持本机群聊、角色记忆、单聊自动提取与可信设备接力。
   - `@earendil-works/pi-*` 只剩线上 Lite 的 `apps/lite/server/src/utils/cloud/piAi.ts` 引用。
 
 ### 4.3 Coda for Work
@@ -158,7 +162,7 @@ flowchart TB
   - 定位：面向专业开发者的编程 Agent，界面与易用性同时照顾 vibe coding 用户（D11）。
   - 三种形态：Coda Bot 模块（已完成）、独立 App Coda Harness（共用构建档与 `coda-harness` 底座已就绪，产品本身待单独立项，7.6）、终端 CLI（codacli 终端程序，7.5）。
   - 远程 VPS 侧边栏与本地工作树镜像（待实机验收，详见 [`harnessRemoteDesign.md`](./harnessRemoteDesign.md) 与 7.11）：侧边栏提供纯 Rust SSH 真实 TUI（运行远端 Claude Code / Codex，文件与截图可直接拖入；人机同控：真人直接操作，或经授权交给本地 Harness 接管并随时立即收回，只经远端 CLI 的原生交互 TUI 操控，不做无头委派）、零驱动工作树镜像同步（不做 OS 级挂盘）以及严格单向隔离边界（禁止远端触碰本机环境，同步内容在本机执行前经主人确认）。
-  - 外部 ACP 内核接入（`agy` 的 macOS / Windows 专项待实机复验，详见 [`harnessAcpDesign.md`](./harnessAcpDesign.md) 与 7.12）：仅限桌面端 Harness 会话面板，顶栏切换 `codacli`、官方 `agy acp`（按工程目录隔离 `ConnPool`）、本机 `dsh` 或远程 Claude Code，遵循官方合规红线（未修改官方运行程序与公开参数白名单、如实申报 `clientInfo`、凭据零接触、禁止用作底层模型代理、严格本机单人可用），使用内核原生工具，经 ACP `mcpServers` 注入远程工具包（`A-D11`）、协作空间工具包（`workspaceToolkit`）与受控浏览器工具包（`browserToolkit`），左栏多内核会话合流显示。
+  - 外部 ACP 内核接入（`agy` 的 macOS / Windows 专项待实机复验，详见 [`harnessAcpDesign.md`](./harnessAcpDesign.md) 与 7.12）：内核运行在桌面端，原生客户端按[可信接力规则](./iosNativeDesign.md)操作 Harness 会话，顶栏切换 `codacli`、官方 `agy acp`（按工程目录隔离 `ConnPool`）、本机 `dsh` 或远程 Claude Code，遵循官方合规红线（未修改官方运行程序与公开参数白名单、如实申报 `clientInfo`、凭据零接触、禁止用作底层模型代理、严格本机单人可用），使用内核原生工具，经 ACP `mcpServers` 注入远程工具包（`A-D11`）、协作空间工具包（`workspaceToolkit`）与受控浏览器工具包（`browserToolkit`），左栏多内核会话合流显示。
   - 本机 DeepSeek Harness 内核（DS1–DS3 已合入，DS4 三端实机与真实账号模型验收待做，详见 [`harnessDshDesign.md`](./harnessDshDesign.md) 与 7.14）：只启动用户自行安装、未修改且在支持版本表内的 `dsh --profile acp`；`dsh` 用自己的原生工具与权限预设，Coda 只读它的会话日志用于展示历史；经内嵌的「Coda 模型路由」插件与宿主本机模型桥使用 Coda 账号模型与自定义模型，凭据与协议转换只在 Rust。
   - 不进线上 Web（D7）。
 
@@ -185,7 +189,7 @@ flowchart TB
 
 | 归属 | 目录 | 说明 |
 | --- | --- | --- |
-| Coda Bot 宿主 | `apps/desktop/{shell,web,mobile,updateServer}`、`crates/{codaCore,codaDocs,codaHost,codaPluginHost,codaMobile,codaContracts,codaRuntime,codaBundler}`、`crates/codaRemoteDesktop`（宿主机桌面远控，仅 `product-bot` 档链接） | 产品后端也在宿主中常驻（含 `builtinTools::{files,workspace}`、通用文档引擎 `coda-docs` 与 `/api/workspace/*` 等）；独立 App 共用同一外壳源码与这些 crate（3.2） |
+| Coda Bot 宿主 | `apps/ios`、`apps/desktop/{shell,web,mobile,updateServer}`、`crates/{codaCore,codaHost,codaPluginHost,codaMobile,codaContracts,codaRuntime,codaBundler}`、`crates/codaRemoteDesktop`（宿主机桌面远控，仅 `product-bot` 档链接） | 产品后端也在宿主中常驻（含 `builtinTools::{files,workspace}` 与 `/api/workspace/*` 等）；独立 App 共用同一外壳源码与这些 crate（3.2） |
 | Coda Bot 本体与扩展 | `packages/{bot,toolScaffold,teams,teamScaffold,skills,host}` | 人设与权限审查、自定义工具插件、团队、技能、插件宿主契约（内置工具后端在 `crates/codaRuntime/src/builtinTools/`） |
 | Coda for Work | `packages/workbench`（前端包）、`crates/codaWork`（后端引擎）、`apps/workspace`（自建 CF Worker 模板）、`packages/{nodes,nodeScaffold,nodeShared,ext,extScaffold}` | 宿主中的常驻部分：工作区文件接口、`crates/codaRuntime` 的工作台、协作空间（`routes/workspaceCollab/`、`builtinTools/workspace.rs`）与通用模块包路由（`routes/workbench.rs`）、前端 `lib/workbench.ts` 与 `lib/workbenchState.ts` |
 | Coda Harness | `packages/harness`（前端包，含 `src/remote/` 远程侧边栏、`src/acp/` 外部 ACP 内核与 `src/cc/` 远程 Claude Code、Codex 与 Antigravity 会话视图）、`crates/codaHarness`（后端：`harnessSpec`、目录校验、`remote/` 远程 VPS 中枢与 `acp/` 外部 ACP 中枢（`agy` / `dsh`）、`codex/` 本机 Codex 中枢，`assets/dsh/` 内嵌「Coda 模型路由」插件）；CLI 形态在 codacli 仓库（由 `apps/desktop/shell/scripts/{cliRelease,packCli}.ts` 打包分发） | 宿主中的常驻部分：`/api/agent/*`（内置 Agent，Work 画布浮窗也用）、`crates/codaRuntime/src/routes/harnessRemote/`（`/api/harness/remote/*`，仅 `harness` feature）、`crates/codaRuntime/src/routes/harnessAcp/`（`/api/harness/acp/*` 严格本机路由，含 [Codex 会话操作](../crates/codaHarness/src/codex/hub/actions.rs)，仅 `harness` feature）、`routes/harnessGit.rs`（`/api/harness/git/*`）、`crates/codaRuntime/src/routes/workbench.rs`（通用模块包分发）、前端 `lib/harness.ts` 与 `lib/harnessState.ts` |
@@ -316,7 +320,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ### 7.12 A0：Coda Harness 外部 ACP 内核接入（首期 Antigravity / `agy`）立项摘要
 
-唯一以 [`harnessAcpDesign.md`](./harnessAcpDesign.md) 为准。要点（`A-D1`～`A-D13`、`C-1`～`C-6`）：仅限桌面端 Harness 会话面板；只调用本机未修改的官方 `agy acp` 与公开参数白名单，如实申报 `clientInfo`，凭据零接触，不做模型代理；后端在 `crates/codaHarness/src/acp/`（仅 `harness` feature），子进程由 `coda_core::supervisor` 托管，单条多路复用 NDJSON 事件流 `GET /api/harness/acp/events`；单会话固定绑定单内核，顶栏切换条即时切核，左栏多内核会话合流；`/api/harness/acp/*` 列入 `relayLocalOnly` 与 `pairedLocalOnly` 并过 `guard::strictLocal`。
+唯一以 [`harnessAcpDesign.md`](./harnessAcpDesign.md) 为准。要点（`A-D1`～`A-D13`、`C-1`～`C-6`）：内核运行在桌面端，原生客户端按[可信接力规则](./iosNativeDesign.md)操作 Harness 会话；只调用本机未修改的官方 `agy acp` 与公开参数白名单，如实申报 `clientInfo`，凭据零接触，不做模型代理；后端在 `crates/codaHarness/src/acp/`（仅 `harness` feature），子进程由 `coda_core::supervisor` 托管，单条多路复用 NDJSON 事件流 `GET /api/harness/acp/events`；单会话固定绑定单内核，顶栏切换条即时切核，左栏多内核会话合流；`/api/harness/acp/*` 列入 `relayLocalOnly` 与 `pairedLocalOnly` 并过 `guard::strictLocal`。
 
 ### 7.13 N0：Coda News 立项摘要
 
@@ -324,7 +328,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ### 7.14 DS0：Coda Harness 本机 DeepSeek Harness 内核接入立项摘要
 
-唯一以 [`harnessDshDesign.md`](./harnessDshDesign.md) 为准。要点（`DS-C1`～`DS-C7`）：仅桌面端 Harness 会话面板；只启动用户自行安装、未修改且在支持版本表内的 `dsh --profile acp`，凭据零接触、不写用户配置，只读 `sessions/` 会话日志；ACP 接入按供应商各建一个中枢，同一组 `/api/harness/acp/*` 路由以 `?vendor=` 区分，能力差异由 `vendorFeatures` 下发；内嵌「Coda 模型路由」插件经覆盖层随本次启动加载，生成请求经回环模型桥转给宿主模型路由；完全访问是 `dsh` 自己的权限预设，须主人亲手选择并确认，Coda 不代答授权。
+唯一以 [`harnessDshDesign.md`](./harnessDshDesign.md) 为准。要点（`DS-C1`～`DS-C7`）：桌面端执行，允许[已批准的原生客户端](./iosNativeDesign.md)交互；只启动用户自行安装、未修改且在支持版本表内的 `dsh --profile acp`，凭据零接触、不写用户配置，只读 `sessions/` 会话日志；ACP 接入按供应商各建一个中枢，同一组 `/api/harness/acp/*` 路由以 `?vendor=` 区分，能力差异由 `vendorFeatures` 下发；内嵌「Coda 模型路由」插件经覆盖层随本次启动加载，生成请求经回环模型桥转给宿主模型路由；完全访问是 `dsh` 自己的权限预设，须主人亲手选择并确认，Coda 不代答授权。
 
 ### 7.15 CD0：Coda 通用原生文档引擎（`codaDocs`）立项摘要
 

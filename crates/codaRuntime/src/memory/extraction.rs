@@ -376,7 +376,7 @@ impl<'a, 'conn> ExtractionTx<'a, 'conn> {
             )?;
             ephemeral::deleteByIds(self.ephTx, &[id.to_owned()])?;
         } else {
-            ephemeral::updateContent(self.ephTx, id, content)?;
+            ephemeral::updateContent(self.ephTx, id, content, self.context.source.as_deref())?;
         }
         Ok(true)
     }

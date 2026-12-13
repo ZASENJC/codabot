@@ -3,6 +3,9 @@ import { getMusicOperationMeta } from "@coda/music";
 
 // 工具的动作与对象：输入框上方的进度和对话里的工具行共用，三种状态的文案由它们拼出。
 const toolActions: Record<string, [verb: string, object: string]> = {
+  harnessProject: ["查看", "Harness 工程"],
+  news: ["查阅", "Coda News"],
+  localKernel: ["使用", "本机内核"],
   [harnessTools.list]: ["查看", "最近工程"],
   [harnessTools.open]: ["打开", "Work"],
   [harnessTools.workbench]: ["操作", "工作台"],

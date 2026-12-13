@@ -2,6 +2,8 @@
 #![allow(non_snake_case, non_upper_case_globals)]
 
 mod fork;
+#[cfg(target_os = "ios")]
+pub(crate) mod ios;
 mod legacy;
 mod native;
 mod pending;
@@ -303,6 +305,62 @@ impl History {
         self.writable()?;
         legacy::audit(&self.tree, &self.workspace)
     }
+    /// 只能在离线构建的内存树中保留已验证的消息时间，条目 ID 与父链仍由宿主生成。
+    pub(crate) fn appendSyncRow(&mut self, body:Value, at:&str)->Result<String>{
+        if self.disk.is_some() || DateTime::parse_from_rfc3339(at).is_err(){return Err(invalid);}
+        let mut row=self.hostEntry(body,self.leaf())?;
+        row["timestamp"]=json!(at);
+        self.appendLineInner(&row.to_string(),0,false,None)
+    }
+
+    pub(crate) fn beginSyncBranch(&mut self, before: Option<&str>) -> Result<()> {
+        if self.disk.is_some() {
+            return Err(invalid);
+        }
+        let view = self.work()?;
+        let (model, thinking) = view.lastSelection(self.leaf())?;
+        let branch = view.branch(self.leaf())?;
+        let cut = match before {
+            Some(id) => branch
+                .iter()
+                .position(|row| row["id"] == id)
+                .ok_or(invalid)?,
+            None => 0,
+        };
+        if view.appliedAfter(&branch[cut..])
+            || view
+                .sessionGoal(self.leaf())?
+                .is_some_and(|g| !g.status.isTerminal())
+        {
+            return Err(KernelError("TOOL_RECOVERY_REQUIRED"));
+        }
+        let parent = branch.get(cut).and_then(|r| r["parentId"].as_str());
+        // 不能让回退选中的前缀带回一个已结束的会话目标。
+        if parent.is_some()
+            && view
+                .sessionGoal(parent)?
+                .is_some_and(|g| !g.status.isTerminal())
+        {
+            return Err(KernelError("TOOL_RECOVERY_REQUIRED"));
+        }
+        self.select(parent.map(Selection::Entry).unwrap_or(Selection::Root))?;
+        if let Some(id) = model {
+            self.appendHostDeferred(
+                json!({"type":"model_change","provider":"newApi","modelId":id}),
+            )?;
+            self.appendHostDeferred(json!({"type":"custom","customType":"codaReasoning","data":{"thinkingLevel":thinking}}))?;
+        }
+        Ok(())
+    }
+
+    /// 与普通写入持有同一 owner 锁。批量构造在内存里完成，通过完整审计后一次 CAS 发布。
+    pub(crate) fn mergeMessages(&mut self, edit:impl FnOnce(&mut Self)->Result<()>)->Result<()>{
+        self.requireResolved()?;
+        let mut draft=Self::resumeMemory(&self.workspace,self.bytes()?,Selection::Last)?;
+        edit(&mut draft)?;
+        self.commit(draft.bytes,Selection::Last)
+    }
+
     pub fn rename(&mut self, name: &str) -> Result<()> {
         let row = work::renameRow(&uid(), self.leaf(), &now(), name)?;
         self.appendLine(&row, self.reserved()).map(|_| ())
@@ -385,6 +443,15 @@ impl History {
 
     /// 仅用户行被接收后保留新叶。早退时在旧叶追加模型行，使重新打开仍指向原分支。
     pub fn finishResend(&mut self, accepted: bool, provider: &str, modelId: &str) -> Result<()> {
+        self.completeResend(accepted, json!({"type":"model_change","provider":provider,"modelId":modelId}))
+    }
+
+    #[cfg(feature = "harness")]
+    pub(crate) fn finishLocalResend(&mut self, accepted: bool) -> Result<()> {
+        self.completeResend(accepted, json!({"type":"custom","customType":"codaResendRollback"}))
+    }
+
+    fn completeResend(&mut self, accepted: bool, rollback: Value) -> Result<()> {
         self.writable()?;
         let (old, marker) = self
             .resend
@@ -395,10 +462,7 @@ impl History {
                 .as_ref()
                 .is_some_and(|m| Some(m.anchorId()) == self.leaf())
         {
-            let mut row = self.hostEntry(
-                json!({"type":"model_change","provider":provider,"modelId":modelId}),
-                Some(old),
-            )?;
+            let mut row = self.hostEntry(rollback, Some(old))?;
             let mut line = row.to_string();
             if let Some(marker) = marker {
                 row["id"] = json!(marker.anchorId());

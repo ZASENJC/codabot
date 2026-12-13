@@ -46,6 +46,7 @@
 </template>
 
 <script setup lang="ts">
+import { clientApi } from "@coda/contracts/clientApi";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { IconSparkles } from "@tabler/icons-vue";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
@@ -192,7 +193,7 @@ async function answer(cancel: boolean) {
   submitting.value = true;
   cancelling.value = cancel;
   try {
-    await botRequest("post", "/api/agent/answer", cancel
+    await botRequest("post", clientApi.agentAnswer.path, cancel
       ? { directory: scope.directory(), callId, skipped: true }
       : { directory: scope.directory(), callId, answer: selected.value, ...(paramFields.value.length ? { values: { ...paramValues.value } } : {}) });
     decided.value = cancel ? "" : selected.value;

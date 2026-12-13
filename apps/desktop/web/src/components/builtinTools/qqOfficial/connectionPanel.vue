@@ -197,6 +197,7 @@
 </template>
 
 <script setup lang="ts">
+import { clientApi } from "@coda/contracts/clientApi";
 import axios from "axios";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { IconX } from "@tabler/icons-vue";
@@ -377,7 +378,7 @@ const missingInboundCoda = computed(() => {
 async function loadCodas() {
   codasLoading.value = true;
   try {
-    const list = await botRequest<{ bots: BotSummary[] }>("get", "/api/bot/list");
+    const list = await botRequest<{ bots: BotSummary[] }>("get", clientApi.botList.path);
     singleCodas.value = list.bots.filter(item => !item.members);
   } catch {
     singleCodas.value = [];
@@ -395,7 +396,7 @@ async function loadModels() {
   modelsLoading.value = true;
   modelsError.value = "";
   try {
-    const { data } = await axios.get<{ code: number; data: CatalogModelItem[]; message?: string }>("/api/ai/models", {
+    const { data } = await axios.get<{ code: number; data: CatalogModelItem[]; message?: string }>(clientApi.aiModels.path, {
       headers: { "Cache-Control": "no-cache", "x-coda-desktop": "1", "x-coda-workspace": "1" },
     });
     if (data.code !== 200 || !Array.isArray(data.data)) {

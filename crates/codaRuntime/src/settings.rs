@@ -13,6 +13,8 @@ use std::{
 };
 use uuid::Uuid;
 
+// Harness 登记项目单独管理。工具只按目标工作区取得范围内的项目，不通过完整设置枚举。
+pub(crate) const harnessProjectKey: &str = "coda.harness.projectList";
 const fileName: &str = "settings.json";
 const readLimit: usize = 16 * 1024 * 1024;
 const lockWait: Duration = Duration::from_secs(10);

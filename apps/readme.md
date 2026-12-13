@@ -6,7 +6,8 @@
 
 | 目录 | 定位 | 运行时与职责 | 说明文档 |
 | --- | --- | --- | --- |
-| `desktop/` | 客户端核心 | Tauri 2 单 Rust 桌面外壳、全端统一 Vue 3 前端、Android 进程内单 Rust 客户端与本地更新测试服 | [desktop/readme.md](./desktop/readme.md) |
+| `desktop/` | 客户端核心 | Tauri 2 单 Rust 桌面外壳、桌面、Android 与 Web 共用 Vue 3 前端、Android 进程内单 Rust 客户端与本地更新测试服 | [desktop/readme.md](./desktop/readme.md) |
+| `ios/` | 原生 iOS / iPadOS | Swift / UIKit、Rust 本机 Bot、四个接力模块、独立签名和本地导出 | [ios/readme.md](./ios/readme.md) |
 | `lite/` | 线上 Web 核心 | 线上 Web 后端（OIDC BFF + R2 24h 生成结果中继）及容器编排 | [lite/readme.md](./lite/readme.md) |
 | `relay/` | 跨端接力中继 | Cloudflare Worker + Durable Object（仅依赖 SSO 验签，不保存工程副本） | [relay/readme.md](./relay/readme.md) |
 | `site/` | 官网与下载分发 | Cloudflare Worker（静态页、语言分流、只读 R2 更新包下载） | [site/readme.md](./site/readme.md) |

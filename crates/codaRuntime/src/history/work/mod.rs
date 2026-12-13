@@ -251,7 +251,7 @@ impl WorkHistory {
                 branch
                     .iter()
                     .rev()
-                    .find(|r| isMessage(r, "assistant"))
+                    .find(|r| modelReply(r))
                     .and_then(|r| r["message"]["model"].as_str())
             })
             .or_else(|| {
@@ -329,13 +329,18 @@ pub fn renameRow(id: &str, parentId: Option<&str>, timestamp: &str, name: &str) 
     Ok(json!({"id":id,"parentId":parentId,"timestamp":timestamp,"type":"sessionInfo","name":normalized}).to_string())
 }
 
-/// 显式模型变更优先。没有变更记录时，页面和回合都取最后一条助理消息。
+// 外部内核的名称不能作为 Coda 模型选择，也不能被群聊或后台任务当作模型 ID。
+fn modelReply(row: &Value) -> bool {
+    isMessage(row, "assistant") && row["message"]["api"] != "botLocalKernel"
+}
+
+/// 显式模型变更优先。没有变更记录时，取最后一条内置内核的助理消息。
 pub(crate) fn modelSelection<'a>(
     branch: &[&'a Value],
 ) -> (Option<&'a Value>, Option<&'a Value>) {
     if let Some(row) = branch.iter().rev().find(|r| r["type"] == "model_change") {
         (row.get("provider"), row.get("modelId"))
-    } else if let Some(row) = branch.iter().rev().find(|r| isMessage(r, "assistant")) {
+    } else if let Some(row) = branch.iter().rev().find(|r| modelReply(r)) {
         let message = &row["message"];
         (message.get("provider"), message.get("model"))
     } else {

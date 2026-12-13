@@ -113,7 +113,7 @@ macOS 系统助手随桌面包构建，构建机需提供 macOS 26+ Speech SDK�
 
 ### 跨平台开发与 Windows 验证
 
-硬性约定见[开发规范](../AGENTS.md)中的“跨平台与桌面发布”。日常开发在 macOS 上进行，Windows、Linux、Android 与之共用 `dev` 一条主线：差异写进平台适配层，由 Windows 测试机验证，不靠分支同步。
+硬性约定见[开发规范](../AGENTS.md)中的“跨平台与桌面发布”。日常开发在 macOS 上进行，Windows、Linux、Android 和原生 iOS 与之共用 `dev` 一条主线：差异写进平台适配层，由 Windows 测试机验证，不靠分支同步。
 
 改动涉及平台分支、`native/`、`installer/`、打包脚本或新依赖时，在 Windows 测试机检出同一提交，依次运行：
 
@@ -128,6 +128,21 @@ bun run build:desktop
 需要验证安装包时再运行 `bun run package:desktop`。编译与打包通过不等于安装、启动和更新已验证；结果按实际情况报告。
 
 根 `appVersion.ts` 解析版本（`appVersion` 环境变量优先，默认取根 `package.json` 的 `version`）；`apps/desktop/shell/tauri.conf.json` 定义应用名与 bundle ID，`apps/desktop/shell/scripts/desktopConfig.ts` 汇总桌面构建配置。 沿用既有 Tauri 的 bundle ID `local.coda.desktop`、签名与安装位置。桌面更新只读写 `stable-<平台>-<架构>-tauri-*`（独立 App 为 `stable-<product>-<平台>-<架构>-tauri-*`）；Electrobun 用户需手动安装 Tauri 版。
+
+### 原生 iOS 构建
+
+原生工程位于 [apps/ios](../apps/ios/readme.md)。从仓库根目录运行，外置 Xcode 可用 `DEVELOPER_DIR` 指向其开发者目录。模拟器使用 Xcode 的本地签名，确保系统能识别应用的钥匙串身份。实际设备安装须使用合法的 Apple 签名和描述文件。
+
+| 目标 | 入口与参数 |
+| --- | --- |
+| 本地产物 | `bun run build:ios` 或 `cargo run --locked -p coda-ios --bin iosRelease --`。缺省 `CODA_IOS_MODE=unsigned`，生成不可直接安装的真机应用 |
+| 联合构建 | 在选择 `macArm64` 的 Coda Bot `selfBuild.ts` 命令中追加 `--ios` 或设置 `CODA_SELF_BUILD_IOS=1`。独立桌面产品不触发 iOS |
+| 签名归档 | 设置 `CODA_IOS_MODE=archive`、`IOS_DEVELOPMENT_TEAM`，使用本机已有的证书和签名配置 |
+| 本地导出 | 设置 `CODA_IOS_MODE=export` 并提供同一团队以及 `IOS_EXPORT_OPTIONS_PLIST`。仅接受本机导出，禁用上传符号和自动改版本 |
+
+输出默认在 `build/ios/outputs/<version>/`。可通过 `CODA_IOS_BUILD_DIR` 选择独立的构建目录。已有同类产物不会覆盖。独立 Cargo 缓存可通过 `CARGO_TARGET_DIR` 指定，联合构建使用 `CODA_IOS_CARGO_TARGET_DIR`。
+
+版本从根版本和统一的 `appVersion` 参数读取。完整版本写入 `codaVersion`，商店显示版本与构建号由它派生。设置中的本版更新从统一更新源读取当前版本说明。iOS 不进入桌面发布清单或上传任务。联合构建原有平台的发布行为仍遵守现有发布参数。
 
 ### 常用命令
 
@@ -485,6 +500,7 @@ apps/
     shell/             Tauri Rust 桌面外壳、构建与发布脚本
     mobile/            Android 客户端
     updateServer/      独立更新文件服务器
+  ios/                 Swift / UIKit 客户端与 coda-ios 静态库，复用根 Cargo workspace
   lite/
     server/            线上 Web 工作台后端（OIDC BFF）
   relay/               跨端接力中继服务（Cloudflare Worker）

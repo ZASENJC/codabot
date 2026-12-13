@@ -293,6 +293,20 @@ impl RemoteHub {
         self.terminals.get(terminalId)?.input(input).await
     }
 
+    /// 可信手机与本机键盘使用独立序号，接管代次由宿主签发。
+    pub async fn deviceInput<P>(
+        &self,
+        terminalId: &str,
+        epoch: uuid::Uuid,
+        input: TerminalInput,
+        permit: impl Fn() -> Option<P> + Send + Sync,
+    ) -> Result<InputAck, RemoteError> {
+        self.terminals
+            .get(terminalId)?
+            .writeInput(input, Some(epoch), permit)
+            .await
+    }
+
     pub async fn resize(&self, terminalId: &str, size: Resize) -> Result<(), RemoteError> {
         self.terminals.get(terminalId)?.resize(size.cols, size.rows).await
     }

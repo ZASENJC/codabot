@@ -188,6 +188,7 @@
 </template>
 
 <script setup lang="ts">
+import { clientApi } from "@coda/contracts/clientApi";
 import axios from "axios";
 import { onActivated, reactive, ref, watch } from "vue";
 import { IconBrain, IconEdit, IconRefresh, IconStar, IconStarFilled, IconTrash } from "@tabler/icons-vue";
@@ -404,7 +405,7 @@ async function clearAllMemories() {
     const { data: docRes } = await axios.get<{
       code: number;
       data: { content: string; revision: string; entries?: number };
-    }>("/api/settings/personalization/get", { params: { document: "memory" }, headers: requestHeaders() });
+    }>(clientApi.settingsPersonalizationGet.path, { params: { document: "memory" }, headers: requestHeaders() });
     if (!docRes.data.content.trim() && !(docRes.data.entries ?? 0)) {
       toast.info("当前没有本地记忆需要清空");
       return;

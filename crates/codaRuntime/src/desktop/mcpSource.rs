@@ -14,7 +14,7 @@ use crate::{
     profile::{Entry, Platform, Profile},
     registry::{
         control::PageControl,
-        mcpSource::{McpCatalog, McpCatalogListing, McpPlugin},
+        mcpSource::{McpCatalog, McpCatalogListing, McpFeatures, McpPlugin},
         mcpTarget::McpTarget,
         skills::{listSkillResources, readSkillResource},
         tools::{executeRuntimeInfo, wrapMcpSchema},
@@ -95,7 +95,12 @@ impl NativeMcpSource {
                 host.plugins.as_ref(),
                 &profile,
                 &conf,
-                host.nativeMedia().is_some(),
+                McpFeatures {
+                    nativeMedia: host.nativeMedia().is_some(),
+                    #[cfg(feature = "harness")]
+                    harnessProjects: host.operationRouter().and_then(|router| router.enter().ok())
+                        .is_some_and(|active| active.target.harnessAvailable()),
+                },
             )
             .await
     }
@@ -109,6 +114,36 @@ impl NativeMcpSource {
             out["pluginError"] = json!(err.message);
         }
         Ok(out)
+    }
+
+    #[cfg(any(feature = "news", feature = "harness"))]
+    async fn moduleTool(
+        &self,
+        call: McpCall<'_>,
+        executor: impl crate::driver::ApprovedExecutor,
+    ) -> Result<Value, String> {
+        use crate::registry::mcpSource::{McpScope, makeMcpApprovedCall};
+        let roots = self.desktop.catalogRoots();
+        let conf = roots.conf().map_err(|e| e.to_string())?;
+        let review = roots
+            .mcpReview(&self.desktop.data, &conf)
+            .map_err(|e| e.to_string())?;
+        let (_guard, approved) = makeMcpApprovedCall(
+            self.catalog.policy().map_err(|e| e.to_string())?,
+            review,
+            call.runTarget(),
+            call.name,
+            call.args,
+            McpScope::Tool(crate::profile::ScienceState::Missing),
+            call.cancel,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        let result = executor
+            .execute(approved, call.cancel.clone(), Arc::new(|_| {}))
+            .await
+            .map_err(|e| e.to_string())?;
+        serde_json::to_value(result).map_err(|e| e.to_string())
     }
 
     async fn executeListed(
@@ -152,6 +187,25 @@ impl NativeMcpSource {
             }
             "switchPanel" | "getDocument" | "openDocument" | "writeDocument" => {
                 self.document(call, listing.workbench).await
+            }
+            #[cfg(feature = "news")]
+            "news" => {
+                let executor = crate::registry::operations::news::News {
+                    router: self.desktop.operationRouter().ok_or("应用操作路由尚未就绪")?,
+                    source: crate::request::RequestSource::Local,
+                };
+                self.moduleTool(call, executor).await
+            }
+            #[cfg(feature = "harness")]
+            "harnessProject" => {
+                use crate::registry::operations::harness::{Project, Scope};
+                let target = call.target.workspace()?;
+                let executor = Project {
+                    router: self.desktop.operationRouter().ok_or("应用操作路由尚未就绪")?,
+                    scope: Scope::Workspace(target.directory),
+                    permit: None,
+                };
+                self.moduleTool(call, executor).await
             }
             "runtimeInfo" => {
                 call.target.workspace()?;
@@ -244,7 +298,14 @@ impl ToolSource for NativeMcpSource {
             listing.bindings.clear();
             // 只有未找到工具属于协议错误。参数和执行错误按 MCP 约定写入工具结果。
             match self
-                .executeListed(&listing, tool, plugin.as_ref(), arguments, &context, &cancel)
+                .executeListed(
+                    &listing,
+                    tool,
+                    plugin.as_ref(),
+                    arguments,
+                    &context,
+                    &cancel,
+                )
                 .await
             {
                 Ok(value) => Ok(crate::mcpServer::toMcpCallToolResult(value)),

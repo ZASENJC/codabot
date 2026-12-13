@@ -1,6 +1,6 @@
 {
   "name": "coda",
-  "version": "0.2.9",
+  "version": "0.3.0",
   "private": true,
   "description": "Coda Bot 是面向个人的 AI 创作助手：与 Coda 对话，或在 Work 工作台用画布和 Agent 完成文本、图片、视频、音频与音乐创作。",
   "author": "ZASENJC <hello@codabot.app>",
@@ -62,6 +62,7 @@
     "build:nodes": "bun -e \"import { rmSync } from '@coda/file'; import { resolve } from 'node:path'; rmSync(resolve('build/nodes'), { recursive: true, force: true });\" && NODE_ENV=production bun run --filter './packages/nodes/*' build",
     "create:ext": "bun packages/extScaffold/create.ts",
     "build:ext": "bun -e \"import { rmSync } from '@coda/file'; import { resolve } from 'node:path'; rmSync(resolve('build/ext'), { recursive: true, force: true });\" && NODE_ENV=production bun run --filter './packages/ext/*' build",
+    "build:ios": "cargo run --locked -p coda-ios --bin iosRelease --",
     "build:desktop": "bun run --cwd apps/desktop/shell build",
     "build:teams": "NODE_ENV=production bun run --filter './packages/teams/*' build",
     "package:desktop": "bun run --cwd apps/desktop/shell package",

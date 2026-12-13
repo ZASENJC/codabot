@@ -1,5 +1,7 @@
 # Coda Harness 远程终端会话视图立项设计（TV0–TV6）
 
+> 本文所述本机守卫约束原始内核、终端与配置路由。经电脑逐台批准的交互会话使用[可信接力专用接口](./iosNativeDesign.md)，不直接访问上述路由。
+
 > 状态（2026-12-10）：TV0–TV5、远程 `agy` 中栏适配与增补 `TV-D14`～`TV-D20`（`TV-D20` 取代 `TV-D7` 的「内容不落本机」）均已合入 `dev`，界面与端到端行为待 Mac / Windows 实机验收；2026-12-11 增补 CLI 内 `/clear`、`/new`、`/resume` 换会话时左栏新起一条（`TV-D21`），待实机验收；TV6（Codex）已接线，真实 VPS 验收待做；落点见 §14。本文只写「在中栏以对话形式查看并操作远程终端里的 Claude Code、Codex 和 `agy`」这一项增量：远程侧边栏、原生 TUI 操控与人机同控以 [`harnessRemoteDesign.md`](./harnessRemoteDesign.md) 为准；中栏内核切换与行样式以 [`harnessAcpDesign.md`](./harnessAcpDesign.md) 为准；视觉以 [`designSystem.md`](./designSystem.md) §11.11 为准。
 
 ## 1. 目标与决策

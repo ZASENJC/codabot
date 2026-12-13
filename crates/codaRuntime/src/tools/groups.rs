@@ -118,6 +118,51 @@ fn allowed(
         .collect())
 }
 
+/// 内部 MCP 通过搜索动态取工具声明，沿用 Bot 身份、实际登记、插件绑定与发送者交集。
+/// 不桥接其他 MCP、记忆写入、跨 Bot 历史、权限连接器或 CLI 本身已有的终端。
+pub(crate) fn kernelModuleTools(
+    profile: &Profile,
+    catalog: &ToolCatalog,
+    bindings: &Bindings,
+    policy: &BotPolicy,
+) -> Result<Vec<Registration>> {
+    let rules = policy.botToolPolicy(Cancellation::new())?;
+    let mut tools = allowed(
+        profile,
+        catalog,
+        bindings,
+        &rules,
+        policy,
+        Cancellation::new(),
+    )?;
+    tools.retain(|tool| match &tool.source {
+        Source::Plugin(id) => !matches!(
+            id.as_str(),
+            "permissionConnector" | "pluginBuilder" | "qqOfficial" | "qqOnebot" | "mailbox"
+        ),
+        Source::Host => {
+            matches!(
+                tool.name(),
+                "news"
+                    | "harnessProject"
+                    | "runtimeInfo"
+                    | "workspaceFiles"
+                    | "listAppOperations"
+                    | "appOperation"
+                    | "listProjects"
+                    | "openInHarness"
+                    | "workbench"
+                    | "switchPanel"
+                    | "getDocument"
+                    | "openDocument"
+                    | "writeDocument"
+            ) || isScienceModuleTool(tool.name())
+        }
+        _ => false,
+    });
+    Ok(tools)
+}
+
 fn snapshot(
     revision: u64,
     mut tools: Vec<Registration>,

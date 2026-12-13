@@ -35,6 +35,8 @@ pub trait McpInjector: Send + Sync {
     fn revoke(&self, grantId: &str);
     /// 该授权下是否调用过读取远端不可信内容的工具（之后该会话的 agy 授权卡标出提示并去掉「总是允许」）。
     fn tainted(&self, grantId: &str) -> bool;
+    /// 只有实际签发本轮 Bot 工具的宿主可以确认这一身份。Harness 及用户同名服务保持独立。
+    fn hasBotGrant(&self, _grantId: &str) -> bool { false }
     /// 注册受控浏览器会话活动回调（由 `AcpHub::setMcpInjector` 调用），缺省忽略。
     fn setBrowserSink(&self, _sink: BrowserActivitySink) {}
 }
