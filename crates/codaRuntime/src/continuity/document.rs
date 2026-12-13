@@ -97,6 +97,29 @@ pub(super) fn hash(value: &impl Serialize) -> String {
     format!("{:x}", hasher.finalize())
 }
 
+/// 仅用于确认双方当前前缀已逐条相等、过去与现在仅附件可用性改变的情况。
+/// 仍保留路径、名称和类型。增量接收、删除和写入校验始终使用含原件摘要的完整修订。
+pub(super) fn referenceHash(lines: &[Line]) -> Option<String> {
+    use std::borrow::Cow;
+    if lines.iter().all(|line| line.files.is_empty()) {
+        return None;
+    }
+    let rows = lines
+        .iter()
+        .map(|line| {
+            if line.files.is_empty() {
+                return Cow::Borrowed(line);
+            }
+            let mut copy = line.clone();
+            for file in &mut copy.files {
+                file.digest.clear();
+            }
+            Cow::Owned(copy)
+        })
+        .collect::<Vec<_>>();
+    Some(hash(&rows))
+}
+
 fn originMap(
     work: &WorkHistory,
     leaf: Option<&str>,
@@ -341,6 +364,7 @@ impl Document {
                     .is_some_and(|s| !validId(s) || self.members.is_none() || line.user)
                 || line.files.iter().any(|a| {
                     !uploadPath(&a.path)
+                        || !a.digest.is_empty() && !validId(&a.digest)
                         || a.name.is_empty()
                         || a.name.encode_utf16().count() > 255
                         || a.name.contains(['\\', '/', '\0'])

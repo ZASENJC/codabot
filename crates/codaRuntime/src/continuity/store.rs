@@ -28,6 +28,8 @@ pub(super) struct Version {
     pub revision: String,
     pub count: usize,
     pub messages: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub references: Option<String>,
     pub missing: BTreeSet<String>,
     pub title: String,
     pub members: Option<Vec<String>>,
@@ -45,6 +47,7 @@ impl Document {
                 .collect(),
             count: self.lines.len(),
             messages: hash(&self.lines),
+            references: referenceHash(&self.lines),
             title: self.name.clone(),
             members: self.members.clone(),
         }
@@ -137,8 +140,16 @@ struct Cached {
     observed: Instant,
     identity: String,
     stamp: FileMeta,
-    assets: BTreeMap<String, FileMeta>,
+    assets: BTreeMap<String, Option<FileMeta>>,
     version: Version,
+}
+
+fn assetStamp(files: &ScopedFiles, path: &str) -> Result<Option<FileMeta>, TurnError> {
+    match files.stat(path) {
+        Ok(stamp) => Ok(Some(stamp)),
+        Err(error) if error.code() == "ENOENT" => Ok(None),
+        Err(error) => Err(turnError(error)),
+    }
 }
 
 fn indexEntry(
@@ -160,18 +171,20 @@ fn indexEntry(
         && item
             .assets
             .iter()
-            .all(|(path, prior)| files.stat(path).is_ok_and(|s| s == *prior))
+            .all(|(path, prior)| assetStamp(&files, path).is_ok_and(|s| s == *prior))
     {
         return Ok(item.version.clone());
     }
     let doc = read(host, dir, reg, file, meta)?;
     let version = doc.version();
     if let Some(stamp) = stamp
-        && version.missing.is_empty()
         && dir.syncStamp(file).as_ref() == Some(&stamp)
         && let Some(assets) = doc
             .paths()
-            .map(|path| files.stat(path).ok().map(|m| (path.to_owned(), m)))
+            .map(|path| {
+                let item = assetStamp(&files, path).ok()?;
+                (item.is_none() == version.missing.contains(path)).then(|| (path.to_owned(), item))
+            })
             .collect::<Option<BTreeMap<_, _>>>()
     {
         host.continuityIndex.0.lock().insert(
@@ -190,9 +203,82 @@ fn indexEntry(
     Ok(version)
 }
 
+/// 旧版列表按会话文件枚举，个别可见单聊没有角色条目。仅认领现有可写的独立对话。
+fn legacySolo(host: &DesktopHost, dir: &HistoryDirectory, file: &str) -> bool {
+    use crate::history::roomMessage::{customGroupMsg, customGroupSummary, customGroupUser};
+    if file.starts_with("sync_") || check(host, file).is_err() || dir.syncStamp(file).is_none() {
+        return false;
+    }
+    let Ok(view) = dir.read(file) else {
+        return false;
+    };
+    let work = &view.work;
+    if view.readonlyReason.is_some()
+        || work.parentSession().is_some()
+        || work.archived()
+        || work.subAgentInfo().is_some()
+        || work.rows().iter().any(|row| {
+            matches!(
+                row["customType"].as_str(),
+                Some(customGroupMsg | customGroupSummary | customGroupUser | "codaSyncOrigin")
+            )
+        })
+    {
+        return false;
+    }
+    let leaf = work.lastLeaf();
+    work.recovery(leaf).is_ok_and(|entries| entries.is_empty())
+        && work.detail(file, leaf).is_ok_and(|detail| {
+            detail["messages"].as_array().is_some_and(|rows| {
+                rows.iter()
+                    .any(|row| row["role"] == "user" || row["role"] == "assistant")
+            })
+        })
+}
+
+fn registerLegacy(
+    host: &DesktopHost,
+    dir: &HistoryDirectory,
+    reg: BotRegistry,
+    removed: &BTreeSet<String>,
+) -> Result<BotRegistry, TurnError> {
+    let candidates = crate::desktop::reads::candidateFiles(host.botsDir())?
+        .into_iter()
+        .filter(|file| {
+            !reg.bots.contains_key(file) && !removed.contains(&crate::botIdentity::storeId(file))
+        })
+        .filter(|file| legacySolo(host, dir, file))
+        .collect::<Vec<_>>();
+    if candidates.is_empty() {
+        return Ok(reg);
+    }
+    // 在登记锁内重读候选项，不能覆盖并发创建的角色，也不恢复删除后的条目。
+    let (_, current) = host.botRegistry().update(|_, _, registry| {
+        for file in candidates {
+            let id = crate::botIdentity::storeId(&file);
+            if !registry
+                .bots
+                .keys()
+                .any(|known| crate::botIdentity::storeId(known) == id)
+                && legacySolo(host, dir, &file)
+            {
+                registry.bots.insert(file, BotMeta::default());
+            }
+        }
+        Ok(())
+    })?;
+    Ok(current)
+}
+
 pub(super) fn index(host: &DesktopHost) -> Result<Inventory, TurnError> {
-    let instance = instance(host)?;
-    let reg = host.botRegistry().read()?;
+    let (primaryFile, reg) = host.botRegistry().ensureDefaultBot(|home| {
+        host.createBotSessionSync(home, registry::defaultCodaName(), None)
+    })?;
+    let dir = host.openSessionsDirectorySync(host.botsDir())?;
+    let instance = hash(&(
+        &primaryFile,
+        dir.syncIdentity(&primaryFile).map_err(turnError)?,
+    ));
     let data = storage(host.dataDir())?;
     data.mkdir("removed", true).map_err(turnError)?;
     let removed = data
@@ -202,7 +288,7 @@ pub(super) fn index(host: &DesktopHost) -> Result<Inventory, TurnError> {
         .filter_map(|f| f.name.strip_prefix(&instance).map(str::to_owned))
         .filter(|k| validKey(k))
         .collect();
-    let dir = host.openSessionsDirectorySync(host.botsDir())?;
+    let reg = registerLegacy(host, &dir, reg, &removed)?;
     let mut result = Index::new();
     host.continuityIndex
         .0

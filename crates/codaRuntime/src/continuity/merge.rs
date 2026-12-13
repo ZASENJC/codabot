@@ -203,6 +203,10 @@ impl Pair<'_> {
                 }
                 continue;
             }
+            // 已丢失的旧附件仅带引用。接收端也要确认本机没有同名文件，不能拿其他内容填补。
+            if file.digest.is_empty() {
+                continue;
+            }
             let bytes = self
                 .send(
                     from,
@@ -248,7 +252,11 @@ impl Pair<'_> {
         key: &str,
         missing: &Version,
         other: &Version,
-    ) -> Result<(), TurnError> {
+    ) -> Result<bool, TurnError> {
+        if missing.missing.is_subset(&other.missing) {
+            return Ok(false);
+        }
+        let mut restored = false;
         let from = match to {
             Side::Desktop => Side::Phone,
             Side::Phone => Side::Desktop,
@@ -286,8 +294,9 @@ impl Pair<'_> {
                 },
             )
             .await?;
+            restored = true;
         }
-        Ok(())
+        Ok(restored)
     }
 
     async fn reconcile(
@@ -302,6 +311,9 @@ impl Pair<'_> {
         if phone == desktop {
             return Ok((phone.cloned(), false));
         }
+        // 旧游标不含原件可用性辅助证明。删除和单边传递仍以完整修订为准。
+        let unchanged =
+            |current: &Version| base.is_some_and(|prior| prior.revision == current.revision);
         match (phone, desktop) {
             (Some(v), None) | (None, Some(v)) => {
                 let (from, to) = if phone.is_some() {
@@ -309,7 +321,7 @@ impl Pair<'_> {
                 } else {
                     (Side::Desktop, Side::Phone)
                 };
-                if base == Some(v)
+                if unchanged(v)
                     && key != primary
                     && let Some(other) = deletion
                 {
@@ -330,14 +342,14 @@ impl Pair<'_> {
                 Ok((Some(v.clone()), base.is_some()))
             }
             (Some(left), Some(right)) => {
-                if base == Some(left)
+                if unchanged(left)
                     && self
                         .forward(key, Side::Phone, left, right, (instances.1, instances.0))
                         .await?
                 {
                     return Ok((Some(right.clone()), false));
                 }
-                if base == Some(right)
+                if unchanged(right)
                     && self
                         .forward(key, Side::Desktop, right, left, instances)
                         .await?
@@ -346,9 +358,27 @@ impl Pair<'_> {
                 }
                 let local = self.view(Side::Phone, key, left).await?;
                 let remote = self.view(Side::Desktop, key, right).await?;
-                let (next, conflict) = if base == Some(right) {
+                let files = local
+                    .lines
+                    .iter()
+                    .flat_map(|line| &line.files)
+                    .map(|file| (&file.path, &file.digest))
+                    .collect::<BTreeMap<_, _>>();
+                if remote
+                    .lines
+                    .iter()
+                    .flat_map(|line| &line.files)
+                    .any(|file| {
+                        files
+                            .get(&file.path)
+                            .is_some_and(|digest| **digest != file.digest)
+                    })
+                {
+                    return Err(stale());
+                }
+                let (next, conflict) = if unchanged(right) {
                     (local.clone(), false)
-                } else if base == Some(left) {
+                } else if unchanged(left) {
                     (remote.clone(), false)
                 } else if let Some(merged) = merge(&local, &remote, base) {
                     (merged, false)
@@ -395,10 +425,14 @@ impl Pair<'_> {
 fn merge(phone: &Document, desktop: &Document, base: Option<&Version>) -> Option<Document> {
     let mut next = desktop.clone();
     if let Some(base) = base {
-        for doc in [phone, desktop] {
-            if hash(&doc.lines.get(..base.count)?) != base.messages {
-                return None;
-            }
+        let prefix = phone.lines.get(..base.count)?;
+        if prefix != desktop.lines.get(..base.count)? {
+            return None;
+        }
+        if hash(&prefix) != base.messages
+            && (base.references.is_none() || referenceHash(prefix) != base.references)
+        {
+            return None;
         }
         if desktop.name == base.title {
             next.name = phone.name.clone();
@@ -562,18 +596,14 @@ pub(crate) async fn synchronize(
         };
         // 单个角色的文件损坏或并发改动只挂起该项。鉴权失效、限流及断线仍终止整个连接。
         let result: Result<_, TurnError> = async {
-            if p.as_ref().is_some_and(|v| !v.missing.is_empty())
-                || d.as_ref().is_some_and(|v| !v.missing.is_empty())
-            {
-                if let (Some(left), Some(right)) = (&p, &d) {
-                    if !left.missing.is_empty() {
-                        pair.repair(Side::Phone, &key, left, right).await?;
-                    }
-                    if !right.missing.is_empty() {
-                        pair.repair(Side::Desktop, &key, right, left).await?;
-                    }
+            if let (Some(left), Some(right)) = (&p, &d) {
+                // 补齐原件会改变版本，不能用补齐前的摘要确认。双方都没有原件时仍可正常合并文字。
+                let phoneRepaired = pair.repair(Side::Phone, &key, left, right).await?;
+                let desktopRepaired = pair.repair(Side::Desktop, &key, right, left).await?;
+                if phoneRepaired || desktopRepaired {
+                    changedKeys.push(key.clone());
+                    return Err(stale());
                 }
-                return Err(stale());
             }
             let (version, conflict) = pair
                 .reconcile(
@@ -651,6 +681,14 @@ pub(crate) async fn synchronize(
         changed: changedKeys.len() as i64,
         pending: pendingKeys.len() as i64,
         total: saved.len() as i64,
+        missing_attachments: Some(
+            saved
+                .values()
+                .flatten()
+                .flat_map(|v| &v.missing)
+                .collect::<BTreeSet<_>>()
+                .len() as i64
+        ),
         conflicts,
         changed_keys: changedKeys,
         pending_keys: pendingKeys

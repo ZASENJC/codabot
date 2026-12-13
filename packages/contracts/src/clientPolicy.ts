@@ -47,7 +47,7 @@ const clientBotRevision = z.strictObject({
 
 const clientBotSync = z.strictObject({
   changed: z.int(), pending: z.int(), total: z.int(), conflicts: z.int(),
-  changedKeys: z.array(z.string()), pendingKeys: z.array(z.string()),
+  changedKeys: z.array(z.string()), pendingKeys: z.array(z.string()), missingAttachments: z.int().optional(),
 }).meta({ id: "ClientBotSync" });
 const clientKernelChoice = z.strictObject({
   key: z.string(), name: z.string(), image: z.boolean().optional(), audio: z.boolean().optional(),

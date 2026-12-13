@@ -210,22 +210,7 @@ fn groupRunning(host: &DesktopHost, file: &str, group: bool) -> bool {
     }
 }
 
-fn buildListCards(
-    host: &DesktopHost,
-    home: &Path,
-    client: &str,
-    reg: &Value,
-    paired: bool,
-) -> Result<Vec<Value>, TurnError> {
-    let files = ScopedFiles::openUnleased(home).map_err(turnError)?;
-    let workbench = matches!(host.workbench().map_err(turnError)?, Workbench::Enabled);
-    let dir = HistoryDirectory::open(
-        home.to_str()
-            .ok_or_else(|| TurnError::bad("工作目录无效"))?,
-        ".agent/sessions",
-        client,
-    )
-    .map_err(turnError)?;
+pub(crate) fn candidateFiles(home: &Path) -> Result<Vec<String>, TurnError> {
     // 与 HistoryDirectory::list 一致，仅枚举候选名，实际历史按授权能力读取；目录读锁会等待所有活跃子文件。
     let mut entries = Vec::new();
     match std::fs::read_dir(home.join(".agent/sessions")) {
@@ -248,6 +233,26 @@ fn buildListCards(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(turnError(e)),
     }
+    Ok(entries)
+}
+
+fn buildListCards(
+    host: &DesktopHost,
+    home: &Path,
+    client: &str,
+    reg: &Value,
+    paired: bool,
+) -> Result<Vec<Value>, TurnError> {
+    let files = ScopedFiles::openUnleased(home).map_err(turnError)?;
+    let workbench = matches!(host.workbench().map_err(turnError)?, Workbench::Enabled);
+    let dir = HistoryDirectory::open(
+        home.to_str()
+            .ok_or_else(|| TurnError::bad("工作目录无效"))?,
+        ".agent/sessions",
+        client,
+    )
+    .map_err(turnError)?;
+    let entries = candidateFiles(home)?;
     let names = entries.iter()
         .filter(|file| reg["bots"][file.as_str()].is_object())
         .map(String::as_str)

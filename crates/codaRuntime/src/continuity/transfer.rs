@@ -149,10 +149,20 @@ fn run(
         } => {
             let mut doc = store::snapshot(host, &key, &revision)?;
             if let Some(path) = path {
-                if prefix.is_some() || !doc.paths().any(|p| p == path) {
+                let item = doc
+                    .lines
+                    .iter()
+                    .flat_map(|line| &line.files)
+                    .find(|file| file.path == path)
+                    .ok_or_else(invalid)?;
+                if prefix.is_some() || item.digest.is_empty() {
                     return Err(invalid());
                 }
-                return fileStore(host)?.read(&path, maxAsset).map_err(turnError);
+                let bytes = fileStore(host)?.read(&path, maxAsset).map_err(turnError)?;
+                if digest(&bytes) != item.digest {
+                    return Err(store::stale());
+                }
+                return Ok(bytes);
             }
             if let Some(prefix) = prefix {
                 let count = prefix.count;
@@ -260,6 +270,12 @@ fn run(
             }
             let files = fileStore(host)?;
             for item in doc.lines.iter().flat_map(|l| &l.files) {
+                if item.digest.is_empty() {
+                    if files.stat(&item.path).is_err_and(|e| e.code() == "ENOENT") {
+                        continue;
+                    }
+                    return Err(store::stale());
+                }
                 let bytes = files.read(&item.path, maxAsset).map_err(turnError)?;
                 if bytes.is_empty() || digest(&bytes) != item.digest {
                     return Err(invalid());

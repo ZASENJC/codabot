@@ -167,6 +167,7 @@ struct ClientBotSync: Codable {
     var conflicts: Int
     var changedKeys: [String]
     var pendingKeys: [String]
+    var missingAttachments: Int? = nil
 }
 
 struct ClientKernelChoice: Codable {

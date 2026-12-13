@@ -123,6 +123,7 @@ final class BotContinuity {
             let label: String
             if result.pending > 0 { label = "\(result.pending) 个对话待同步" }
             else if result.conflicts > 0 { label = "已合并，保留 \(result.conflicts) 个冲突副本" }
+            else if let missing = result.missingAttachments, missing > 0 { label = "对话已同步 · \(missing) 个附件缺少原件" }
             else { label = "已同步 · \(Date().formatted(date: .omitted, time: .shortened))" }
             update(label, ready: true, changedKeys: result.changedKeys)
             return result

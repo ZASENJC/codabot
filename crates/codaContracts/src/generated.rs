@@ -478,6 +478,11 @@ pub struct ClientBotSync {
     #[serde(rename = "changedKeys")]
     pub changed_keys: ::std::vec::Vec<::std::string::String>,
     pub conflicts: i64,
+    #[serde(
+        rename = "missingAttachments",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub missing_attachments: ::std::option::Option<i64>,
     pub pending: i64,
     #[serde(rename = "pendingKeys")]
     pub pending_keys: ::std::vec::Vec<::std::string::String>,
