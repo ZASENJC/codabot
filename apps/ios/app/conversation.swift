@@ -87,69 +87,57 @@ struct Line {
     }
 }
 
-extension String {
-    func renderedMarkdown(font: UIFont) -> NSAttributedString {
-        let result = NSMutableAttributedString()
-        let components = self.components(separatedBy: String(repeating: "\u{60}", count: 3))
-        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: UIColor.label]
-        for (index, part) in components.enumerated() {
-            if !index.isMultiple(of: 2) {
-                let code = part.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
-                let content = code.count > 1 && code[0].count < 30 ? String(code[1]) : part
-                result.append(NSAttributedString(string: content, attributes: [
-                    .font: UIFont.monospacedSystemFont(ofSize: font.pointSize * 0.87, weight: .regular),
-                    .foregroundColor: UIColor.label, .backgroundColor: UIColor.secondarySystemFill
-                ]))
-            } else if let parsed = try? AttributedString(markdown: part, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) {
-                let text = NSMutableAttributedString(attributedString: NSAttributedString(parsed))
-                let all = NSRange(location: 0, length: text.length)
-                text.addAttributes(attrs, range: all)
-                text.enumerateAttribute(.inlinePresentationIntent, in: all) { value, range, _ in
-                    guard let value = value as? NSNumber else { return }
-                    let intent = InlinePresentationIntent(rawValue: value.uintValue)
-                    if intent.contains(.code) {
-                        text.addAttribute(.font, value: UIFont.monospacedSystemFont(ofSize: font.pointSize * 0.9, weight: .regular), range: range)
-                    } else if intent.contains(.stronglyEmphasized) {
-                        text.addAttribute(.font, value: UIFont.boldSystemFont(ofSize: font.pointSize), range: range)
-                    }
-                }
-                text.enumerateAttribute(.link, in: all) { value, range, _ in
-                    guard let url = value as? URL, ["https", "http"].contains(url.scheme?.lowercased() ?? "") else {
-                        text.removeAttribute(.link, range: range)
-                        return
-                    }
-                }
-                result.append(text)
-            } else {
-                result.append(NSAttributedString(string: part, attributes: attrs))
-            }
-        }
-        return result
+private extension Line {
+    var markdownSource: String? {
+        guard question == nil, file == nil, !text.isEmpty,
+              ["user", "assistant", "text", "member"].contains(role) else { return nil }
+        return text
     }
 }
 
 private final class Bubble: UITableViewCell, UITextViewDelegate {
-    var removeMessage: (() -> Void)? {
-        didSet {
-            let actions = removeMessage.map { remove in
-                [UIAccessibilityCustomAction(name: "删除消息") { _ in remove(); return true }]
-            }
-            accessibilityCustomActions = actions
-            body.accessibilityCustomActions = actions
+    var removeMessage: (() -> Void)? { didSet { updateMenu() } }
+    var showReference: (() -> Void)?
+    private var source: String?
+    private var messageID: String?
+
+    private func updateMenu() {
+        var actions: [UIAccessibilityCustomAction] = []
+        if let source {
+            actions.append(UIAccessibilityCustomAction(name: "复制 Markdown") { _ in Self.copyMarkdown(source); return true })
         }
+        if let removeMessage {
+            actions.append(UIAccessibilityCustomAction(name: "删除消息") { _ in removeMessage(); return true })
+        }
+        accessibilityCustomActions = actions
+        body.setActions(actions)
     }
 
-    // 长按正文时保留系统的复制与选取操作。
+    static func copyMarkdown(_ text: String) {
+        UIPasteboard.general.string = text
+        TouchFeedback.play(.success)
+        UIAccessibility.post(notification: .announcement, argument: "Markdown 已复制")
+    }
+
+    static func actions(source: String?, remove: (() -> Void)?) -> [UIMenuElement] {
+        var actions: [UIMenuElement] = []
+        if let source {
+            actions.append(UIAction(title: "复制 Markdown", image: icon("doc.on.doc")) { _ in copyMarkdown(source) })
+        }
+        if let remove {
+            actions.append(UIAction(title: "删除消息", image: icon("trash"), attributes: .destructive) { _ in remove() })
+        }
+        return actions
+    }
+
     func textView(_ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
-        guard let removeMessage else { return nil }
-        return UIMenu(children: suggestedActions + [Self.deleteAction(removeMessage)])
+        let extra = Self.actions(source: source, remove: removeMessage)
+        return extra.isEmpty ? nil : UIMenu(children: suggestedActions + extra)
     }
 
-    static func deleteAction(_ remove: @escaping () -> Void) -> UIAction {
-        UIAction(title: "删除消息", image: icon("trash"), attributes: .destructive) { _ in remove() }
-    }
+    @objc private func locateReference() { showReference?() }
 
-    private let body = UITextView()
+    private let body = MarkdownBody()
     private let label = UILabel()
     private let note = UILabel()
     private let badge = UIImageView()
@@ -175,14 +163,7 @@ private final class Bubble: UITableViewCell, UITextViewDelegate {
             item.numberOfLines = 2
             item.adjustsFontForContentSizeCategory = true
         }
-        body.isScrollEnabled = false
-        body.isEditable = false
-        body.delegate = self
-        body.adjustsFontForContentSizeCategory = true
-        body.textContainer.lineFragmentPadding = 0
-        body.textContainerInset = .zero
-        body.backgroundColor = .clear
-        body.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        note.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(locateReference)))
         stack.axis = .vertical
         stack.spacing = 4
         stack.addArrangedSubview(label)
@@ -241,8 +222,11 @@ private final class Bubble: UITableViewCell, UITextViewDelegate {
         note.textColor = contrast
         label.text = line.name
         label.isHidden = line.name.isEmpty
-        let caption = [line.note.nilIfEmpty, restriction].compactMap { $0 }.joined(separator: " · ")
-        note.text = caption.nilIfEmpty ?? (line.reference != nil ? "查看引用" : nil)
+        if line.reference?.nilIfEmpty != nil {
+            note.text = MessageMarkdown.preview(line.note).nilIfEmpty ?? "查看引用"
+        } else {
+            note.text = [line.note.nilIfEmpty, restriction].compactMap { $0 }.joined(separator: " · ").nilIfEmpty
+        }
         note.isHidden = note.text == nil
         badge.isHidden = mine || secondary || line.question != nil || line.file != nil || error
         portraitId = badge.isHidden ? nil : (line.avatar ?? defaultAvatar)
@@ -252,24 +236,29 @@ private final class Bubble: UITableViewCell, UITextViewDelegate {
             } ?? roleImage(name) ?? ClientProduct.bot.logo
         } else { badge.image = nil }
         leading.constant = badge.isHidden ? 16 : 52
-        glass.isUserInteractionEnabled = !action && line.reference == nil
-        body.isSelectable = !action
-        let font = UIFont.preferredFont(forTextStyle: secondary ? .footnote : .body)
+        glass.isUserInteractionEnabled = !action
+        note.isUserInteractionEnabled = showReference != nil
+        note.accessibilityTraits = showReference == nil ? .staticText : .button
+        note.accessibilityHint = showReference == nil ? nil : "在对话中定位引用"
+        let font = UIFont.preferredFont(forTextStyle: secondary ? .footnote : .body, compatibleWith: traitCollection)
         let key = line.role + "\u{0}" + line.text
-        if rendered != key || fontSize != font.pointSize {
-            let text: NSAttributedString
-            if mine || action || error || secondary {
-                text = NSAttributedString(string: line.text, attributes: [
-                    .font: font, .foregroundColor: mine ? UIColor.white : error ? UIColor.systemRed : secondary ? UIColor.secondaryLabel : UIColor.label
-                ])
-            } else { text = line.text.renderedMarkdown(font: font) }
-            body.attributedText = text
+        let reset = messageID != line.id
+        if reset || rendered != key || fontSize != font.pointSize {
+            let blocks: [MessageMarkdown.Block]
+            source = line.markdownSource
+            if let source {
+                blocks = MessageMarkdown(font: font, mine: mine).blocks(source)
+            } else {
+                let ink: UIColor = mine ? .white : error ? .systemRed : secondary ? .secondaryLabel : .label
+                blocks = [.init(kind: .prose, text: NSAttributedString(string: line.text, attributes: [.font: font, .foregroundColor: ink]))]
+            }
+            body.apply(blocks, mine: mine, selectable: !action, delegate: self, reset: reset)
             rendered = key
+            messageID = line.id
             fontSize = font.pointSize
+            updateMenu()
         }
-        let limit = CGSize(width: 592, height: CGFloat.greatestFiniteMagnitude)
-        let measured = body.attributedText.boundingRect(with: limit, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
-        let width = max(measured.width, label.isHidden ? 0 : label.intrinsicContentSize.width,
+        let width = max(body.preferredWidth, label.isHidden ? 0 : label.intrinsicContentSize.width,
                         note.isHidden ? 0 : note.intrinsicContentSize.width)
         idealWidth = min(620, max(44, ceil(width) + 30))
         measure(contentView.bounds.width)
@@ -280,8 +269,7 @@ private final class Bubble: UITableViewCell, UITextViewDelegate {
     private func measure(_ available: CGFloat) {
         let width = min(idealWidth, floor(0.78 * max(100, available)))
         fit.constant = width
-        let textSize = body.sizeThatFits(CGSize(width: width - 28, height: CGFloat.greatestFiniteMagnitude))
-        textHeight.constant = max(20, ceil(textSize.height))
+        textHeight.constant = max(20, body.height(for: width - 28))
     }
     override func systemLayoutSizeFitting(_ targetSize: CGSize, withHorizontalFittingPriority horizontal: UILayoutPriority,
                                           verticalFittingPriority vertical: UILayoutPriority) -> CGSize {
@@ -356,6 +344,7 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
             page.field.font = .preferredFont(forTextStyle: .body, compatibleWith: page.traitCollection)
             page.placeholder.font = page.field.font
             page.textViewDidChange(page.field)
+            page.table.reloadData()
         }
         placeholder.textColor = .placeholderText
         placeholder.isUserInteractionEnabled = false
@@ -667,6 +656,9 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
               let cell = tableView.dequeueReusableCell(withIdentifier: "bubble", for: indexPath) as? Bubble else { return UITableViewCell() }
         let line = displayed[indexPath.row]
         cell.removeMessage = removalAction(for: line)
+        cell.showReference = line.reference?.nilIfEmpty.map { reference in
+            { [weak self] in self?.locateReference(reference) }
+        }
         cell.apply(line, defaultAvatar: displayedAvatar, portraits: portraits, restriction: line.question.flatMap(questionRestriction))
         return cell
     }
@@ -714,9 +706,12 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
 
     func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath,
                    point: CGPoint) -> UIContextMenuConfiguration? {
-        guard displayed.indices.contains(indexPath.row), let remove = removalAction(for: displayed[indexPath.row]) else { return nil }
+        guard displayed.indices.contains(indexPath.row) else { return nil }
+        let line = displayed[indexPath.row]
+        let extra = Bubble.actions(source: line.markdownSource, remove: removalAction(for: line))
+        guard !extra.isEmpty else { return nil }
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { actions in
-            UIMenu(children: actions + [Bubble.deleteAction(remove)])
+            UIMenu(children: actions + extra)
         }
     }
 
@@ -725,10 +720,13 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         let line = displayed[indexPath.row]
         if let file = line.file { TouchFeedback.play(.tap); openFile(file) }
         else if let q = line.question { openQuestion(q) }
-        else if let reference = line.reference, let index = displayed.firstIndex(where: { $0.id == reference }) {
-            TouchFeedback.play(.selection)
-            tableView.scrollToRow(at: IndexPath(row: index, section: 0), at: .middle, animated: true)
-        }
+        else if let reference = line.reference { locateReference(reference) }
+    }
+
+    private func locateReference(_ reference: String) {
+        guard !reference.isEmpty, let index = displayed.firstIndex(where: { $0.id == reference }) else { return }
+        TouchFeedback.play(.selection)
+        table.scrollToRow(at: IndexPath(row: index, section: 0), at: .middle, animated: true)
     }
 
     private func canAnswer(_ card: Record, context: String) -> Bool {
