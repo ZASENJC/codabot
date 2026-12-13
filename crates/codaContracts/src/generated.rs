@@ -463,6 +463,13 @@ pub struct ApiInventoryShared {
     pub notes: ::std::vec::Vec<::std::string::String>,
     pub sources: ::std::vec::Vec<::std::string::String>,
 }
+#[doc = "`ClientBotRevision`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ClientBotRevision {
+    pub file: ::std::string::String,
+    pub revision: ::std::string::String,
+}
 #[doc = "`ClientBotSync`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -492,6 +499,8 @@ pub struct ClientContracts {
     pub abort_run: AbortRun,
     #[serde(rename = "apiInventory")]
     pub api_inventory: ApiInventory,
+    #[serde(rename = "clientBotRevision")]
+    pub client_bot_revision: ClientBotRevision,
     #[serde(rename = "clientBotSync")]
     pub client_bot_sync: ClientBotSync,
     #[serde(rename = "clientCapabilities")]

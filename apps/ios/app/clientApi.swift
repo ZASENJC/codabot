@@ -51,6 +51,7 @@ struct Endpoint {
 
     static let agentAnswer = Endpoint(method: "POST", path: "/api/agent/answer")
     static let agentGet = Endpoint(method: "GET", path: "/api/agent/get")
+    static let agentMessage = Endpoint(method: "DELETE", path: "/api/agent/message")
     static let agentRename = Endpoint(method: "PATCH", path: "/api/agent/rename")
     static let aiModels = Endpoint(method: "GET", path: "/api/ai/models")
     static let bot = Endpoint(method: "POST", path: "/api/bot")
@@ -71,6 +72,8 @@ struct Endpoint {
     static let botRelayTurn = Endpoint(method: "POST", path: "/api/bot/relay/turn")
     static let botRelayAnswer = Endpoint(method: "POST", path: "/api/bot/relay/answer")
     static let botRelaySnapshot = Endpoint(method: "POST", path: "/api/bot/relay/snapshot")
+    static let botRemove = Endpoint(method: "DELETE", path: "/api/bot/remove")
+    static let botRemovePreview = Endpoint(method: "GET", path: "/api/bot/removePreview")
     static let botState = Endpoint(method: "GET", path: "/api/bot/state")
     static let clientReleaseNotes = Endpoint(method: "GET", path: "/api/client/releaseNotes")
     static let clientCapabilities = Endpoint(method: "GET", path: "/api/client/capabilities")
@@ -142,6 +145,11 @@ struct Endpoint {
     static let workspacesLeaseClaim = Endpoint(method: "POST", path: "/api/workspaces/lease/claim")
     static let workspacesLeaseHeartbeat = Endpoint(method: "POST", path: "/api/workspaces/lease/heartbeat")
     static let workspacesLeaseRelease = Endpoint(method: "POST", path: "/api/workspaces/lease/release")
+}
+
+struct ClientBotRevision: Codable {
+    var file: String
+    var revision: String
 }
 
 struct ClientBotSync: Codable {

@@ -163,7 +163,7 @@ import botProgress from "@/components/bot/botProgress.vue";
 import goalStartDialog from "@/components/bot/goalStartDialog.vue";
 import goalStatusBar from "@/components/bot/goalStatusBar.vue";
 import { isGoalTerminal, maxGoalObjectiveChars, minGoalObjectiveChars } from "@/components/bot/goalDisplay";
-import { findBot, findBotByRef, loadBots, setLiveBotActivity } from "@/components/bot/botState";
+import { confirmMessageRemoval, findBot, findBotByRef, loadBots, setLiveBotActivity } from "@/components/bot/botState";
 import { toolLabel } from "@/components/bot/botToolLabels";
 import { notifyAttention } from "@/lib/notifications";
 import { useAgentScope } from "./scope";
@@ -626,11 +626,16 @@ async function copyMessage(content: string) {
 
 async function deleteMessage(item: AgentMessage) {
   if (locked.value || remoteRunning.value || item.streaming || item.report) return;
+  if (scope.kind === "bot" && (item.entryId || item.replyTo)) {
+    const file = props.sessionFile;
+    if (!await confirmMessageRemoval(Boolean(item.replyTo)) || file !== props.sessionFile || !props.active
+      || locked.value || remoteRunning.value || !messages.value.some(m => m.id === item.id && m.entryId === item.entryId)) return;
+  }
   deletingId.value = item.id;
   try {
     if (item.entryId || item.replyTo) {
       if (!directory || !props.sessionFile) throw new Error("请重新打开对话后再删除");
-      const { data } = await axios.delete<{ code: number; data: AgentConversation; message?: string }>("/api/agent/message", {
+      const { data } = await axios.delete<{ code: number; data: AgentConversation; message?: string }>(clientApi.agentMessage.path, {
         data: {
           directory, sessionFile: props.sessionFile,
           ...(item.replyTo ? { replyTo: item.replyTo } : { entryIds: [item.entryId!] }),

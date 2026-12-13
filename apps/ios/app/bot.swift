@@ -55,11 +55,12 @@ final class BotPage: ConversationPage {
     private var latestSequence = 0
     private var roomMembers: [Record] = []
     private var posting = false
+    private var removing = false
     private weak var sidebarList: ListPage?
     private var room: Bool { current["members"] is [String] }
     var currentFile: String { current.text("file") }
     override var allowAppend: Bool { room && !posting }
-    override var hasInput: Bool { !posting && !importing && dictation == nil && (!field.text.trimmed.isEmpty || !files.isEmpty) }
+    override var hasInput: Bool { !removing && !posting && !importing && dictation == nil && (!field.text.trimmed.isEmpty || !files.isEmpty) }
     private var selectionKey: String { "bot." + (api.device ?? "local") }
 
     init(root: RootTabs, api: API) {
@@ -147,7 +148,7 @@ final class BotPage: ConversationPage {
 
     var handoffKey: String { identity(current) }
     var canHandoff: Bool {
-        !currentFile.isEmpty && !busy && !posting && !importing && attachmentPicker == nil
+        !removing && !currentFile.isEmpty && !busy && !posting && !importing && attachmentPicker == nil
             && dictation == nil && presentedViewController == nil
     }
 
@@ -180,7 +181,7 @@ final class BotPage: ConversationPage {
             syncPending = true
             refreshCurrent = refreshAll || refreshCurrent || changed.contains(handoffKey)
         }
-        guard syncPending, !busy, !posting, !importing, queued.isEmpty, dictation == nil,
+        guard syncPending, !removing, !busy, !posting, !importing, queued.isEmpty, dictation == nil,
               attachmentPicker == nil, presentedViewController == nil, !field.isFirstResponder else { return }
         syncPending = false
         sidebarList?.reload()
@@ -323,7 +324,7 @@ final class BotPage: ConversationPage {
         restoring = performTask { [self] in
             let state = try await api.json(.botState)
             let list = try await api.json(.botList).rows("bots")
-            if fromSync && (generation != context || busy || posting || importing || attachmentPicker != nil || presentedViewController != nil || field.isFirstResponder || dictation != nil) {
+            if fromSync && (generation != context || removing || busy || posting || importing || attachmentPicker != nil || presentedViewController != nil || field.isFirstResponder || dictation != nil) {
                 syncPending = true
                 return
             }
@@ -653,8 +654,144 @@ final class BotPage: ConversationPage {
                 }
             }
         }
+        if !current.flag("isDefault") && canHandoff && canWrite {
+            let token = generation
+            alert.addAction(UIAlertAction(title: room ? "删除群聊" : "删除角色", style: .destructive) { [weak self] _ in
+                guard let self, token == generation, currentFile == file else { return }
+                prepareRemoval(file: file, token: token)
+            })
+        }
         alert.addAction(UIAlertAction(title: "取消", style: .cancel))
         present(alert, animated: true)
+    }
+
+    private var removalNotice: String {
+        "已绑定设备会同步删除。若对端有尚未合并的更改，系统会保留冲突内容。"
+    }
+
+    private func canRemove(file: String, token: UUID) -> Bool {
+        currentFile == file && token == generation && canWrite && !removing && !busy &&
+        !posting && !importing && dictation == nil && queued[file] == nil
+    }
+
+    override func actionsForMessage(_ line: Line) -> UISwipeActionsConfiguration? {
+        let token = generation, file = currentFile
+        guard let target = line.removal, canRemove(file: file, token: token) else { return nil }
+        let action = UIContextualAction(style: .destructive, title: "删除") { [weak self] _, _, complete in
+            complete(false)
+            guard let self, canRemove(file: file, token: token), lines.contains(where: { $0.removal == target }) else { return }
+            var body: Record = ["directory": directory, "sessionFile": file]
+            let hint: String
+            switch target {
+            case .entry(let id):
+                body["entryIds"] = [id]
+                hint = "删除整条消息及其附件引用。"
+            case .reply(let id):
+                body["replyTo"] = id
+                hint = "删除这条提问对应的回复，保留你的原消息。"
+            }
+            confirm("删除这条消息？", hint + removalNotice, button: "删除", destructive: true) { [weak self] in
+                guard let self, canRemove(file: file, token: token), lines.contains(where: { $0.removal == target }) else { return }
+                performTask { [weak self] in
+                    try await self?.removeMessage(body, target: target, file: file, token: token)
+                }
+            }
+        }
+        action.image = icon("trash")
+        let config = UISwipeActionsConfiguration(actions: [action])
+        config.performsFirstActionWithFullSwipe = false
+        return config
+    }
+
+    private func removeMessage(_ body: Record, target: Line.Removal, file: String, token: UUID) async throws {
+        guard canRemove(file: file, token: token), lines.contains(where: { $0.removal == target }) else { return }
+        removing = true
+        updateActions()
+        defer { removing = false; updateActions() }
+        let session = try await api.json(.agentMessage, body)
+        root?.continuity.afterTurn()
+        guard token == generation, file == currentFile else { return }
+        liveTask?.cancel()
+        applyHistory(session)
+        sidebarList?.reload()
+        if room { observe() }
+    }
+
+    private func prepareRemoval(file: String, token: UUID) {
+        performTask { [self] in
+            guard canRemove(file: file, token: token), !current.flag("isDefault") else { return }
+            let list = try await api.json(.botList).rows("bots")
+            guard let selected = list.first(where: { $0.text("file") == file }), !selected.flag("isDefault"),
+                  !selected.flag("running"), canRemove(file: file, token: token) else { return }
+            let preview = try await api.json(.botRemovePreview, query: ["file": file])
+            let data = try JSONSerialization.data(withJSONObject: preview.rows("revisions"))
+            let versions = try JSONDecoder().decode([ClientBotRevision].self, from: data)
+            guard let version = versions.first(where: { $0.file == file }), !version.revision.isEmpty else {
+                throw ServiceError("无法确认会话版本，请更新执行端后重试")
+            }
+            guard canRemove(file: file, token: token) else { return }
+            let memories = preview.rows("memories").filter { $0.text("botFile") == file && !$0.text("id").isEmpty }
+            let skills = preview.rows("skills").filter { $0.text("botFile") == file && !$0.text("slug").isEmpty }
+            let rows = memories.map { Item($0.text("content"), $0.text("why"), symbol: "brain", id: "memory." + $0.text("id")) }
+                + skills.map { Item($0.text("name"), $0.text("description"), symbol: "wand.and.stars", id: "skill." + $0.text("slug")) }
+            if rows.isEmpty {
+                confirmRemoval(selected, revision: version.revision, token: token, retain: [])
+            } else {
+                choose("勾选要保留到全局的记忆与技能", rows: rows, multiple: true, selected: rows.map(\.id)) { [weak self] selection in
+                    self?.confirmRemoval(selected, revision: version.revision, token: token, retain: selection)
+                }
+            }
+        }
+    }
+
+    private func confirmRemoval(_ bot: Record, revision: String, token: UUID, retain: [String]) {
+        let file = bot.text("file")
+        guard canRemove(file: file, token: token), !current.flag("isDefault") else { return }
+        let location = api.device == nil ? "手机" : "电脑"
+        let name = bot.text("name")
+        let retention = retain.isEmpty ? "" : "已选 \(retain.count) 项将保留到\(location)的全局记忆或技能库。"
+        let detail = room ? "会移除\(location)上的群聊记录与定时任务，群成员仍保留。" :
+            "会移除\(location)上的对话、专属目录、定时任务和未保留的私有记忆。"
+        confirm("删除「\(name)」？", detail + retention + removalNotice, button: "删除", destructive: true) { [weak self] in
+            guard let self, canRemove(file: file, token: token), !current.flag("isDefault") else { return }
+            performTask { [weak self] in
+                try await self?.removeRole(bot, file: file, revision: revision, token: token, retain: retain)
+            }
+        }
+    }
+
+    private func removeRole(_ bot: Record, file: String, revision: String, token: UUID, retain: [String]) async throws {
+        let name = bot.text("name")
+        guard canRemove(file: file, token: token) else { return }
+        removing = true
+        updateActions()
+        defer { removing = false; updateActions() }
+        let list = try await api.json(.botList).rows("bots")
+        guard token == generation && file == currentFile else { return }
+        guard let latest = list.first(where: { $0.text("file") == file }), !latest.flag("running"),
+              !latest.flag("isDefault"), latest.text("modified") == bot.text("modified"),
+              latest.text("name") == name else { throw ServiceError("对话已更新，请重新核对后删除") }
+        _ = try await api.json(.botRemove, [
+            "file": file, "expectedRevision": revision,
+            "retainMemoryIds": retain.filter { $0.hasPrefix("memory.") }.map { String($0.dropFirst(7)) },
+            "retainSkills": retain.filter { $0.hasPrefix("skill.") }.map { String($0.dropFirst(6)) }
+        ])
+        draft.removeValue(forKey: file)
+        nativeMenu = nativeMenu.filter { !$0.key.hasPrefix("botLocalKernel." + (api.device ?? "") + "." + file + ".") }
+        root?.continuity.afterTurn()
+        guard token == generation && file == currentFile else { sidebarList?.reload(); return }
+        UserDefaults.standard.removeObject(forKey: kernelKey)
+        generation = UUID()
+        current = [:]
+        canWrite = false
+        liveTask?.cancel()
+        field.text = ""
+        files.removeAll()
+        configureAttachments()
+        hideWelcome()
+        lines = []
+        render()
+        reload()
     }
 
     override var conversationContext: String { generation.uuidString }
@@ -827,9 +964,13 @@ final class BotPage: ConversationPage {
 
     override func updateActions() {
         super.updateActions()
-        modelButton.isEnabled = modelButton.isEnabled && !posting && !importing && dictation == nil
+        if removing {
+            field.isEditable = false
+            send.isEnabled = false
+        }
+        modelButton.isEnabled = modelButton.isEnabled && !removing && !posting && !importing && dictation == nil
         kernelButton?.isEnabled = modelButton.isEnabled
-        paperclip?.isEnabled = canWrite && !posting && !importing && files.count < Attachment.countLimit
+        paperclip?.isEnabled = canWrite && !removing && !posting && !importing && files.count < Attachment.countLimit
     }
 
     func presentAttachmentPicker(_ picker: UIViewController) {

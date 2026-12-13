@@ -296,8 +296,9 @@ async function runAction(command: string) {
     } else if (command === "remove" && !bot.isDefault) {
       const selection = await removeDialogRef.value?.open([bot]);
       if (!selection) return;
-      await botRequest("delete", "/api/bot/remove", {
+      await botRequest("delete", clientApi.botRemove.path, {
         file: bot.file,
+        expectedRevision: selection.revisions[bot.file],
         retainMemoryIds: selection.retainMemoryIdsByBot[bot.file] ?? [],
         retainSkills: selection.retainSkillsByBot[bot.file] ?? [],
       });

@@ -1,6 +1,11 @@
 import UIKit
 
 struct Line {
+    enum Removal: Equatable {
+        case entry(String)
+        case reply(String)
+    }
+    var removal: Removal?
     var id: String
     var role: String
     var name: String
@@ -58,6 +63,16 @@ struct Line {
                 result.append(Line(file.text("name", "附件"), role: "file", file: file))
             }
             if let error = message.text("error").nilIfEmpty { result.append(Line(error, role: "error")) }
+            if let entry = message.text("entryId").nilIfEmpty, ["user", "assistant"].contains(role),
+               message["report"] == nil, !message.flag("statusReply") {
+                var target = Removal.entry(entry)
+                if role == "assistant", group.isEmpty, let reply = message.text("replyTo").nilIfEmpty {
+                    target = .reply(reply)
+                }
+                for i in result.indices where !["question", "tool"].contains(result[i].role) {
+                    result[i].removal = target
+                }
+            }
             return result
         }
     }
@@ -623,6 +638,13 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         let line = displayed[indexPath.row]
         cell.apply(line, defaultAvatar: displayedAvatar, portraits: portraits, restriction: line.question.flatMap(questionRestriction))
         return cell
+    }
+
+    func actionsForMessage(_ line: Line) -> UISwipeActionsConfiguration? { nil }
+
+    func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
+        guard displayed.indices.contains(indexPath.row) else { return nil }
+        return actionsForMessage(displayed[indexPath.row])
     }
 
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {

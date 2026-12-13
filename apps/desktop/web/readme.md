@@ -23,6 +23,8 @@
 
 ## 模块边界
 
+[角色删除](./src/components/bot/botRemoveDialog.vue)在桌面与移动页面共用逐会话版本预览。单聊、群聊的删除确认说明[双向传播范围](../../../docs/botContinuity.md#双向删除)。
+
 「设置 → 设备互联」下的[设备授权](./src/components/harnessRelay.vue)分别展示 Bot 和 Harness 的批准与撤销入口，见[主工作机](../../../docs/botContinuity.md)。
 
 桌面 Bot 单聊的[内核选择器](./src/components/bot/kernelPicker.vue)通过[菜单状态](./src/components/bot/kernelMenu.ts)按当前会话缓存原生选项，经共用对话输入栏发送明确选择，见[单聊本地内核](../../../docs/botLocalKernelsDesign.md)。不依赖 Harness 前端。宿主模块活动沿用[工具名称](./src/components/bot/botToolLabels.ts)和原有授权卡。图片、音频和文件复用消息输入栏和 Bot 上传流程，见[附件输入](../../../docs/botLocalKernelsDesign.md#附件输入)。

@@ -434,6 +434,12 @@ impl Document {
                 }
             }
         }
+        // 纯展示行不改变原生回复合并边界。若原问题已删除，不能把两次回答合并成同一条。
+        let mut afterReply = self.lines[..skip]
+            .iter()
+            .rev()
+            .find(|line| line.source.is_none())
+            .is_some_and(|line| !line.user);
         for line in self.lines.iter().skip(skip) {
             seq += 1;
             let files = line
@@ -441,6 +447,14 @@ impl Document {
                 .iter()
                 .map(|file| json!({"path":file.path,"name":file.name,"mimeType":file.mimeType}))
                 .collect::<Vec<_>>();
+            if self.members.is_none() && line.source.is_none() {
+                if afterReply && !line.user {
+                    history.appendHostDeferred(
+                        json!({"type":"custom","customType":"codaDeletedUser","data":{}}),
+                    )?;
+                }
+                afterReply = !line.user;
+            }
             let id = if self.members.is_none() && line.source.is_some() {
                 // 转达、群报告与失败结果只作可见历史，不冒充当前主人的输入。
                 history.appendSyncRow(json!({"type":"custom","customType":"codaSyncDisplay","data":{

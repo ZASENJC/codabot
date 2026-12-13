@@ -497,8 +497,9 @@ async function removeBot(file: string) {
   if (!bot || bot.isDefault) return;
   const selection = await removeDialogRef.value?.open([bot]);
   if (!selection) return;
-  await botRequest("delete", "/api/bot/remove", {
+  await botRequest("delete", clientApi.botRemove.path, {
     file: bot.file,
+    expectedRevision: selection.revisions[bot.file],
     retainMemoryIds: selection.retainMemoryIdsByBot[bot.file] ?? [],
     retainSkills: selection.retainSkillsByBot[bot.file] ?? [],
   });
@@ -516,8 +517,9 @@ async function removeBots(files: string[]) {
   if (!selection) return;
   const failures: unknown[] = [];
   for (const target of targets) {
-    await botRequest("delete", "/api/bot/remove", {
+    await botRequest("delete", clientApi.botRemove.path, {
       file: target.file,
+      expectedRevision: selection.revisions[target.file],
       retainMemoryIds: selection.retainMemoryIdsByBot[target.file] ?? [],
       retainSkills: selection.retainSkillsByBot[target.file] ?? [],
     }).catch(err => failures.push(err));

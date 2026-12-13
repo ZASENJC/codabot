@@ -5,7 +5,7 @@ import type { AgentMessage, GroupMessageReplyTo } from "@/components/agent/types
 import { clientId } from "@/lib/projectLease";
 import { isRemoteConnection } from "@/lib/platform";
 import { notifyAttention } from "@/lib/notifications";
-import { botRequest, markGroupDoneNotified, setLiveBotActivity, trackLiveGroupRoom } from "./botState";
+import { botRequest, confirmMessageRemoval, markGroupDoneNotified, setLiveBotActivity, trackLiveGroupRoom } from "./botState";
 
 export type GroupMemberPhase =
   | "idle"
@@ -569,9 +569,11 @@ export function useGroupRoom(groupFile: () => string, directory: () => string) {
 
   async function deleteMessage(item: AgentMessage) {
     if (!item.entryId) return;
-    await botRequest("delete", "/api/agent/message", {
+    const file = groupFile();
+    if (!await confirmMessageRemoval(false) || file !== groupFile() || !messages.value.some(m => m.entryId === item.entryId)) return;
+    await botRequest("delete", clientApi.agentMessage.path, {
       directory: directory(),
-      sessionFile: groupFile(),
+      sessionFile: file,
       entryIds: [item.entryId],
     });
     messages.value = messages.value.filter(m => m.id !== item.id && m.entryId !== item.entryId);

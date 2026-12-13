@@ -56,6 +56,9 @@
     "compactionResult": {
       "$ref": "#/definitions/CompactionResult"
     },
+    "clientBotRevision": {
+      "$ref": "#/definitions/ClientBotRevision"
+    },
     "clientBotSync": {
       "$ref": "#/definitions/ClientBotSync"
     },
@@ -379,6 +382,7 @@
     "abortRun",
     "compactSession",
     "compactionResult",
+    "clientBotRevision",
     "clientBotSync",
     "clientKernelChoice",
     "clientKernelCatalog",
@@ -4920,6 +4924,22 @@
       },
       "required": [
         "entryId"
+      ],
+      "additionalProperties": false
+    },
+    "ClientBotRevision": {
+      "type": "object",
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "file",
+        "revision"
       ],
       "additionalProperties": false
     },

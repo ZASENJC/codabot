@@ -37,6 +37,10 @@ const clientModel = z.object({
   modelId: z.string(), label: z.string(), providerLabel: z.string(), customProviderId: z.string().optional(),
 }).meta({ id: "ClientModel" });
 
+const clientBotRevision = z.strictObject({
+  file: z.string(), revision: z.string(),
+}).meta({ id: "ClientBotRevision" });
+
 const clientBotSync = z.strictObject({
   changed: z.int(), pending: z.int(), total: z.int(), conflicts: z.int(),
   changedKeys: z.array(z.string()), pendingKeys: z.array(z.string()),
@@ -95,7 +99,7 @@ const newsCompanion = z.strictObject({
 }).meta({ id: "NewsCompanion" });
 
 export const clientSchemas = {
-  clientBotSync, clientKernelChoice, clientKernelCatalog,
+  clientBotRevision, clientBotSync, clientKernelChoice, clientKernelCatalog,
   providerProbe, providerTestResult, clientReleaseNotes, harnessDevice, harnessPairRequest, harnessHandback, harnessRelayState, harnessPairInput,
   harnessTerminalInput, harnessTerminalSize, harnessSessionAddress, workspaceDocumentSave, scienceSeat, newsCompanion,
   clientCapabilities, clientModule, relayPair, workspaceTodoChange, clientSession, clientLease, clientReadState, clientModel,
@@ -121,5 +125,6 @@ export type ClientSession = z.infer<typeof clientSession>;
 export type ClientLease = z.infer<typeof clientLease>;
 export type ClientReadState = z.infer<typeof clientReadState>;
 export type ClientModel = z.infer<typeof clientModel>;
+export type ClientBotRevision = z.infer<typeof clientBotRevision>;
 export type ClientBotSync = z.infer<typeof clientBotSync>;
 export type ClientKernelCatalog = z.infer<typeof clientKernelCatalog>;

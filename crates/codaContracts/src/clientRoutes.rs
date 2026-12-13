@@ -22,6 +22,7 @@ pub fn channel(method: &str, path: &str) -> Option<Channel> {
     match (method, path) {
         ("POST", "/api/agent/answer") => Some(Channel::Bot),
         ("GET", "/api/agent/get") => Some(Channel::Bot),
+        ("DELETE", "/api/agent/message") => Some(Channel::Bot),
         ("PATCH", "/api/agent/rename") => Some(Channel::Bot),
         ("GET", "/api/ai/models") => Some(Channel::Bot),
         ("POST", "/api/bot") => Some(Channel::Bot),
@@ -42,6 +43,8 @@ pub fn channel(method: &str, path: &str) -> Option<Channel> {
         ("POST", "/api/bot/relay/turn") => Some(Channel::Trusted),
         ("POST", "/api/bot/relay/answer") => Some(Channel::Trusted),
         ("POST", "/api/bot/relay/snapshot") => Some(Channel::Trusted),
+        ("DELETE", "/api/bot/remove") => Some(Channel::Bot),
+        ("GET", "/api/bot/removePreview") => Some(Channel::Bot),
         ("GET", "/api/bot/state") => Some(Channel::Bot),
         ("GET", "/api/client/releaseNotes") => Some(Channel::Local),
         ("GET", "/api/client/capabilities") => Some(Channel::Relay),

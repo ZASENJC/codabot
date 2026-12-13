@@ -2,6 +2,7 @@
 export const clientApi = {
   agentAnswer: {"method":"POST","path":"/api/agent/answer","channel":"bot"},
   agentGet: {"method":"GET","path":"/api/agent/get","channel":"bot"},
+  agentMessage: {"method":"DELETE","path":"/api/agent/message","channel":"bot"},
   agentRename: {"method":"PATCH","path":"/api/agent/rename","channel":"bot"},
   aiModels: {"method":"GET","path":"/api/ai/models","channel":"bot"},
   bot: {"method":"POST","path":"/api/bot","channel":"bot"},
@@ -22,6 +23,8 @@ export const clientApi = {
   botRelayTurn: {"method":"POST","path":"/api/bot/relay/turn","channel":"trusted"},
   botRelayAnswer: {"method":"POST","path":"/api/bot/relay/answer","channel":"trusted"},
   botRelaySnapshot: {"method":"POST","path":"/api/bot/relay/snapshot","channel":"trusted"},
+  botRemove: {"method":"DELETE","path":"/api/bot/remove","channel":"bot"},
+  botRemovePreview: {"method":"GET","path":"/api/bot/removePreview","channel":"bot"},
   botState: {"method":"GET","path":"/api/bot/state","channel":"bot"},
   clientReleaseNotes: {"method":"GET","path":"/api/client/releaseNotes","channel":"local"},
   clientCapabilities: {"method":"GET","path":"/api/client/capabilities","channel":"relay"},
