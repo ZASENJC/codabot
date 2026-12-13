@@ -108,7 +108,7 @@
 | --- | --- | --- |
 | ACP 客户端核心 | `crates/codaHarness/src/acp/`：<br>`protocol.rs`：ACP v1 JSON-RPC。<br>`process.rs`：`supervisor::processGroup` 托管。<br>`hub.rs`：按工程目录的 `ConnPool`、会话表、权限回执、单条事件流。<br>`mapper.rs`：`session/update` 映射。 | 原样复用，抽出供应商接口；`agy.rs` 变成供应商实现之一 |
 | 工具包注入 | `acp/inject.rs` 的 `McpInjector` / `CombinedInjector`（`coda-remote`、`coda-workspace`、`coda-browser`） | 原样复用；`dsh` 支持 stdio MCP，`session/resume` 会重连 MCP |
-| 宿主路由 | `crates/codaRuntime/src/routes/harnessAcp/`，`/api/harness/acp/*`，`strictLocal` + `relayLocalOnly` + `pairedLocalOnly` | 不新增路由族，以查询参数 `vendor` 区分供应商；权限预设走现有 `sessions/:id/config`；只为 `dsh` 加了一条 `models/refresh`（现共 17 条，§7） |
+| 宿主路由 | `crates/codaRuntime/src/routes/harnessAcp/`，`/api/harness/acp/*`，`strictLocal` + `relayLocalOnly` + `pairedLocalOnly` | 不新增路由族，以查询参数 `vendor` 区分供应商；权限预设走现有 `sessions/:id/config`；`models/refresh` 分别转给 `dsh` 与本机 `codex`（见 §7） |
 | 前端 ACP 视图 | `packages/harness/src/acp/`（`acpConversation.vue`、`acpSession.ts`、`acpApi.ts`、授权卡、计划停靠卡、提问卡），公共行组件 `src/rows/` | 复用；按供应商能力隐藏 `dsh` 没有的部件（§4.4） |
 | 顶栏切换与左栏合流 | `harnessPage.vue` 的内核切换条、`leftRail/harnessLeftRail.vue` | 加 DeepSeek 段与 `acp:dsh` 会话徽章 |
 | 模型权威 | `codaRuntime::model`：`ModelAuthority::open` → `BoundModel`（调用前后复核授权、记用量、`rebind`） | 每个（令牌，路由，模型）打开一个 `BoundModel`，每次生成前复核 |
@@ -545,7 +545,7 @@ flowchart LR
     - 模型路由插件状态：已连接、未加载、路由撞名。
   - `AcpSettingsUpdateRequest` 增加顶层可选字段 `path`、`preset`（与 `agyPath`、三个工具包开关平级，无嵌套分节；`dsh` 不使用 `fullAccess`）。
 - **路由**：
-  - 不新增路由族，`/api/harness/acp/*` 守卫不变；只新增一条 `POST /api/harness/acp/sessions/:id/models/refresh`（打开模型弹层时重算目录，只对 `dsh` 有效，`agy` 返回 `404 ACP_UNSUPPORTED`），现共 17 条。
+  - 不新增路由族，`/api/harness/acp/*` 守卫不变；只新增一条 `POST /api/harness/acp/sessions/:id/models/refresh`。打开模型弹层时 `dsh` 重算目录，同一路由也支持本机 `codex`，由[内核分发](../crates/codaHarness/src/acp/mod.rs)转至 [Codex 中枢](../crates/codaHarness/src/codex/hub.rs)。`agy` 返回 `404 ACP_UNSUPPORTED`。完整路由可用 `bun run map --routes /api/harness/acp` 查询。
   - 权限预设走现有 `sessions/:id/config`。
   - `usage`、`auth`、`logout`、`fork`、`elicit` 对 `dsh` 返回 `404 ACP_UNSUPPORTED`。
   - 模型桥不是 WebView 入口，不挂任何其他路由。
