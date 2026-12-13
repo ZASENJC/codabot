@@ -106,6 +106,7 @@ import popoverPanel from "@/components/ui/popoverPanel.vue";
 import { saveSettings } from "@/stores/settings";
 import { toast } from "@/components/ui/toast";
 import { confirmDialog } from "@/components/ui/confirmDialog";
+import { errorMessage } from "./botState";
 import { kernelLabels, readKernelAccess, type KernelAccess, type NativeSelection } from "./kernelMenu";
 
 const icons = { codacli: IconSparkles, codex: IconTerminal2, codexCoda: IconLayersLinked, agy: IconPlanet };
@@ -271,8 +272,8 @@ async function choose(id: BotKernel) {
       else next[file] = id;
       return { botLocalKernels: next };
     });
-  } catch {
-    toast.error("无法保存内核选择，请稍后再试");
+  } catch (error) {
+    toast.error(errorMessage(error, "无法保存内核选择，请稍后再试"));
   } finally {
     saving.value = false;
   }

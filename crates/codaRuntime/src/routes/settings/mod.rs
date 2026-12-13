@@ -28,8 +28,7 @@ use axum::http::{HeaderMap, StatusCode};
 use serde_json::{Map, Value, json};
 use std::sync::LazyLock;
 
-// 对应 Harness 的独立持久化键，只有本机主人能改变可信接力可见的工程范围。
-pub(super) const harnessProjectKey: &str = "coda.harness.projectList";
+pub(super) use crate::settings::harnessProjectKey;
 
 static defaultWorkPrompt: LazyLock<String> = LazyLock::new(|| {
     serde_json::from_str(include_str!(concat!(env!("OUT_DIR"), "/workPrompt.json")))
@@ -172,6 +171,9 @@ async fn getSettings(control: &Control, caller: &Caller) -> Reply {
         redactSecrets(&Value::Object(settings))
     };
     if let Some(obj) = view.as_object_mut() {
+        if caller.agentOperation || !matches!(caller.source, RequestSource::Local) {
+            obj.remove("botLocalKernels");
+        }
         if !caller.allowLocalCustom()
             && let Some(stores) = obj.get_mut("stores").and_then(Value::as_object_mut)
         {
@@ -188,6 +190,54 @@ async fn getSettings(control: &Control, caller: &Caller) -> Reply {
     Ok((view, "成功"))
 }
 
+// 只对变化的角色检查占用。正在进行的回复和等待授权的回合不能从另一窗口换掉内核。
+fn checkKernelChange(
+    host: &crate::desktop::DesktopHost,
+    current: &Map<String, Value>,
+    next: &mut Map<String, Value>,
+    canPick: bool,
+    registry: Option<&crate::bot::registry::BotRegistry>,
+) -> Result<(), StoreError> {
+    let field = "botLocalKernels";
+    if current.get(field) == next.get(field) {
+        return Ok(());
+    }
+    if !canPick {
+        if next.contains_key(field) {
+            return Err(StoreError::forbidden("仅限桌面本机切换内核"));
+        }
+        // 普通接力和工具的设置快照不带此字段，保存其他选项时仍保留电脑的选择。
+        if let Some(saved) = current.get(field) {
+            next.insert(field.into(), saved.clone());
+        }
+        return Ok(());
+    }
+    let empty = Map::new();
+    let before = current.get(field).and_then(Value::as_object).unwrap_or(&empty);
+    let after = match next.get(field) {
+        Some(Value::Object(choices)) => choices,
+        Some(_) => return Err(StoreError::bad("内核选择无效")),
+        None => &empty,
+    };
+    let changed = after.keys().chain(before.keys().filter(|file| !after.contains_key(*file)));
+    for file in changed.filter(|file| before.get(*file) != after.get(*file)) {
+        if let Some(choice) = after.get(file)
+            && (!matches!(choice.as_str(), Some("codex" | "codexCoda" | "agy"))
+                || !registry.and_then(|reg| reg.bots.get(file)).is_some_and(|bot| bot.members.is_none()))
+        {
+            return Err(StoreError::bad("请在已登记的单聊中选择可用内核"));
+        }
+        if host.hasActiveBotThreads(host.botsDir(), file) {
+            return Err(StoreError {
+                status: 409,
+                code: Some("EBUSY"),
+                message: "此角色仍有任务在进行，请结束后再切换内核".into(),
+            });
+        }
+    }
+    Ok(())
+}
+
 async fn saveSettings(
     control: &Control,
     caller: &Caller,
@@ -197,14 +247,27 @@ async fn saveSettings(
 ) -> Reply {
     guard::appRequest(caller)?;
     let incoming = validate::validateSettingsSave(input, &caller.language, locale)?.clone();
+    if incoming.contains_key("botLocalKernels")
+        && (caller.agentOperation || !matches!(caller.source, RequestSource::Local))
+    {
+        return Err(TurnError::forbidden("仅限桌面本机切换内核").into());
+    }
     let source = caller.source.clone();
-    let canPickKernel = guard::strictLocalWith(caller, "仅限桌面本机切换内核").is_ok() && !caller.agentOperation;
+    let host = control.desktopHost.clone();
+    let canPickKernel = cfg!(feature = "harness") && control.nativeBot && !host.isMobile()
+        && guard::strictLocalWith(caller, "仅限桌面本机切换内核").is_ok() && !caller.agentOperation;
     let localOwner = caller.allowLocalCustom();
     let store = control.settings.clone();
     let memory = control.memory.clone();
 
     let nodeMenu =
         tokio::task::spawn_blocking(move || -> Result<(Value, crate::memory::MemoryConfig), StoreError> {
+        // 先读登记再进设置写队列，避免与角色管理的锁次序相反。启动回合时仍按当前登记复核。
+        let registry = if canPickKernel && incoming.contains_key("botLocalKernels") {
+            Some(host.botRegistry().read().map_err(|_| StoreError::bad("读取角色列表失败"))?)
+        } else {
+            None
+        };
         let (memoryConfig, nodeMenu) = store.update(|map| {
             let currentStored = map
                 .get("settings")
@@ -251,9 +314,7 @@ async fn saveSettings(
                     restored
                 }
             };
-            if next.get("botLocalKernels") != currentStored.get("botLocalKernels") && !canPickKernel {
-                return Err(StoreError::forbidden("仅限桌面本机切换内核"));
-            }
+            checkKernelChange(&host, &currentStored, &mut next, canPickKernel, registry.as_ref())?;
             restricted::sanitizePersistedBotLastModel(&mut next, &currentStored);
             store::stripLegacyKeys(&mut next);
             restricted::cleanNodeMenu(&mut next, store.dataDir())?;

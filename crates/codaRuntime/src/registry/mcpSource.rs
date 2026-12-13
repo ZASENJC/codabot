@@ -184,6 +184,9 @@ pub(crate) fn validateUpdateSettingsPatch(args: &Value) -> Result<(), String> {
     let Some(patch) = args.get("patch").and_then(Value::as_object) else {
         return Err("设置 patch 必须是对象".into());
     };
+    if patch.contains_key("botLocalKernels") || patch.contains_key("botPermissionMode") {
+        return Err("Bot 内核和权限模式只能由主人在电脑上选择".into());
+    }
     if patch.contains_key("mcp") || patch.contains_key("stores") {
         return Err("不能通过 MCP 修改连接凭证或项目列表".into());
     }

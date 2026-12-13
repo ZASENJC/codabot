@@ -454,7 +454,7 @@ pub fn mcpIndependentDescriptors(workbench: Workbench) -> Vec<Value> {
     }
     items.push(json!({
         "name": "getSettings",
-        "description": "Read the page's current settings with credentials redacted.",
+        "description": "Read page settings with credentials redacted. Local Bot kernel choices, permission mode and the Harness project list are omitted.",
         "parameters": {
             "type": "object",
             "properties": {},
@@ -463,7 +463,7 @@ pub fn mcpIndependentDescriptors(workbench: Workbench) -> Vec<Value> {
     }));
     items.push(json!({
         "name": "updateSettings",
-        "description": "Merge and save the given top-level settings and update the page. Cannot change mcp credentials or the stores project list; read nested settings first, then merge.",
+        "description": "Update top-level page settings. Read nested settings first, then merge. MCP credentials, stores, Bot kernel choices and permission mode are owner-only.",
         "parameters": {
             "type": "object",
             "properties": {

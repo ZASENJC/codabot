@@ -31,7 +31,7 @@ impl NativeMcpSource {
             _ => {}
         }
         let conn = requirePage(call.target.connection()?)?;
-        let result = self
+        let mut result = self
             .pageControl
             .callControl(
                 &conn.id,
@@ -46,6 +46,14 @@ impl NativeMcpSource {
         Ok(if call.name == "openProject" {
             result
         } else {
+            // 兼容还没有裁剪分享范围的旧页面。获取与更新设置的回读都不能带出这些本机字段。
+            if let Some(settings) = result.as_object_mut() {
+                settings.remove("botLocalKernels");
+                settings.remove("botPermissionMode");
+                if let Some(stores) = settings.get_mut("stores").and_then(Value::as_object_mut) {
+                    stores.remove(crate::settings::harnessProjectKey);
+                }
+            }
             redactSecrets(&result)
         })
     }
