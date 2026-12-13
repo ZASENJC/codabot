@@ -13,7 +13,7 @@ pub(super) struct Handoff {
     pub usage: Option<AcpUsage>,
     start: usize,
     cache: ScopedFiles,
-    summary: Option<String>,
+    summary: Option<Note>,
     summaries: ScopedFiles,
 }
 
@@ -26,9 +26,12 @@ fn visible(work: &WorkHistory, leaf: Option<&str>, file: &str) -> Result<Vec<Val
             active = m["relay"].is_null()
                 && m["directTo"].is_null()
                 && m["groupMessage"].is_null()
+                && m["link"].is_null()
+                && m["syncSource"].is_null()
                 && m["goalRound"].is_null();
         }
         if !active
+            || !matches!(m["role"].as_str(), Some("user" | "assistant"))
             || m["syncSource"].is_string()
             || m["groupMessage"].is_object()
             || m["report"].is_object()
@@ -91,18 +94,23 @@ impl Handoff {
                     "codaSyncDisplay"
                         | "codaGroupReport"
                         | "codaGroupMsg"
+                        | "codaGroupUser"
+                        | "codaGroupSummary"
+                        | "subAgentReport"
                         | "codaGroupDirect"
+                        | "codaDirectTalk"
                         | "codaRelay"
+                        | "codaLinkMessage"
+                        | "codaGoalRound"
                         | "codaDeletedUser"
                 )
             )
         });
-        let summary = branch
-            .iter()
-            .rev()
-            .find(|r| !mixed && r["type"] == "compaction")
-            .and_then(|r| r["summary"].as_str())
-            .map(|s| s.chars().take(2400).collect());
+        let summary = if mixed {
+            None
+        } else {
+            hostNote(&branch, &lines)
+        };
         let cursor = read(&cache, "cursor.json");
         let count = cursor["count"].as_u64().unwrap_or_default() as usize;
         let thread = cursor["thread"]
@@ -156,46 +164,154 @@ impl Handoff {
         if lines.is_empty() {
             return String::new();
         }
-        let mut remaining = 4000;
-        let mut keep = lines.len();
-        for line in lines.iter().rev() {
-            let cost = estimate(line["text"].as_str().unwrap_or_default()) + 8;
-            if cost > remaining {
-                break;
-            }
-            remaining -= cost;
-            keep -= 1;
+        if cost(lines) <= historyBudget {
+            return render(lines, historyBudget);
         }
-        if keep == 0 {
-            return render(lines, 16000);
-        }
-        // 老消息优先复用宿主压缩结果；给较新的原话和摘要分别预留预算。
-        let recent = render(lines, 4000);
-        let cached = read(&self.summaries, "summary.json");
-        let count = cached["count"].as_u64().unwrap_or_default() as usize;
-        let summary = if let Some(summary) = self.summary.as_ref().filter(|_| start == 0) {
-            summary.clone()
-        } else if count > start
-            && count <= self.lines.len()
-            && cached["start"] == start
-            && cached["digest"] == fingerprint(&self.lines[..count])
-            && estimate(&render(&self.lines[count..], 16000)) <= 2000
-        {
-            cached["text"].as_str().unwrap_or_default().to_owned()
-        } else if let Some(model) = model.filter(|m| !self.offline || m.isCustom())
-            && let Some(text) = summarize(model, render(lines, 32000), cancel).await
-        {
-            let _ = write(
-                &self.summaries,
-                "summary.json",
-                json!({"count":self.lines.len(),"start":start,"digest":fingerprint(&self.lines),"text":text}),
-            );
-            text
+
+        // 新线程共用经分支核对的完整交接笔记。原生线程的增量笔记只对本线程的起点有效。
+        let storage = if start == 0 {
+            &self.summaries
         } else {
-            String::new()
+            &self.cache
         };
-        format!("前情摘要（可能不完整）：{summary}\n近期原文：\n{recent}")
+        let cached = read(storage, "summary.json");
+        let prior = cachedNote(&cached, &self.lines, start);
+        let host = self.summary.as_ref().filter(|_| start == 0);
+        let known = prior
+            .as_ref()
+            .into_iter()
+            .chain(host)
+            .max_by_key(|note| note.through);
+        let pending = &self.lines[known.map_or(start, |note| note.through)..];
+        let pendingCost = cost(pending);
+        if let Some(note) = known
+            && pendingCost <= roomForQuotes(&note.text)
+        {
+            // 交接笔记后所有新原话必须都能放下。增量很少时附最近一小段对话供定位。
+            return withNote(&note.text, lines, pendingCost.max(900), note.gap);
+        }
+
+        // 只有真正发送且增量放不下时才续写一次。离线历史没有允许的本机模型时直接取原文。
+        if let Some(model) = model.filter(|m| !self.offline || m.isCustom()) {
+            let (input, gap) = summaryInput(known, pending);
+            if let Some(text) = summarize(model, input, cancel).await {
+                let _ = write(
+                    storage,
+                    "summary.json",
+                    json!({
+                        "count":self.lines.len(),"start":start,"digest":fingerprint(&self.lines),"text":text,"gap":gap
+                    }),
+                );
+                return withNote(&text, lines, 1200, gap);
+            }
+        }
+        if let Some(note) = known {
+            return withNote(&note.text, lines, historyBudget, true);
+        }
+        format!(
+            "以下仅为近期单聊，可按需查阅更早的原话。\n{}",
+            render(lines, historyBudget - 40)
+        )
     }
+}
+
+// 预留交接提示和角色标签空间。估算按常见中英文输入，不将文本字节数当作 token 数。
+const historyBudget: usize = 3900;
+const maxNoteChars: usize = 1800;
+const summaryBudget: usize = 8000;
+
+struct Note {
+    through: usize,
+    gap: bool,
+    text: String,
+}
+
+fn noteText(text: &str) -> Option<String> {
+    let text = text.trim();
+    if text.is_empty() || crate::memory::secret::isSecretLike(text) {
+        return None;
+    }
+    Some(text.chars().take(maxNoteChars).collect())
+}
+
+fn hostNote(branch: &[&Value], lines: &[Value]) -> Option<Note> {
+    let row = branch.iter().rev().find(|r| r["type"] == "compaction")?;
+    let first = row["firstKeptEntryId"].as_str()?;
+    let boundary = branch.iter().position(|r| r["id"] == first)?;
+    let included: std::collections::HashSet<_> = branch[..boundary]
+        .iter()
+        .filter_map(|r| r["id"].as_str())
+        .collect();
+    let through = lines
+        .iter()
+        .take_while(|line| line["id"].as_str().is_some_and(|id| included.contains(id)))
+        .count();
+    if through == 0 {
+        return None;
+    }
+    Some(Note {
+        through,
+        gap: row["summary"].as_str()?.chars().count() > maxNoteChars,
+        text: noteText(row["summary"].as_str()?)?,
+    })
+}
+
+fn cachedNote(value: &Value, lines: &[Value], start: usize) -> Option<Note> {
+    let through = usize::try_from(value["count"].as_u64()?).ok()?;
+    if through <= start
+        || value["start"] != start
+        || value["digest"] != fingerprint(lines.get(..through)?)
+    {
+        return None;
+    }
+    Some(Note {
+        through,
+        gap: value["gap"].as_bool()?,
+        text: noteText(value["text"].as_str()?)?,
+    })
+}
+
+fn roomForQuotes(note: &str) -> usize {
+    historyBudget.saturating_sub(estimate(note) + 80)
+}
+
+fn withNote(text: &str, lines: &[Value], recent: usize, gap: bool) -> String {
+    let quotes = render(lines, roomForQuotes(text).min(recent));
+    let label = if gap {
+        "交接笔记省略了部分历史，遇到缺失信息请用 readConversation 查阅原话。"
+    } else {
+        "交接笔记仅供参考，可按需查阅单聊原话。"
+    };
+    format!("{label}\n{text}\n近期原文\n{quotes}")
+}
+
+fn summaryInput(known: Option<&Note>, pending: &[Value]) -> (String, bool) {
+    let mut input = known
+        .map(|n| format!("已核对来源的上一份交接笔记\n{}\n", n.text))
+        .unwrap_or_default();
+    let room = summaryBudget.saturating_sub(estimate(&input) + 60);
+    let gap = cost(pending) > room;
+    if gap {
+        // 极长断档只做一次有界请求，同时保留最先提出的目标和最新进度。
+        let head: String = pending
+            .iter()
+            .find(|line| line["role"] == "user")
+            .and_then(|line| line["text"].as_str())
+            .unwrap_or_default()
+            .chars()
+            .take(600)
+            .collect();
+        input.push_str(&format!(
+            "最早提问节选\n{head}\n中间部分省略，可查阅原话。近期记录\n"
+        ));
+    } else {
+        input.push_str("后续单聊记录\n");
+    }
+    input.push_str(&render(
+        pending,
+        summaryBudget.saturating_sub(estimate(&input)),
+    ));
+    (input, gap || known.is_some_and(|note| note.gap))
 }
 
 fn estimate(text: &str) -> usize {
@@ -203,19 +319,46 @@ fn estimate(text: &str) -> usize {
         + text.chars().filter(|c| !c.is_ascii()).count()
 }
 
+fn cost(lines: &[Value]) -> usize {
+    lines
+        .iter()
+        .map(|line| estimate(line["text"].as_str().unwrap_or_default()) + 8)
+        .sum()
+}
+
+fn tail(text: &str, budget: usize) -> &str {
+    let mut ascii = 0;
+    let mut other = 0;
+    for (index, ch) in text.char_indices().rev() {
+        if ch.is_ascii() {
+            ascii += 1usize;
+        } else {
+            other += 1;
+        }
+        if ascii.div_ceil(4) + other > budget {
+            return &text[index + ch.len_utf8()..];
+        }
+    }
+    text
+}
+
 fn render(lines: &[Value], limit: usize) -> String {
     let mut remaining = limit;
     let mut parts = Vec::new();
     for line in lines.iter().rev() {
+        if remaining <= 8 {
+            break;
+        }
         let text = line["text"].as_str().unwrap_or_default();
-        let start = text.ceil_char_boundary(text.len().saturating_sub(remaining));
+        let shown = tail(text, remaining - 8);
         parts.push(format!(
-            "{}: {}",
+            "{}: {}{}",
             line["role"].as_str().unwrap_or_default(),
-            &text[start..]
+            if shown.len() < text.len() { "…" } else { "" },
+            shown
         ));
-        remaining = remaining.saturating_sub(text.len() + 14);
-        if remaining == 0 {
+        remaining = remaining.saturating_sub(estimate(shown) + 8);
+        if shown.len() < text.len() {
             break;
         }
     }
@@ -249,5 +392,5 @@ async fn summarize(model: &BoundModel, text: String, cancel: &CancellationToken)
             }
         })
         .collect::<String>();
-    (!text.trim().is_empty()).then(|| text.chars().take(2000).collect())
+    noteText(&text)
 }

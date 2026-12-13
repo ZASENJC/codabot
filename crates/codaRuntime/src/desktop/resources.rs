@@ -38,7 +38,7 @@ static cards: LazyLock<Value> = LazyLock::new(|| {
     serde_json::from_str(include_str!(concat!(env!("OUT_DIR"), "/botCards.json")))
         .expect("内置人设资源无效")
 });
-fn optionalText(dir: &Path, name: &str) -> Result<Option<String>> {
+pub(super) fn optionalText(dir: &Path, name: &str) -> Result<Option<String>> {
     let files = ScopedFiles::openUnleased(dir)?;
     optional(&files, name, 4 * 1024 * 1024)?
         .map(String::from_utf8)

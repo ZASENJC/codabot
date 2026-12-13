@@ -4,6 +4,8 @@
 
 [工具分组与审批](./src/index.ts)登记 [Harness 本机工程查询](../../docs/botLocalKernelsDesign.md#harness-本机工程)，执行由 Rust 宿主负责。
 
+[人设解析](./src/index.ts)由内置系统提示和外部内核共用，[策略适配器](./policyAdapter.js)按宿主请求只返回处理后的角色人设，参见[上下文交接](../../docs/botLocalKernelsDesign.md#上下文交接)。
+
 ## 公开入口
 
 | 入口 | 源码文件 | 职责 |

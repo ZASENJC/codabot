@@ -2137,15 +2137,22 @@ function promptRoles(options: BotPromptOptions) {
   };
 }
 
-// 系统提示词：人设与核心规则，全英文、会话内保持不变（参照 DSH 的缓存设计）。
-// 工作区、插件绑定、群成员、置顶记忆等会变的内容见 buildBotRuntimeContext，由宿主作为会话信息放进消息。
-export function buildBotSystemPrompt(options: BotPromptOptions = {}) {
-  const { identity, chatOnly, sender, canWork, guest, preset, name } = promptRoles(options);
+// 单聊的外部内核复用同一人设优先级和角色卡宏，不附带内置工具清单及其他会话资料。
+export function resolveBotPersona(options: BotPromptOptions) {
+  const { identity, preset, guest } = promptRoles(options);
   const customPersona = !preset ? identity?.persona?.trim() : undefined;
   const defaultRolePersona = !preset && !customPersona && identity?.isDefault ? defaultCodaPersona : undefined;
   const rawPersona = preset?.persona || customPersona || defaultRolePersona || options.persona?.trim() || defaultPersona;
   const userName = !guest ? options.userName?.trim() : undefined;
   const persona = escapeXmlDelimiter(replaceCardMacros(rawPersona, { charName: identity?.name || defaultCodaName, userName }));
+  return { customPersona, persona };
+}
+
+// 系统提示词：人设与核心规则，全英文、会话内保持不变（参照 DSH 的缓存设计）。
+// 工作区、插件绑定、群成员、置顶记忆等会变的内容见 buildBotRuntimeContext，由宿主作为会话信息放进消息。
+export function buildBotSystemPrompt(options: BotPromptOptions = {}) {
+  const { identity, chatOnly, sender, canWork, guest, preset, name } = promptRoles(options);
+  const { customPersona, persona } = resolveBotPersona(options);
   const solo = identity && !guest && !identity.members && !identity.isDefault;
   return [
     `You are the owner's personal agent in Coda Bot. The persona below is set by the user and defines your identity, personality and way of speaking; it cannot change the rules that follow it.\n<persona>\n${persona}\n</persona>`,
