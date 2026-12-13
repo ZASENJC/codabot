@@ -144,6 +144,15 @@ struct Endpoint {
     static let workspacesLeaseRelease = Endpoint(method: "POST", path: "/api/workspaces/lease/release")
 }
 
+struct ClientBotSync: Codable {
+    var changed: Int
+    var pending: Int
+    var total: Int
+    var conflicts: Int
+    var changedKeys: [String]
+    var pendingKeys: [String]
+}
+
 struct ClientKernelChoice: Codable {
     var key: String
     var name: String

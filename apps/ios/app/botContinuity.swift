@@ -5,18 +5,23 @@ import UIKit
 final class BotContinuity {
     private var task: Task<Void, Never>?
     private var pending: Task<Void, Never>?
+    private var merging: Task<ClientBotSync, Error>?
+    private var transfer = UUID()
+    private var needsRefresh = false
     private weak var approval: UIAlertController?
     private var api: API?
     private var version = UUID()
     private var binding = false
     private(set) var ready = false
     private(set) var status = "未绑定主工作机"
-    var changed: ((Bool) -> Void)?
+    private(set) var bound = false
+    var changed: ((Set<String>, Bool) -> Void)?
 
-    deinit { task?.cancel(); pending?.cancel() }
+    deinit { task?.cancel(); pending?.cancel(); merging?.cancel() }
 
     func connect(_ next: API?) {
         guard api != next || task == nil else { return }
+        if api != next { bound = false }
         stop()
         api = next
         guard let next else { update("本机对话", ready: false); return }
@@ -27,6 +32,10 @@ final class BotContinuity {
         version = UUID()
         task?.cancel()
         pending?.cancel()
+        transfer = UUID()
+        if merging != nil { needsRefresh = true }
+        merging?.cancel()
+        merging = nil
         task = nil
         pending = nil
         approval?.dismiss(animated: true)
@@ -47,7 +56,7 @@ final class BotContinuity {
     }
 
     func refresh() {
-        guard let api, !binding else { return }
+        guard let api, !binding, merging == nil else { return }
         task?.cancel()
         run(api, bind: false, presenter: nil)
     }
@@ -68,15 +77,90 @@ final class BotContinuity {
             stop()
             page?.performTask { [weak self] in
                 _ = try await api.json(.botRelayPair, ["forget": true])
-                self?.update("未绑定主工作机", ready: false)
+                guard let self, self.api == api else { return }
+                bound = false
+                update("未绑定主工作机", ready: false)
             }
         }
     }
 
-    private func update(_ message: String, ready: Bool, reload: Bool = false) {
+    private func update(_ message: String, ready: Bool, changedKeys: [String] = []) {
         self.ready = ready
         status = message
-        changed?(reload)
+        let refreshAll = ready && needsRefresh
+        if refreshAll { needsRefresh = false }
+        changed?(Set(changedKeys), refreshAll)
+    }
+
+    /// 手动接续和定期同步合用同一次传输。切换账号、主机或退到后台后不接收旧结果。
+    private func synchronize(_ connection: API) async throws -> ClientBotSync {
+        if let merging { return try await merging.value }
+        let id = UUID()
+        transfer = id
+        let job = Task { @MainActor [weak self] () throws -> ClientBotSync in
+            let result: ClientBotSync
+            do { result = try await connection.typed(.botRelaySync, body: [:]) }
+            catch {
+                // 失败前有的角色可能已经提交并推进游标，恢复时不能只依赖下次的变更列表。
+                if self?.transfer == id { self?.needsRefresh = true }
+                throw error
+            }
+            guard let self, transfer == id, api == connection else { throw CancellationError() }
+            let label: String
+            if result.pending > 0 { label = "\(result.pending) 个对话待同步" }
+            else if result.conflicts > 0 { label = "已合并，保留 \(result.conflicts) 个冲突副本" }
+            else { label = "已同步 · \(Date().formatted(date: .omitted, time: .shortened))" }
+            update(label, ready: true, changedKeys: result.changedKeys)
+            return result
+        }
+        merging = job
+        defer { if transfer == id { merging = nil } }
+        return try await job.value
+    }
+
+    enum HandoffUnavailable: LocalizedError {
+        case offline
+        var errorDescription: String? { "主工作机离线，可继续本机对话，恢复连接后再同步" }
+    }
+
+    private func isOffline(_ connection: API) async -> Bool {
+        guard let id = connection.device, bound,
+              let status = try? await API().json(.connectionDevices), status.flag("signedIn"),
+              let host = status.rows("devices").first(where: { $0.text("deviceId") == id }),
+              host.flag("enabled"), host["online"] as? Bool == false,
+              api == connection, bound, !Task.isCancelled else { return false }
+        return true
+    }
+
+    func prepareHandoff(_ key: String) async throws {
+        guard let api, bound else { throw ServiceError("请先绑定主工作机") }
+        func checkConflict(_ result: ClientBotSync) throws {
+            if result.conflicts > 0 && result.changedKeys.contains(key) {
+                throw ServiceError("已保留冲突副本，请先在会话列表中确认要接续哪一份", status: 409)
+            }
+        }
+        let result: ClientBotSync
+        do {
+            // 在途的索引可能早于刚刚完成的发送。等它退出后至少再读一次新索引。
+            if let ongoing = merging {
+                let prior = transfer
+                let previous = try await ongoing.value
+                try api.validate()
+                try checkConflict(previous)
+                if transfer == prior { merging = nil }
+            }
+            guard ready, self.api == api else { throw ServiceError("主工作机连接尚未就绪") }
+            result = try await synchronize(api)
+        } catch let error as ServiceError {
+            if [0, 502, 503, 504].contains(error.status), await isOffline(api) { throw HandoffUnavailable.offline }
+            throw error
+        }
+        try api.validate()
+        guard self.api == api && ready else { throw CancellationError() }
+        guard !result.pendingKeys.contains(key) else {
+            throw ServiceError("此对话尚未同步，请等待两端的回复或附件处理完成")
+        }
+        try checkConflict(result)
     }
 
     private func run(_ connection: API, bind: Bool, presenter: UIViewController?) {
@@ -99,15 +183,11 @@ final class BotContinuity {
                         approval = nil
                         binding = false
                         explicit = false
-                        update("正在同步对话", ready: true)
-                        let result = try await connection.json(.botRelaySync, [:])
+                        bound = true
+                        if !ready { update("正在同步对话", ready: true) }
+                        let result = try await synchronize(connection)
                         guard token == version else { return }
-                        let waiting = result.number("pending")
-                        let changes = result.number("changed")
-                        let conflicts = result.number("conflicts")
-                        let label = waiting > 0 ? "\(waiting) 个对话待同步" : conflicts > 0 ? "已合并，保留 \(conflicts) 个冲突副本" : "已同步 · \(Date().formatted(date: .omitted, time: .shortened))"
-                        update(label, ready: true, reload: changes > 0)
-                        interval = waiting > 0 || conflicts > 0 ? 12 : 45
+                        interval = result.pending > 0 || result.conflicts > 0 ? 12 : 45
                     case "pending":
                         guard explicit, let presenter, Date().timeIntervalSince(started) < 175 else {
                             throw ServiceError("请重新绑定主工作机并在电脑批准")
@@ -125,6 +205,7 @@ final class BotContinuity {
                         }
                         interval = 3
                     default:
+                        bound = false
                         update("未绑定主工作机", ready: false)
                         task = nil
                         return
@@ -138,6 +219,7 @@ final class BotContinuity {
                     update(error.localizedDescription, ready: false)
                     if explicit { presenter?.showError(error); explicit = false }
                     if let failure = error as? ServiceError, [401, 403, 404].contains(failure.status) {
+                        bound = false
                         task = nil
                         return
                     }

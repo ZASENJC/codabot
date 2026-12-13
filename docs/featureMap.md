@@ -70,7 +70,7 @@ flowchart TD
 | 功能与检索词 | 排查入口 | 影响与验证 | 参考 |
 | --- | --- | --- | --- |
 | Bot 授权卡 设备恢复 | [卡片](../apps/ios/app/conversation.swift) → [来源校验](../crates/codaRuntime/src/interactions.rs) | 对比普通读取和签名快照的权限 | [授权卡恢复](./botContinuity.md#授权卡恢复) |
-| Bot 主工作机 对话合并 可信设备 | [手机](../apps/ios/app/botContinuity.swift) → [签名入口](../crates/codaRuntime/src/mobile/companion.rs) → [电脑](../crates/codaRuntime/src/routes/harnessRelay/bot.rs) → [合并](../crates/codaRuntime/src/continuity/merge.rs) | 账号归属、撤销、离线增量和删除冲突 | [对话同步](./botContinuity.md) |
+| Bot 主工作机 对话合并 可信设备 | [手机](../apps/ios/app/botContinuity.swift) → [签名入口](../crates/codaRuntime/src/mobile/companion.rs) → [电脑](../crates/codaRuntime/src/routes/harnessRelay/bot.rs) → [合并](../crates/codaRuntime/src/continuity/merge.rs) | 账号归属、撤销、同一角色接续、离线增量和删除冲突 | [对话同步](./botContinuity.md) |
 | Bot 外部内核 附件 图片 音频 文件 | [附件读取](../crates/codaRuntime/src/desktop/execution/localKernel/attachments.rs) → [ACP](../crates/codaHarness/src/acp/prompt.rs) / [Codex](../crates/codaHarness/src/codex/hub.rs) | 核对能力、文件边界、回放与重发 | [输入矩阵](./botLocalKernelsDesign.md#附件输入) |
 | Bot 原生模型 推理档位 澄清问题 | [输入栏](../apps/desktop/web/src/components/bot/kernelPicker.vue) · [iOS](../apps/ios/app/bot.swift) → [选项](../crates/codaRuntime/src/desktop/execution/localKernel/options.rs) → [提问](../crates/codaRuntime/src/desktop/execution/localKernel/questions.rs) | 实时目录校验、菜单作用域及取消 | [原生模型](./botLocalKernelsDesign.md#原生模型与对话) |
 | Bot 跨内核模块工具与 News | [目录](../crates/codaRuntime/src/tools/groups.rs) → [按需调用](../crates/codaRuntime/src/desktop/execution/localKernel/actions.rs) → [审批与执行](../crates/codaRuntime/src/driver/tools.rs) · [资讯](../crates/codaRuntime/src/registry/operations/news.rs) | 核对绑定、来源、取消和未知回执 | [模块调用](./botLocalKernelsDesign.md#模块调用) |

@@ -52,6 +52,8 @@ pub(super) struct Line {
     pub speakerName: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reply: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kind: Option<RoomMsgKind>,
 }
@@ -234,6 +236,20 @@ impl Document {
                 files,
                 speaker,
                 kind,
+                run: if group && !user {
+                    item["groupMessage"]["runId"]
+                        .as_str()
+                        .filter(|r| !r.is_empty())
+                        .map(|r| {
+                            if r.len() == 64 && r.bytes().all(|b| b.is_ascii_hexdigit()) {
+                                r.to_owned()
+                            } else {
+                                hash(&("roomRun", &id, r))
+                            }
+                        })
+                } else {
+                    None
+                },
                 speakerName: if group && !user {
                     item["memberSpeaker"]["name"].as_str().map(str::to_owned)
                 } else {
@@ -245,6 +261,14 @@ impl Document {
                     None
                 },
             });
+        }
+        // 已删除的被引用消息不携带旧预览。两端统一把悬空引用折叠为无目标。
+        let mut prior = HashSet::new();
+        for line in &mut lines {
+            if line.reply.as_ref().is_some_and(|id| !prior.contains(id)) {
+                line.reply = None;
+            }
+            prior.insert(line.id.clone());
         }
         Ok(Self {
             key: id,
@@ -311,6 +335,10 @@ impl Document {
                 || line.speaker.as_deref().is_some_and(|s| !validKey(s))
                 || line.speakerName.as_ref().is_some_and(|s| s.len() > 512)
                 || line.reply.as_deref().is_some_and(|s| !validId(s))
+                || line
+                    .run
+                    .as_deref()
+                    .is_some_and(|s| !validId(s) || self.members.is_none() || line.user)
                 || line.files.iter().any(|a| {
                     !uploadPath(&a.path)
                         || a.name.is_empty()
@@ -341,14 +369,52 @@ impl Document {
     ) -> crate::history::Result<()> {
         // 普通追加保留内核原始记录；回退、撤回和冲突保留原分支，另起一条本机可继续的选中分支。
         let append = current.filter(|doc| self.lines.starts_with(&doc.lines));
-        let skip = append.map_or(0, |d| d.lines.len());
-        if current.is_some() && append.is_none() {
-            history.beginSyncBranch()?;
+        let mut skip = append.map_or(0, |d| d.lines.len());
+        if let Some(old) = current.filter(|_| append.is_none()) {
+            // 只从最早受影响的用户回合分支。保留共同前缀中的本机工具回执、压缩和原消息标识。
+            let common = self
+                .lines
+                .iter()
+                .zip(&old.lines)
+                .take_while(|(a, b)| a == b)
+                .count();
+            let first = old.lines[..=common]
+                .iter()
+                .rposition(|l| l.user)
+                .unwrap_or(0);
+            let anchor = if first > 0 {
+                let view = history.work()?;
+                let origins = originMap(&view, history.leaf())?;
+                view.branch(history.leaf())?
+                    .iter()
+                    .filter_map(|r| r["id"].as_str())
+                    .find(|id| {
+                        origins
+                            .get(*id)
+                            .cloned()
+                            .unwrap_or_else(|| hash(&(&self.key, id)))
+                            == old.lines[first].id
+                    })
+                    .map(str::to_owned)
+            } else {
+                None
+            };
+            if let Some(id) = &anchor {
+                skip = first;
+                history.beginSyncBranch(Some(id))?;
+            } else {
+                history.beginSyncBranch(None)?;
+            }
         }
         if append.is_none_or(|old| old.name != self.name) {
             history.appendHostDeferred(json!({"type":"session_info","name":self.name}))?;
         }
         let mut local = HashMap::new();
+        let visible = self
+            .lines
+            .iter()
+            .map(|l| (l.id.as_str(), l))
+            .collect::<HashMap<_, _>>();
         let mut seq = 0;
         if skip > 0 && self.members.is_some() {
             let work = history.work()?;
@@ -408,10 +474,11 @@ impl Document {
                     .cloned()
                     .unwrap_or_default();
                 let name = line.speakerName.clone().unwrap_or_else(|| "Coda".into());
+                let quoted = line.reply.as_deref().and_then(|id| visible.get(id));
                 let msg = RoomMsgValue {
                     seq,
                     kind: line.kind.unwrap_or(RoomMsgKind::MemberReply),
-                    runId: line.id.clone(),
+                    runId: line.run.clone().unwrap_or_else(|| line.id.clone()),
                     segmentId: line.id.clone(),
                     speaker: RoomSpeaker {
                         file,
@@ -423,8 +490,12 @@ impl Document {
                     replyTo: RoomReplyTo {
                         id: replyId,
                         seq: replySeq,
-                        speakerName: "".into(),
-                        preview: "".into(),
+                        speakerName: quoted
+                            .map(|l| l.speakerName.as_deref().unwrap_or("主人").to_owned())
+                            .unwrap_or_default(),
+                        preview: quoted
+                            .map(|l| truncatePreview(&l.text, 100))
+                            .unwrap_or_default(),
                         batchSeqs: None,
                     },
                     mentions: vec![],

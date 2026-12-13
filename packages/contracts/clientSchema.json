@@ -56,6 +56,9 @@
     "compactionResult": {
       "$ref": "#/definitions/CompactionResult"
     },
+    "clientBotSync": {
+      "$ref": "#/definitions/ClientBotSync"
+    },
     "clientKernelChoice": {
       "$ref": "#/definitions/ClientKernelChoice"
     },
@@ -376,6 +379,7 @@
     "abortRun",
     "compactSession",
     "compactionResult",
+    "clientBotSync",
     "clientKernelChoice",
     "clientKernelCatalog",
     "providerProbe",
@@ -4916,6 +4920,52 @@
       },
       "required": [
         "entryId"
+      ],
+      "additionalProperties": false
+    },
+    "ClientBotSync": {
+      "type": "object",
+      "properties": {
+        "changed": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "pending": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "total": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "conflicts": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "changedKeys": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "pendingKeys": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "changed",
+        "pending",
+        "total",
+        "conflicts",
+        "changedKeys",
+        "pendingKeys"
       ],
       "additionalProperties": false
     },

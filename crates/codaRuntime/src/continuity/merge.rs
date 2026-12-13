@@ -2,7 +2,7 @@
 use super::{
     document::*,
     store::{Index, Inventory, Version, stale},
-    transfer::{Command, chunk, digest, invalid},
+    transfer::{Command, Prefix, chunk, digest, invalid},
     *,
 };
 use crate::{desktop::DesktopHost, turnError::turnError};
@@ -63,6 +63,7 @@ impl Pair<'_> {
                     key: key.into(),
                     revision: version.revision.clone(),
                     path: None,
+                    prefix: None,
                 },
             )
             .await?;
@@ -99,6 +100,87 @@ impl Pair<'_> {
         if current.is_some_and(|d| d.revision() == doc.revision()) {
             return Ok(());
         }
+        self.deliver(to, doc, current, &source.key, &source.revision(), None)
+            .await
+    }
+
+    /// 仅当接收端等于已确认基线、发送端保留相同可见前缀时发送尾部。接收端拿本机原件重算目标摘要。
+    async fn forward(
+        &self,
+        key: &str,
+        to: Side,
+        prior: &Version,
+        next: &Version,
+        instances: (&str, &str),
+    ) -> Result<bool, TurnError> {
+        if next.count < prior.count || prior.members.is_some() != next.members.is_some() {
+            return Ok(false);
+        }
+        let from = match to {
+            Side::Desktop => Side::Phone,
+            Side::Phone => Side::Desktop,
+        };
+        let raw = self
+            .send(
+                from,
+                Command::Read {
+                    key: key.to_owned(),
+                    revision: next.revision.clone(),
+                    path: None,
+                    prefix: Some(Prefix {
+                        other: instances.1.to_owned(),
+                        revision: prior.revision.clone(),
+                        count: prior.count,
+                        messages: prior.messages.clone(),
+                    }),
+                },
+            )
+            .await?;
+        let Some(doc) = serde_json::from_slice::<Option<Document>>(&raw).map_err(|_| invalid())?
+        else {
+            return Ok(false);
+        };
+        doc.validate()?;
+        if doc.key != key
+            || doc.lines.len() != next.count - prior.count
+            || doc.members != next.members
+            || doc.name != next.title
+        {
+            return Err(stale());
+        }
+        match self
+            .deliver(
+                to,
+                &doc,
+                None,
+                key,
+                &next.revision,
+                Some((prior.revision.clone(), instances.0.to_owned())),
+            )
+            .await
+        {
+            Ok(()) => Ok(true),
+            // 另一端丢失确认依据时，重新核对原版本并完整交换，不能跳过前缀验证。
+            Err(error) if error.status.as_u16() == 409 => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn deliver(
+        &self,
+        to: Side,
+        doc: &Document,
+        current: Option<&Document>,
+        sourceKey: &str,
+        sourceRevision: &str,
+        base: Option<(String, String)>,
+    ) -> Result<(), TurnError> {
+        let extension = base
+            .as_ref()
+            .map(|(_, sender)| (sourceRevision.to_owned(), sender.clone()));
+        let expected = base
+            .map(|(prior, _)| prior)
+            .or_else(|| current.map(Document::revision));
         let from = match to {
             Side::Desktop => Side::Phone,
             Side::Phone => Side::Desktop,
@@ -107,7 +189,6 @@ impl Pair<'_> {
             .into_iter()
             .flat_map(Document::paths)
             .collect::<HashSet<_>>();
-        let revision = source.revision();
         for file in doc.lines.iter().flat_map(|l| &l.files) {
             let path = file.path.as_str();
             if !existing.insert(path) {
@@ -126,9 +207,10 @@ impl Pair<'_> {
                 .send(
                     from,
                     Command::Read {
-                        key: source.key.clone(),
-                        revision: revision.clone(),
+                        key: sourceKey.into(),
+                        revision: sourceRevision.into(),
                         path: Some(path.into()),
+                        prefix: None,
                     },
                 )
                 .await?;
@@ -151,7 +233,8 @@ impl Pair<'_> {
             to,
             Command::Apply {
                 key: doc.key.clone(),
-                expected: current.map(Document::revision),
+                expected,
+                extension,
                 digest,
             },
         )
@@ -187,6 +270,7 @@ impl Pair<'_> {
                         key: key.to_owned(),
                         revision: other.revision.clone(),
                         path: Some(path.clone()),
+                        prefix: None,
                     },
                 )
                 .await?;
@@ -213,6 +297,7 @@ impl Pair<'_> {
         desktop: Option<&Version>,
         base: Option<&Version>,
         deletion: Option<&str>,
+        instances: (&str, &str),
     ) -> Result<(Option<Version>, bool), TurnError> {
         if phone == desktop {
             return Ok((phone.cloned(), false));
@@ -245,6 +330,20 @@ impl Pair<'_> {
                 Ok((Some(v.clone()), base.is_some()))
             }
             (Some(left), Some(right)) => {
+                if base == Some(left)
+                    && self
+                        .forward(key, Side::Phone, left, right, (instances.1, instances.0))
+                        .await?
+                {
+                    return Ok((Some(right.clone()), false));
+                }
+                if base == Some(right)
+                    && self
+                        .forward(key, Side::Desktop, right, left, instances)
+                        .await?
+                {
+                    return Ok((Some(left.clone()), false));
+                }
                 let local = self.view(Side::Phone, key, left).await?;
                 let remote = self.view(Side::Desktop, key, right).await?;
                 let (next, conflict) = if base == Some(right) {
@@ -269,6 +368,14 @@ impl Pair<'_> {
                             .map_err(|_| invalid())?;
                     match index.docs.get(&fork.key) {
                         None => self.copy(Side::Desktop, &fork, None, &local).await?,
+                        Some(Some(v)) if v == &fork.version() => {}
+                        _ => return Err(stale()),
+                    }
+                    let phoneIndex: Inventory =
+                        serde_json::from_slice(&self.send(Side::Phone, Command::Index).await?)
+                            .map_err(|_| invalid())?;
+                    match phoneIndex.docs.get(&fork.key) {
+                        None => self.copy(Side::Phone, &fork, None, &fork).await?,
                         Some(Some(v)) if v == &fork.version() => {}
                         _ => return Err(stale()),
                     }
@@ -306,22 +413,68 @@ fn merge(phone: &Document, desktop: &Document, base: Option<&Version>) -> Option
     } else if phone.key != primary && phone.members != desktop.members {
         return None;
     }
-    if desktop.lines.is_empty() && !phone.lines.is_empty() {
+    if base.is_none() && desktop.lines.is_empty() && !phone.lines.is_empty() {
         next.name = phone.name.clone();
     }
+    next.lines = ordered(&phone.lines, &desktop.lines, next.members.is_some())?;
+    Some(next)
+}
+
+// 两端相同的消息是顺序锚点。即使上次已写完一端、应答丢失，也只合并锚点之间的新内容。
+// 单聊保持一次提问与后续回答相邻；群聊已有明确引用，按发生时间合并，两端各自的原顺序不变。
+fn ordered(phone: &[Line], desktop: &[Line], room: bool) -> Option<Vec<Line>> {
     let known = desktop
-        .lines
         .iter()
-        .map(|m| (&m.id, m))
+        .enumerate()
+        .map(|(i, m)| (m.id.as_str(), i))
         .collect::<BTreeMap<_, _>>();
-    for line in &phone.lines {
-        match known.get(&line.id) {
-            Some(old) if *old != line => return None,
-            Some(_) => {}
-            None => next.lines.push(line.clone()),
+    let mut lines = Vec::with_capacity(desktop.len().max(phone.len()));
+    let (mut p, mut d) = (0, 0);
+    for (i, item) in phone.iter().enumerate() {
+        let Some(&j) = known.get(item.id.as_str()) else {
+            continue;
+        };
+        if j < d || desktop[j] != *item {
+            return None;
+        }
+        interleave(&mut lines, &phone[p..i], &desktop[d..j], room);
+        lines.push(item.clone());
+        p = i + 1;
+        d = j + 1;
+    }
+    interleave(&mut lines, &phone[p..], &desktop[d..], room);
+    Some(lines)
+}
+
+fn interleave(out: &mut Vec<Line>, mut phone: &[Line], mut desktop: &[Line], room: bool) {
+    fn take(out: &mut Vec<Line>, rest: &mut &[Line], room: bool) {
+        let n = if room {
+            1
+        } else {
+            rest[1..]
+                .iter()
+                .position(|l| l.user)
+                .map_or(rest.len(), |i| i + 1)
+        };
+        let (block, tail) = rest.split_at(n);
+        out.extend_from_slice(block);
+        *rest = tail;
+    }
+    let at = |line: &Line| chrono::DateTime::parse_from_rfc3339(&line.at).ok();
+    while let (Some(a), Some(b)) = (phone.first(), desktop.first()) {
+        let earlier = if !room && a.user != b.user {
+            !a.user
+        } else {
+            (at(a), &a.id) < (at(b), &b.id)
+        };
+        if earlier {
+            take(out, &mut phone, room)
+        } else {
+            take(out, &mut desktop, room)
         }
     }
-    Some(next)
+    out.extend_from_slice(phone);
+    out.extend_from_slice(desktop);
 }
 
 pub(crate) async fn synchronize(
@@ -384,30 +537,19 @@ pub(crate) async fn synchronize(
             u8::from(room)
         }
     });
-    let (mut changed, mut pending, mut conflicts) = (0, 0, 0);
+    let mut pendingKeys = Vec::new();
+    let mut changedKeys = Vec::new();
+    let mut conflicts = 0;
     let mut dirty = false;
+    let mut interrupted = None;
     for key in keys.into_iter().cloned().collect::<Vec<_>>() {
         if matches!(phone.get(&key), Some(None)) || matches!(desktop.get(&key), Some(None)) {
-            pending += 1;
+            pendingKeys.push(key);
             continue;
         }
         let p = get(&phone, &key);
         let d = get(&desktop, &key);
         let base = get(&saved, &key);
-        if p.as_ref().is_some_and(|v| !v.missing.is_empty())
-            || d.as_ref().is_some_and(|v| !v.missing.is_empty())
-        {
-            if let (Some(left), Some(right)) = (&p, &d) {
-                if !left.missing.is_empty() {
-                    pair.repair(Side::Phone, &key, left, right).await?;
-                }
-                if !right.missing.is_empty() {
-                    pair.repair(Side::Desktop, &key, right, left).await?;
-                }
-            }
-            pending += 1;
-            continue;
-        }
         if p == d && p == base {
             continue;
         }
@@ -418,50 +560,78 @@ pub(crate) async fn synchronize(
         } else {
             None
         };
-        let (version, conflict) = match pair
-            .reconcile(&key, p.as_ref(), d.as_ref(), base.as_ref(), deletion)
-            .await
-        {
-            Ok(result) => result,
-            Err(e) if matches!(e.status.as_u16(), 401 | 403 | 429 | 502 | 503 | 504) => {
-                return Err(e);
+        // 单个角色的文件损坏或并发改动只挂起该项。鉴权失效、限流及断线仍终止整个连接。
+        let result: Result<_, TurnError> = async {
+            if p.as_ref().is_some_and(|v| !v.missing.is_empty())
+                || d.as_ref().is_some_and(|v| !v.missing.is_empty())
+            {
+                if let (Some(left), Some(right)) = (&p, &d) {
+                    if !left.missing.is_empty() {
+                        pair.repair(Side::Phone, &key, left, right).await?;
+                    }
+                    if !right.missing.is_empty() {
+                        pair.repair(Side::Desktop, &key, right, left).await?;
+                    }
+                }
+                return Err(stale());
             }
-            Err(_) => {
-                pending += 1;
-                continue;
-            }
-        };
-        if let Some(version) = version {
-            // 双方相同但游标缺失时，先显式交换版本，索引摘要本身不授予删除权限。
-            if p == d {
-                pair.view(Side::Desktop, &key, &version).await?;
-                pair.view(Side::Phone, &key, &version).await?;
-            }
-            for (side, other) in [
-                (Side::Phone, &remote.instance),
-                (Side::Desktop, &local.instance),
-            ] {
-                pair.send(
-                    side,
-                    Command::Ack {
-                        key: key.clone(),
-                        revision: version.revision.clone(),
-                        other: other.clone(),
-                    },
+            let (version, conflict) = pair
+                .reconcile(
+                    &key,
+                    p.as_ref(),
+                    d.as_ref(),
+                    base.as_ref(),
+                    deletion,
+                    (&local.instance, &remote.instance),
                 )
                 .await?;
+            if let Some(version) = &version {
+                if p == d {
+                    pair.view(Side::Desktop, &key, version).await?;
+                    pair.view(Side::Phone, &key, version).await?;
+                }
+                for (side, other) in [
+                    (Side::Phone, &remote.instance),
+                    (Side::Desktop, &local.instance),
+                ] {
+                    pair.send(
+                        side,
+                        Command::Ack {
+                            key: key.clone(),
+                            revision: version.revision.clone(),
+                            other: other.clone(),
+                        },
+                    )
+                    .await?;
+                }
             }
-            saved.insert(key, Some(version));
-        } else {
-            saved.remove(&key);
+            Ok((version, conflict))
         }
-        if p != d {
-            changed += 1;
+        .await;
+        match result {
+            Ok((version, conflict)) => {
+                if p != d {
+                    changedKeys.push(key.clone());
+                }
+                if conflict {
+                    conflicts += 1;
+                }
+                if let Some(version) = version {
+                    saved.insert(key, Some(version));
+                } else {
+                    saved.remove(&key);
+                }
+                dirty = true;
+            }
+            Err(e) if matches!(e.status.as_u16(), 401 | 403 | 429 | 502 | 503 | 504) => {
+                interrupted = Some(e);
+                break;
+            }
+            Err(_) => {
+                pair.link.verify().await?;
+                pendingKeys.push(key);
+            }
         }
-        if conflict {
-            conflicts += 1;
-        }
-        dirty = true;
     }
     if dirty {
         pair.link.verify().await?;
@@ -473,5 +643,16 @@ pub(crate) async fn synchronize(
         )
         .map_err(turnError)?;
     }
-    Ok(json!({"changed":changed,"pending":pending,"conflicts":conflicts,"total":saved.len()}))
+    if let Some(error) = interrupted {
+        return Err(error);
+    }
+    pair.link.verify().await?;
+    Ok(json!(coda_contracts::ClientBotSync {
+        changed: changedKeys.len() as i64,
+        pending: pendingKeys.len() as i64,
+        total: saved.len() as i64,
+        conflicts,
+        changed_keys: changedKeys,
+        pending_keys: pendingKeys
+    }))
 }

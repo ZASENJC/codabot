@@ -51,7 +51,7 @@ pub(crate) fn claim(
 mod document;
 mod merge;
 mod store;
-pub(crate) use store::recordRemoved;
+pub(crate) use store::{IndexCache, recordRemoved};
 mod transfer;
 pub(crate) use document::uploadPath;
 pub(crate) use merge::{Link, synchronize};

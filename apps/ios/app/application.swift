@@ -72,6 +72,7 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
     let continuity = BotContinuity()
     private var connectionRefresh: Task<Void, Never>?
     private var openingModule: Task<Void, Never>?
+    private var handoff: Task<Void, Never>?
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -107,9 +108,9 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
         display()
         NotificationCenter.default.addObserver(self, selector: #selector(keyboardChanged),
                                                name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
-        continuity.changed = { [weak self] merged in
-            self?.botPage.syncChanged(merged)
-            self?.computerBot?.syncChanged(merged)
+        continuity.changed = { [weak self] merged, all in
+            self?.botPage.syncChanged(merged, refreshAll: all)
+            self?.computerBot?.syncChanged(merged, refreshAll: all)
         }
         refreshConnection()
         NotificationCenter.default.addObserver(self, selector: #selector(pauseSync), name: UIApplication.didEnterBackgroundNotification, object: nil)
@@ -133,6 +134,7 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
     }
 
     @objc private func pauseSync() {
+        handoff?.cancel()
         connectionRefresh?.cancel()
         continuity.stop()
     }
@@ -213,6 +215,7 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
     }
 
     private func chooseModule(_ product: ClientProduct) {
+        handoff?.cancel()
         openingModule?.cancel()
         guard let index = ClientProduct.allCases.firstIndex(of: product) else { return }
         if product == .bot { selectedIndex = index; return }
@@ -268,6 +271,7 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
     }
 
     func switchComputer(_ device: Record) {
+        handoff?.cancel()
         openingModule?.cancel()
         Native.disconnect()
         computer = device
@@ -285,17 +289,40 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
     }
 
     func switchBot() {
-        if pages[0].viewControllers.first !== botPage {
-            showBot(botPage)
-            return
+        handoff?.cancel()
+        guard let source = pages[0].viewControllers.first as? BotPage else { return }
+        let returning = source !== botPage
+        let destination: BotPage
+        if returning {
+            destination = botPage
+        } else {
+            guard let api = remote else {
+                selectComputer(from: self) { [weak self] in self?.switchBot() }
+                return
+            }
+            if computerBot == nil { computerBot = BotPage(root: self, api: api) }
+            guard let computerBot else { return }
+            destination = computerBot
         }
-        guard let api = remote else {
-            selectComputer(from: self) { [weak self] in self?.switchBot() }
-            return
-        }
-        if computerBot == nil { computerBot = BotPage(root: self, api: api) }
-        if let computerBot {
-            showBot(computerBot)
+        let key = source.handoffKey
+        guard continuity.bound, !key.isEmpty else { showBot(destination); return }
+        let original = source.conversationContext
+        handoff = source.performTask { [weak self, weak source, weak destination] in
+            guard let self, let source, let destination else { return }
+            guard source.canHandoff else { throw ServiceError("请等当前回复或附件处理结束再切换") }
+            do {
+                try await continuity.prepareHandoff(key)
+                try Task.checkCancellation()
+            } catch BotContinuity.HandoffUnavailable.offline where returning {
+                // 只接受同账号设备目录明确标记的离线，权限、冲突和待办错误不能转为本机接续。
+                try Task.checkCancellation()
+            }
+            guard source.conversationContext == original, source.canHandoff, selectedIndex == 0,
+                  pages[0].viewControllers.first === source else { return }
+            try await destination.selectPeer(key)
+            guard !Task.isCancelled, source.conversationContext == original, source.canHandoff,
+                  selectedIndex == 0, pages[0].viewControllers.first === source else { return }
+            showBot(destination)
         }
     }
 

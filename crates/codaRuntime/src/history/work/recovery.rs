@@ -132,7 +132,7 @@ struct Action<'a> {
 }
 
 impl WorkHistory {
-    pub(super) fn appliedAfter(&self, rows: &[&Value]) -> bool {
+    pub(in crate::history) fn appliedAfter(&self, rows: &[&Value]) -> bool {
         rows.iter().any(|row| {
             self.origins.markers.contains(text(row, "id"))
                 && row["customType"] == decision

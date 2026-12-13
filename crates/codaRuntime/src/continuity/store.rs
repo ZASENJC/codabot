@@ -93,7 +93,8 @@ fn read(
     meta: &BotMeta,
 ) -> Result<Document, TurnError> {
     let view = dir.read(file).map_err(turnError)?;
-    if view.readonlyReason.is_some() || view.work.parentSession().is_some() {
+    if view.readonlyReason.is_some() || view.work.parentSession().is_some() || view.work.archived()
+    {
         return Err(stale());
     }
     let mut doc =
@@ -108,13 +109,7 @@ pub(super) fn instance(host: &DesktopHost) -> Result<String, TurnError> {
     let reg = host.botRegistry().read()?;
     let file = fileFor(&reg, primary).ok_or_else(stale)?;
     let dir = host.openSessionsDirectorySync(host.botsDir())?;
-    let view = dir.read(&file).map_err(turnError)?;
-    let id = view
-        .work
-        .rows()
-        .first()
-        .and_then(|row| row["id"].as_str())
-        .ok_or_else(stale)?;
+    let id = dir.syncIdentity(&file).map_err(turnError)?;
     Ok(hash(&(file, id)))
 }
 
@@ -132,6 +127,69 @@ pub(crate) fn recordRemoved(host: &DesktopHost, file: &str) -> Result<(), TurnEr
     .map_err(turnError)
 }
 
+// 缓存里没有原文和附件字节。只用于索引的相等性提示，读取、确认、覆盖与移除仍核对完整投影。
+use coda_core::storage::FileMeta;
+use std::time::{Duration, Instant};
+
+#[derive(Default)]
+pub(crate) struct IndexCache(parking_lot::Mutex<BTreeMap<String, std::sync::Arc<Cached>>>);
+struct Cached {
+    observed: Instant,
+    identity: String,
+    stamp: FileMeta,
+    assets: BTreeMap<String, FileMeta>,
+    version: Version,
+}
+
+fn indexEntry(
+    host: &DesktopHost,
+    dir: &HistoryDirectory,
+    reg: &BotRegistry,
+    file: &str,
+    meta: &BotMeta,
+    instance: &str,
+) -> Result<Version, TurnError> {
+    let identity = hash(&(instance, meta));
+    let cached = host.continuityIndex.0.lock().get(file).cloned();
+    let stamp = dir.syncStamp(file);
+    let files = transfer::fileStore(host)?;
+    if let (Some(item), Some(current)) = (cached, stamp.as_ref())
+        && item.identity == identity
+        && &item.stamp == current
+        && item.observed.elapsed() < Duration::from_secs(120)
+        && item
+            .assets
+            .iter()
+            .all(|(path, prior)| files.stat(path).is_ok_and(|s| s == *prior))
+    {
+        return Ok(item.version.clone());
+    }
+    let doc = read(host, dir, reg, file, meta)?;
+    let version = doc.version();
+    if let Some(stamp) = stamp
+        && version.missing.is_empty()
+        && dir.syncStamp(file).as_ref() == Some(&stamp)
+        && let Some(assets) = doc
+            .paths()
+            .map(|path| files.stat(path).ok().map(|m| (path.to_owned(), m)))
+            .collect::<Option<BTreeMap<_, _>>>()
+    {
+        host.continuityIndex.0.lock().insert(
+            file.to_owned(),
+            std::sync::Arc::new(Cached {
+                identity,
+                stamp,
+                assets,
+                observed: Instant::now(),
+                version: version.clone(),
+            }),
+        );
+    } else {
+        host.continuityIndex.0.lock().remove(file);
+    }
+    Ok(version)
+}
+
 pub(super) fn index(host: &DesktopHost) -> Result<Inventory, TurnError> {
     let instance = instance(host)?;
     let reg = host.botRegistry().read()?;
@@ -146,11 +204,14 @@ pub(super) fn index(host: &DesktopHost) -> Result<Inventory, TurnError> {
         .collect();
     let dir = host.openSessionsDirectorySync(host.botsDir())?;
     let mut result = Index::new();
+    host.continuityIndex
+        .0
+        .lock()
+        .retain(|file, _| reg.bots.contains_key(file));
     for (file, meta) in &reg.bots {
         let id = key(&reg, file);
         let version = check(host, file)
-            .and_then(|_| read(host, &dir, &reg, file, meta))
-            .map(|doc| doc.version())
+            .and_then(|_| indexEntry(host, &dir, &reg, file, meta, &instance))
             .ok();
         if result.insert(id, version).is_some() {
             return Err(TurnError::bad("角色标识重复，已暂停合并"));
@@ -195,7 +256,11 @@ fn localMembers(reg: &BotRegistry, doc: &Document) -> Result<Option<Vec<String>>
         .map(|keys| {
             keys.iter()
                 .map(|k| {
-                    let file = fileFor(reg, k).ok_or_else(stale)?;
+                    let Some(file) = fileFor(reg, k) else {
+                        // 原群聊允许已经离开的角色保留旧消息。这里不创建角色，成员名册仍只接纳在册者。
+                        let uid = k.strip_prefix("cd-").ok_or_else(stale)?;
+                        return Ok(format!("removed_{uid}.jsonl"));
+                    };
                     if reg.bots[&file].members.is_some() {
                         return Err(TurnError::bad("群聊不能包含群聊"));
                     }
@@ -204,6 +269,42 @@ fn localMembers(reg: &BotRegistry, doc: &Document) -> Result<Option<Vec<String>>
                 .collect()
         })
         .transpose()
+}
+
+// 在临时内存树上重读一次展示投影。不能无损还原时保留原档，不把异常投影发布成新的同步版本。
+fn applyProjection(
+    reg: &BotRegistry,
+    file: &str,
+    members: &Option<Vec<String>>,
+    history: &mut crate::history::History,
+    doc: &Document,
+    current: Option<&Document>,
+    cancel: &CancellationToken,
+) -> crate::history::Result<()> {
+    doc.apply(reg, history, current)?;
+    let meta = BotMeta {
+        members: members.clone(),
+        ..Default::default()
+    };
+    let mut actual = Document::project(reg, file, &meta, &history.work()?, history.leaf())?;
+    let digests = doc
+        .lines
+        .iter()
+        .flat_map(|line| &line.files)
+        .map(|file| (&file.path, &file.digest))
+        .collect::<BTreeMap<_, _>>();
+    for file in actual.lines.iter_mut().flat_map(|line| &mut line.files) {
+        if let Some(digest) = digests.get(&file.path) {
+            file.digest = (*digest).clone();
+        }
+    }
+    if actual.revision() != doc.revision() {
+        return Err(coda_kernel::KernelError("ESTALE"));
+    }
+    if cancel.is_cancelled() {
+        return Err(coda_kernel::KernelError("ABORTED"));
+    }
+    Ok(())
 }
 
 pub(super) fn install(
@@ -224,12 +325,21 @@ pub(super) fn install(
     }
     let dir = host.openSessionsDirectorySync(host.botsDir())?;
     let mut removed = None;
+    let mut affected = Vec::new();
+    // 释放房间写者会刷新其成员表，不能在 bots.json 写锁内反向请求同一个读锁。
+    let observed = fileFor(&host.botRegistry().read()?, id);
+    if let (Some(hub), Some(file)) = (host.existingGroupRooms(), observed.as_deref()) {
+        hub.evictIfIdle(file)?;
+    }
     host.botRegistry().update(|_, _, reg| {
         if cancel.is_cancelled() {
             return Err(stale());
         }
         let existing = fileFor(reg, id);
-        if existing.is_some() != expected.is_some() {
+        if let Some(file) = &existing {
+            host.continuityIndex.0.lock().remove(file);
+        }
+        if existing != observed || existing.is_some() != expected.is_some() {
             return Err(stale());
         }
         let members = next
@@ -239,9 +349,13 @@ pub(super) fn install(
             .flatten();
         if let Some(file) = existing {
             check(host, &file)?;
-            if let Some(hub) = host.existingGroupRooms() {
-                hub.evictIfIdle(&file)?;
+            if host
+                .existingGroupRooms()
+                .is_some_and(|hub| hub.isGroupActive(&file) || hub.isMemberActiveAnywhere(&file))
+            {
+                return Err(stale());
             }
+            affected.push(file.clone());
             let mut history = dir.take(&file, Selection::Last).map_err(turnError)?;
             let work = history.work().map_err(turnError)?;
             if work.parentSession().is_some()
@@ -259,13 +373,6 @@ pub(super) fn install(
             match next {
                 None => {
                     // 撤下登记和会话入口，不级联删除设备上独立的工作目录、原生线程或共享附件。
-                    if reg
-                        .bots
-                        .values()
-                        .any(|m| m.members.as_ref().is_some_and(|list| list.contains(&file)))
-                    {
-                        return Err(stale());
-                    }
                     history.setArchived(true).map_err(turnError)?;
                     registry::forgetBot(reg, &file);
                     removed = Some(file);
@@ -276,11 +383,15 @@ pub(super) fn install(
                     }
                     history
                         .mergeMessages(|draft| {
-                            doc.apply(reg, draft, Some(&current))?;
-                            if cancel.is_cancelled() {
-                                return Err(coda_kernel::KernelError("ABORTED"));
-                            }
-                            Ok(())
+                            applyProjection(
+                                reg,
+                                &file,
+                                &members,
+                                draft,
+                                &doc,
+                                Some(&current),
+                                cancel,
+                            )
                         })
                         .map_err(turnError)?;
                     reg.bots.get_mut(&file).ok_or_else(stale)?.members = members;
@@ -297,14 +408,6 @@ pub(super) fn install(
             {
                 return Err(stale());
             }
-            dir.createWith(&file, None, &[], |history| {
-                doc.apply(reg, history, None)?;
-                if cancel.is_cancelled() {
-                    return Err(coda_kernel::KernelError("ABORTED"));
-                }
-                Ok(())
-            })
-            .map_err(turnError)?;
             let avatar = match doc.seedAvatar.as_deref() {
                 Some(name) if registry::isBuiltinBotAvatarId(name) => Some(name.to_owned()),
                 Some(name) if avatar::isCustomBotAvatar(name) && doc.avatarData.is_some() => {
@@ -320,6 +423,29 @@ pub(super) fn install(
                 }
                 _ => None,
             };
+            if members.is_none() {
+                for (room, meta) in &mut reg.bots {
+                    if let Some(list) = &mut meta.members {
+                        for member in list
+                            .iter_mut()
+                            .filter(|name| crate::botIdentity::storeId(name) == id)
+                        {
+                            if host
+                                .existingGroupRooms()
+                                .is_some_and(|hub| hub.isGroupActive(room))
+                            {
+                                return Err(stale());
+                            }
+                            *member = file.clone();
+                            affected.push(room.clone());
+                        }
+                    }
+                }
+            }
+            dir.createWith(&file, None, &[], |history| {
+                applyProjection(reg, &file, &members, history, &doc, None, cancel)
+            })
+            .map_err(turnError)?;
             reg.bots.insert(
                 file,
                 BotMeta {
@@ -332,8 +458,22 @@ pub(super) fn install(
         }
         Ok(())
     })?;
+    if let Some(hub) = host.existingGroupRooms() {
+        for file in affected {
+            hub.notifyRosterOrConfigChanged(&file);
+        }
+    }
     if let Some(file) = removed {
         recordRemoved(host, &file)?;
+    } else if expected.is_none() {
+        // 删除与离线新增相撞后，重新登记的角色不能继承早先那一代的删除标记。
+        let data = storage(host.dataDir())?;
+        let scope = instance(host)?;
+        if let Err(e) = data.remove(&format!("removed/{scope}{id}"), false)
+            && e.code() != "ENOENT"
+        {
+            return Err(turnError(e));
+        }
     }
     Ok(())
 }

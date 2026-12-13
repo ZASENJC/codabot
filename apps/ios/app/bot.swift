@@ -11,6 +11,7 @@ final class BotPage: ConversationPage {
     private var files: [Attachment] = []
     private var importing = false
     private var syncPending = false
+    private var refreshCurrent = false
     private weak var welcome: Welcome?
     private weak var attachmentPicker: UIViewController?
     private var queued: [String: Task<Void, Never>] = [:]
@@ -140,10 +141,45 @@ final class BotPage: ConversationPage {
         queued.removeAll()
     }
 
-    func syncChanged(_ merged: Bool) {
+    private func identity(_ bot: Record) -> String {
+        bot.flag("isDefault") ? "default" : bot.text("storeId")
+    }
+
+    var handoffKey: String { identity(current) }
+    var canHandoff: Bool {
+        !currentFile.isEmpty && !busy && !posting && !importing && attachmentPicker == nil
+            && dictation == nil && presentedViewController == nil
+    }
+
+    /// 对端文件名可能不同，只按宿主的默认角色标记或稳定工作区标识接续。
+    func selectPeer(_ key: String) async throws {
+        let state = try await api.json(.botState)
+        let list = try await api.json(.botList).rows("bots")
+        try api.validate()
+        let matching = list.filter { identity($0) == key }
+        guard !key.isEmpty, matching.count == 1, let target = matching.first,
+              !state.text("directory").isEmpty else {
+            throw ServiceError("另一端还没有这段对话，已保留当前角色和草稿")
+        }
+        loadViewIfNeeded()
+        restoring?.cancel()
+        directory = state.text("directory")
+        bots = list
+        select(target)
+    }
+
+    override func textViewDidEndEditing(_ textView: UITextView) {
+        super.textViewDidEndEditing(textView)
+        if syncPending { syncChanged([]) }
+    }
+
+    func syncChanged(_ changed: Set<String>, refreshAll: Bool = false) {
         guard isViewLoaded else { return }
         updateLocation()
-        if merged { syncPending = true }
+        if refreshAll || !changed.isEmpty {
+            syncPending = true
+            refreshCurrent = refreshAll || refreshCurrent || changed.contains(handoffKey)
+        }
         guard syncPending, !busy, !posting, !importing, queued.isEmpty, dictation == nil,
               attachmentPicker == nil, presentedViewController == nil, !field.isFirstResponder else { return }
         syncPending = false
@@ -298,11 +334,24 @@ final class BotPage: ConversationPage {
             }) ?? list.first(where: { $0.flag("isDefault") }) ?? list.first else {
                 throw ServiceError("没有可打开的会话")
             }
+            if fromSync && currentFile == bot.text("file") {
+                current = bot
+                avatar = bot.text("avatar", "codaAvatar")
+                updatePrompt()
+                updateLocation()
+                sidebarList?.reload()
+                if refreshCurrent && viewIfLoaded?.window != nil { observe() }
+                refreshCurrent = false
+                return
+            }
             select(bot)
         }
     }
 
     private func select(_ bot: Record) {
+        syncPending = false
+        refreshCurrent = false
+        restoring?.cancel()
         stopSpeech()
         if !currentFile.isEmpty { draft[currentFile] = (field.text, files) }
         liveTask?.cancel()

@@ -12,6 +12,31 @@ const maxAsset: usize = 100 * 1024 * 1024;
 static writes: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Prefix {
+    pub other: String,
+    pub revision: String,
+    pub count: usize,
+    pub messages: String,
+}
+
+// 仅存对端实例和确切修订的联合摘要。索引返回的条数和摘要不构成已接收历史的证明。
+#[derive(Serialize, Deserialize)]
+struct Confirmation {
+    marker: String,
+    count: usize,
+    messages: String,
+}
+
+impl Confirmation {
+    fn matches(&self, prefix: &Prefix) -> bool {
+        self.marker == document::hash(&(&prefix.other, &prefix.revision))
+            && self.count == prefix.count
+            && self.messages == prefix.messages
+    }
+}
+
+#[derive(Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 pub(super) enum Command {
     Index,
@@ -19,6 +44,8 @@ pub(super) enum Command {
         key: String,
         revision: String,
         path: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        prefix: Option<Prefix>,
     },
     Block {
         offset: usize,
@@ -41,6 +68,8 @@ pub(super) enum Command {
     Apply {
         key: String,
         expected: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        extension: Option<(String, String)>,
         digest: String,
     },
 }
@@ -94,6 +123,14 @@ fn run(
         let scope = store::instance(host)?;
         Ok(format!("{kind}{}", document::hash(&(peer, key, scope))))
     };
+    let confirmed = |key: &str, prefix: &Prefix| -> Result<bool, TurnError> {
+        let name = record(key, "confirmed")?;
+        Ok(data
+            .read(&name, 512)
+            .ok()
+            .and_then(|v| serde_json::from_slice::<Confirmation>(&v).ok())
+            .is_some_and(|proof| proof.matches(prefix)))
+    };
     let stage = format!("part{}", digest(peer.as_bytes()));
     let load = |sha: &str, limit: usize| -> Result<Vec<u8>, TurnError> {
         let bytes = data.read(&stage, limit).map_err(turnError)?;
@@ -108,13 +145,30 @@ fn run(
             key,
             revision,
             path,
+            prefix,
         } => {
-            let doc = store::snapshot(host, &key, &revision)?;
+            let mut doc = store::snapshot(host, &key, &revision)?;
             if let Some(path) = path {
-                if !doc.paths().any(|p| p == path) {
+                if prefix.is_some() || !doc.paths().any(|p| p == path) {
                     return Err(invalid());
                 }
                 return fileStore(host)?.read(&path, maxAsset).map_err(turnError);
+            }
+            if let Some(prefix) = prefix {
+                let count = prefix.count;
+                if !confirmed(&key, &prefix)?
+                    || doc
+                        .lines
+                        .get(..count)
+                        .is_none_or(|lines| document::hash(&lines) != prefix.messages)
+                {
+                    // 对方的历史有撤回、重发或分支变化，退回完整合并。前缀校验失败不发出确认依据。
+                    return Ok(b"null".to_vec());
+                }
+                doc.lines.drain(..count);
+                doc.seedPersona = None;
+                doc.seedAvatar = None;
+                doc.avatarData = None;
             }
             data.write(
                 &record(&key, "offer")?,
@@ -160,11 +214,15 @@ fn run(
             {
                 return Err(staleAck());
             }
-            store::snapshot(host, &key, &revision)?;
-            let marker = document::hash(&(other, revision));
+            let version = store::snapshot(host, &key, &revision)?.version();
+            let confirmation = Confirmation {
+                marker: document::hash(&(other, revision)),
+                count: version.count,
+                messages: version.messages,
+            };
             data.write(
                 &record(&key, "confirmed")?,
-                marker.as_bytes(),
+                &serde_json::to_vec(&confirmation).map_err(turnError)?,
                 WriteMode::Atomic,
                 None,
             )
@@ -176,10 +234,13 @@ fn run(
             other,
         } => {
             let marker = record(&key, "confirmed")?;
-            if !data
-                .read(&marker, 128)
-                .is_ok_and(|bytes| bytes == document::hash(&(other, &revision)).as_bytes())
-            {
+            let expected = document::hash(&(other, &revision));
+            if !data.read(&marker, 512).is_ok_and(|bytes| {
+                // 旧版的整段确认只可用于原版删除，没有前缀证据时不走增量。
+                bytes == expected.as_bytes()
+                    || serde_json::from_slice::<Confirmation>(&bytes)
+                        .is_ok_and(|saved| saved.marker == expected)
+            }) {
                 return Err(staleAck());
             }
             store::install(host, &key, Some(&revision), None, cancel)?;
@@ -188,16 +249,40 @@ fn run(
         Command::Apply {
             key,
             expected,
+            extension,
             digest: sha,
         } => {
             let bytes = load(&sha, maxSession)?;
-            let doc: Document = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+            let mut doc: Document = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
             doc.validate()?;
+            if doc.key != key {
+                return Err(invalid());
+            }
             let files = fileStore(host)?;
             for item in doc.lines.iter().flat_map(|l| &l.files) {
                 let bytes = files.read(&item.path, maxAsset).map_err(turnError)?;
                 if bytes.is_empty() || digest(&bytes) != item.digest {
                     return Err(invalid());
+                }
+            }
+            if let Some((target, other)) = extension {
+                let prior = expected.as_deref().ok_or_else(invalid)?;
+                let mut base = store::snapshot(host, &key, prior)?;
+                if !confirmed(
+                    &key,
+                    &Prefix {
+                        other,
+                        revision: prior.to_owned(),
+                        count: base.lines.len(),
+                        messages: document::hash(&base.lines),
+                    },
+                )? {
+                    return Err(staleAck());
+                }
+                base.lines.append(&mut doc.lines);
+                doc.lines = base.lines;
+                if target != doc.revision() {
+                    return Err(store::stale());
                 }
             }
             let revision = doc.revision();

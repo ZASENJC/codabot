@@ -86,6 +86,7 @@ pub struct DesktopHost {
     #[cfg(feature = "harness")]
     pub(crate) recall: Arc<recall::Grants>,
     botRegistry: Arc<crate::bot::registry::BotRegistryStore>,
+    pub(crate) continuityIndex: Arc<crate::continuity::IndexCache>,
     activity: Arc<crate::activity::ActivityRegistry>,
     dispatch: Arc<std::sync::OnceLock<AnyWeak>>,
     rooms: Weak<reads::RoomSlot>,
@@ -488,6 +489,7 @@ pub fn routesWithRegistry(
         #[cfg(feature = "harness")]
         recall: Arc::default(),
         botRegistry,
+        continuityIndex: Arc::default(),
         activity: crate::activity::ActivityRegistry::new(),
         dispatch: Arc::new(std::sync::OnceLock::new()),
         rooms: Arc::downgrade(&rooms),

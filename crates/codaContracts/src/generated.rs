@@ -463,6 +463,19 @@ pub struct ApiInventoryShared {
     pub notes: ::std::vec::Vec<::std::string::String>,
     pub sources: ::std::vec::Vec<::std::string::String>,
 }
+#[doc = "`ClientBotSync`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ClientBotSync {
+    pub changed: i64,
+    #[serde(rename = "changedKeys")]
+    pub changed_keys: ::std::vec::Vec<::std::string::String>,
+    pub conflicts: i64,
+    pub pending: i64,
+    #[serde(rename = "pendingKeys")]
+    pub pending_keys: ::std::vec::Vec<::std::string::String>,
+    pub total: i64,
+}
 #[doc = "`ClientCapabilities`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -479,6 +492,8 @@ pub struct ClientContracts {
     pub abort_run: AbortRun,
     #[serde(rename = "apiInventory")]
     pub api_inventory: ApiInventory,
+    #[serde(rename = "clientBotSync")]
+    pub client_bot_sync: ClientBotSync,
     #[serde(rename = "clientCapabilities")]
     pub client_capabilities: ClientCapabilities,
     #[serde(rename = "clientKernelCatalog")]

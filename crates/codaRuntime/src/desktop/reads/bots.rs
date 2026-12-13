@@ -248,7 +248,10 @@ fn buildListCards(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(turnError(e)),
     }
-    let names = entries.iter().map(String::as_str).collect::<HashSet<_>>();
+    let names = entries.iter()
+        .filter(|file| reg["bots"][file.as_str()].is_object())
+        .map(String::as_str)
+        .collect::<HashSet<_>>();
     let mut bots = Vec::new();
     for file in &entries {
         let active = host.runs.get(home, file);
@@ -269,7 +272,7 @@ fn buildListCards(
                 Err(_) => continue,
             },
         };
-        if work.parentSession().is_some() {
+        if work.parentSession().is_some() || work.archived() {
             continue;
         }
         let (name, preview) = summary(&work, leaf.as_deref(), paired)?;
@@ -357,7 +360,7 @@ pub(crate) fn readBotSummary(
             Err(_) => return Ok(None),
         },
     };
-    if work.parentSession().is_some() {
+    if work.parentSession().is_some() || work.archived() {
         return Ok(None);
     }
     let (name, preview) = summary(&work, leaf.as_deref(), false)?;
@@ -370,7 +373,7 @@ pub(crate) fn readBotSummary(
     let meta = &regVal["bots"][file];
     let mut existingMembers = HashSet::new();
     for m in strings(&meta["members"]) {
-        if files.stat(&format!(".agent/sessions/{m}")).is_ok() {
+        if regVal["bots"][m].is_object() && files.stat(&format!(".agent/sessions/{m}")).is_ok() {
             existingMembers.insert(m);
         }
     }

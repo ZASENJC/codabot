@@ -313,13 +313,41 @@ impl History {
         self.appendLineInner(&row.to_string(),0,false,None)
     }
 
-    pub(crate) fn beginSyncBranch(&mut self)->Result<()>{
-        if self.disk.is_some(){return Err(invalid);}
-        let view=self.work()?;
-        let (model,thinking)=view.lastSelection(self.leaf())?;
-        self.select(Selection::Root)?;
-        if let Some(id)=model{
-            self.appendHostDeferred(json!({"type":"model_change","provider":"newApi","modelId":id}))?;
+    pub(crate) fn beginSyncBranch(&mut self, before: Option<&str>) -> Result<()> {
+        if self.disk.is_some() {
+            return Err(invalid);
+        }
+        let view = self.work()?;
+        let (model, thinking) = view.lastSelection(self.leaf())?;
+        let branch = view.branch(self.leaf())?;
+        let cut = match before {
+            Some(id) => branch
+                .iter()
+                .position(|row| row["id"] == id)
+                .ok_or(invalid)?,
+            None => 0,
+        };
+        if view.appliedAfter(&branch[cut..])
+            || view
+                .sessionGoal(self.leaf())?
+                .is_some_and(|g| !g.status.isTerminal())
+        {
+            return Err(KernelError("TOOL_RECOVERY_REQUIRED"));
+        }
+        let parent = branch.get(cut).and_then(|r| r["parentId"].as_str());
+        // 不能让回退选中的前缀带回一个已结束的会话目标。
+        if parent.is_some()
+            && view
+                .sessionGoal(parent)?
+                .is_some_and(|g| !g.status.isTerminal())
+        {
+            return Err(KernelError("TOOL_RECOVERY_REQUIRED"));
+        }
+        self.select(parent.map(Selection::Entry).unwrap_or(Selection::Root))?;
+        if let Some(id) = model {
+            self.appendHostDeferred(
+                json!({"type":"model_change","provider":"newApi","modelId":id}),
+            )?;
             self.appendHostDeferred(json!({"type":"custom","customType":"codaReasoning","data":{"thinkingLevel":thinking}}))?;
         }
         Ok(())
