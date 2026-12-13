@@ -133,7 +133,7 @@ import spinnerIcon from "@/components/ui/spinnerIcon.vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import { locale, translate } from "@coda/i18n/vue";
 import { computed, inject, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
-import { runWorkbenchCall } from "@/lib/modeRoute";
+import { sendWorkbenchResult } from "@/lib/botWorkbench";
 import { isDesktop, isMobile, isRemoteConnection, isTauriShell } from "@/lib/platform";
 import { clientId, confirmLeaseLost } from "@/lib/projectLease";
 import axios from "axios";
@@ -819,30 +819,6 @@ async function sendCanvasResult(event: Extract<AgentEvent, { type: "canvasCall" 
   const cancelled = signal.aborted;
   if (cancelled) body = JSON.stringify({ directory: canvasDirectory, callId: event.callId, error: translate("工作台操作已取消") });
   const response = await fetch("/api/agent/canvasResult", {
-    method: "POST",
-    headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-coda-workspace": "1", "x-coda-lease": clientId() },
-    body,
-    keepalive: cancelled,
-    signal: cancelled ? AbortSignal.timeout(5000) : signal,
-  });
-  if (!response.ok) {
-    const error = await response.json().catch(() => null);
-    throw new Error(error?.message || "工作台操作结果回传失败");
-  }
-}
-
-// Coda 的工作台调用：在后台的 Work 工作台执行，结果回传给本轮对话。
-async function sendWorkbenchResult(event: Extract<AgentEvent, { type: "workbenchCall" }>, signal: AbortSignal) {
-  let body: string;
-  try {
-    const result = await runWorkbenchCall(event, signal);
-    body = JSON.stringify({ callId: event.callId, result: result ?? null });
-  } catch (error) {
-    body = JSON.stringify({ callId: event.callId, error: (error instanceof Error && error.message ? error.message : translate("工作台操作失败")).slice(0, 8000) });
-  }
-  const cancelled = signal.aborted;
-  if (cancelled) body = JSON.stringify({ callId: event.callId, error: translate("工作台操作已取消") });
-  const response = await fetch("/api/bot/workbenchResult", {
     method: "POST",
     headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-coda-workspace": "1", "x-coda-lease": clientId() },
     body,

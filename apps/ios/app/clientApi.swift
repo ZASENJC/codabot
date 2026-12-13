@@ -75,6 +75,8 @@ struct Endpoint {
     static let botRemove = Endpoint(method: "DELETE", path: "/api/bot/remove")
     static let botRemovePreview = Endpoint(method: "GET", path: "/api/bot/removePreview")
     static let botState = Endpoint(method: "GET", path: "/api/bot/state")
+    static let botWorkbenchClaim = Endpoint(method: "POST", path: "/api/bot/workbenchClaim")
+    static let botWorkbenchResult = Endpoint(method: "POST", path: "/api/bot/workbenchResult")
     static let clientReleaseNotes = Endpoint(method: "GET", path: "/api/client/releaseNotes")
     static let clientCapabilities = Endpoint(method: "GET", path: "/api/client/capabilities")
     static let connectionConnect = Endpoint(method: "POST", path: "/api/connection/connect")

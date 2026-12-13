@@ -26,6 +26,8 @@ export const clientApi = {
   botRemove: {"method":"DELETE","path":"/api/bot/remove","channel":"bot"},
   botRemovePreview: {"method":"GET","path":"/api/bot/removePreview","channel":"bot"},
   botState: {"method":"GET","path":"/api/bot/state","channel":"bot"},
+  botWorkbenchClaim: {"method":"POST","path":"/api/bot/workbenchClaim","channel":"desktop"},
+  botWorkbenchResult: {"method":"POST","path":"/api/bot/workbenchResult","channel":"desktop"},
   clientReleaseNotes: {"method":"GET","path":"/api/client/releaseNotes","channel":"local"},
   clientCapabilities: {"method":"GET","path":"/api/client/capabilities","channel":"relay"},
   connectionConnect: {"method":"POST","path":"/api/connection/connect","channel":"local"},

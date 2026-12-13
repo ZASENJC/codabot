@@ -46,6 +46,8 @@ pub fn channel(method: &str, path: &str) -> Option<Channel> {
         ("DELETE", "/api/bot/remove") => Some(Channel::Bot),
         ("GET", "/api/bot/removePreview") => Some(Channel::Bot),
         ("GET", "/api/bot/state") => Some(Channel::Bot),
+        ("POST", "/api/bot/workbenchClaim") => Some(Channel::Desktop),
+        ("POST", "/api/bot/workbenchResult") => Some(Channel::Desktop),
         ("GET", "/api/client/releaseNotes") => Some(Channel::Local),
         ("GET", "/api/client/capabilities") => Some(Channel::Relay),
         ("POST", "/api/connection/connect") => Some(Channel::Local),

@@ -37,6 +37,15 @@ impl AppEndpoint for ControlRoutes {
             .unwrap_or_default()
     }
 
+    fn notifyWorkbench(&self, callId: &str, cancel: bool) -> Result<(), String> {
+        self.control().shell.postWindowMessage(
+            "main",
+            serde_json::json!({
+                "type":"botWorkbench", "callId":callId, "cancel":cancel
+            }),
+        )
+    }
+
     fn invoke(&self, request: Request, source: RequestSource) -> BoxFuture<'_, Response> {
         Box::pin(self.handleVerified(request, source, true))
     }

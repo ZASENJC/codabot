@@ -34,6 +34,7 @@ pub enum WorkAction {
     Answer,
     CanvasResult,
     WorkbenchResult,
+    WorkbenchClaim,
     /// Harness 会话的后台服务：列表、查看输出、停止（仅本机主人页面）。
     Services,
     ServiceOutput,
@@ -43,6 +44,10 @@ pub enum WorkAction {
 }
 impl WorkAction {
     pub(crate) fn lookup(method: &Method, path: &str) -> Option<Self> {
+        #[cfg(feature = "bot")]
+        if *method == Method::POST && path.eq_ignore_ascii_case("/api/bot/workbenchClaim") {
+            return Some(Self::WorkbenchClaim);
+        }
         #[cfg(feature = "bot")]
         if *method == Method::POST && path.eq_ignore_ascii_case("/api/bot/workbenchResult") {
             return Some(Self::WorkbenchResult);
@@ -151,7 +156,7 @@ pub(crate) async fn handle(
 ) -> Result<Value, TurnError> {
     if matches!(
         action,
-        WorkAction::Answer | WorkAction::CanvasResult | WorkAction::WorkbenchResult
+        WorkAction::Answer | WorkAction::CanvasResult | WorkAction::WorkbenchResult | WorkAction::WorkbenchClaim
     ) {
         return callbacks::handle(host.as_ref(), action, context, &body).await;
     }

@@ -70,6 +70,7 @@ flowchart TD
 | 功能与检索词 | 排查入口 | 影响与验证 | 参考 |
 | --- | --- | --- | --- |
 | Bot 授权卡 一次授权 设备恢复与停止 | [卡片](../apps/ios/app/conversation.swift) → [来源校验](../crates/codaRuntime/src/interactions.rs) | 对比普通读取和签名快照的权限 | [授权卡恢复](./botContinuity.md#授权卡恢复) |
+| Bot 主机画布 接力工作台 | [桌面领取](../apps/desktop/web/src/lib/botWorkbench.ts) · [Work 独立窗口](../apps/desktop/web/src/lib/workWindowControl.ts) → [调用归属](../crates/codaRuntime/src/interactions.rs) → [后台页面](../apps/desktop/web/src/lib/modeRoute.ts) | 核对本机身份、授权有效性与回执 | [工作台操作](./botContinuity.md#工作台操作) |
 | Bot 双向删除 记忆保留 | [桌面](../apps/desktop/web/src/components/bot/botRemoveDialog.vue) · [手机](../apps/ios/app/bot.swift) → [角色](../crates/codaRuntime/src/routes/bot/crud.rs) · [消息](../crates/codaRuntime/src/history/work/delete.rs) | 核对消息范围、侧滑确认与保留选项 | [双向删除](./botContinuity.md#双向删除) |
 | Bot 主工作机 对话合并 可信设备 | [手机](../apps/ios/app/botContinuity.swift) → [签名入口](../crates/codaRuntime/src/mobile/companion.rs) → [电脑](../crates/codaRuntime/src/routes/harnessRelay/bot.rs) → [合并](../crates/codaRuntime/src/continuity/merge.rs) | 账号归属、撤销、同一角色接续、离线增量和删除冲突 | [对话同步](./botContinuity.md) |
 | Bot 外部内核 附件 图片 音频 文件 | [附件读取](../crates/codaRuntime/src/desktop/execution/localKernel/attachments.rs) → [ACP](../crates/codaHarness/src/acp/prompt.rs) / [Codex](../crates/codaHarness/src/codex/hub.rs) | 核对模型目录、音频转换、文件边界、回放与重发 | [输入矩阵](./botLocalKernelsDesign.md#附件输入) |

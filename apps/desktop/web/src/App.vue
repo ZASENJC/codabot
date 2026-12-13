@@ -139,11 +139,12 @@ import { currentOverlayZIndex } from "@/lib/floating";
 import { isStandaloneApp } from "@/lib/appProduct";
 import { hostCapabilities, isWeb } from "@/lib/host";
 import { mobileConnection } from "@/lib/mobile";
-import { isCloudRelay, isMobile, isDesktop, isMacWindow, isMacGlassWindow, isModuleWindow, isWindowsWindow, syncMacAppearance } from "@/lib/platform";
+import { isCloudRelay, isMobile, isDesktop, isRemoteConnection, isTauriShell, isMacWindow, isMacGlassWindow, isModuleWindow, isWindowsWindow, syncMacAppearance } from "@/lib/platform";
 import { getVersionStageLabel } from "@/lib/versionStage";
 import { darkTheme, resolveUiFontStack, saveSettings, settings, stepFontScale, uiSettings } from "@/stores/settings";
 import { desktopUpdateDialogVisible, desktopUpdateSnapshot, stopDesktopUpdateObservation } from "@/stores/desktopUpdate";
 import { useMcpControl } from "@/lib/mcpControl";
+import { useBotWorkbench } from "@/lib/botWorkbench";
 import { appMode, hasAvailableModules, newsAvailable, workRoute, type AppMode } from "@/lib/appMode";
 import { workbenchInstalled } from "@/lib/workbenchState";
 import { canAutoUpdateLeave, canvasOnPane, closePane, keptHarnessRoute, keptNewsRoute, keptScienceRoute, keptWorkPageRoute, loadingMode, modeLabel, onCoda, workspaceInBackground } from "@/lib/modeRoute";
@@ -209,6 +210,7 @@ const canMonitorBrowser = computed(() => (
 ));
 // MCP 控制连接只在主窗口：模块独立窗口里的工作台经跨窗口通道接受主窗口的调用（lib/workWindowControl.ts）。
 if (hostCapabilities.mcp && !isModuleWindow) useMcpControl();
+if (isTauriShell && isDesktop && !isRemoteConnection && !isModuleWindow && !isStandaloneApp) useBotWorkbench();
 
 const route = useRoute();
 const router = useRouter();

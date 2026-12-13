@@ -13,6 +13,9 @@ pub(crate) trait AppEndpoint: Send + Sync {
     #[cfg(feature = "docsSession")]
     fn openDocSessionPaths(&self) -> Vec<std::path::PathBuf>;
 
+    /// 主工作机只通知窗口领取已登记的操作，不在窗口广播中传输工具参数。
+    fn notifyWorkbench(&self, callId: &str, cancel: bool) -> Result<(), String>;
+
     fn invoke(&self, request: Request, source: RequestSource) -> BoxFuture<'_, Response>;
 }
 

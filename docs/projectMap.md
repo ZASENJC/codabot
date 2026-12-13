@@ -83,13 +83,14 @@ flowchart TB
 
 ```mermaid
 sequenceDiagram
-  participant P as botChat.vue
+  participant P as Bot 对话页
   participant D as NativeDispatch
   participant T as Turns 与 Driver
   participant CLI as 本机外部内核
   participant K as codaKernel
   participant A as 审查与交互
   participant X as 工具执行器
+  participant W as 主工作机 Work 执行窗口
   P->>D: POST /api/bot
   D->>T: 建立回合，准备会话与历史
   alt 本机主人或已授权 iOS 主工作机单聊选择外部内核
@@ -99,6 +100,10 @@ sequenceDiagram
       CLI->>T: 查询可用声明并提交工具和参数
       T->>A: 当前 Bot 绑定、来源与权限审查
       A->>X: 许可有效后执行
+      opt 手机请求操作桌面画布
+        X->>W: 发送请求编号
+        W->>X: 领取并回传执行结果
+      end
       X-->>CLI: 经宿主脱敏返回
     end
     CLI-->>T: 流式回复，保存到当前单聊
@@ -114,6 +119,10 @@ sequenceDiagram
     A-->>T: 审查结果
     opt 已获许可
       T->>X: 执行
+      opt 手机请求操作桌面画布
+        X->>W: 发送请求编号
+        W->>X: 领取并回传执行结果
+      end
       X-->>T: 工具结果
     end
     T->>K: 继续回合
