@@ -21,9 +21,9 @@
 | `app/clientApi.swift`、`app/pixelFrames.json` | 跨端契约和设计资源的生成结果，不直接修改 |
 | `app/moduleDock.swift`、`app/composerLight.swift`、`app/pixelStatus.swift` | 底栏图标、横滑玻璃胶囊、模块菜单和拖放编辑、输入与录音动效、像素状态 |
 | `app/botPortraits.swift` | 按当前执行端和角色目录读取自定义头像，供列表、开场和群聊消息复用 |
-| `app/modelMenu.swift`、`app/providerEditor.swift` | 原生模型选择、供应商配置、读取模型目录和确认单个模型测试 |
+| `app/modelMenu.swift`、`app/providerEditor.swift` | 圆形模型菜单、[品牌图标](./app/modelIcon.swift)与[共用别名](../../packages/modelIcons/readme.md)、供应商配置与连接测试 |
 | `app/bot.swift`、`app/conversation.swift`、`app/settings.swift` | 角色、房间、模型、交互卡与回复校验、记忆与账号 |
-| `app/attachments.swift`、`app/attachmentStrip.swift`、`app/voiceClip.swift` | 系统照片与文件选择、草稿附件预览与移除、语音输入和电脑单聊的[原声录制](../../docs/iosNativeDesign.md#录制原声) |
+| `app/attachments.swift`、`app/attachmentStrip.swift`、`app/voiceClip.swift` | 系统照片与文件选择、草稿附件预览与移除、长按输入区转写和电脑单聊的[原声录制](../../docs/iosNativeDesign.md#录制原声) |
 | `app/work.swift`、`app/harness.swift`、`app/terminal.swift`、`app/science.swift`、`app/news.swift` | 电脑接力界面，程序与项目在电脑执行 |
 | `buildRust.sh`、`src/bin/iosRelease.rs` | Xcode 构建阶段、iOS 本地构建与签名导出 |
 

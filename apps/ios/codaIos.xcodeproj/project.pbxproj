@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		C0DA00000000000000000011 /* SwiftTerm in Frameworks */ = {isa = PBXBuildFile; productRef = C0DA00000000000000000016 /* SwiftTerm */; };
+		EDDA52DF94A942CF8A7B5603 /* modelAliases.json in Resources */ = {isa = PBXBuildFile; fileRef = 9C7C049723E942F0A97A5C80 /* modelAliases.json */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -15,6 +16,7 @@
 		C0DA00000000000000000019 /* bridge.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = bridge.h; sourceTree = "<group>"; };
 		C0DA00000000000000000020 /* info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = info.plist; sourceTree = "<group>"; };
 		C0DA00000000000000000021 /* buildRust.sh */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; path = buildRust.sh; sourceTree = "<group>"; };
+		9C7C049723E942F0A97A5C80 /* modelAliases.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "../../packages/modelIcons/src/modelAliases.json"; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -41,6 +43,7 @@
 			isa = PBXGroup;
 			children = (
 				C0DA00000000000000000005 /* app */,
+				9C7C049723E942F0A97A5C80 /* modelAliases.json */,
 				C0DA00000000000000000019 /* bridge.h */,
 				C0DA00000000000000000020 /* info.plist */,
 				C0DA00000000000000000021 /* buildRust.sh */,
@@ -119,6 +122,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				EDDA52DF94A942CF8A7B5603 /* modelAliases.json in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

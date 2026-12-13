@@ -374,11 +374,12 @@ private final class CodingPage: ConversationPage {
         let models = view.rows("models")
         if coda {
             if modelId.isEmpty { modelId = view.text("modelId") }
-            modelButton.setTitle(modelId.nilIfEmpty ?? "选择模型", for: .normal)
+            showModel(modelId)
         } else {
             values = models
             modelButton.isHidden = models.isEmpty
-            modelButton.setTitle(models.first { $0.flag("selected") }?.text("name") ?? "选择模型", for: .normal)
+            let selected = models.first { $0.flag("selected") }
+            showModel(selected?.text("id") ?? "", title: selected?.text("name").nilIfEmpty)
         }
         for p in view.rows("permissions") {
             let args = p.object("args")

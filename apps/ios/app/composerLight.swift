@@ -157,7 +157,7 @@ final class ComposerSurface: UIView {
             traits.userInterfaceStyle == .dark ? UIColor(white: 0.104, alpha: 1) : UIColor(red: 0.965, green: 0.969, blue: 0.984, alpha: 1)
         }
         plate.layer.cornerCurve = .continuous
-        plate.layer.cornerRadius = 23
+        plate.layer.cornerRadius = 28
         plate.layer.borderWidth = 0.7
         plate.clipsToBounds = true
         addSubview(plate)
@@ -210,7 +210,7 @@ final class ComposerSurface: UIView {
         height.identifier = "typing"
         height.isActive = true
         inputHeight = height
-        voiceHeight = plate.heightAnchor.constraint(equalToConstant: 62)
+        voiceHeight = plate.heightAnchor.constraint(equalToConstant: 56)
         updateBorder()
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: ComposerSurface, _: UITraitCollection) in view.updateBorder() }
     }
@@ -244,7 +244,6 @@ final class ComposerSurface: UIView {
         let duration = UIAccessibility.isReduceMotionEnabled ? 0.12 : 0.39
         UIView.animate(withDuration: duration, delay: 0, usingSpringWithDamping: 0.87, initialSpringVelocity: 0.1,
                        options: [.allowUserInteraction, .beginFromCurrentState]) {
-            self.plate.layer.cornerRadius = visible ? 31 : 23
             self.input.alpha = visible ? 0 : 1
             self.voice.alpha = visible ? 1 : 0
             self.layoutIfNeeded()

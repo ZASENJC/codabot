@@ -312,6 +312,7 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
     var liveTask: Task<Void, Never>?
     private var rendering: Task<Void, Never>?
     private var fieldHeight: NSLayoutConstraint!
+    private var fieldWidth: CGFloat = 0
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
 
     init(_ api: API) {
@@ -333,7 +334,9 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         table.estimatedRowHeight = 76
         table.register(Bubble.self, forCellReuseIdentifier: "bubble")
         field.backgroundColor = .clear
-        field.textContainerInset = .init(top: 10, left: 4, bottom: 10, right: 4)
+        field.textContainer.lineFragmentPadding = 0
+        field.textContainerInset = .init(top: 11, left: 3, bottom: 11, right: 3)
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         field.font = .preferredFont(forTextStyle: .body)
         field.adjustsFontForContentSizeCategory = true
         field.accessibilityLabel = "消息"
@@ -351,44 +354,35 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         placeholder.translatesAutoresizingMaskIntoConstraints = false
         field.addSubview(placeholder)
         NSLayoutConstraint.activate([
-            placeholder.leadingAnchor.constraint(equalTo: field.frameLayoutGuide.leadingAnchor, constant: 9),
-            placeholder.topAnchor.constraint(equalTo: field.frameLayoutGuide.topAnchor, constant: 10),
-            placeholder.trailingAnchor.constraint(lessThanOrEqualTo: field.frameLayoutGuide.trailingAnchor, constant: -8)
+            placeholder.leadingAnchor.constraint(equalTo: field.frameLayoutGuide.leadingAnchor, constant: 3),
+            placeholder.topAnchor.constraint(equalTo: field.frameLayoutGuide.topAnchor, constant: 11),
+            placeholder.trailingAnchor.constraint(lessThanOrEqualTo: field.frameLayoutGuide.trailingAnchor, constant: -3)
         ])
         fieldHeight = field.heightAnchor.constraint(equalToConstant: 44)
         fieldHeight.isActive = true
         composer.axis = .vertical
         composer.isLayoutMarginsRelativeArrangement = true
-        composer.directionalLayoutMargins = .init(top: 4, leading: 11, bottom: 10, trailing: 11)
-        composer.spacing = 2
-        composer.addArrangedSubview(field)
+        composer.directionalLayoutMargins = .init(top: 6, leading: 8, bottom: 6, trailing: 8)
+        composer.spacing = 4
         composer.addArrangedSubview(tools)
         tools.alignment = .center
-        tools.spacing = 8
+        tools.spacing = 6
+        tools.addArrangedSubview(field)
         var picker = UIButton.Configuration.glass()
         picker.cornerStyle = .capsule
-        picker.image = icon("chevron.down")
-        picker.preferredSymbolConfigurationForImage = .init(pointSize: 10, weight: .semibold)
-        picker.imagePadding = 6
-        picker.imagePlacement = .trailing
-        picker.contentInsets = .init(top: 4, leading: 13, bottom: 4, trailing: 13)
-        picker.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
-            var attributes = attributes
-            attributes.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .systemFont(ofSize: 15), maximumPointSize: 19)
-            return attributes
-        }
-        picker.titleLineBreakMode = .byTruncatingTail
+        picker.contentInsets = .zero
+        picker.preferredSymbolConfigurationForImage = .init(pointSize: 18, weight: .medium)
         modelButton.configuration = picker
+        let modelWidth = modelButton.widthAnchor.constraint(equalToConstant: 40)
+        modelWidth.priority = UILayoutPriority(999)
+        modelWidth.isActive = true
         modelButton.heightAnchor.constraint(equalToConstant: 40).isActive = true
-        modelButton.titleLabel?.lineBreakMode = .byTruncatingTail
-        modelButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        modelButton.setTitle("选择模型", for: .normal)
+        showModel("")
         modelButton.addAction(UIAction { [weak self] _ in self?.pickModel() }, for: .primaryActionTriggered)
         modelMenu.menu = UIMenu(children: [ModelMenu.deferred { [weak self] in
             guard let self, canWrite, !busy else { return [] }
             return try await modelActions()
         }])
-        tools.addArrangedSubview(UIView())
         tools.addArrangedSubview(modelButton)
         stop.setImage(icon("stop.circle.fill"), for: .normal)
         stop.accessibilityLabel = "停止"
@@ -437,14 +431,26 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        let available = tools.bounds.width
-        guard available > 0 else { return }
-        let compact = available < 316
-        let spacing: CGFloat = compact ? 4 : 8
-        guard tools.spacing != spacing else { return }
-        tools.spacing = spacing
-        let margin: CGFloat = compact ? 7 : 13
-        modelButton.configuration?.contentInsets = .init(top: 4, leading: margin, bottom: 4, trailing: margin)
+        let spacing: CGFloat = tools.bounds.width < 316 ? 4 : 6
+        if tools.spacing != spacing { tools.spacing = spacing }
+        if field.bounds.width != fieldWidth { sizeDraft() }
+    }
+
+    private func sizeDraft() {
+        guard let font = field.font, field.bounds.width > 0 else { return }
+        fieldWidth = field.bounds.width
+        let minimum = max(44, ceil(font.lineHeight) + 22)
+        let fit = field.sizeThatFits(CGSize(width: fieldWidth, height: .greatestFiniteMagnitude))
+        let height = max(minimum, min(160, ceil(fit.height)))
+        if fieldHeight.constant != height { fieldHeight.constant = height }
+    }
+
+    func showModel(_ id: String, title: String? = nil, symbol: String? = nil) {
+        let label = title ?? (id.isEmpty ? "选择模型" : modelName(id))
+        let image = symbol.flatMap(icon) ?? ModelIcon.image(for: id) ?? ModelIcon.image(for: label) ?? icon("sparkles")
+        modelButton.configuration?.image = image
+        modelButton.accessibilityLabel = label
+        modelButton.toolTip = label
     }
 
     @objc func resume() {}
@@ -499,7 +505,7 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
     }
 
     func textViewDidChange(_ textView: UITextView) {
-        fieldHeight.constant = min(160, max(44, field.sizeThatFits(CGSize(width: max(1, field.bounds.width), height: .greatestFiniteMagnitude)).height))
+        sizeDraft()
         updateActions()
     }
     func textViewDidBeginEditing(_ textView: UITextView) { updateActions() }
@@ -520,7 +526,7 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
 
     func selectModel(_ id: String) async throws {
         modelId = id
-        modelButton.setTitle(modelName(id), for: .normal)
+        showModel(id)
     }
     var conversationContext: String { "" }
     func pickModel() {

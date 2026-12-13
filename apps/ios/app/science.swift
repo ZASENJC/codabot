@@ -229,7 +229,7 @@ private final class DiscussionPage: ConversationPage {
         navigationItem.rightBarButtonItem = buttonItem("square.and.arrow.down", "保存知识卡") { [weak self] in self?.saveCard() }
         if !refs.isEmpty { navigationItem.prompt = "已引用 \(refs.count) 篇文献" }
         if round {
-            modelButton.setTitle("选择席位", for: .normal)
+            showModel("", title: "选择席位", symbol: "person.3.fill")
             _ = addTool("at", "追问席位") { [weak self] in TouchFeedback.play(.tap); self?.follow() }
         }
         canWrite = false
@@ -289,7 +289,7 @@ private final class DiscussionPage: ConversationPage {
                 }
             } catch { showError(error); return }
             moderator = ["modelId": ids[0]]
-            modelButton.setTitle("\(ids.count) 个席位", for: .normal)
+            showModel("", title: "\(ids.count) 个席位", symbol: "person.3.fill")
         }
     }
 

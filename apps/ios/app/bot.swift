@@ -1,6 +1,6 @@
 import UIKit
 
-final class BotPage: ConversationPage {
+final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
     private weak var root: RootTabs?
     private var bots: [Record] = [] {
         didSet { portraits?.update(directory: directory, bots: bots) }
@@ -55,7 +55,6 @@ final class BotPage: ConversationPage {
               kernels.contains(where: { $0.0 == id }) else { return "codacli" }
         return id
     }
-    private var microphone: UIButton!
     private var dictation: UUID?
     private var heldMic = false
     private var finishingSpeech: Task<Void, Never>?
@@ -128,12 +127,18 @@ final class BotPage: ConversationPage {
             configureAttachments()
             updateActions()
         }
-        microphone = addTool("mic", "语音输入") { [weak self] in self?.dictate() }
-        microphone.accessibilityHint = "轻点开始录音，或长按说话、松手转写"
+        field.accessibilityHint = "轻点输入文字，长按说话，松手转写到草稿"
+        field.accessibilityCustomActions = [UIAccessibilityCustomAction(name: "开始语音输入") { [weak self] _ in
+            guard let self, canDictate else { return false }
+            dictate()
+            return true
+        }]
         let hold = UILongPressGestureRecognizer(target: self, action: #selector(holdMic))
-        hold.minimumPressDuration = 0.3
-        hold.allowableMovement = 28
-        microphone.addGestureRecognizer(hold)
+        hold.minimumPressDuration = 0.32
+        hold.allowableMovement = 14
+        hold.delegate = self
+        // 录音时文字区会淡出。由始终可见的外层接收松手和取消。
+        surface.addGestureRecognizer(hold)
         surface.finish.addAction(UIAction { [weak self] _ in self?.finishSpeech() }, for: .touchUpInside)
         configureAttachments()
         updateLocation()
@@ -232,10 +237,18 @@ final class BotPage: ConversationPage {
     }
 
     private func showModelName() {
-        let title = room ? "群成员" : native ? (nativeMenu[menuKey] ?? NativeMenu()).title :
-            modelId.isEmpty ? "选择模型" : modelName(modelId)
-        modelButton.setTitle(title, for: .normal)
-        modelButton.accessibilityLabel = native ? "原生模型，" + title : title
+        if room {
+            showModel("", title: "群成员", symbol: "person.2.fill")
+        } else if native {
+            let menu = nativeMenu[menuKey] ?? NativeMenu()
+            let model = menu.model.nilIfEmpty ?? menu.catalog?.model ?? ""
+            let name = menu.catalog?.models.first(where: { $0.key == model })?.name.nilIfEmpty
+            let title = menu.model == "ask" ? menu.title : name ?? model.nilIfEmpty ?? menu.title
+            showModel(model, title: title, symbol: menu.model == "ask" ? "questionmark" : nil)
+            modelButton.accessibilityLabel = "原生模型，" + title
+        } else {
+            showModel(modelId)
+        }
     }
 
     private func nativeActions() -> [UIMenuElement] {
@@ -423,7 +436,7 @@ final class BotPage: ConversationPage {
         hideWelcome()
         lines = []
         modelId = ""
-        modelButton.setTitle(room ? "群成员" : "选择模型", for: .normal)
+        showModelName()
         busy = bot.flag("running") || posting
         canWrite = false
         textViewDidChange(field)
@@ -1216,6 +1229,20 @@ final class BotPage: ConversationPage {
 
     @objc private func pauseSpeech() { stopSpeech() }
 
+    private var canDictate: Bool {
+        canWrite && !removing && !importing && !posting && dictation == nil && !currentFile.isEmpty &&
+            attachmentPicker == nil && presentedViewController == nil
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard canDictate, field.bounds.contains(touch.location(in: field)) else { return false }
+        // 编辑中按住已有文字仍可使用系统光标和选区。
+        if field.isFirstResponder, !field.text.isEmpty,
+           let range = field.characterRange(at: touch.location(in: field)),
+           field.firstRect(for: range).contains(touch.location(in: field)) { return false }
+        return true
+    }
+
     private func stopSpeech() {
         finishingSpeech?.cancel()
         finishingSpeech = nil
@@ -1231,6 +1258,7 @@ final class BotPage: ConversationPage {
     @objc private func holdMic(_ sender: UILongPressGestureRecognizer) {
         switch sender.state {
         case .began:
+            guard canDictate else { return }
             heldMic = true
             dictate()
         case .ended:
@@ -1256,8 +1284,7 @@ final class BotPage: ConversationPage {
     }
 
     private func dictate() {
-        guard canWrite, !posting, !currentFile.isEmpty, attachmentPicker == nil else { return }
-        if dictation != nil { finishSpeech(); return }
+        guard canDictate else { return }
         let id = UUID()
         dictation = id
         let prefix = field.text ?? ""
