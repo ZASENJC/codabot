@@ -7,6 +7,14 @@ use serde_json::Value;
 use std::{io, path::Path};
 use uuid::Uuid;
 
+// Foundation 可能省略 /private，会话的工作区由 Rust 解析为真实路径。
+// 只折叠 iOS 的这个前缀别名，保留容器父目录、UUID 和应用内相对路径。
+fn comparableHome(home: &str) -> &str {
+    home.strip_prefix("/private")
+        .filter(|path| path.starts_with("/var/"))
+        .unwrap_or(home)
+}
+
 fn sameLayout(old: &Path, current: &Path) -> bool {
     let suffix = Path::new("Library/Application Support/coda/.coda");
     if !old.ends_with(suffix) || !current.ends_with(suffix) {
@@ -27,7 +35,9 @@ fn sameLayout(old: &Path, current: &Path) -> bool {
 }
 
 fn prepare(home: &Path) -> Result<()> {
-    let root = ScopedFiles::openUnleased(home)?;
+    // 只解析本次启动授予的目录，与 Bot 创建、读取会话时使用同一个工作区标识。
+    let home = coda_core::path::canonicalizePath(home)?;
+    let root = ScopedFiles::openUnleased(&home)?;
     let current = home.to_str().context("无效数据目录")?;
     let marker = "iosContainer";
     let previous = match root.read(marker, 8192) {
@@ -45,10 +55,11 @@ fn prepare(home: &Path) -> Result<()> {
     };
     if let Some(registry) = registry {
         let bots = registry["bots"].as_object().context("角色表无效")?;
-        let sessions = ScopedFiles::openUnleased(&home.join(".agent/sessions"))?;
-        let mut expected = previous.clone();
+        let currentKey = comparableHome(current);
+        let mut expected = previous.as_deref().map(comparableHome).map(str::to_owned);
         for file in bots.keys().filter(|f| validFile(f)) {
-            let mut bytes = match sessions.read(file, limit) {
+            let relative = format!(".agent/sessions/{file}");
+            let mut bytes = match root.read(&relative, limit) {
                 Ok(b) => b,
                 Err(e) if e.code() == "ENOENT" => continue,
                 Err(e) => return Err(e.into()),
@@ -63,17 +74,22 @@ fn prepare(home: &Path) -> Result<()> {
             if stored == current || header["format"] != "codaSession" || header["version"] != 2 {
                 continue;
             }
-            ensure!(sameLayout(Path::new(&stored), home), "会话归属与本机不符");
+            let key = comparableHome(&stored);
+            ensure!(
+                sameLayout(Path::new(key), Path::new(currentKey)),
+                "会话归属与本机不符"
+            );
             // 首次从未保存容器标记的开发版升级时，只认可同一旧容器内已登记的角色。
             ensure!(
-                expected.get_or_insert_with(|| stored.clone()) == &stored,
+                key == currentKey || expected.get_or_insert_with(|| key.to_owned()) == key,
                 "角色来自不同的数据容器"
             );
-            if let Some(journal) = pending::load(&sessions, file)? {
-                bytes = pending::recover(&sessions, file, &stored, &bytes, &journal)?;
+            // 恢复日志仍校验原始工作区，比较写入的摘要也按原始字节计算。
+            if let Some(journal) = pending::load(&root, &relative)? {
+                bytes = pending::recover(&root, &relative, &stored, &bytes, &journal)?;
             }
-            if let Some(marker) = resend::Marker::load(&sessions, file)? {
-                bytes = marker.recover(&sessions, file, &bytes, &stored)?;
+            if let Some(marker) = resend::Marker::load(&root, &relative)? {
+                bytes = marker.recover(&root, &relative, &bytes, &stored)?;
             }
             let tree = SessionFile::read(&bytes[..]).map_err(|_| anyhow::anyhow!("会话损坏"))?;
             legacy::audit(&tree, &stored)?;
@@ -89,7 +105,7 @@ fn prepare(home: &Path) -> Result<()> {
             let result =
                 SessionFile::read(&updated[..]).map_err(|_| anyhow::anyhow!("会话校验失败"))?;
             legacy::audit(&result, current)?;
-            sessions.write(file, &updated, WriteMode::Atomic, Some(&sha(&bytes)))?;
+            root.write(&relative, &updated, WriteMode::Atomic, Some(&sha(&bytes)))?;
         }
     }
     let oldHash = previous.as_ref().map(|p| sha(p.as_bytes()));
