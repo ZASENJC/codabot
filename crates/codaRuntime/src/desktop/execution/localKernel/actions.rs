@@ -30,7 +30,7 @@ fn section(name: &str) -> &'static str {
         "news"
     } else if crate::tools::isScienceModuleTool(name) {
         "science"
-    } else if name.starts_with("vps") {
+    } else if name == "harnessProject" || name.starts_with("vps") {
         "harness"
     } else if name.starts_with("workspace")
         || name.starts_with("ws")

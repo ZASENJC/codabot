@@ -38,6 +38,12 @@ pub(crate) enum McpPlugin {
     Native(Box<ReadyPlugin>),
 }
 
+pub(crate) struct McpFeatures {
+    pub nativeMedia: bool,
+    #[cfg(feature = "harness")]
+    pub harnessProjects: bool,
+}
+
 pub(crate) struct McpCatalogListing {
     pub(crate) workbench: Workbench,
     pub(crate) selected: McpTools,
@@ -96,7 +102,7 @@ impl McpCatalog {
         plugins: Option<&Arc<PluginRuntime>>,
         profile: &Profile,
         conf: &Value,
-        hasNativeMedia: bool,
+        features: McpFeatures,
     ) -> Result<McpCatalogListing> {
         let workbench = profile.workbench();
         let mode = resolveWorkspaceMode(data, bundleTools, conf)?;
@@ -105,6 +111,10 @@ impl McpCatalog {
         let catalog = &mut discovered.catalog;
 
         // 1. 独立 MCP 管理工具（即使插件损坏或 Bun 未连接，也必须保留）。
+        #[cfg(feature = "harness")]
+        if features.harnessProjects {
+            catalog.tools.push(registrationFromRaw(Source::Mcp, &super::operations::harness::descriptor())?);
+        }
         #[cfg(feature="news")]
         catalog.tools.push(registrationFromRaw(Source::Mcp,&super::operations::news::descriptor())?);
         for raw in mcpIndependentDescriptors(workbench) {
@@ -126,7 +136,7 @@ impl McpCatalog {
                 bundleTools,
                 plugins,
                 conf,
-                hasNativeMedia,
+                features.nativeMedia,
             )
             .await;
         let bindings = bindPlugins(&mut discovered);

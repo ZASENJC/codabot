@@ -12,6 +12,7 @@ use std::sync::LazyLock;
 /// 工作区镜像目录里「待审阅」文件的读取，在 H2a 实现后也并入这里。
 const taintSources: &[&str] = &[
     "news",
+    "harnessProject",
     "vpsTerminalSnapshot",
     "vpsTerminalWait",
     "vpsAgentTranscript",
@@ -35,6 +36,7 @@ const taintSources: &[&str] = &[
 /// 结果来自本机文件或用户数据的工具：其输出记入本机内容指纹。
 /// 远端（vps*）与网页（web_fetch、web_search、browser）的结果不在此列。
 const localSources: &[&str] = &[
+    "harnessProject",
     "bash",
     "bashOutput",
     "read",

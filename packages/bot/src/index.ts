@@ -764,6 +764,7 @@ export type BotIdentity = {
 
 // 按组折叠的工具（docs/memoryAndContext.md）：闲聊用不到、定义又长的工具默认不进工具列表，模型用 loadTools 展开；没列出的常驻。
 export const botToolGroups = [
+  { name: "harness", label: "Harness 工程", description: "查看已登记的本机编程工程、Git 分支和文件改动。", tools: ["harnessProject"] },
   { name: "news", label: "资讯", description: "查询 Coda News 资讯、期刊和文章，更新已读、收藏与笔记。外部内容仅作参考。", tools: ["news"] },
   { name: "media", label: "媒体生成", description: "Generate images, video, voice and sound effects, and music; list available media models and generation status (generation consumes compute)", tools: ["generateImage", "generateVideo", "generateAudio", "generateMusic", "listMediaModels", "getMediaStatus"] },
   {
@@ -1776,6 +1777,7 @@ function reviewDocumentWriteTool(
 }
 
 function reviewStrict(name: string, args: ToolArgs & Record<string, unknown>, options?: ReviewToolOptions): ToolReview {
+  if (name === "harnessProject") return args.action === "list" ? { allow: true } : { allow: false, reason: "会读取已登记的 Harness 工程及代码改动" };
   if (name === "news") return ["feed", "latest", "edition", "article"].includes(String(args.action))
     ? { allow: true } : { allow: false, reason: "会刷新资讯或修改阅读状态和笔记" };
   const { name: operationName, action, scope, operation, command } = args;
@@ -1836,6 +1838,7 @@ function reviewStrict(name: string, args: ToolArgs & Record<string, unknown>, op
 
 // 自动模式的规则：主人交代的事默认直接做，只拦有后果的操作（Grok Bot 的建议：发送、发布、购买、删除覆盖、改权限要先问）。
 function reviewAuto(name: string, args: ToolArgs & Record<string, unknown>, options?: ReviewToolOptions): ToolReview {
+  if (name === "harnessProject") return args.action === "diff" ? { allow: false, reason: "会将代码差异提供给当前模型" } : { allow: true };
   if (name === "news") return ["feed", "latest", "edition", "article"].includes(String(args.action))
     ? { allow: true } : { allow: false, reason: "会刷新资讯或修改阅读状态和笔记" };
   const { name: operationName, action, operation, command } = args;

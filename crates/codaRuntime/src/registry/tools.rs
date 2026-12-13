@@ -68,7 +68,7 @@ fn canvasValidators() -> &'static HashMap<String, jsonschema::Validator> {
 pub fn isNativeOwnedHostTool(name: &str) -> bool {
     matches!(
         name,
-        "runtimeInfo" | "news"
+        "runtimeInfo" | "news" | "harnessProject"
             | "workspaceFiles"
             | "switchPanel"
             | "getDocument"

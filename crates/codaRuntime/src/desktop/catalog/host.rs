@@ -37,6 +37,22 @@ impl RegisteredTools {
         )?;
 
         if let Some(router) = access.host.operationRouter() {
+            #[cfg(feature = "harness")]
+            if !access.host.isMobile()
+                && matches!(input.profile.channel(), Some(crate::profile::BotChannel::Page { .. }))
+                && (input.profile.isLocalHost() || access.context.botPermit.is_some())
+                && router.enter().is_ok_and(|active| active.target.harnessAvailable())
+            {
+                use crate::registry::operations::harness;
+                self.host(
+                    [harness::descriptor()],
+                    Arc::new(harness::Project {
+                        router: router.clone(),
+                        scope: harness::Scope::Bot,
+                        permit: access.context.botPermit.clone(),
+                    }),
+                )?;
+            }
             #[cfg(feature = "news")]
             if input.profile.channel().is_some() && !access.host.isMobile() {
                 self.host(

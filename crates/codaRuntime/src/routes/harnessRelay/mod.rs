@@ -102,7 +102,7 @@ impl Command {
     }
 }
 
-fn projects(control: &Control) -> Result<Vec<Value>, Fail> {
+pub(super) fn projects(control: &Control) -> Result<Vec<Value>, Fail> {
     let settings = Value::Object(control.settings.read().map_err(|_| unavailable())?);
     // Harness 单独管理工程，不用 Work 的 knownProjects 或接力主工作区扩大目录授权。
     let list = settings["settings"]["stores"][super::settings::harnessProjectKey]["projectList"]

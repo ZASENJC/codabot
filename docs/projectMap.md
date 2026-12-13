@@ -136,6 +136,7 @@ sequenceDiagram
 | 切换会话后旧回复覆盖页面 | [前端流分发](../apps/desktop/web/src/lib/streamMux.ts) | [回合归属与停止](../crates/codaRuntime/src/turn/mod.rs) → [桌面执行](../crates/codaRuntime/src/desktop/execution.rs) |
 | 模型请求过长或摘要不完整 | [请求构造](../crates/codaRuntime/src/context/request.rs) | [压缩](../crates/codaRuntime/src/context/compact.rs) 与 [内核传输](../crates/codaKernel/src/transport.rs) 分别检查历史输入和模型预算 |
 | 回合结束后重开内容不同 | [驱动历史](../crates/codaRuntime/src/driver/history.rs) | [会话历史](../crates/codaRuntime/src/history/mod.rs) 与 [内核存档](../crates/codaKernel/src/session.rs) 区分回合内状态与持久化 |
+| Bot 查看 Harness 工程 | [模块工具](../crates/codaRuntime/src/registry/operations/harness.rs) | [工程过滤与分页](../crates/codaRuntime/src/routes/harnessGit/project.rs) → [原生 Git](../crates/codaRuntime/src/routes/harnessGit.rs) |
 | 工具可见但无法调用 | [工具目录](../crates/codaRuntime/src/registry/tools.rs) | [审批](../crates/codaRuntime/src/approval/mod.rs) → [工具执行](../crates/codaRuntime/src/driver/tools.rs) |
 
 [单聊与群聊同步](./botContinuity.md)只在两端保存历史。[索引与提交](../crates/codaRuntime/src/continuity/store.rs)、[版本合并](../crates/codaRuntime/src/continuity/merge.rs)、[分块与回执](../crates/codaRuntime/src/continuity/transfer.rs)由手机协调。单聊切换与回忆见[本地内核立项](./botLocalKernelsDesign.md)。继续深入可查[内核适配](../crates/codaKernel/readme.md)、[记忆与上下文](./memoryAndContext.md)和 [Runtime 依赖快照](./codaRuntimeDependencies.md)。跨层箭头表示排查顺序，精确函数签名与调用关系以当前源码为准。

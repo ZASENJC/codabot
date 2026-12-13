@@ -4,6 +4,8 @@
 //! - 全部路由进程内零 HTTP 直调 `ControlRoutes::handleVerified`；
 //! - 保留受限设备、本机客户端、接力禁自定义模型、脱敏与 `PageControl::refreshResources` 广播。
 #![allow(non_snake_case, non_upper_case_globals)]
+#[cfg(feature = "harness")]
+pub(crate) mod harness;
 #[cfg(feature = "news")]
 pub(crate) mod news;
 

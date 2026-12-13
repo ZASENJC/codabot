@@ -154,6 +154,7 @@ fn hostReserved(name: &str) -> bool {
             name,
             "runtimeInfo"
                 | "news"
+                | "harnessProject"
                 | "workspaceFiles"
                 | "runTeam"
                 | "listAppOperations"
@@ -274,6 +275,8 @@ fn hostVisible(profile: &Profile, name: &str) -> bool {
     let work = matches!(profile.entry(), Entry::Work { .. });
     let groupRoom = matches!(profile.channel(), Some(BotChannel::GroupRoom { .. }));
     match name {
+        "harnessProject" => matches!(profile.channel(), Some(BotChannel::Page { .. }))
+            && profile.sender().owner && !profile.restricted() && !profile.chatOnly(),
         "news" => bot && !profile.restricted() && profile.sender().owner,
         "runtimeInfo" | "workspaceFiles" | "runTeam" => true,
         "listAppOperations" | "appOperation" => !mcp,
@@ -323,7 +326,7 @@ fn hostVisible(profile: &Profile, name: &str) -> bool {
 fn mcpVisible(profile: &Profile, name: &str) -> bool {
     matches!(profile.entry(), Entry::Mcp)
         && match name {
-            "news" | "getAppState" | "getSettings" | "updateSettings" | "runAgent"
+            "news" | "harnessProject" | "getAppState" | "getSettings" | "updateSettings" | "runAgent"
             | "listAppOperations" | "appOperation" => true,
             "openProject" => profile.workbench() == Workbench::Enabled,
             "literatureSearch"

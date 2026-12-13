@@ -144,6 +144,7 @@ pub(crate) fn kernelModuleTools(
             matches!(
                 tool.name(),
                 "news"
+                    | "harnessProject"
                     | "runtimeInfo"
                     | "workspaceFiles"
                     | "listAppOperations"

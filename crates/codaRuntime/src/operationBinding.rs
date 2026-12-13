@@ -13,6 +13,16 @@ pub(crate) trait AppEndpoint: Send + Sync {
     #[cfg(feature = "docsSession")]
     fn openDocSessionPaths(&self) -> Vec<std::path::PathBuf>;
 
+    #[cfg(feature = "harness")]
+    fn harnessAvailable(&self) -> bool;
+
+    #[cfg(feature = "harness")]
+    fn readHarnessProject(
+        &self,
+        query: crate::registry::operations::harness::Query,
+        scope: crate::registry::operations::harness::Scope,
+    ) -> BoxFuture<'_, anyhow::Result<serde_json::Value>>;
+
     /// 主工作机只通知窗口领取已登记的操作，不在窗口广播中传输工具参数。
     fn notifyWorkbench(&self, callId: &str, cancel: bool) -> Result<(), String>;
 

@@ -3,6 +3,8 @@
 //! 仅在启用 `harness` Cargo feature 时编译挂载；严格复用 `guard::devicePolicy`、`guard::appRequest`
 //! 与 `workspace::resolveWorkspace`，不经 shell 拼接命令、禁用外部 diff/fsmonitor 钩子、
 //! 读操作禁用可选锁文件（`GIT_OPTIONAL_LOCKS=0`）、分支切换校验本机主人与租约并兼容 Windows WSL UNC 目录。
+pub(super) mod project;
+
 use super::{
     Caller, Control, Fail, Out, files::fsPath, input, invalidField, queryMap, strictObject, text,
     trimmed,
@@ -141,7 +143,7 @@ async fn runGitWithOptions(
             .arg("--exec")
             .arg("env");
         if disableOptionalLocks {
-            wsl.arg("GIT_OPTIONAL_LOCKS=0");
+            wsl.arg("GIT_OPTIONAL_LOCKS=0").arg("GIT_NO_LAZY_FETCH=1");
         }
         wsl.arg("GIT_TERMINAL_PROMPT=0").arg("git");
         for item in safetyArgs {
@@ -155,7 +157,7 @@ async fn runGitWithOptions(
         let mut git = Command::new("git");
         git.current_dir(dir).env("GIT_TERMINAL_PROMPT", "0");
         if disableOptionalLocks {
-            git.env("GIT_OPTIONAL_LOCKS", "0");
+            git.env("GIT_OPTIONAL_LOCKS", "0").env("GIT_NO_LAZY_FETCH", "1");
         }
         for item in safetyArgs {
             git.arg(item);
@@ -165,6 +167,15 @@ async fn runGitWithOptions(
         }
         git
     };
+    // 子进程只以已经核准的工程为目标。桌面从另一个仓库或钩子启动时不能继承其 Git 定位。
+    if disableOptionalLocks {
+        for name in [
+            "GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
+            "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE",
+        ] {
+            cmd.env_remove(name);
+        }
+    }
     #[cfg(windows)]
     {
         const createNoWindow: u32 = 0x0800_0000;
@@ -265,6 +276,37 @@ async fn runGitWithOptions(
 
 async fn runGit(dir: &Path, args: &[&str], maxStdout: usize) -> Result<GitOutput, GitRunError> {
     runGitWithOptions(dir, args, maxStdout, true, gitTimeout, true).await
+}
+
+#[derive(Clone, Copy)]
+enum GitView { Page, Tool }
+
+impl GitView {
+    // Git 的读取也可能启动 clean 或 process 过滤器。工具只接受可核实、无外部过滤器的配置，
+    // 且不递归进入可能具有独立配置的子模块。仅检查配置名称，不读取命令或密钥值。
+    async fn checkFilters(dir: &Path) -> Result<(), GitRunError> {
+        let config = runGit(dir, &["config", "--list", "--includes", "--name-only", "-z"], 256 * 1024).await?;
+        if config.code != Some(0) || config.truncated || config.stdout.split(|&b| b == 0).any(|key| {
+            key.get(..7).is_some_and(|head| head.eq_ignore_ascii_case(b"filter."))
+                && key.rsplit(|&b| b == b'.').next().is_some_and(|name| {
+                    name.eq_ignore_ascii_case(b"clean") || name.eq_ignore_ascii_case(b"smudge")
+                        || name.eq_ignore_ascii_case(b"process")
+                })
+        }) {
+            return Err(GitRunError::Failed);
+        }
+        Ok(())
+    }
+
+    async fn read(self, dir: &Path, args: &[&str], maxStdout: usize) -> Result<GitOutput, GitRunError> {
+        if matches!(self, Self::Tool) && matches!(args.first(), Some(&"status" | &"diff")) {
+            Self::checkFilters(dir).await?;
+            let mut safe = args.to_vec();
+            safe.insert(1, "--ignore-submodules=all");
+            return runGit(dir, &safe, maxStdout).await;
+        }
+        runGit(dir, args, maxStdout).await
+    }
 }
 
 #[derive(Default)]
@@ -411,7 +453,10 @@ async fn handleStatus(control: &Control, caller: &Caller, parts: &Parts) -> Resu
         Some(_) => return Err(invalidField("summaryOnly")),
     };
     let root = fsPath::workspaceRoot(&control.data, &control.bots, caller, directory)?;
+    statusAt(root, summaryOnly, GitView::Page).await
+}
 
+async fn statusAt(root: PathBuf, summaryOnly: bool, view: GitView) -> Result<Out, Fail> {
     let probe = match runGit(
         &root,
         &[
@@ -532,7 +577,7 @@ async fn handleStatus(control: &Control, caller: &Caller, parts: &Parts) -> Resu
         })));
     }
 
-    let statusOut = runGit(
+    let statusOut = view.read(
         &root,
         &[
             "status",
@@ -569,7 +614,7 @@ async fn handleStatus(control: &Control, caller: &Caller, parts: &Parts) -> Resu
     // 统计已跟踪文件增删行数；无提交（unborn）时合并暂存与未暂存统计。
     let statsMap = if branch.unborn {
         let mut merged = HashMap::new();
-        if let Ok(staged) = runGit(
+        if let Ok(staged) = view.read(
             &root,
             &[
                 "diff",
@@ -589,7 +634,7 @@ async fn handleStatus(control: &Control, caller: &Caller, parts: &Parts) -> Resu
         {
             merged.extend(parseNumstatZ(&staged.stdout));
         }
-        if let Ok(unstaged) = runGit(
+        if let Ok(unstaged) = view.read(
             &root,
             &[
                 "diff",
@@ -615,7 +660,7 @@ async fn handleStatus(control: &Control, caller: &Caller, parts: &Parts) -> Resu
         }
         merged
     } else {
-        match runGit(
+        match view.read(
             &root,
             &[
                 "diff",
@@ -832,6 +877,7 @@ fn buildUntrackedDiff(root: &Path, relPath: &str) -> Result<Value, Fail> {
 }
 
 async fn runGitDiff(
+    view: GitView,
     root: &Path,
     relPath: &str,
     oldPath: Option<&str>,
@@ -855,7 +901,7 @@ async fn runGitDiff(
         args.push(old);
     }
     args.push(relPath);
-    runGit(root, &args, maxDiffBytes).await
+    view.read(root, &args, maxDiffBytes).await
 }
 
 async fn handleDiff(control: &Control, caller: &Caller, parts: &Parts) -> Result<Out, Fail> {
@@ -917,19 +963,25 @@ async fn handleDiff(control: &Control, caller: &Caller, parts: &Parts) -> Result
         }
     }
 
+    trackedDiff(GitView::Page, &root, &relPath, diffOldPath, scope).await
+}
+
+async fn trackedDiff(
+    view: GitView, root: &Path, relPath: &str, diffOldPath: Option<&str>, scope: &str,
+) -> Result<Out, Fail> {
     let diffOut = match scope {
-        "staged" => runGitDiff(&root, &relPath, diffOldPath, &["--cached"]).await,
-        "unstaged" => runGitDiff(&root, &relPath, None, &[]).await,
+        "staged" => runGitDiff(view, root, relPath, diffOldPath, &["--cached"]).await,
+        "unstaged" => runGitDiff(view, root, relPath, None, &[]).await,
         _ => {
-            let hasHead = runGit(&root, &["rev-parse", "--verify", "--quiet", "HEAD"], 1024)
+            let hasHead = runGit(root, &["rev-parse", "--verify", "--quiet", "HEAD"], 1024)
                 .await
                 .is_ok_and(|out| out.code == Some(0));
             if hasHead {
-                runGitDiff(&root, &relPath, diffOldPath, &["HEAD"]).await
+                runGitDiff(view, root, relPath, diffOldPath, &["HEAD"]).await
             } else {
-                match runGitDiff(&root, &relPath, diffOldPath, &["--cached"]).await {
+                match runGitDiff(view, root, relPath, diffOldPath, &["--cached"]).await {
                     Ok(staged) if !staged.stdout.is_empty() => Ok(staged),
-                    Ok(_) => runGitDiff(&root, &relPath, None, &[]).await,
+                    Ok(_) => runGitDiff(view, root, relPath, None, &[]).await,
                     Err(err) => Err(err),
                 }
             }
@@ -1132,7 +1184,10 @@ async fn handleBranches(control: &Control, caller: &Caller, parts: &Parts) -> Re
     strictObject(&query, &["directory"])?;
     let directory = text(&query, "directory", 1, 4096)?;
     let root = fsPath::workspaceRoot(&control.data, &control.bots, caller, directory)?;
+    branchesAt(root).await
+}
 
+async fn branchesAt(root: PathBuf) -> Result<Out, Fail> {
     let probe = runGit(&root, &["rev-parse", "--is-inside-work-tree"], 4096)
         .await
         .map_err(|err| match err {

@@ -37,6 +37,20 @@ impl AppEndpoint for ControlRoutes {
             .unwrap_or_default()
     }
 
+    #[cfg(feature = "harness")]
+    fn harnessAvailable(&self) -> bool {
+        super::workbench::relayHarnessAvailable(self.control())
+    }
+
+    #[cfg(feature = "harness")]
+    fn readHarnessProject(
+        &self,
+        query: crate::registry::operations::harness::Query,
+        scope: crate::registry::operations::harness::Scope,
+    ) -> BoxFuture<'_, anyhow::Result<Value>> {
+        Box::pin(super::harnessGit::project::read(self.control(), query, scope))
+    }
+
     fn notifyWorkbench(&self, callId: &str, cancel: bool) -> Result<(), String> {
         self.control().shell.postWindowMessage(
             "main",
