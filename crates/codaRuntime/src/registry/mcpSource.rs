@@ -105,6 +105,8 @@ impl McpCatalog {
         let catalog = &mut discovered.catalog;
 
         // 1. 独立 MCP 管理工具（即使插件损坏或 Bun 未连接，也必须保留）。
+        #[cfg(feature="news")]
+        catalog.tools.push(registrationFromRaw(Source::Mcp,&super::operations::news::descriptor())?);
         for raw in mcpIndependentDescriptors(workbench) {
             catalog.tools.push(registrationFromRaw(Source::Mcp, &raw)?);
         }

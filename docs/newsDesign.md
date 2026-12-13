@@ -2,7 +2,7 @@
 
 > 原生 iOS 只通过[电脑接力](./iosNativeDesign.md)阅读和操作资讯，不在手机安装资讯模块或启用聚合引擎。
 
-> 状态（2026-12-11）：N0 定稿（`N-D1`～`N-D12`），N1 桌面内置模块 MVP（N1a–N1d）已随 `v0.2.1` 合入 `dev`，云端 `coda-news` Worker（`news.codabot.app`）已部署并迁至 APAC D1（开启全局 Read Replication 与 Cloudflare Workflows `NewsIngestWorkflow`）；双平台桌面 GUI 点测待做，N2（签名包按需下载、`"news"` 折叠工具组与 `routine` 早晚报）未开工。
+> 状态（2026-12-11）：N0 定稿（`N-D1`～`N-D12`），N1 桌面内置模块 MVP（N1a–N1d）已随 `v0.2.1` 合入 `dev`，云端 `coda-news` Worker（`news.codabot.app`）已部署并迁至 APAC D1（开启全局 Read Replication 与 Cloudflare Workflows `NewsIngestWorkflow`）；双平台桌面 GUI 点测待做，N2 的折叠工具组已接入本地开发分支，签名包按需下载与 `routine` 早晚报仍待实现。
 > 权威边界：全仓通用红线服从 [`AGENTS.md`](../AGENTS.md)，客户端单 Rust 宿主、C1–C4 契约与插件规范服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)，产品系列公共规则服从 [`docs/productFamily.md`](./productFamily.md) 第 1–6 节，前端视觉语义 Token 服从 [`docs/designSystem.md`](./designSystem.md)。本文档是 **Coda News**（产品 ID `news`）立项范围、混合聚合架构、双形态界面、Harness 间隙联动与分期路线的唯一设计文档。
 
 ---
@@ -172,6 +172,10 @@ flowchart TB
 锐评与译文的默认模型（`defaultModelId`）沿用 Coda 上次所选模型，旧的 `<模型>@<uuid>` 分组模型 ID 经 `resolveModelChoice` 解析到当前条目，解析不到时回落到列表第一项。宿主模型桥 `crates/codaRuntime/src/routes/news/modelBridge.rs` 把内核与网关错误映射为 News 错误：模型已下线返回 `404 MODEL_OFFLINE`、协议不支持返回 `400 ENDPOINT_NOT_SUPPORTED`，网关失败沿用账号网关的统一提示文案并按状态码给出 `UNAUTHORIZED` / `PAYMENT_REQUIRED` / `RATE_LIMITED` 等错误码，未扣费时注明「本次未扣费，可重试」。
 
 ---
+
+### 5.1 Bot 与 MCP
+
+[资讯工具](../crates/codaRuntime/src/registry/operations/news.rs)在有 News 的桌面构建注册到共享工具目录。Coda 通过 `news` 折叠组使用，外部内核按[模块调用](./botLocalKernelsDesign.md#模块调用)检索，对外 MCP 使用相同参数校验和执行器。支持检索快讯、最新或指定期刊、读取文章、更新收藏等阅读状态与笔记、刷新。文章只接受登记的条目 ID。外部资料带不可信标记，刷新错误只统计失败数。改阅读状态及刷新走写操作审查。未开放订阅凭据和用户账号操作。
 
 ## 6. 分期实施路线（N0 → N1 → N2 → N3）
 

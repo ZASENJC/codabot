@@ -454,7 +454,7 @@ impl Execution {
                     };
                     (store, m)
                 }),
-                model: model.clone(),
+                model: Some(model.clone()),
                 policy: policy.clone(),
                 pages,
                 ownerWords: words,

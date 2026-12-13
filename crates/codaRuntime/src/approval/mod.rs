@@ -868,6 +868,7 @@ impl TurnApproval {
         }
         Ok(ApprovedCall {
             dispatch: None,
+            moduleUncertain: None,
             target: self.target.clone(),
             question: self.question.clone(),
             ownerIntent: self.intent,
@@ -989,6 +990,7 @@ impl TurnGuard {
 /// 一次已审定的调用。只能由 `TurnApproval::take` 产生，执行器只拿到这里的实际参数。
 pub struct ApprovedCall {
     dispatch: Option<Arc<coda_kernel::ToolDispatch>>,
+    moduleUncertain: Option<CancellationToken>,
     ownerIntent: bool,
     ownerAccess: bool,
     ownerConfirmed: bool,
@@ -1010,10 +1012,19 @@ impl ApprovedCall {
         dispatch.sent();
         self.dispatch = Some(dispatch);
     }
+    #[cfg(feature = "harness")]
+    pub(crate) fn trackModule(&mut self) -> CancellationToken {
+        let signal = CancellationToken::new();
+        self.moduleUncertain = Some(signal.clone());
+        signal
+    }
     /// 执行器把超时或通信中断转成工具错误时，仍要保留真实的未知状态。
     pub(crate) fn uncertain(&self) {
         if let Some(dispatch) = &self.dispatch {
             dispatch.uncertain();
+        }
+        if let Some(signal) = &self.moduleUncertain {
+            signal.cancel();
         }
     }
     pub(crate) fn capabilityConfirmer(&self) -> CapabilityConfirmer {

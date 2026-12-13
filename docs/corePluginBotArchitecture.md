@@ -17,8 +17,10 @@ flowchart TB
   nodes["节点插件<br/>画布节点 · 节点函数"]
   teams["团队插件<br/>成员分工 · 任务协作"]
 
-  coda -->|本机主人单聊| native["本机 Codex / agy"]
+  coda -->|本机或可信主工作机单聊| native["本机 Codex / agy"]
   native -->|回合授权| recall["只读 MCP · 单聊历史与记忆"]
+  native -->|独立回合授权| actions["按需检索 · 模块工具"]
+  actions -->|原始上下文与宿主审查| tools
   coda -->|宿主注入 Bot 身份| kernel
   work -->|默认 Agent 身份| kernel
   kernel -->|调用已装配工具| tools

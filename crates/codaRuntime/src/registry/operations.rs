@@ -4,6 +4,8 @@
 //! - 全部路由进程内零 HTTP 直调 `ControlRoutes::handleVerified`；
 //! - 保留受限设备、本机客户端、接力禁自定义模型、脱敏与 `PageControl::refreshResources` 广播。
 #![allow(non_snake_case, non_upper_case_globals)]
+#[cfg(feature = "news")]
+pub(crate) mod news;
 
 use super::{control::PageControl, tools::broadcastResourceRefresh};
 use crate::{
@@ -49,8 +51,11 @@ pub struct AppOperationSpec {
 
 pub fn appOperations() -> &'static [AppOperationSpec] {
     static ops: LazyLock<Vec<AppOperationSpec>> = LazyLock::new(|| {
-        serde_json::from_str(include_str!(concat!(env!("OUT_DIR"), "/appOperations.json")))
-            .expect("内置应用操作声明无效")
+        serde_json::from_str(include_str!(concat!(
+            env!("OUT_DIR"),
+            "/appOperations.json"
+        )))
+        .expect("内置应用操作声明无效")
     });
     &ops
 }
@@ -69,10 +74,19 @@ fn operationValidators() -> &'static HashMap<String, jsonschema::Validator> {
 }
 
 pub fn listAppOperationsDescriptor() -> Value {
+    operationsDescriptor(false)
+}
+
+pub(crate) fn operationsDescriptor(moduleOnly: bool) -> Value {
+    let description = if moduleOnly {
+        "查询节点、工具、技能、团队及每日用量的可用操作与参数，再调用 appOperation。"
+    } else {
+        "Look up app operations and their parameters for nodes, tools, skills, teams, Agent history and daily model usage. Query the schema before calling appOperation."
+    };
     json!({
         "name": "listAppOperations",
         "label": "查询应用操作",
-        "description": "Look up app operations and their parameters for nodes, tools, skills, teams, Agent history and daily model usage. Query the schema before calling appOperation.",
+        "description": description,
         "parameters": {
             "type": "object",
             "properties": {
@@ -104,8 +118,21 @@ pub fn appOperationDescriptor() -> Value {
 }
 
 pub fn listAppOperationsResult(filterName: Option<&str>) -> Value {
-    let items: Vec<Value> = appOperations()
-        .iter()
+    operationsResult(filterName, false)
+}
+
+fn availableOperations(moduleOnly: bool) -> impl Iterator<Item = &'static AppOperationSpec> {
+    appOperations().iter().filter(move |op| {
+        !moduleOnly
+            || matches!(
+                op.path.split('/').nth(2),
+                Some("nodes" | "tools" | "skills" | "agents" | "usage")
+            )
+    })
+}
+
+fn operationsResult(filterName: Option<&str>, moduleOnly: bool) -> Value {
+    let items: Vec<Value> = availableOperations(moduleOnly)
         .filter(|op| filterName.is_none_or(|n| op.name == n))
         .map(|op| {
             let mut schema = op.parameters.clone();
@@ -148,7 +175,10 @@ fn validateOperationRefinements(op: &AppOperationSpec, params: &Map<String, Valu
             } else {
                 has("fileName") && has("source")
             };
-            ensure!(ok, "提供 url 或 fileName/source，不能同时提供 url 和 source");
+            ensure!(
+                ok,
+                "提供 url 或 fileName/source，不能同时提供 url 和 source"
+            );
         }
         "installTool" => {
             let ok = if has("name") {
@@ -158,7 +188,10 @@ fn validateOperationRefinements(op: &AppOperationSpec, params: &Map<String, Valu
             } else {
                 has("fileName") && has("source")
             };
-            ensure!(ok, "提供内置可选工具 name、url 或 fileName/source，三者不能混用");
+            ensure!(
+                ok,
+                "提供内置可选工具 name、url 或 fileName/source，三者不能混用"
+            );
         }
         "installSkill" | "installTeam" => {
             let ok = if has("url") {
@@ -166,7 +199,10 @@ fn validateOperationRefinements(op: &AppOperationSpec, params: &Map<String, Valu
             } else {
                 has("fileName") && has("base64")
             };
-            ensure!(ok, "提供 url 或 fileName/base64，不能同时提供 url 和 base64");
+            ensure!(
+                ok,
+                "提供 url 或 fileName/base64，不能同时提供 url 和 base64"
+            );
         }
         "connectRemoteTeam" => {
             if let Some(cardUrl) = params.get("cardUrl").and_then(Value::as_str) {
@@ -376,6 +412,7 @@ pub(crate) async fn executeAppOperation(
 }
 
 pub(crate) struct AppOperationsExecutor {
+    pub moduleOnly: bool,
     pub router: OperationRouter,
     pub pageControl: Arc<PageControl>,
     pub agentDirectory: String,
@@ -386,6 +423,21 @@ pub(crate) struct AppOperationsExecutor {
 
 #[async_trait]
 impl ApprovedExecutor for AppOperationsExecutor {
+    fn callEffect(&self, call: &crate::approval::ToolCall) -> Result<crate::driver::ToolEffect> {
+        use crate::driver::ToolEffect;
+        if call.name == "listAppOperations" {
+            return Ok(ToolEffect::ReadOnly);
+        }
+        let op = availableOperations(self.moduleOnly)
+            .find(|op| call.params["name"] == op.name)
+            .context("当前回合没有此应用操作")?;
+        Ok(if op.readOnly {
+            ToolEffect::ReadOnly
+        } else {
+            ToolEffect::External
+        })
+    }
+
     async fn execute(
         &self,
         approved: ApprovedCall,
@@ -400,22 +452,26 @@ impl ApprovedExecutor for AppOperationsExecutor {
                     ensure!(k == "name", "不支持的参数：{k}");
                 }
                 let filter = obj.get("name").and_then(Value::as_str);
-                listAppOperationsResult(filter)
+                operationsResult(filter, self.moduleOnly)
             }
             "appOperation" => {
                 let obj = approved.params().as_object().context("参数必须是对象")?;
                 for k in obj.keys() {
-                    ensure!(matches!(k.as_str(), "name" | "parameters"), "不支持的参数：{k}");
+                    ensure!(
+                        matches!(k.as_str(), "name" | "parameters"),
+                        "不支持的参数：{k}"
+                    );
                 }
                 let opName = obj
                     .get("name")
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
                     .context("缺少参数 name")?;
-                let opParams = obj
-                    .get("parameters")
-                    .cloned()
-                    .unwrap_or_else(|| json!({}));
+                ensure!(
+                    availableOperations(self.moduleOnly).any(|op| op.name == opName),
+                    "当前回合没有此应用操作"
+                );
+                let opParams = obj.get("parameters").cloned().unwrap_or_else(|| json!({}));
                 executeAppOperation(
                     &self.router,
                     &self.pageControl,

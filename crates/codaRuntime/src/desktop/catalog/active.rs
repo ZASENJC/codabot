@@ -22,7 +22,7 @@ pub(super) struct Live {
     file: Option<String>,
     cwd: PathBuf,
     home: PathBuf,
-    model: Arc<BoundModel>,
+    model: Option<Arc<BoundModel>>,
     policy: Arc<BotPolicy>,
     native: Option<NativeGate>,
     delegation: Option<Arc<Delegation>>,
@@ -400,13 +400,17 @@ impl ApprovalHost for Live {
         prompt: String,
         cancel: &CancellationToken,
     ) -> Result<String> {
-        let id = self.model.description().modelId.clone();
+        let model = self
+            .model
+            .as_ref()
+            .context("未选择 Coda 复核模型，需由主人确认")?;
+        let id = model.description().modelId.clone();
         let provider = id
             .strip_prefix("custom:")
             .and_then(|s| s.split_once(':'))
             .map(|(p, _)| p.to_owned());
         boundIntentText(
-            &self.model,
+            model,
             &self.target,
             &Model { id, provider },
             system,

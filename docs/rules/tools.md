@@ -19,7 +19,7 @@
   外部来源需要主人授权的调用只在 Coda Harness 页面弹卡，外部客户端自己的确认不算数；接管随 MCP / ACP 会话结束交还；发往远端的文字做密钥特征扫描、本机路径限授权目录。主机与凭据编辑、信任指纹、批准信任门待审、tmux 与远端助手同意、结束远端会话、删除绑定、OSC 52、清理痕迹只给真人，不做成工具。
   ② **会话内控制与编排原语**：由宿主注入、离开当前对话回合即无语义的工具（如 `todoPlan`、`subAgent` / `report`、`updateGoal`、权限连接器的会话内授予 `permissionConnector`，以及 Harness 会话后台服务的 `bashOutput` / `bashStop`）只在 Coda 对话与内置 Agent 回合内开放，不经对外 MCP 暴露，但仍须在 `reviewToolCall()` 登记风险类别。
   纯人机或系统设施（远程桌面、设备接力、账号与设置管理等）不是模型工具，不适用本节；若后续把这类设施做成 Agent 可调用工具（如远程桌面 RD5），须像 `harnessRemote` 一样在本节单独登记例外。
-- **调用路径**：Coda 在进程内直接调用工具，不经本机 MCP 回连自己；对外 MCP 由宿主（`crates/codaRuntime/src/mcpServer` 与 `desktop/mcpSource.rs` 的 `NativeMcpSource`）从同一注册包装，遵守现有开关、Bearer 凭证、Host/Origin 与工作区边界。
+- **调用路径**：内置内核在进程内直接调用工具。Bot 单聊的本机 Codex、agy 子进程经[回合授权](../botLocalKernelsDesign.md#模块调用)连接宿主，只在该回合内按需查询和调用已注册工具，沿用原始来源、工作区和权限。检索与派发入口本身属于会话内原语，不能转接其他 MCP 或授予对外令牌。对外 MCP 由宿主（`crates/codaRuntime/src/mcpServer` 与 `desktop/mcpSource.rs` 的 `NativeMcpSource`）从同一注册包装，遵守现有开关、Bearer 凭证、Host/Origin 与工作区边界。
   用户接入的外部 MCP 服务由宿主作为客户端接入（`crates/codaRuntime/src/mcpClient` 的 `McpClients`），Coda 与 Work 共用。
 - **各类模块的接法**：节点能力经 `workbench` / `nodeTools` 调用，不为每种节点单建工具；团队经 `runTeam`。音乐、语音转写、FFmpeg、媒体生成、联网搜索、受控浏览器、社交/邮箱连接器与 Work 协作空间（`"workspace"` 工具组，工具的唯一目录在 `crates/codaWork/src/toolCatalog.rs`，经 Coda 回合、本机 `/mcp`（含 `coda_wst_` 作用域授权与 ACP 注入）与远端 `apps/workspace` `/mcp` 三个出口同构暴露并附 `coda://workspace/ops-kb-skill` 资源，见 [`docs/workWorkspaceToolkitDesign.md`](../workWorkspaceToolkitDesign.md)）等客户端内置能力统一在 `crates/codaRuntime` 原生工具层实现，支持按工具启停与配置；用户自建扩展能力做成 v2 `.tool.js` 插件。
   `appOperations` 对 Coda 只开放给主人。纯界面扩展（`packages/ext`）不要求工具化；`apps/lite` 是有信任边界的云端服务端，不纳入。

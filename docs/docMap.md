@@ -32,7 +32,7 @@
 | 对话、权限 | [Bot](./botMode.md)、[审查链路](./corePluginBotArchitecture.md)、[上下文](./memoryAndContext.md)、[分层记忆](./tieredMemoryDesign.md)（已合入） |
 | 原生 iOS、跨端接口与可信接力 | [iOS 立项](./iosNativeDesign.md)、[原生界面](./designSystem.md#133-原生-ios-与-ipados)、[跨端交接](./crossDeviceHandoff.md)、[原生应用](../apps/ios/readme.md)、[共享契约](../packages/contracts/readme.md)、[白皮书 §3.4](./developerWhitepaper.md) |
 | Bot 主工作机、历史同步与单聊接力 | [对话同步](./botContinuity.md)、[设备规则](./rules/bot.md#主工作机与对话同步)、[iOS](./iosNativeDesign.md) |
-| Bot 单聊本地内核 | [立项与验收](./botLocalKernelsDesign.md)（实机待验）、[Bot 规则](./rules/bot.md#单聊本地内核)、[外部内核](./rules/harness.md) |
+| Bot 单聊本地内核与模块调用 | [立项与验收](./botLocalKernelsDesign.md)（实机待验）、[Bot 规则](./rules/bot.md#单聊本地内核)、[外部内核](./rules/harness.md) |
 | Bot 专项 | Bot、Runtime 及[Bot 包](../packages/bot/readme.md)，[群聊](./botGroupChatDesign.md)待验、[分叉](./subagentForkDesign.md) F1 与[目标](./sessionGoalDesign.md) G1–2 默认开放、[IM 与 QQ](./imConnectorDesign.md)待验 |
 | 浏览器 | [受控浏览器](./browserUseDesign.md)（上传下载推迟）、Harness 远程 §8.2、§9 和 Runtime |
 | Work | [后端](../crates/codaWork/readme.md)、[协作空间](./workWorkspaceDesign.md)、[工具包](./workWorkspaceToolkitDesign.md)（已合入待验）、[MCP 指南](./workspaceMcpGuide.md) |

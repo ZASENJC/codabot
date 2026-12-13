@@ -1,4 +1,4 @@
-//! 本机单聊每回合独占的只读 MCP 来源。只接受查询词与页码，不接受文件、路径或作用域。
+//! 回合内的只读回忆和模块操作使用两枚独立凭证。回忆工具不接受路径或作用域。
 use crate::{
     harnessAccess::hashToken,
     mcpServer::{
@@ -47,23 +47,38 @@ pub(super) struct Recall {
 
 pub(super) struct Injector {
     grants: Arc<Grants>,
-    source: Arc<Recall>,
+    recall: Arc<Recall>,
+    actions: Arc<dyn ToolSource>,
     port: u16,
-    issued: Mutex<HashMap<String, String>>,
+    issued: Mutex<HashMap<String, Vec<String>>>,
+    closed: CancellationToken,
 }
 
 impl Injector {
-    pub fn new(grants: Arc<Grants>, source: Recall, port: u16) -> Arc<Self> {
+    pub fn new(
+        grants: Arc<Grants>,
+        source: Recall,
+        actions: Arc<dyn ToolSource>,
+        port: u16,
+    ) -> Arc<Self> {
         Arc::new(Self {
             grants,
-            source: Arc::new(source),
+            recall: Arc::new(source),
+            actions,
+            closed: CancellationToken::new(),
             port,
             issued: Mutex::default(),
         })
     }
 
     pub fn clear(&self) {
-        for (_, hash) in self.issued.lock().drain() {
+        self.closed.cancel();
+        for (_, hashes) in self.issued.lock().drain() {
+            self.remove(hashes);
+        }
+    }
+    fn remove(&self, hashes: Vec<String>) {
+        for hash in hashes {
             if let Some(grant) = self.grants.0.lock().remove(&hash) {
                 grant.revoked.cancel();
             }
@@ -78,42 +93,49 @@ impl Drop for Injector {
 
 impl McpInjector for Injector {
     fn issue(&self, _: &str, _: InjectOptions) -> Option<InjectedServer> {
-        let mut entry = StdioEntry::currentExe()?;
-        let token = format!(
-            "{prefix}{}{}",
-            Uuid::new_v4().simple(),
-            Uuid::new_v4().simple()
-        );
-        let hash = hashToken(&token);
-        let grantId = format!("recall_{}", Uuid::new_v4().simple());
-        let env = "CODA_RECALL_TOKEN";
-        entry.args.extend([
-            "--url".into(),
-            format!("http://127.0.0.1:{}/mcp", self.port),
-            "--token-env".into(),
-            env.into(),
-        ]);
-        self.issued.lock().insert(grantId.clone(), hash.clone());
-        self.grants.0.lock().insert(
-            hash,
-            GrantAdmission {
-                grantId: grantId.clone(),
-                revoked: CancellationToken::new(),
-                source: self.source.clone(),
-            },
-        );
-        Some(InjectedServer {
-            grantId,
-            entries: vec![
-                json!({"name":"coda-recall","command":entry.command.to_string_lossy(),"args":entry.args,"env":[{"name":env,"value":token}]}),
-            ],
-        })
+        let mut issued = self.issued.lock();
+        if self.closed.is_cancelled() {
+            return None;
+        }
+        let entry = StdioEntry::currentExe()?;
+        let grantId = Uuid::new_v4().simple().to_string();
+        let mut entries = vec![];
+        let mut hashes = vec![];
+        let recall: Arc<dyn ToolSource> = self.recall.clone();
+        for (name, env, source) in [
+            ("coda-recall", "CODA_RECALL_TOKEN", recall),
+            ("coda-actions", "CODA_ACTIONS_TOKEN", self.actions.clone()),
+        ] {
+            let token = format!(
+                "{prefix}{}{}",
+                Uuid::new_v4().simple(),
+                Uuid::new_v4().simple()
+            );
+            let hash = hashToken(&token);
+            let mut args = entry.args.clone();
+            args.extend([
+                "--url".into(),
+                format!("http://127.0.0.1:{}/mcp", self.port),
+                "--token-env".into(),
+                env.into(),
+            ]);
+            self.grants.0.lock().insert(
+                hash.clone(),
+                GrantAdmission {
+                    grantId: format!("{name}:{grantId}"),
+                    revoked: self.closed.child_token(),
+                    source,
+                },
+            );
+            hashes.push(hash);
+            entries.push(json!({"name":name,"command":entry.command.to_string_lossy(),"args":args,"env":[{"name":env,"value":token}]}));
+        }
+        issued.insert(grantId.clone(), hashes);
+        Some(InjectedServer { grantId, entries })
     }
     fn revoke(&self, id: &str) {
-        if let Some(hash) = self.issued.lock().remove(id)
-            && let Some(grant) = self.grants.0.lock().remove(&hash)
-        {
-            grant.revoked.cancel();
+        if let Some(hashes) = self.issued.lock().remove(id) {
+            self.remove(hashes);
         }
     }
     fn tainted(&self, _: &str) -> bool {

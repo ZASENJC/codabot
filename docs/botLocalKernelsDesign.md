@@ -20,7 +20,14 @@
 
 复用[记忆库](./memoryAndContext.md)，不另建长期存储。只读 MCP 授权随外部回合签发和撤销，只能检索当前单聊记录及主人已有权限下的跨会话记忆，排除群聊。长期记忆开关继续生效。会话上下文与记忆分别管理，主动提取仍由宿主负责。可证明来自主人单聊的个人记忆以 `solo:` 标注来源。旧个人条目、Bot 摘要及其衍生技能可能混合群聊内容，来源无法判明时不对外返回。主人和工程记忆继续沿用现有权限，不批量改写旧条目。只返回正文，不外发命中证据、写入者、原始路径等元数据。
 
-内核偏好保存在 `settings.botLocalKernels`，以 Bot 文件名为键。授权、线程进度与摘要缓存在数据目录下的 `botKernels`，按会话身份隔离。选择不等于授权，拒绝或关闭授权卡时不启动 CLI。外部回合只展示原生工具活动，不将工具回执作为交接内容。
+内核偏好保存在 `settings.botLocalKernels`，以 Bot 文件名为键。授权、线程进度与摘要缓存在数据目录下的 `botKernels`，按会话身份隔离。选择不等于授权，拒绝或关闭授权卡时不启动 CLI。外部回合展示原生与 Coda 工具活动，回执不参与交接。
+
+## 模块调用
+
+- 首次确认包含附件和模块结果，桌面与每台已绑定的 iOS 设备分别记住，旧授权需补充确认。宿主为 `coda-recall` 和 `coda-actions` 分配独立短期令牌，不能相互代用。两者都在回合结束、停止或撤权时失效。
+- 内置内核依旧通过 `loadTools` 展开工具。外部内核用 [`findCodaTools`](../crates/codaRuntime/src/desktop/execution/localKernel/actions.rs) 检索当前角色可用的工具，按名称取得完整参数，再用 `callCodaTool` 调用。只发送匹配的说明，每页 20 个。复用[同一份注册](../crates/codaRuntime/src/desktop/catalog.rs)、参数校验、逐次审查、取消和结果脱敏。不同入口不共享批准凭证。
+- Work 工程、协作空间、文档和画布，Harness 已绑定的远程工具，Science 学术研究及 [News](./newsDesign.md) 阅读操作按真实装配情况出现。需要页面的工具须有对应的页面桥。仅限本机的远程工具和桌面批准仍由电脑处理。已删除模块、未绑定插件、未启用功能不因切换内核而恢复。不会转接对外 MCP、权限连接器、Bot 历史管理和记忆写入工具。
+- 可能产生外部副作用的 Coda 工具，先在当前用户消息后持久化参数指纹与开始标记，执行器返回且许可有效后才登记回执。中断或结果未知时沿用[会话核对](./sessionGoalDesign.md)，未确认前禁止继续派发。该约束不覆盖 CLI 自行运行的原生命令。
 
 ## 实现入口与限制
 
@@ -31,7 +38,7 @@
 
 ## 附件输入
 
-[输入栏](../apps/desktop/web/src/components/agent/conversation/messageInput.vue)沿用 Bot 的选择、粘贴、拖入和上传流程。由[宿主](../crates/codaRuntime/src/desktop/execution/localKernel/attachments.rs)在本机授权后、交接摘要及消息落盘前，从 `assets/chat` 下读取本条记录引用的上传文件。旧版文字授权在首次发送附件时补充确认，拒绝仍保留文字许可。每条至多 20 个，原始文件合计至多 20 MiB。文件按内核能力投影，不能从 HTTP 提交 Rust 内部资源变体或任意绝对路径。
+[输入栏](../apps/desktop/web/src/components/agent/conversation/messageInput.vue)沿用 Bot 的选择、粘贴、拖入和上传流程。由[宿主](../crates/codaRuntime/src/desktop/execution/localKernel/attachments.rs)在本机授权后、交接摘要及消息落盘前，从 `assets/chat` 下读取本条记录引用的上传文件。授权范围变化后，在下一次发送前重新确认。每条至多 20 个，原始文件合计至多 20 MiB。文件按内核能力投影，不能从 HTTP 提交 Rust 内部资源变体或任意绝对路径。
 
 | 输入 | Codex 原生 | Codex 使用 Coda 模型 | Antigravity |
 | --- | --- | --- | --- |
@@ -47,4 +54,5 @@
 - 两个 Bot 交替选择内核，重新打开，核对选择、目录和会话不串用。切换不发送时确认无生成。
 - Coda → Codex → agy → Coda，核对新消息只出现一次、最近约束和历史原话可找回。覆盖长历史、摘要失败、离线模型、重发、线程丢失和中断恢复。
 - 检查原生和模型桥隔离、完全访问开关变化、原生授权拒绝、停止、CLI 缺失和登录过期。检查记忆关闭、越权检索、过期令牌及群聊隔离。
+- 对照三内核检索相同模块，覆盖绑定、禁用、拒绝、取消、开启后撤权和未结清操作。普通 MCP 不可调用回忆或内部派发入口。
 - 安装版未装 Harness 前端仍可操作。除已批准的 iOS 主工作机单聊外，移动本机、普通接力、IM 及后台不出现或使用入口。真实账号和跨平台结论单独记录。

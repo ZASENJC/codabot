@@ -99,7 +99,7 @@ impl RegisteredTools {
                     files: ws.files.clone(),
                     policy: ws.policy.clone(),
                     image: ImageOptions {
-                        vision: input.model.description().vision,
+                        vision: input.model.as_ref().is_some_and(|m| m.description().vision),
                         ..Default::default()
                     },
                 }),
@@ -167,7 +167,7 @@ impl RegisteredTools {
         let builtinWorkspaceAccess = hasWorkspace.then(|| WorkspaceAccess {
             files: ws.files.clone(),
             policy: ws.policy.clone(),
-            vision: input.model.description().vision,
+            vision: input.model.as_ref().is_some_and(|m| m.description().vision),
         });
         let thirdPartyWorkspaceAccess =
             if hasWorkspace && native.iter().any(|plugin| !plugin.builtin) {
@@ -180,7 +180,7 @@ impl RegisteredTools {
                 Some(WorkspaceAccess {
                     files: restrictedFiles,
                     policy: ws.policy.clone(),
-                    vision: input.model.description().vision,
+                    vision: input.model.as_ref().is_some_and(|m| m.description().vision),
                 })
             } else {
                 None
@@ -196,7 +196,7 @@ impl RegisteredTools {
                     config: builtinPlugin.config.clone(),
                     runtime: runtime.clone(),
                     host: hostArc.clone(),
-                    model: Some(input.model.clone()),
+                    model: input.model.clone(),
                     context: context.clone(),
                     pages: input.pages.clone(),
                     workspaceAccess: builtinWorkspaceAccess.clone(),
@@ -284,7 +284,10 @@ impl RegisteredTools {
             self.host(
                 [context.descriptor()],
                 Arc::new(MemoryExecutor {
-                    embedder: store.embedder(&input.model).await?,
+                    embedder: match &input.model {
+                        Some(m) => store.embedder(m).await?,
+                        None => None,
+                    },
                     store,
                     context,
                     standing,

@@ -153,6 +153,44 @@ impl NativeMcpSource {
             "switchPanel" | "getDocument" | "openDocument" | "writeDocument" => {
                 self.document(call, listing.workbench).await
             }
+            #[cfg(feature = "news")]
+            "news" => {
+                use crate::{
+                    driver::ApprovedExecutor,
+                    registry::{
+                        mcpSource::{McpScope, makeMcpApprovedCall},
+                        operations::news::News,
+                    },
+                };
+                let roots = self.desktop.catalogRoots();
+                let conf = roots.conf().map_err(|e| e.to_string())?;
+                let review = roots
+                    .mcpReview(&self.desktop.data, &conf)
+                    .map_err(|e| e.to_string())?;
+                let (_guard, approved) = makeMcpApprovedCall(
+                    self.catalog.policy().map_err(|e| e.to_string())?,
+                    review,
+                    call.runTarget(),
+                    call.name,
+                    call.args,
+                    McpScope::Tool(crate::profile::ScienceState::Missing),
+                    call.cancel,
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+                let executor = News {
+                    router: self
+                        .desktop
+                        .operationRouter()
+                        .ok_or("应用操作路由尚未就绪")?,
+                    source: crate::request::RequestSource::Local,
+                };
+                let result = executor
+                    .execute(approved, call.cancel.clone(), Arc::new(|_| {}))
+                    .await
+                    .map_err(|e| e.to_string())?;
+                serde_json::to_value(result).map_err(|e| e.to_string())
+            }
             "runtimeInfo" => {
                 call.target.workspace()?;
                 let info = executeRuntimeInfo();
@@ -244,7 +282,14 @@ impl ToolSource for NativeMcpSource {
             listing.bindings.clear();
             // 只有未找到工具属于协议错误。参数和执行错误按 MCP 约定写入工具结果。
             match self
-                .executeListed(&listing, tool, plugin.as_ref(), arguments, &context, &cancel)
+                .executeListed(
+                    &listing,
+                    tool,
+                    plugin.as_ref(),
+                    arguments,
+                    &context,
+                    &cancel,
+                )
                 .await
             {
                 Ok(value) => Ok(crate::mcpServer::toMcpCallToolResult(value)),

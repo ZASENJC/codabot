@@ -3,6 +3,7 @@ use super::*;
 
 pub(super) struct Session<'a> {
     pub hub: &'a KernelHub,
+    pub actions: &'a actions::Actions,
     pub full: bool,
     pub directory: String,
     pub persona: String,
@@ -167,7 +168,8 @@ impl LocalTurn<'_> {
         }
         let settings = self.exec.host.settings()?;
         ensure!(
-            self.request.context.botPermit.is_some() || settings["settings"]["botLocalKernels"][&self.exec.file] == self.kernel,
+            self.request.context.botPermit.is_some()
+                || settings["settings"]["botLocalKernels"][&self.exec.file] == self.kernel,
             "内核选择已变化，请重新发送"
         );
         ensure!(
@@ -199,6 +201,11 @@ impl LocalTurn<'_> {
             .await
             .map_err(|e| anyhow!(e.message))?;
         self.tx.send(event).await?;
+        native
+            .actions
+            .user
+            .set(id)
+            .map_err(|_| anyhow!("本轮已投递"))?;
         let mut stream = native.hub.openStream();
         let accepted = native
             .hub
