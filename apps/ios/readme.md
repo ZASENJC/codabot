@@ -6,7 +6,7 @@
 
 [开场](./app/welcome.swift)将角色建议填入草稿。[Bot 对话](./app/bot.swift)负责内核和模型菜单，选项和媒体能力来自[宿主事件](../../docs/botLocalKernelsDesign.md#原生模型与对话)。
 
-[对话页](./app/conversation.swift)按持久化消息标识提供侧滑操作，角色和群聊移除走[双向删除](../../docs/botContinuity.md#双向删除)。
+[对话页](./app/conversation.swift)按消息标识提供[查找定位](./app/chatFind.swift)和侧滑操作，角色和群聊移除走[双向删除](../../docs/botContinuity.md#双向删除)。
 
 [账号设置](./app/settings.swift)显示浏览器回调后的[登录进度](../../docs/botContinuity.md#登录处理)。
 

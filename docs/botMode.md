@@ -68,6 +68,12 @@ bot 本体运行在用户自己的设备上，数据只存本机：
   - **新建时导入**：新建页（`botCreate.vue`）预设行提供「导入角色卡」按钮并支持直接拖入 `.png`（含 `ccv3` / `chara` 元数据的 Tavern 角色卡图片）、`.json`（Tavern V1 / V2 / V3 及常见导出）、`.md`、`.txt` 文件，前端经 `@coda/bot` 的 `parseCharacterCard()` 纯函数即时解析出角色名称与设定，创建时随 `POST /api/bot/create` 写入 `bots.json` 的 `persona`，随后自动生成贴合角色口吻的开场白与互动推荐。
   - **对话中发送角色卡或设定**：用户新建普通 Coda 后，直接把角色卡文件（PNG 原图、JSON、Markdown、TXT）作为聊天附件发出，或直接发送文字设定，Coda 调用 `botPersona`（`action: "import" | "set" | "get" | "reset"`）读取附件（支持 `assets/chat/*`、`.agent/attachments/*`、专属目录与 `shared/`）解析保存至 `bots.json`，可同步将会话改名为角色名（运行中由宿主更新当前会话历史）。人设保存后用于下一轮对话。如果本轮仍要请求模型，codacli 会检测到提示词变化并提示重新发送消息。工具权限沿用主人的设置。角色卡与人设中的 `{{char}}` / `<BOT>` 与 `{{user}}` / `<USER>` 宏在转义前动态替换为当前 Coda 名称与当前已登录账号用户名（未登录、本地配对受限设备或外部连接器非主人访客回退为“主人”），世界书（`character_book`）提取常驻（`constant: true`）条目并入人设。
 
+### 对话内查找
+
+桌面右键当前角色卡选「查找对话」，或使用 ⌘F / Ctrl+F。快捷键可在通用设置调整。输入关键词匹配当前对话已加载的消息文字和附件名。单聊可筛选我的消息、Coda、Codex、Codex 使用 Coda 模型或 Antigravity，群聊可筛选我的消息和群成员。默认定位到最新匹配条目，Enter 前往下一条，Shift + Enter 返回上一条，Esc 收起。关闭查找或切换角色释放当前查询。草稿和发送状态不变。
+
+原生 iOS 在右上角会话选项选择「查找对话」。按消息来源筛选文字和附件名称，点选结果返回原位置。结果对应打开查找时的当前对话，换角色后旧结果不能定位到新角色。查找在页面本机完成，不调用模型、不读附件正文或工具参数、不另建长期索引。
+
 ## 共享记忆与 bot 间协作
 
 - **记忆**：采用双库四档分层与会话档案同步架构（详见 [memoryAndContext.md](memoryAndContext.md) 与 [tieredMemoryDesign.md](tieredMemoryDesign.md)）。主人的常驻置顶记忆 `memory.md` 由所有 bot 与 harness 共用，每次对话自动注入，模型写入时最多 1500 字（变短总是允许；主人在「设置 → 记忆」手动编辑仍按 2 万字上限）。其余按信息价值分流：高熵长期记忆（`S` 明确锁定 / `A` 长期事实与经验）存入 `memories/memory.db` 并双向同步为各会话 `~/.coda/cd-<uuid>/.memory/MEMORY.md`（及全局 `~/.coda/shared/.memory/MEMORY.md`，`.memory` 与 `.agent` 同属内部受保护目录，可在会话详情「记忆」Tab 查看、编辑、点星标及复制沉淀技能至全局）；低熵短期记忆（`B` 情境）存入独立 `memories/ephemeral.db` 按默认 30 天指数遗忘曲线自然清理，命中满 3 次自动晋升。主人在「设置 → 记忆」可配置专用记忆整理模型、专用向量检索模型、默认每周一次的空闲睡眠整理周期与遗忘周期；选了向量模型（目前只有离线自定义供应商的向量模型可选）时，`search` 同时按意思跨会话加权 RRF 匹配，不可用或未选时退回关键词检索。这一轮能读写哪些作用域由 `packages/bot` 的 `memoryAccess()` 按场景决定：主人单聊可写主人与自己（检索默认含跨会话高熵层）；成员在群里的回合（含群聊例行任务）可写自己与本群；其他 Coda 转达、例行任务只写自己；单聊与转达能查自己所在的所有群。Coda 自己与本群各可置顶合计 500 字，进对应会话的提示词。删除单个或批量 Coda 时由单一确认弹窗（`botRemoveDialog.vue`）预览并默认勾选保留 S 级最高熵记忆（并入全局共享 `owner`）与会话沉淀 `SKILL.md`（迁入全局技能库），其余私有与临时记忆随会话一并清理；设置里“清空全部”经 `POST /api/settings/personalization/clearMemories`（带置顶记忆的 `revision`）一次清空置顶、主库与临时库。记忆关闭时工具、置顶注入与后台周期整理均停止。

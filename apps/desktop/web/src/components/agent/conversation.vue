@@ -551,6 +551,8 @@ defineExpose({
   // 输入框里还有未发送的文字、附件、提及或引用：宿主代发消息前据此拒绝，避免覆盖或夹带主人的草稿
   hasDraft: () => Boolean(input.value?.hasUserDraft()),
   focusInput: () => input.value?.focus(),
+  searchMessages: () => list.value?.searchMessages() ?? [],
+  locateResult: (id: string) => list.value?.locateResult(id),
   scrollToBottom: () => list.value?.scrollToBottom(),
   isBusy: () => busy.value,
   sendBlocked,
@@ -570,7 +572,6 @@ defineExpose({
     )),
 });
 
-// 启动推荐：点选后直接发送。
 // 宿主扩展点（Harness 远程联调，harnessRemoteLinkDesign §9.2）：把一条远端来信作为新回合发出，不经输入框、不碰主人的草稿。
 // 现在不能发（忙、在编辑、在追加）返回 false；服务端没接下（联调会话正忙、来信已被别处投递）时撤下这条消息，由 Harness 页面按事件流里的来信状态再投。
 function sendLink(link: { messageId: string; text: string; source: string; kind: "ask" | "tell"; hostId?: string }) {

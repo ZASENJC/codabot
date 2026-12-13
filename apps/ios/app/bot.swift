@@ -667,6 +667,13 @@ final class BotPage: ConversationPage {
         func add(_ name: String, _ action: @escaping () -> Void) {
             alert.addAction(UIAlertAction(title: name, style: .default) { _ in action() })
         }
+        if !lines.isEmpty {
+            let context = generation
+            add("查找对话") { [weak self] in
+                guard let self, context == generation, currentFile == file else { return }
+                findInConversation(room: room)
+            }
+        }
         add("重命名") { [self] in
             ask("新名称", value: current.text("name")) { name in
                 self.performTask {
@@ -1006,7 +1013,7 @@ final class BotPage: ConversationPage {
                         }
                         if self?.generation == token {
                             if frame.text("type") == "accepted" { self?.setStatus("正在思考…", .thinking) }
-                            self?.increment(frame)
+                            self?.increment(frame, kernel: selected)
                         }
                     }
                     if !completed && problem == nil { throw ServiceError("回复流中断，已重新读取会话，请先核对结果") }

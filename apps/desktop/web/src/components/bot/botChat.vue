@@ -1,6 +1,7 @@
 <template>
   <section ref="root" class="botChat" :aria-label="`与 ${bot.name} 对话`">
     <div class="chatBody" @click="openMember" @contextmenu="onChatContextMenu">
+      <chatFind v-if="finding && active" ref="finder" :messages="searchMessages" :room="!!bot.members" @select="locateResult" @close="closeFind" />
       <groupRoomChat
         v-if="bot.members"
         ref="groupView"
@@ -117,6 +118,8 @@ import actionButton from "@/components/ui/actionButton.vue";
 import dropdownItem from "@/components/ui/dropdownItem.vue";
 import dropdownMenu from "@/components/ui/dropdownMenu.vue";
 import groupRoomChat from "./groupRoomChat.vue";
+import chatFind from "./chatFind.vue";
+import { useMenuCommand } from "@/lib/menuCommand";
 import { agentScopeKey, useAgentScope } from "@/components/agent/scope";
 import type { AgentConversation, AgentIntro } from "@/components/agent/types";
 import { haptic } from "@/lib/haptics";
@@ -163,6 +166,31 @@ const knownFiles = computed(() => {
 const error = ref("");
 const view = ref<InstanceType<typeof conversation>>();
 const groupView = ref<InstanceType<typeof groupRoomChat>>();
+const finder = ref<InstanceType<typeof chatFind>>();
+const finding = ref(false);
+const searchMessages = computed(() => finding.value && active
+  ? (bot.members ? groupView.value?.currentMessages() : view.value?.searchMessages()) ?? []
+  : []);
+
+function locateResult(id: string) {
+  if (active && finding.value) (bot.members ? groupView.value : view.value)?.locateResult(id);
+}
+function openFind() {
+  if (!active || !session.value || root.value?.closest("[inert]") || document.querySelector('[aria-modal="true"]')) return;
+  finding.value = true;
+  finder.value?.focus();
+}
+function closeFind() {
+  finding.value = false;
+  if (active) view.value?.focusInput();
+}
+useMenuCommand("bot.find", openFind);
+watch(() => active, visible => {
+  if (!visible && finding.value) {
+    finding.value = false;
+    (bot.members ? groupView.value : view.value)?.locateResult("");
+  }
+});
 const introState = ref<AgentIntro>({});
 const introDirty = ref(false);
 // 本页正在生成或刚生成的开场（含改名后重新生成）优先，其次是已保存的；后台改名待重生成时不回退旧开场。
@@ -532,7 +560,7 @@ async function appendDocumentDraft(prompt: string) {
   return view.value.fillPrompt(prompt, { append: true });
 }
 
-defineExpose({ canEvict, queueStarterPrompt, queueDraftPrompt, appendDocumentDraft });
+defineExpose({ canEvict, queueStarterPrompt, queueDraftPrompt, appendDocumentDraft, openFind });
 </script>
 
 <style scoped lang="scss">

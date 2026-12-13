@@ -6,6 +6,7 @@ struct Line {
         case reply(String)
     }
     var removal: Removal?
+    var kernel: String?
     var id: String
     var role: String
     var name: String
@@ -49,6 +50,7 @@ struct Line {
                                    id: id, note: reply.text("preview", reply.text("text")),
                                    reference: reply.text("id").nilIfEmpty,
                                    avatar: portraits[speaker.text("file")] ?? speaker.text("avatar").nilIfEmpty))
+                result[result.count - 1].kernel = message.text("kernel").nilIfEmpty
             }
             for part in parts where part.text("type") == "tool" {
                 let tool = part.object("tool")
@@ -59,8 +61,8 @@ struct Line {
                     result.append(Line(tool.text("title", tool.text("name")), role: "tool", note: tool.text("status")))
                 }
             }
-            for file in message.rows("attachments") {
-                result.append(Line(file.text("name", "附件"), role: "file", file: file))
+            for (index, file) in message.rows("attachments").enumerated() {
+                result.append(Line(file.text("name", "附件"), role: "file", id: "\(id):file:\(index)", file: file))
             }
             if let error = message.text("error").nilIfEmpty { result.append(Line(error, role: "error")) }
             if let entry = message.text("entryId").nilIfEmpty, ["user", "assistant"].contains(role),
@@ -575,7 +577,7 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         setStatus(questionRestriction(question) ?? prompt, .asking)
     }
 
-    func increment(_ event: Record) {
+    func increment(_ event: Record, kernel: String? = nil) {
         let type = event.text("type")
         let id = event.text("blockId", event.text("id", type))
         switch type {
@@ -586,8 +588,14 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
             setStatus("正在回复…", .writing)
             let index = lines.lastIndex { $0.id == id }
             let content = event.text("content", (index.map { lines[$0].text } ?? "") + event.text("delta"))
-            let row = Line(content, role: type, id: id)
-            if let index { lines[index].text = content } else { lines.append(row) }
+            if let index {
+                lines[index].text = content
+                if let kernel { lines[index].kernel = kernel }
+            } else {
+                var row = Line(content, role: type, id: id)
+                row.kernel = kernel
+                lines.append(row)
+            }
         case "question", "questionSettled":
             let callId = event.text("callId")
             guard !callId.isEmpty else { return }
@@ -638,6 +646,26 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         let line = displayed[indexPath.row]
         cell.apply(line, defaultAvatar: displayedAvatar, portraits: portraits, restriction: line.question.flatMap(questionRestriction))
         return cell
+    }
+
+    func findInConversation(room: Bool) {
+        guard presentedViewController == nil else { return }
+        field.resignFirstResponder()
+        let context = conversationContext
+        let page = ChatFindPage(lines: displayed, room: room) { [weak self] id in
+            guard let self, conversationContext == context, viewIfLoaded?.window != nil else { return }
+            guard let row = displayed.firstIndex(where: { $0.id == id }) else {
+                showError(ServiceError("对话内容已更新，请重新查找"))
+                return
+            }
+            let target = IndexPath(row: row, section: 0)
+            table.scrollToRow(at: target, at: .middle, animated: false)
+            table.layoutIfNeeded()
+            table.selectRow(at: target, animated: false, scrollPosition: .none)
+            table.deselectRow(at: target, animated: !UIAccessibility.isReduceMotionEnabled)
+            UIAccessibility.post(notification: .layoutChanged, argument: table.cellForRow(at: target))
+        }
+        sheet(page)
     }
 
     func actionsForMessage(_ line: Line) -> UISwipeActionsConfiguration? { nil }

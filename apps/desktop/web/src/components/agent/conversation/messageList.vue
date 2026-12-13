@@ -64,6 +64,7 @@
             :data-message-id="item.id"
             :data-live-message="item.streaming || item.id === browserMessages.liveMessageId || undefined"
             class="messageRow"
+            :data-search-hit="item.id === searchHit || undefined"
             :style="{ transform: `translateY(${row.start}px)` }"
             :class="{ userMessage: item.role === 'user' && !item.relay && !item.link && !item.goalRound, editingMessage: editingId === item.id, enteringMessage: enteringIds.has(item.id), flyingMessage: flyingIds.has(item.id), streamingMessage: scope.kind === 'bot' && item.streaming }">
             <div v-if="timeLabels.has(item.id)" class="messageTime">{{ timeLabels.get(item.id) }}</div>
@@ -1264,7 +1265,17 @@ function scrollToLatest() {
     if (props.active && atLatestMessage.value) syncBottom();
   });
 }
-defineExpose({ scrollToBottom: scrollToLatest });
+const searchHit = ref("");
+function locateResult(id: string) {
+  searchHit.value = id;
+  if (id) scrollToMessage(id);
+}
+function searchMessages(): AgentMessage[] {
+  return displayedMessages.value.map(item => ({
+    id: item.id, role: item.role, kernel: item.kernel, content: copyText(item), attachments: item.attachments,
+  }));
+}
+defineExpose({ scrollToBottom: scrollToLatest, locateResult, searchMessages });
 
 // bot 对话里用户本人发出超过三条时，右缘显示定位条；窄屏与触屏没有悬停，不显示。
 // 每条用户消息一条刻度；预览气泡的正文取它之后、下一条用户消息之前 Coda 第一段最终回复（去掉 Markdown 标记）。
@@ -1478,6 +1489,11 @@ const welcomeSuggestions = [
     }
 
     // 外层裁剪轨道的位移：变换后的内容也会计入滚动高度，不裁剪时滚动会追着位移走，动画就抵消了。
+    .messageRow[data-search-hit] > .chatEntry {
+      border-radius: var(--uiRadiusMd);
+      background: var(--uiFillSubtle);
+    }
+
     .messageSpace {
       position: relative;
       width: 100%;
