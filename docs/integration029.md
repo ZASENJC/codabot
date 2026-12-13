@@ -1,8 +1,19 @@
 # 0.2.9 整合与验收
 
-[PR #113](https://github.com/ZASENJC/codabot/pull/113) 同步 `dev` 至 `7460298d` 后以 `99e9027c` 合入。版本在 `dev` 推进至 0.2.9。
+## 版本边界
+
+| 对照点 | 覆盖范围 |
+| --- | --- |
+| [v0.2.9 预发布包](https://github.com/ZASENJC/codabot/releases/tag/v0.2.9) · `07b8c062` | [#113](https://github.com/ZASENJC/codabot/pull/113) 整合到 dev，`d7001899` 升版后由 [#114](https://github.com/ZASENJC/codabot/pull/114) 合入 main。 |
+| [后续修复 #115](https://github.com/ZASENJC/codabot/pull/115) | [Windows 标题栏消息](https://github.com/ZASENJC/codabot/commit/b6c018aefa5df97a995a381122f8230412e06fd3)和 [Excel 深色网格与主题重绘](https://github.com/ZASENJC/codabot/commit/0b08bb55b83ebc84650038b73b8ab34620a4a5d4) 在上述标签之后提交。原发布包不含这两项。 |
+
+复现问题时同时记录提交号和运行方式。仅看 `package.json` 的版本号无法区分两组代码。可用 `git log --oneline d7001899..HEAD` 查看当前分支相对该版开发基线的新增提交。
+
+## 验收范围
 
 Windows 上已通过 Rust 工作区检查（排除 Linux 专用助手）、Clippy、前端类型和生产构建、537 条路由清单校验。已在临时文件验证文档读写与保存冲突，模拟 Codex 首次线程认领和 News 未读状态交接。仍需跨平台安装升级、真实 VPS、远控多屏、模型与云端联调验收。
+
+Windows 开发版已复测主窗最小化、最大化、还原与关闭隐藏，以及 Excel 深浅色切换和原件哈希。复测范围不含独立模块窗口、只读附件预览与安装包。
 
 ## 取舍和验收顺序
 
