@@ -196,13 +196,7 @@ export type NewsRefreshResponse = {
   refreshedAt: number;
 };
 
-export type NewsReadStateRequest = {
-  read?: boolean;
-  bookmarked?: boolean;
-  readLater?: boolean;
-  dismissed?: boolean;
-  userNote?: string | null;
-};
+export type { ClientReadState as NewsReadStateRequest } from "./clientPolicy";
 
 export type NewsReadStateResponse = {
   itemId: string;

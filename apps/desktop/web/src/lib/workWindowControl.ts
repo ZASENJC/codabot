@@ -1,6 +1,7 @@
 import { watch } from "vue";
 import type { WorkbenchControlCall } from "@coda/workbench";
 import router from "@/router";
+import { claimBotWorkbench } from "@/lib/botWorkbench";
 import { currentWorkspaceControl, waitForControlValue } from "@/lib/mcpControl";
 import { acquireLease, releaseLease } from "@/lib/projectLease";
 import { useWorkspaceStore } from "@/stores/workspace";
@@ -71,8 +72,14 @@ handleWindowCall("workbench.openProject", async (args, signal) => {
 });
 
 // Coda 本轮对话发来的工作台调用：本窗口正开着目标工程就直接执行；主人正在画布里编辑别的工程时拒绝；否则在本窗口打开它。
-handleWindowCall("workbench.run", async (args, signal) => {
-  const request = args.request as { directory: string; name: string; args: Record<string, unknown> } | undefined;
+type WindowWorkbenchRequest = { directory: string; name: string; args: Record<string, unknown> };
+handleWindowCall("workbench.run", (args, signal) => runHere(args.request as WindowWorkbenchRequest, signal));
+handleWindowCall("workbench.claim", async (args, signal) => {
+  if (typeof args.callId !== "string") throw new Error("缺少工作台请求编号");
+  await claimBotWorkbench(args.callId, signal, runHere);
+});
+
+async function runHere(request: WindowWorkbenchRequest, signal: AbortSignal) {
   if (!request?.directory) throw new Error("缺少工作目录");
   const current = currentWorkspaceControl();
   let control = current?.getState().directory === request.directory ? current : undefined;
@@ -81,4 +88,4 @@ handleWindowCall("workbench.run", async (args, signal) => {
     control = (await openHere(request.directory, signal, false)).control;
   }
   return control.call({ type: "call", callId: crypto.randomUUID(), name: request.name, args: request.args, directory: request.directory }, signal);
-});
+}

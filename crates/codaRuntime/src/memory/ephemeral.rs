@@ -446,15 +446,15 @@ pub(super) fn getById(
         .map_err(Into::into)
 }
 
-pub(super) fn updateContent(db: &Connection, id: &str, content: &str) -> MemoryResult<bool> {
+pub(super) fn updateContent(db: &Connection, id: &str, content: &str, source: Option<&str>) -> MemoryResult<bool> {
     let trimmed = jsTrim(content);
     if trimmed.is_empty() || jsLength(trimmed) > 500 {
         return Err(MemoryError::new(400, "记忆内容长度需在 1 到 500 字之间"));
     }
     let terms = searchTerms(trimmed).join(" ");
     let changed = db.execute(
-        "update ephemeralMemories set content = ?, terms = ?, embedding = null, embeddingModel = null, updatedAt = strftime('%Y-%m-%dT%H:%M:%fZ','now') where id = ?",
-        params![trimmed, terms, id],
+        "update ephemeralMemories set content = ?, terms = ?, source = case when source like 'solo:%' then ? else source end, embedding = null, embeddingModel = null, updatedAt = strftime('%Y-%m-%dT%H:%M:%fZ','now') where id = ?",
+        params![trimmed, terms, source, id],
     )?;
     Ok(changed > 0)
 }

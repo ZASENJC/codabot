@@ -1,3 +1,4 @@
+import { clientApi } from "@coda/contracts/clientApi";
 import { computed, ref } from "vue";
 import axios from "axios";
 import { t, translate } from "@coda/i18n/vue";
@@ -112,7 +113,7 @@ export async function refreshMobileConnection() {
     try {
       let data: MobileConnection = { mode: "local" };
       if (deviceConnectionSupported.value) {
-        const response = await fetch("/api/connection/connection", { cache: "no-store", signal: request.signal });
+        const response = await fetch(clientApi.connectionConnection.path, { cache: "no-store", signal: request.signal });
         if (response.status === 404 && !isMobile && !isDesktop) deviceConnectionSupported.value = false;
         else {
           if (!response.ok) throw new Error("无法读取设备连接状态，请重试");
@@ -146,7 +147,7 @@ export async function fetchAccountDevices(): Promise<AccountDevicesResponse> {
   if (!deviceConnectionSupported.value) {
     return { signedIn: false, tenant: null, devices: [] };
   }
-  const { data } = await axios.get<AccountDevicesResponse>("/api/connection/devices", { timeout: 15000 });
+  const { data } = await axios.get<AccountDevicesResponse>(clientApi.connectionDevices.path, { timeout: 15000 });
   return data;
 }
 

@@ -1,0 +1,334 @@
+use super::*;
+use crate::{
+    management::{self, WorkAction},
+    request::RequestContext,
+    routes::harnessGit,
+    turn::Entry,
+};
+use axum::http::Request;
+use http_body_util::BodyExt;
+use std::{sync::Arc, time::Duration};
+
+pub(in crate::routes) fn key(dir: &Path, file: &str) -> String {
+    let value = format!("coda:{}\0{file}", dir.to_string_lossy());
+    if cfg!(windows) {
+        value.to_lowercase()
+    } else {
+        value
+    }
+}
+
+fn context(routes: &ControlRoutes, caller: &Caller) -> RequestContext {
+    RequestContext::withSource(caller.source.clone(), true, None, routes.locale.clone())
+}
+
+async fn state(
+    control: &Control,
+    ctx: &RequestContext,
+    dir: &str,
+    file: &str,
+) -> Result<Value, Fail> {
+    let mut detail = management::handle(
+        control.desktopHost.clone(),
+        WorkAction::Get,
+        ctx,
+        json!({"directory":dir,"sessionFile":file}),
+    )
+    .await?;
+    let limited = detail.get("parentFile").is_some()
+        || detail["modelId"]
+            .as_str()
+            .is_some_and(|m| m.starts_with("custom:"))
+        || detail["providerId"]
+            .as_str()
+            .is_some_and(|p| p.starts_with("custom:"));
+    detail["sessionId"] = json!(file);
+    detail["title"] = detail["name"].clone();
+    detail["readOnly"] = json!(limited);
+    let projectCard = |card: &mut Value| {
+        if card["permission"] != true {
+            return;
+        }
+        if card["callId"]
+            .as_str()
+            .is_none_or(|id| control.desktopHost.interactions().desktopOnly(id))
+        {
+            *card = json!({"callId":card["callId"],"title":"仅限电脑审批","permission":true,
+                "desktopOnly":true,"question":"请交还控制权，在电脑上核对并处理此请求。"});
+        } else if let Some(list) = card["options"].as_array_mut() {
+            list.retain(|item| matches!(item.as_str(), Some("允许" | "拒绝")));
+        }
+    };
+    if let Some(messages) = detail["messages"].as_array_mut() {
+        for message in messages {
+            if let Some(parts) = message["parts"].as_array_mut() {
+                for part in parts {
+                    if let Some(card) = part.pointer_mut("/tool/question")
+                        && card["answered"] != true
+                    {
+                        projectCard(card);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(id) = detail["historyId"].as_str() {
+        let cards: Vec<_> = control
+            .desktopHost
+            .interactions()
+            .cardsForSessionWithOrigin(Path::new(dir), id)
+            .into_iter()
+            .filter(|(_, origin, _)| {
+                matches!(origin, RequestSource::Local) || origin == &ctx.source
+            })
+            .map(|(mut card, _, _)| {
+                projectCard(&mut card);
+                crate::approval::redactSecrets(&card)
+            })
+            .collect();
+        detail["cards"] = Value::Array(cards);
+    }
+    if let Some(fields) = detail.as_object_mut() {
+        fields.retain(|key, _| {
+            matches!(
+                key.as_str(),
+                "historyId"
+                    | "sessionId"
+                    | "name"
+                    | "title"
+                    | "modelId"
+                    | "readOnly"
+                    | "messages"
+                    | "running"
+                    | "cards"
+            )
+        });
+    }
+    Ok(detail)
+}
+
+/// 普通入口不接受接力自报的 Harness 身份。在手机持有控制权期间，电脑须先显式收回再操作。
+pub(in crate::routes) fn checkDesktopInput(
+    control: &Control,
+    source: &RequestSource,
+    body: &Value,
+    answer: bool,
+) -> Result<(), TurnError> {
+    if matches!(source, RequestSource::Relay(_)) && body["harness"] == true {
+        return Err(TurnError::forbidden("请在可信设备中打开 Harness"));
+    }
+    let controlled = if answer {
+        let Some(id) = body["callId"].as_str() else {
+            return Ok(());
+        };
+        control
+            .desktopHost
+            .interactions()
+            .pendingQuestionsSnapshot()
+            .iter()
+            .any(|q| q.callId == id && control.harnessRelay.hasHistoryControl(&q.sessionId))
+    } else if let (Some(dir), Some(file)) =
+        (body["directory"].as_str(), body["sessionFile"].as_str())
+    {
+        coda_harness::validateCodingDirectory(dir)
+            .ok()
+            .is_some_and(|dir| control.harnessRelay.hasControl(&key(&dir, file)))
+    } else {
+        false
+    };
+    if controlled {
+        return Err(TurnError::busy("手机正在控制此会话，请先收回控制权"));
+    }
+    Ok(())
+}
+
+async fn git(control: &Control, caller: &Caller, req: &Command) -> Result<Out, Fail> {
+    let (op, query) = {
+        let mut fields = url::form_urlencoded::Serializer::new(String::new());
+        fields.append_pair("directory", &req.directory);
+        let op = if req.action == "gitDiff" {
+            fields.append_pair("path", req.input["path"].as_str().ok_or_else(bad)?);
+            if let Some(old) = req.input["oldPath"].as_str() {
+                fields.append_pair("oldPath", old);
+            }
+            harnessGit::Op::Diff
+        } else {
+            harnessGit::Op::Status
+        };
+        (op, fields.finish())
+    };
+    let (parts, body) = Request::builder()
+        .uri(format!("/api/harness/git/status?{query}"))
+        .body(Body::empty())
+        .map_err(|_| bad())?
+        .into_parts();
+    harnessGit::handle(op, control, caller, &parts, body).await
+}
+
+pub(super) async fn handle(
+    routes: &ControlRoutes,
+    caller: &Caller,
+    client: &Client,
+    req: &Command,
+) -> Result<Out, Fail> {
+    let control = &routes.control;
+    let mut ctx = context(routes, caller);
+    let dir = &req.directory;
+    let file = &req.sessionId;
+    let action = req.action.as_str();
+    if matches!(action, "gitStatus" | "gitDiff") {
+        return git(control, caller, req).await;
+    }
+    if matches!(action, "list" | "create") {
+        let list = action == "list";
+        let op = if list {
+            WorkAction::List
+        } else {
+            WorkAction::Create
+        };
+        let data = management::handle(
+            control.desktopHost.clone(),
+            op,
+            &ctx,
+            json!({"directory":dir}),
+        )
+        .await?;
+        return Ok(Out::Data(if list {
+            json!({"sessions":data})
+        } else {
+            json!({"sessionId":data["file"],"title":data["name"]})
+        }));
+    }
+    let resource = req.resource()?;
+    let detail = state(control, &ctx, dir, file).await?;
+    if matches!(action, "snapshot" | "open") {
+        return Ok(Out::Data(detail));
+    }
+    if action == "events" {
+        return subscribe(control, client, ctx, dir.clone(), file.clone(), detail);
+    }
+    if detail["readOnly"] == true {
+        return Err(denied());
+    }
+    if action == "take" {
+        let title = detail["name"].as_str().unwrap_or("Coda").to_owned();
+        return Ok(Out::Data(control.harnessRelay.take(
+            client,
+            resource,
+            title,
+            Some(detail["historyId"].as_str().ok_or_else(bad)?.to_owned()),
+        )?));
+    }
+    if !matches!(action, "prompt" | "answer" | "cancel") {
+        return Err(bad());
+    }
+    let turns = routes.dispatch.turns();
+    if action != "prompt" || detail["running"] == true {
+        turns
+            .controlHarness(
+                Path::new(dir),
+                file,
+                &ctx.source,
+                action,
+                &req.input,
+                control.desktopHost.interactions(),
+            )
+            .await?;
+        return Ok(Out::Data(json!({"ok":true})));
+    }
+    let model = req.input["modelId"]
+        .as_str()
+        .filter(|s| !s.is_empty() && !s.starts_with("custom:"))
+        .ok_or_else(bad)?;
+    let text = req.input["text"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty() && s.len() <= 128000)
+        .ok_or_else(bad)?;
+    // 账号仍由原接力上下文约束。运行中另带宿主核验的控制代次，普通接力不能接续此回合。
+    ctx.harnessEpoch = Some(req.epoch.ok_or_else(expired)?);
+    let response = turns
+        .handle(
+            Entry::Work,
+            ctx,
+            json!({
+                "directory":dir,"sessionFile":file,"harness":true,"modelId":model,"prompt":text
+            }),
+        )
+        .await;
+    if !response.status().is_success() {
+        return Ok(Out::Raw(response));
+    }
+    // 电脑持有响应流。HTTP 200 后仍可能被并发准入拒绝，只有写入回执才允许手机清空草稿。
+    let mut body = response.into_body();
+    let (tx, accepted) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let mut receipt = Some(tx);
+        while let Some(Ok(frame)) = body.frame().await {
+            if receipt.is_none() {
+                continue;
+            }
+            let Ok(bytes) = frame.into_data() else {
+                continue;
+            };
+            // 进程内 EventWriter 的每个数据帧都是一行完整 JSON，空帧是心跳。
+            let Ok(event) = serde_json::from_slice::<Value>(&bytes) else {
+                continue;
+            };
+            let result = match event["type"].as_str() {
+                Some("accepted" | "userMessage") => Ok(()),
+                Some("error") => Err(TurnError {
+                    status: StatusCode::CONFLICT,
+                    code: event["code"].as_str().map(str::to_owned),
+                    message: event["message"]
+                        .as_str()
+                        .unwrap_or("消息未进入会话")
+                        .to_owned(),
+                }),
+                Some("done") => Err(TurnError::busy("此回合没有接收消息，请核对会话")),
+                _ => continue,
+            };
+            if let Some(tx) = receipt.take() {
+                let _ = tx.send(result);
+            }
+        }
+    });
+    accepted
+        .await
+        .map_err(|_| TurnError::busy("电脑未确认接收，草稿已保留，请核对会话"))??;
+    Ok(Out::Data(json!({"ok":true})))
+}
+
+fn subscribe(
+    control: &Arc<Control>,
+    client: &Client,
+    ctx: RequestContext,
+    dir: String,
+    file: String,
+    first: Value,
+) -> Result<Out, Fail> {
+    let stop = client.cancel.child_token();
+    let onDrop = stop.clone();
+    let (writer, response) = feed(&stop, move || onDrop.cancel());
+    let source = Arc::downgrade(control);
+    let client = client.clone();
+    tokio::spawn(async move {
+        let mut feed = SessionFeed::default();
+        feed.update(&writer, first).await;
+        loop {
+            let running = feed.last["running"] == true;
+            let delay = Duration::from_millis(if running { 700 } else { 2200 });
+            tokio::select! { _=stop.cancelled()=>break,_=tokio::time::sleep(delay)=>() }
+            let Some(control) = source.upgrade() else {
+                break;
+            };
+            if !stillValid(&control, &client).await {
+                break;
+            }
+            let Ok(next) = state(&control, &ctx, &dir, &file).await else {
+                break;
+            };
+            feed.update(&writer, next).await;
+        }
+    });
+    Ok(Out::Raw(response))
+}

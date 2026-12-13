@@ -1,3 +1,4 @@
+import { clientApi } from "@coda/contracts/clientApi";
 import { computed, ref, type Ref } from "vue";
 import { toast } from "@/components/ui/toast";
 import { readNodeModelId } from "@coda/nodes-scaffold/nodeAi";
@@ -40,7 +41,7 @@ export default function useConversationModel(
     saveQueue = saveQueue.then(async () => {
       try {
         if (!file) throw new Error("会话尚未创建，请重新打开后选择模型");
-        await botRequest("post", "/api/bot/model/save", { file, ...pick, thinkingLevel: pick.thinkingLevel || undefined });
+        await botRequest("post", clientApi.botModelSave.path, { file, ...pick, thinkingLevel: pick.thinkingLevel || undefined });
         saved = { ...pick };
         rememberBotModel({ modelId: pick.modelId, thinkingLevel: pick.thinkingLevel });
       } catch (error) {

@@ -1,5 +1,7 @@
 # Coda Harness 本机 DeepSeek Harness 内核接入设计（DS0–DS4）
 
+> 本文所述本机守卫约束原始内核、终端与配置路由。经电脑逐台批准的交互会话使用[可信接力专用接口](./iosNativeDesign.md)，不直接访问上述路由。
+
 > 状态：DS1–DS3 已合入 `dev`（含逐字实时预览与 Coda 模型默认思考强度，§12.6），入口默认开放；只在 Linux 上验证过，macOS / Windows 实测与三端实机验收（DS4）待做。实现与下文的差异和补充见 §12。本文只写三项增量：
 >
 > - 把 Harness 现有的 ACP 内核接入从单一 `agy` 扩成多供应商。
@@ -64,7 +66,7 @@
   - `codacli` 与 Coda Bot。
   - 例行任务与 IM 连接器。
   - Science 与对外 `/mcp`。
-- **模型桥不对外**：不进对外 `/mcp`，不经接力与配对设备，不给后台任务。
+- **模型桥不对外**：不进对外 `/mcp`，原始接口不经接力与配对设备，不给后台任务。
 - **不做远程 `dsh`**：远程主机上的 `dsh`（`tui:dsh`）不在本立项。
 - **不用 `dsh` 的其他入口**：不用 `headless`、`sdk`、`web` profile 与 `dsh plugin` 子命令。ACP 不提供的计划、提问表单与会话分叉，本立项不另行补出（§4.4）。
 
@@ -562,7 +564,7 @@ flowchart LR
 | `DS-C2` | 如实申报 | `clientInfo` 为 `Coda Harness`。`dsh` 发给自带供应商的归属标记由它自己固定为 `dsh-profile/acp`，Coda 不改 |
 | `DS-C3` | `dsh` 凭据零接触，不改用户配置 | 不读 `.credentials.yaml`、DeepSeek 账号令牌与 `.env`；不写 `DSH_HOME` 下的 profile、设置与凭据。只读 `sessions/` 下的会话日志用于展示。权限预设切换由 `dsh` 自己记入会话日志，同用户在 `dsh` 里操作 |
 | `DS-C4` | Coda 凭据不出 Rust | 上游凭据只在 `modelProxy`；插件不含协议代码与凭据。模型桥令牌每进程随机，只在 Coda 与插件的内存里，退出即吊销；覆盖层只有一次性引导令牌 |
-| `DS-C5` | 严格本机单人 | `/api/harness/acp/*` 守卫不变。模型桥只监听回环，校验 `Host` / `Origin`。不经接力与配对设备，不给后台任务。`dsh` 自带模型不反向供 Coda 其他功能使用 |
+| `DS-C5` | 严格本机单人 | `/api/harness/acp/*` 守卫不变。模型桥只监听回环，校验 `Host` / `Origin`。原始接口不经接力与配对设备，不给后台任务。`dsh` 自带模型不反向供 Coda 其他功能使用 |
 | `DS-C6` | 权限透明 | 默认逐次授权卡；Coda 不代答。完全访问是 `dsh` 自己的预设，须主人亲手选择并确认，`fullAccess` 默认关闭、不自动开启。盾牌显示 `dsh` 上报的实际预设 |
 | `DS-C7` | 遥测与外连 | Coda 启动的 `dsh` 进程设 `DSH_TELEMETRY_DISABLED=1`，只作用于该进程，不改用户设置。DS0 实测：未登录且只用 Coda 路由时，`dsh` 进程树无任何非回环连接与 DNS 查询；`dsh` 自带模型与 `web_fetch` 工具的外连由用户自己的选择决定 |
 

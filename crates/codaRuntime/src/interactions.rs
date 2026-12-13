@@ -6,7 +6,7 @@
 //! 提问随回合存活（Coda 断页后可重新领取），画布与工作台调用随发起页面存活。
 //! 临时会话的 clientTool 已由 `turn::single` 按同样规则实现，这里不重复登记。
 #![allow(non_snake_case, non_upper_case_globals)]
-use crate::{tools::trimJs, turnError::TurnError};
+use crate::{tools::trimJs, turnError::TurnError, operationBinding::OperationRouter};
 use async_trait::async_trait;
 use axum::http::StatusCode;
 use coda_kernel::embedded::CancellationToken;
@@ -133,13 +133,15 @@ impl SettleReason {
 enum Slot {
     Question {
         channelId: Uuid,
+        harnessEpoch: Option<Uuid>,
+        desktopOnly: bool,
         card: Value,
         cancelRun: CancellationToken,
         cancelRunOnCardCancel: bool,
         taskId: Option<String>,
         sink: Arc<dyn CardSink>,
     },
-    Page(PageKind, Uuid),
+    Page(PageKind, Uuid, Option<Box<WorkbenchClaim>>),
 }
 
 struct Entry {
@@ -169,9 +171,9 @@ impl Entry {
             Slot::Question { .. } if self.life.deadline.is_some_and(|end| Instant::now() >= end) => {
                 Some(questionTimedOutMarker)
             }
-            Slot::Page(_, _) if self.life.cancel.is_cancelled() => Some("工作台调用已取消"),
-            Slot::Page(kind, _) if self.life.released.is_cancelled() => Some(kind.ended()),
-            Slot::Page(kind, _) if self.life.deadline.is_some_and(|end| Instant::now() >= end) => {
+            Slot::Page(_, _, _) if self.life.cancel.is_cancelled() => Some("工作台调用已取消"),
+            Slot::Page(kind, _, _) if self.life.released.is_cancelled() => Some(kind.ended()),
+            Slot::Page(kind, _, _) if self.life.deadline.is_some_and(|end| Instant::now() >= end) => {
                 Some(kind.timedOut())
             }
             _ => None,
@@ -265,10 +267,23 @@ fn cardEvent(request: &Value, toolCallId: &str, callId: &str) -> Value {
     let mut card = request.as_object().cloned().unwrap_or_default();
     card.remove("answered");
     card.remove("permissionAnswer");
+    card.remove("relayOnce");
     card.insert("type".into(), json!("question"));
     card.insert("toolCallId".into(), json!(toolCallId));
     card.insert("callId".into(), json!(callId));
     Value::Object(card)
+}
+
+/// 远端只显示本机专属授权的等待状态，电脑保留原始审批信息和选项。
+pub(crate) fn projectDeviceCard(card:&mut Value) {
+    if card["desktopOnly"] == true { hideCard(card); }
+}
+
+fn hideCard(card:&mut Value) {
+    // 结算也不携带原始选项、输入或决定。保留关联 ID 让已有卡片结束等待。
+    *card=json!({"type":"question","callId":card["callId"],"toolCallId":card["toolCallId"],
+        "title":"仅发起端可处理","question":"请在有权限的设备上处理此请求","options":[],
+        "permission":card["permission"]==true,"answered":card["answered"]==true,"desktopOnly":true});
 }
 
 /// 单次结算：谁从登记表里取走卡片，谁负责发授权卡的 answered 帧、通用 questionSettled 事件并交付结果。
@@ -326,6 +341,39 @@ impl Interactions {
         Arc::default()
     }
 
+    #[cfg(feature = "harness")]
+    pub(crate) fn desktopOnly(&self, callId: &str) -> bool {
+        self.pending.lock().get(callId).is_some_and(|entry| {
+            matches!(
+                entry.slot,
+                Slot::Question {
+                    desktopOnly: true,
+                    ..
+                }
+            )
+        })
+    }
+
+    pub(crate) fn projectBotCard(&self, context:&crate::request::RequestContext,card:&mut Value){
+        let Some(id)=card["callId"].as_str() else{return};
+        let pending=self.pending.lock();
+        let visible=pending.get(id).is_some_and(|entry|{
+            let Slot::Question{desktopOnly,..}=&entry.slot else{return false};
+            if entry.ended().is_some(){return false}
+            if *desktopOnly && matches!(&entry.origin,Origin::Relay(scope) if scope.starts_with("botDevice:")){
+                return context.localOwner && matches!(context.source,Origin::Local);
+            }
+            if matches!(&entry.origin,Origin::Relay(scope) if scope.starts_with("botDevice:")) {
+                entry.origin == context.questionOrigin()
+            } else {
+                entry.origin == context.source
+            }
+        });
+        if !visible && (card["answered"]!=true || !matches!(context.source,Origin::Local)) {
+            hideCard(card);
+        }
+    }
+
     /// 重新打开 Coda 时恢复该会话仍在等待的提问卡（不含已结算的）。
     pub fn cards(&self, directory: &Path, sessionId: &str, origin: &Origin) -> Vec<Value> {
         self.pending
@@ -334,7 +382,17 @@ impl Interactions {
             .filter(|e| {
                 e.owner.directory == directory
                     && e.owner.sessionId == sessionId
-                    && &e.origin == origin
+                    && (if matches!(
+                        e.slot,
+                        Slot::Question {
+                            harnessEpoch: Some(_),
+                            ..
+                        }
+                    ) {
+                        matches!(origin, Origin::Local)
+                    } else {
+                        &e.origin == origin
+                    })
                     && e.ended().is_none()
             })
             .filter_map(|e| match &e.slot {
@@ -465,6 +523,65 @@ impl Interactions {
             .collect()
     }
 
+    /// 受信手机发起的工作台调用只允许桌面主窗口凭随机编号领取一次。
+    pub(crate) async fn claimWorkbench(
+        &self,
+        context: &crate::request::RequestContext,
+        callId: &str,
+    ) -> Result<Value, TurnError> {
+        let denied = || TurnError::forbidden("工作台请求不存在、已过期或不属于此窗口");
+        if !context.localDesktopPage
+            || !context.localOwner
+            || !matches!(context.source, Origin::Local)
+        {
+            return Err(denied());
+        }
+        let lease = context
+            .lease
+            .as_deref()
+            .filter(|s| validUuid(s))
+            .ok_or_else(denied)?;
+        let directory = {
+            let pending = self.pending.lock();
+            let entry = pending.get(callId).ok_or_else(denied)?;
+            if entry.ended().is_some()
+                || !matches!(&entry.slot,Slot::Page(PageKind::Workbench,_,Some(claim))
+                if claim.lease.is_none() && Instant::now()<claim.until)
+            {
+                return Err(denied());
+            }
+            entry.owner.directory.clone()
+        };
+        let actual = lease.to_owned();
+        let access = tokio::task::spawn_blocking(move || {
+            coda_core::lease::Leases::assertWrite(&directory, Some(&actual))
+        })
+        .await;
+        // 文件系统检查期间不占交互锁。重入后再次验证时限、撤权、调用归属和领取状态。
+        let mut pending = self.pending.lock();
+        let entry = pending.get_mut(callId).ok_or_else(denied)?;
+        if entry.ended().is_some() || entry.origin != Origin::Local {
+            return Err(denied());
+        }
+        let Slot::Page(PageKind::Workbench, _, Some(claim)) = &mut entry.slot else {
+            return Err(denied());
+        };
+        if claim.lease.is_some() || Instant::now() >= claim.until {
+            return Err(denied());
+        }
+        if !matches!(access, Ok(Ok(()))) {
+            let message = "无法取得工程占用，请确认主工作机上的项目仍可用且未由其他客户端占用";
+            if let Some(entry) = pending.remove(callId) {
+                let _ = settle(entry, Err(message.to_owned()), SettleReason::Answered);
+            }
+            return Err(TurnError::forbidden(message));
+        }
+        let command = claim.command.take().ok_or_else(denied)?;
+        claim.lease = Some(lease.to_owned());
+        claim.accepted.cancel();
+        Ok(command)
+    }
+
     /// 在已由认证适配器按发起页面绑定的通道内结算。旧工作台回调正文只有 callId，
     /// 目录以宿主为该页面登记的工程为准，不能从正文中借用其它页面的目录。
     pub fn finishBoundPage(
@@ -473,22 +590,28 @@ impl Interactions {
         directory: Option<&Path>,
         kind: PageKind,
         callId: &str,
-        origin: &Origin,
+        context: &crate::request::RequestContext,
         response: &Value,
     ) -> Result<(), TurnError> {
+        let origin = &context.source;
         let missing = || notFound("工作台调用不存在或已结束");
         let pending = self.pending.lock();
         let Some(entry) = pending.get(callId) else {
             return Ok(());
         };
         checkSource(&entry.origin, origin, missing(), "工作台调用")?;
+        if let Slot::Page(_, _, Some(claim)) = &entry.slot
+            && (!context.localDesktopPage || claim.lease.is_none() || context.lease != claim.lease)
+        {
+            return Err(missing());
+        }
         let path = entry.owner.directory.clone();
         let Some((_, channel)) = channels.iter().find(|(workspace, channel)| {
             // Workbench 调用已由原生授权器绑定到实际操作的工程；其发起回合所在目录是 Bot 家目录。
             (kind == PageKind::Workbench || workspace == &path)
                 && directory.is_none_or(|d| d == path)
                 && channel.kind == kind
-                && matches!(entry.slot,Slot::Page(k,id) if k==kind && id==channel.pageId)
+                && matches!(entry.slot,Slot::Page(k,id,_) if k==kind && id==channel.pageId)
         }) else {
             return Err(missing());
         };
@@ -501,20 +624,85 @@ impl Interactions {
         &self,
         directory: &Path,
         callId: &str,
+        context: &crate::request::RequestContext,
+        input: &AnswerInput,
+    ) -> Result<Option<Value>, TurnError> {
+        self.resolveBoundAnswer(
+            directory,
+            callId,
+            &context.source,
+            input,
+            None,
+            context.localOwner,
+        )
+    }
+
+    #[cfg(feature = "harness")]
+    pub(crate) fn answerHarness(
+        &self,
+        owner: &Owner,
+        callId: &str,
         origin: &Origin,
         input: &AnswerInput,
+    ) -> Result<Option<Value>, TurnError> {
+        self.resolveBoundAnswer(&owner.directory, callId, origin, input, Some(owner), false)
+    }
+
+    fn resolveBoundAnswer(
+        &self,
+        directory: &Path,
+        callId: &str,
+        origin: &Origin,
+        input: &AnswerInput,
+        takeover: Option<&Owner>,
+        localOwner: bool,
     ) -> Result<Option<Value>, TurnError> {
         let missing = || notFound("提问不存在或已结束");
         let mut pending = self.pending.lock();
         let result = {
             let entry = pending.get(callId).ok_or_else(missing)?;
-            let Slot::Question { card, .. } = &entry.slot else {
+            let Slot::Question {
+                card,
+                desktopOnly,
+                harnessEpoch,
+                ..
+            } = &entry.slot
+            else {
                 return Err(missing());
             };
             if entry.owner.directory != directory || entry.ended().is_some() {
                 return Err(missing());
             }
-            checkSource(&entry.origin, origin, missing(), "提问")?;
+            if let Some(owner) = takeover {
+                if *desktopOnly {
+                    return Err(TurnError::forbidden("此项授权只能在电脑本机处理"));
+                }
+                if &entry.owner != owner
+                    || !matches!(origin, Origin::Relay(_))
+                    || !(matches!(entry.origin, Origin::Local)
+                        || harnessEpoch.is_some() && entry.origin == *origin)
+                {
+                    return Err(missing());
+                }
+                if isTrue(card.get("permission"))
+                    && !input.cancelled
+                    && !matches!(input.answer.as_deref(), Some("允许" | "拒绝"))
+                {
+                    return Err(TurnError::forbidden("手机只能对本次操作作出决定"));
+                }
+            } else if matches!(&entry.origin,Origin::Relay(scope) if scope.starts_with("botDevice:")) {
+                if *desktopOnly {
+                    if !localOwner || !matches!(origin,Origin::Local){return Err(missing())}
+                } else {
+                    checkSource(&entry.origin,origin,missing(),"提问")?;
+                }
+            } else if harnessEpoch.is_some() {
+                if !localOwner || !matches!(origin, Origin::Local) {
+                    return Err(missing());
+                }
+            } else {
+                checkSource(&entry.origin, origin, missing(), "提问")?;
+            }
             if input.cancelled {
                 None
             } else if input.skipped {
@@ -537,7 +725,11 @@ impl Interactions {
             {
                 cancelRun.cancel();
             }
-            let _ = settle(entry, Err(questionCancelled.into()), SettleReason::Cancelled);
+            let _ = settle(
+                entry,
+                Err(questionCancelled.into()),
+                SettleReason::Cancelled,
+            );
             return Ok(None);
         };
         let settleReason = if input.skipped {
@@ -616,6 +808,7 @@ impl Interactions {
 
 /// 一次回合的提问通道。Coda 的提问在断页后仍等待，停止或回合结束才释放；Work 断页即停止。
 pub struct QuestionChannel {
+    harnessEpoch: Option<Uuid>,
     hub: Arc<Interactions>,
     owner: Owner,
     origin: Origin,
@@ -694,7 +887,13 @@ impl QuestionChannel {
             timeout: None,
             taskId: None,
             channelId: Uuid::new_v4(),
+            harnessEpoch: None,
         }
+    }
+
+    pub(crate) fn withHarnessEpoch(mut self, epoch: Option<Uuid>) -> Self {
+        self.harnessEpoch = epoch;
+        self
     }
 
     /// 配置非授权提问卡（如 `askUser`）的通道超时；授权卡始终不应用此超时。
@@ -776,7 +975,15 @@ impl Asker for QuestionChannel {
             return Err("无效的提问".into());
         }
         let callId = Uuid::new_v4().to_string();
-        let card = cardEvent(&request, toolCallId, &callId);
+        let mut card = cardEvent(&request, toolCallId, &callId);
+        let signed=matches!(&self.origin,Origin::Relay(scope) if scope.starts_with("botDevice:"));
+        if signed {card["signedBot"]=json!(true);}
+        if signed && isTrue(request.get("permission")){
+            card["desktopOnly"] = json!(!isTrue(request.get("relayOnce")));
+            if let Some(options)=card["options"].as_array_mut(){
+                options.retain(|item|matches!(item.as_str(),Some("允许"|"允许一次"|"拒绝")) || !isTrue(request.get("relayOnce")));
+            }
+        }
         let (reply, receiver) = oneshot::channel();
         let isPermission = isTrue(request.get("permission"));
         let deadline = if isPermission {
@@ -788,6 +995,8 @@ impl Asker for QuestionChannel {
             owner: self.owner.clone(),
             origin: self.origin.clone(),
             slot: Slot::Question {
+                harnessEpoch: self.harnessEpoch,
+                desktopOnly: isPermission && !isTrue(request.get("relayOnce")),
                 card: card.clone(),
                 channelId: self.channelId,
                 cancelRun: self.cancelRun.clone(),
@@ -809,6 +1018,39 @@ impl Asker for QuestionChannel {
     }
 }
 
+// 工作台请求本身留在原交互登记表。窗口事件只负责通知领取或取消，不接受跨窗口传入的工具参数。
+struct WorkbenchClaim {
+    command: Option<Value>,
+    until: Instant,
+    lease: Option<String>,
+    accepted: CancellationToken,
+}
+
+struct WorkbenchNotice<'a> {
+    router: &'a OperationRouter,
+    id: &'a str,
+    settled: bool,
+}
+
+impl CardSink for WorkbenchNotice<'_> {
+    fn send(&self, _: Value) -> Result<(), String> {
+        self.router
+            .enter()
+            .map_err(|e| e.message)?
+            .target
+            .notifyWorkbench(self.id, false)
+    }
+}
+impl Drop for WorkbenchNotice<'_> {
+    fn drop(&mut self) {
+        if !self.settled
+            && let Ok(active) = self.router.enter()
+        {
+            let _ = active.target.notifyWorkbench(self.id, true);
+        }
+    }
+}
+
 /// 一次回合的页面执行通道（Work 画布或 Coda 工作台），随发起页面释放。
 pub struct PageChannel {
     hub: Arc<Interactions>,
@@ -816,6 +1058,7 @@ pub struct PageChannel {
     origin: Origin,
     kind: PageKind,
     pageId: Uuid,
+    primary: Option<OperationRouter>,
     sink: Arc<dyn CardSink>,
     /// 对应 TurnSignals.pageReleased。
     released: CancellationToken,
@@ -838,10 +1081,27 @@ impl PageChannel {
             origin,
             kind,
             pageId: Uuid::new_v4(),
+            primary: None,
             sink,
             released,
             queue: tokio::sync::Mutex::new(()),
         }
+    }
+
+    pub(crate) fn usePrimary(
+        &mut self,
+        router: Option<OperationRouter>,
+        revoked: CancellationToken,
+    ) {
+        self.origin = Origin::Local;
+        self.released = revoked.child_token();
+        self.primary = router;
+        if self.primary.is_none() {
+            self.released.cancel();
+        }
+    }
+    pub(crate) fn primaryWorkbench(&self) -> bool {
+        self.primary.is_some()
     }
 
     /// fields 为事件正文：画布 `{name,args}`，工作台 `{directory,name,args}`；参数由调用方按操作 schema 校验后传入。
@@ -881,13 +1141,27 @@ impl PageChannel {
             .transpose()?;
         let callId = Uuid::new_v4().to_string();
         let (reply, receiver) = oneshot::channel();
+        let mut event = fields;
+        event.insert("type".into(), json!(self.kind.event()));
+        event.insert("callId".into(), json!(callId));
+        let mut value = Value::Object(event);
+        let accepted = CancellationToken::new();
+        let until = Instant::now() + Duration::from_secs(8);
+        let claim = self.primary.as_ref().map(|_| {
+            Box::new(WorkbenchClaim {
+                command: Some(value.take()),
+                until,
+                lease: None,
+                accepted: accepted.clone(),
+            })
+        });
         let entry = Entry {
             owner: Owner {
                 directory,
                 ..self.owner.clone()
             },
             origin: self.origin.clone(),
-            slot: Slot::Page(self.kind, self.pageId),
+            slot: Slot::Page(self.kind, self.pageId, claim),
             reply,
             life: Life {
                 cancel: cancel.clone(),
@@ -895,18 +1169,30 @@ impl PageChannel {
                 deadline,
             },
         };
-        let mut event = fields;
-        event.insert("type".into(), json!(self.kind.event()));
-        event.insert("callId".into(), json!(callId));
-        self.hub
-            .exchange(
-                callId,
-                entry,
-                receiver,
-                self.sink.as_ref(),
-                Value::Object(event),
-            )
-            .await
+        let Some(router) = self.primary.as_ref() else {
+            return self
+                .hub
+                .exchange(callId, entry, receiver, self.sink.as_ref(), value)
+                .await;
+        };
+        let mut notice = WorkbenchNotice {
+            router,
+            id: &callId,
+            settled: false,
+        };
+        let result = {
+            let operation =
+                self.hub
+                    .exchange(callId.clone(), entry, receiver, &notice, Value::Null);
+            tokio::pin!(operation);
+            tokio::select! {biased;
+                result=&mut operation=>result,
+                _=accepted.cancelled()=>operation.await,
+                _=tokio::time::sleep_until(until)=>Err(PageFailure::Interrupted("主工作机没有响应，请打开电脑上的 Coda 主窗口".into())),
+            }
+        };
+        notice.settled = !matches!(result, Err(PageFailure::Interrupted(_)));
+        result
     }
 
     /// 由宿主按已认证的发起页面选择通道，绝不按请求中的 callId 查找页面实例。
@@ -926,7 +1212,7 @@ impl PageChannel {
             return Err(missing());
         }
         checkSource(&entry.origin, origin, missing(), "工作台调用")?;
-        if !matches!(entry.slot, Slot::Page(kind,id) if kind == self.kind && id == self.pageId)
+        if !matches!(entry.slot, Slot::Page(kind,id,_) if kind == self.kind && id == self.pageId)
             || entry.ended().is_some()
         {
             return Err(missing());
@@ -940,7 +1226,13 @@ impl PageChannel {
             _ => Ok(response.get("result").cloned().unwrap_or(Value::Null)),
         };
         if let Some(entry) = pending.remove(callId) {
-            let _ = settle(entry, result, SettleReason::Answered);
+            let reason =
+                if self.primaryWorkbench() && result.is_err() && response["interrupted"] == true {
+                    SettleReason::Closed
+                } else {
+                    SettleReason::Answered
+                };
+            let _ = settle(entry, result, reason);
         }
         Ok(())
     }

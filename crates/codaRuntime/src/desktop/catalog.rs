@@ -52,7 +52,7 @@ pub(super) struct CatalogInput {
     pub target: RunTarget,
     pub fileGrant: FileGrant,
     pub memory: Option<(Arc<MemoryStore>, MemoryContext)>,
-    pub model: Arc<BoundModel>,
+    pub model: Option<Arc<BoundModel>>,
     pub policy: Arc<BotPolicy>,
     pub pages: Arc<PageInteractions>,
     pub ownerWords: Vec<String>,
@@ -189,7 +189,23 @@ struct SingleSelection<'a> {
     asker: Option<Arc<dyn Asker>>,
 }
 pub(super) async fn open(input: CatalogInput, cancel: &CancellationToken) -> Result<OpenedCatalog> {
-    assemble(input, None, cancel).await
+    assemble(input, None, false, cancel).await
+}
+
+/// 仅供桌面 Bot 外部内核的受信调用，保留当前回合的审批与开关，不复用对外 MCP 的身份。
+#[cfg(feature = "harness")]
+pub(super) async fn forKernel(
+    input: CatalogInput,
+    cancel: &CancellationToken,
+) -> Result<OpenedCatalog> {
+    ensure!(
+        input.file.is_some()
+            && input.profile.ownerContext()
+            && !input.profile.restricted()
+            && !input.profile.chatOnly(),
+        "仅主人单聊可用"
+    );
+    assemble(input, None, true, cancel).await
 }
 pub(super) async fn single(
     input: CatalogInput,
@@ -205,6 +221,7 @@ pub(super) async fn single(
             clients,
             asker,
         }),
+        false,
         cancel,
     )
     .await
@@ -325,6 +342,7 @@ impl CatalogInput {
 async fn assemble(
     mut input: CatalogInput,
     single: Option<SingleSelection<'_>>,
+    external: bool,
     cancel: &CancellationToken,
 ) -> Result<OpenedCatalog> {
     ensure!(!cancel.is_cancelled(), "运行已取消");
@@ -352,12 +370,20 @@ async fn assemble(
         && !input.profile.chatOnly()
         && let (Some(access), Some(page)) = (&input.scope.access, page)
     {
-        tools.hostTools(&input, &workspace, access, page).await?;
+        tools
+            .hostTools(&input, &workspace, access, page, external)
+            .await?;
     }
     tools
-        .turnTools(&mut input, &workspace, &conf, single.is_some(), cancel)
+        .turnTools(
+            &mut input,
+            &workspace,
+            &conf,
+            single.is_some() || external,
+            cancel,
+        )
         .await?;
-    let selected = tools.select(&mut input, &workspace.claims, single)?;
+    let selected = tools.select(&mut input, &workspace.claims, single, external)?;
     Live::open(input, workspace, probe, tools, selected, gates).await
 }
 pub(super) use discovery::singleDescriptors;

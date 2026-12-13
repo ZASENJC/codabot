@@ -69,7 +69,7 @@
           </div>
           <div class="modelSlot"><modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" v-model:contextLimit="contextLimit" v-model:outputLimit="outputLimit" circle limits :active="active" :disabled="modelDisabled" :fallback="botLastModel" @picked="emit('modelPicked', $event)" /></div>
         </template>
-        <div v-else-if="compact" class="modelSlot"><modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" v-model:contextLimit="contextLimit" v-model:outputLimit="outputLimit" compact limits hideEffortBadge :active="active" :disabled="modelDisabled" :fallback="botLastModel" @picked="emit('modelPicked', $event)" /></div>
+        <div v-else-if="compact && !nativeModel" class="modelSlot"><modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" v-model:contextLimit="contextLimit" v-model:outputLimit="outputLimit" compact limits hideEffortBadge :active="active" :disabled="modelDisabled" :fallback="botLastModel" @picked="emit('modelPicked', $event)" /></div>
         <div class="senderInput" @pointerdown.capture="armVoiceInput" @contextmenu="voiceActive && $event.preventDefault()" @dragstart="voiceActive && $event.preventDefault()">
           <div ref="senderElement" class="senderEditor" @keydown.capture="handleSenderKeydown" @focusin="handleEditorFocus" @click="handleEditorClick"></div>
           <div v-if="voiceActive && !mobileChat" class="voiceOverlay" :class="{ hasTranscript: !!voiceText }" role="status" aria-live="polite">
@@ -156,18 +156,19 @@
                 <modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" v-model:contextLimit="contextLimit" v-model:outputLimit="outputLimit" limits hideEffortBadge :active="active" :disabled="disabled || voiceActive" />
               </template>
               <input ref="attachmentInput" type="file" :accept="attachmentAccept" multiple hidden :disabled="attachmentLocked" @change="selectAttachments" />
-              <actionButton v-if="!harnessSurface && (mobileChat || !compact || touchInput || narrowScreen)" class="attachButton" iconOnly compactTouch :disabled="attachmentLocked" aria-label="添加附件" title="添加附件" @pointerdown="mobileChat && $event.preventDefault()" @click="attachmentInput?.click()"><icon-paperclip :size="mobileChat ? 20 : 16" aria-hidden="true" /></actionButton>
+              <actionButton v-if="!harnessSurface" class="attachButton" iconOnly compactTouch :disabled="attachmentLocked" aria-label="添加附件" title="添加附件" @pointerdown="mobileChat && $event.preventDefault()" @click="attachmentInput?.click()"><icon-paperclip :size="mobileChat ? 20 : 16" aria-hidden="true" /></actionButton>
               <mentionMenu v-if="!harnessSurface && scope.kind === 'project'" ref="mentionMenuRef" :directory="directory" :active="active" :disabled="locked || !directory" :query="mentionQuery" :editor="senderElement" :currentCanvasId="createCanvasContext?.()?.id" @open="captureMentionPosition" @select="insertMentions" @dismiss="mentionQuery = undefined" />
               <groupMentionMenu v-if="scope.kind === 'bot' && groupMembers.length" ref="groupMentionMenuRef" :members="groupMembers" :active="active" :disabled="locked" :query="mentionQuery" :editor="senderElement" @select="insertGroupMention" @dismiss="mentionQuery = undefined" />
               <skillMenu v-if="!harnessSurface && scope.kind === 'project'" ref="skillMenuRef" :directory="directory" :active="active" :disabled="locked || !directory" :query="skillQuery" :editor="senderElement" @select="selectSkill" @dismiss="skillQuery = undefined" />
               <thinkingSlider
-                v-if="!mobileChat && showThinkingSlider"
+                v-if="!mobileChat && !nativeModel && showThinkingSlider"
                 v-model="reasoningEffort"
                 :levels="thinkingLevelsForModel"
                 :active="active"
                 :disabled="thinkingDisabled"
                 @commit="commitThinkingEffort" />
-              <contextUsagePopover v-if="!mobileChat || hasMobileContextUsage" v-model:visible="contextMenuVisible" :usage="contextUsage" :stats="stats" :contextWindow="contextWindow" :disabled="voiceActive" />
+              <slot />
+              <contextUsagePopover v-if="!nativeModel && (!mobileChat || hasMobileContextUsage)" v-model:visible="contextMenuVisible" :usage="contextUsage" :stats="stats" :contextWindow="contextWindow" :disabled="voiceActive" />
               <permissionMode v-if="(compact || harnessSurface) && !mobileChat" :disabled="inputDisabled || voiceActive" />
               <tooltipHint
                 v-if="showGoalToggle && !mobileChat"
@@ -275,14 +276,14 @@ import permissionMode from "@/components/bot/permissionMode.vue";
 import groupMentionMenu from "@/components/bot/groupMentionMenu.vue";
 import { botLastModel, type BotModelPick } from "@/components/bot/botState";
 import useVoiceInput from "./useVoiceInput";
-import { keyboardOpen, narrowScreen, touchInput } from "@/lib/viewport";
+import { keyboardOpen, touchInput } from "@/lib/viewport";
 import { isMobile } from "@/lib/platform";
 import { matchAppShortcut } from "@/lib/appShortcuts";
 import xSender, { type AnyTagProps } from "x-sender";
 import "x-sender/lib/XSender.css";
 import { createXSender, guardXSenderComposition } from "@coda/node-shared/xSenderComposition";
 
-const props = defineProps<{ active: boolean; disabled: boolean; modelSaving?: boolean; busy: boolean; remoteRunning: boolean; sendBlocked?: boolean; appendable?: boolean; deletingId?: string; directory?: string; contextUsage?: AgentContext; stats?: AgentStats; contextWindow: number; placeholder?: string; inputHistory?: string[]; showGoalToggle?: boolean; goalToggleDisabled?: boolean }>();
+const props = defineProps<{ localKernel?: "codex" | "codexCoda" | "agy"; active: boolean; disabled: boolean; modelSaving?: boolean; busy: boolean; remoteRunning: boolean; sendBlocked?: boolean; appendable?: boolean; deletingId?: string; directory?: string; contextUsage?: AgentContext; stats?: AgentStats; contextWindow: number; placeholder?: string; inputHistory?: string[]; showGoalToggle?: boolean; goalToggleDisabled?: boolean }>();
 const emit = defineEmits<{ submit: []; stop: []; openKeyboard: []; modelPicked: [pick: BotModelPick] }>();
 const selectedModel = defineModel<string>("selectedModel", { required: true });
 const reasoningEffort = defineModel<string>("reasoningEffort", { required: true });
@@ -312,7 +313,11 @@ const hasQuoteReply = computed(() => draftQuotes.value.some(item => Boolean(item
 const attachmentInput = ref<HTMLInputElement>();
 const draggingAttachments = ref(false);
 let attachmentDragDepth = 0;
-const attachmentAccept = `image/*,video/*,audio/*,${readableFileAccept}`;
+const nativeModel = computed(() => props.localKernel === "agy" || props.localKernel === "codex");
+const attachmentAccept = computed(() => {
+  const media = props.localKernel === "codexCoda" ? "image/*" : props.localKernel ? "image/*,audio/*" : "image/*,video/*,audio/*";
+  return `${media},${readableFileAccept}`;
+});
 const draftMentions = ref<AgentMention[]>([]);
 const draftMentionTargets = shallowRef<{ key: symbol; element: HTMLElement; mention: AgentMention }[]>([]);
 const draftMentionPreview = ref<InstanceType<typeof mentionContent>>();
@@ -929,6 +934,7 @@ async function selectSkill(name: string) {
 
 type FillPromptOptions = {
   append?: boolean;
+  accept?: () => boolean;
   attachments?: AgentAttachment[];
 };
 
@@ -947,6 +953,7 @@ async function fillPrompt(prompt: string, optionsOrAttachments?: FillPromptOptio
   const options: FillPromptOptions = Array.isArray(optionsOrAttachments)
     ? { attachments: optionsOrAttachments }
     : (optionsOrAttachments ?? {});
+  if (options.accept && !options.accept()) return false;
   const append = Boolean(options.append);
   if (append && editingId.value !== undefined) return false;
   const instance = sender;
@@ -1509,6 +1516,7 @@ defineExpose({
   getDraft,
   snapshotDraft,
   hasUserDraft,
+  draftOccupied: computed(() => hasDraft.value || Boolean(draftAttachments.value.length || draftMentions.value.length || draftQuotes.value.length)),
   restoreDraft,
   draftToKeep,
   clearDraft,
@@ -2086,6 +2094,8 @@ defineExpose({
         line-height: 24px;
       }
 
+      &:not(.mobileChat) { container: botComposer / inline-size; }
+
       .senderBody {
         display: flex;
         align-items: flex-end;
@@ -2114,6 +2124,23 @@ defineExpose({
         padding: 0;
 
         .sendButton { margin-left: 4px; }
+      }
+    }
+
+    // 分屏、文档预览或窄窗下先保证编辑区可用，再让操作自然分行。
+    @container botComposer (max-width: 510px) {
+      &.compact:not(.mobileChat) {
+        .senderBody { display: grid; grid-template-columns: auto minmax(0, 1fr); padding: var(--uiSpace8); }
+        .senderInput { grid-column: 1 / -1; grid-row: 1; }
+        .modelSlot { grid-column: 1; grid-row: 2; margin: 0; align-self: center; }
+        .senderActions {
+          grid-column: 2;
+          grid-row: 2;
+          flex-wrap: wrap;
+          justify-content: flex-end;
+          margin: 0;
+          gap: var(--uiSpace2);
+        }
       }
     }
 

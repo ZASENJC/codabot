@@ -38,7 +38,7 @@ static cards: LazyLock<Value> = LazyLock::new(|| {
     serde_json::from_str(include_str!(concat!(env!("OUT_DIR"), "/botCards.json")))
         .expect("内置人设资源无效")
 });
-fn optionalText(dir: &Path, name: &str) -> Result<Option<String>> {
+pub(super) fn optionalText(dir: &Path, name: &str) -> Result<Option<String>> {
     let files = ScopedFiles::openUnleased(dir)?;
     optional(&files, name, 4 * 1024 * 1024)?
         .map(String::from_utf8)
@@ -190,7 +190,7 @@ impl BotSession<'_> {
         let memory = profile
             .botMemoryAccess(policy, Cancellation::new())?
             .map(|access| {
-                botMemoryContext(
+                let mut context = botMemoryContext(
                     &host.bots,
                     BotMemoryBinding {
                         botFile: file,
@@ -202,7 +202,11 @@ impl BotSession<'_> {
                         allowPinned: profile.ownerMemory(),
                     },
                     access,
-                )
+                );
+                if !isGroup && bg.is_none() && profile.ownerContext() {
+                    context.markSoloSource();
+                }
+                context
             });
         let pinned = if profile.ownerMemory() {
             if !isGroup {
@@ -210,7 +214,11 @@ impl BotSession<'_> {
                     .memory
                     .reconcileTargetIfPresent(&ArchiveTarget::botSession(&host.bots, file, &name));
             }
-            let selfItems = host.memory.pinnedMemories(&format!("agent:{file}"))?;
+            let selfItems = if profile.phoneMemory() {
+                host.memory.phoneMemories(file)?
+            } else {
+                host.memory.pinnedMemories(&format!("agent:{file}"))?
+            };
             let mut room = Vec::new();
             for (id, _) in rooms {
                 room.extend(host.memory.pinnedMemories(&format!("room:{id}"))?);

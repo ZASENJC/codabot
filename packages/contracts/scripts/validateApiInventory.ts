@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import { readFile } from "@coda/file";
 import { apiInventorySchema } from "../src/apiInventory.ts";
+import { clientFiles } from "./exportClientApi.ts";
 import { workspaceAgentScopes, workspaceToolSubsets } from "../src/workspace.ts";
 
 const root = resolve(import.meta.dirname, "../../..");
@@ -17,6 +18,12 @@ console.log(`Validated ${inventory.routes.length} routes in packages/contracts/f
 const read = (path: string) => readFile(resolve(root, path), "utf8").then(text => text.replaceAll("\r\n", "\n"));
 const problems: string[] = [];
 const fail = (message: string) => problems.push(message);
+
+// 按同一生成入口检查跨端登记。显式校验只读，不在构建时生成或改写源码。
+for (const [path, content] of Object.entries(clientFiles(inventory))) {
+  if (await read(path) !== content) fail(path + " 与客户端契约不同步，请重新导出");
+}
+console.log("Native and Vue client routes: " + inventory.routes.filter(item => item.client).length);
 
 type Risk = "read" | "write" | "guarded" | "ownerCard" | "localOwner";
 type Exit = "everywhere" | "local" | "botOnly";

@@ -1,6 +1,8 @@
 //! OS-backed credentials. No public API returns a secret, header or request builder.
 #![allow(non_snake_case, non_upper_case_globals)]
 use crate::origin;
+#[cfg(feature = "desktopAccount")]
+pub mod harnessDevice;
 #[cfg(target_os = "ios")]
 use apple_native_keyring_store::protected::{AccessPolicy, Cred};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};

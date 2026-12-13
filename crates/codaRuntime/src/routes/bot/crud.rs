@@ -191,7 +191,7 @@ pub(super) async fn create(
     let avatarDataBase64 = optTrimmed(input, "avatarDataBase64", 1, maxAvatarBase64Length)?;
     let workspace = optTrimmed(input, "workspace", 1, 4096)?;
     let members = optBotFileArray(input, "members", 2, maxGroupMembers)?;
-    if control.desktopHost.isMobile() && members.is_some() {
+    if control.desktopHost.isMobile() && !cfg!(target_os = "ios") && members.is_some() {
         return Err(
             TurnError::forbidden("手机首版只支持独立聊天，群聊协作请在电脑端使用").into(),
         );
@@ -509,12 +509,25 @@ fn disableFishPetMarker(dataDir: &Path) {
     }
 }
 
+/// 删除确认以主会话的实际字节为准，不能靠文件时间戳判断两次请求之间是否有新消息。
+pub(super) fn removalRevision(files: &ScopedFiles, file: &str) -> Result<String, TurnError> {
+    let hash = files
+        .sha256(&format!(".agent/sessions/{file}"))
+        .map_err(removalError)?;
+    Ok(hash.iter().map(|b| format!("{b:02x}")).collect())
+}
+
 pub(super) async fn remove(
     control: &Control,
     caller: &Caller,
     input: &Map<String, Value>,
 ) -> Result<Value, Fail> {
     let file = reqBotFile(input, "file")?;
+    let expected = input
+        .get("expectedRevision")
+        .and_then(Value::as_str)
+        .filter(|id| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(str::to_owned);
     let retainMemSet: Option<HashSet<String>> = match input.get("retainMemoryIds") {
         None | Some(Value::Null) => None,
         Some(Value::Array(arr)) => {
@@ -621,6 +634,10 @@ pub(super) async fn remove(
                         "存在未合并的会话日志，请先恢复会话再删除",
                     )),
                 }
+            }
+
+            if expected.as_deref() != Some(removalRevision(&files, &file)?.as_str()) {
+                return Err(TurnError::busy("会话内容已变化或缺少当前预览，请重新核对后删除"));
             }
 
             // 删除前经 ScopedFiles 完整读取并校验所有勾选技能，缺失、符号链接或体积越界一律中止删除。
@@ -819,6 +836,8 @@ pub(super) async fn remove(
                     .values()
                     .any(|meta| meta.preset.as_deref() == Some("fish")))
             })?;
+            // 只有明确的角色删除落盘后才发布墓碑。缺档与自愈都不调用此入口。
+            crate::continuity::recordRemoved(&host,&file)?;
             if bot["preset"].as_str() == Some("fish") || !hasRemainingFish {
                 disableFishPetMarker(&dataDir);
             }

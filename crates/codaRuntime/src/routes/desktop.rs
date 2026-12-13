@@ -612,6 +612,9 @@ fn postWindowMessage(shell: &dyn Shell, mut input: Map<String, Value>) -> Result
     let message = input
         .remove("message")
         .ok_or_else(|| invalidField("message"))?;
+    if message["type"] == "botWorkbench" {
+        return Err(TurnError::forbidden("工作台接续通知只由宿主签发").into());
+    }
     let encodedLen = serde_json::to_vec(&message).map_or(usize::MAX, |bytes| bytes.len());
     if encodedLen > maxWindowMessageBytes {
         return Err(TurnError::new(StatusCode::PAYLOAD_TOO_LARGE, "窗口消息过大").into());

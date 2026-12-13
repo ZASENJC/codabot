@@ -129,6 +129,8 @@ pub struct ApiInventory {
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct ApiInventoryRoutesItem {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub client: ::std::option::Option<ApiInventoryRoutesItemClient>,
     #[serde(rename = "dynamicStatus")]
     pub dynamic_status: ::std::vec::Vec<::std::string::String>,
     #[serde(rename = "errorCodes")]
@@ -140,6 +142,129 @@ pub struct ApiInventoryRoutesItem {
     pub status: ::std::vec::Vec<i64>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub stream: ::std::option::Option<ApiInventoryRoutesItemStream>,
+}
+#[doc = "`ApiInventoryRoutesItemClient`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ApiInventoryRoutesItemClient {
+    pub channel: ApiInventoryRoutesItemClientChannel,
+    pub id: ApiInventoryRoutesItemClientId,
+}
+#[doc = "`ApiInventoryRoutesItemClientChannel`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum ApiInventoryRoutesItemClientChannel {
+    #[serde(rename = "local")]
+    Local,
+    #[serde(rename = "bot")]
+    Bot,
+    #[serde(rename = "relay")]
+    Relay,
+    #[serde(rename = "trusted")]
+    Trusted,
+    #[serde(rename = "desktop")]
+    Desktop,
+}
+impl ::std::fmt::Display for ApiInventoryRoutesItemClientChannel {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Local => f.write_str("local"),
+            Self::Bot => f.write_str("bot"),
+            Self::Relay => f.write_str("relay"),
+            Self::Trusted => f.write_str("trusted"),
+            Self::Desktop => f.write_str("desktop"),
+        }
+    }
+}
+impl ::std::str::FromStr for ApiInventoryRoutesItemClientChannel {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "local" => Ok(Self::Local),
+            "bot" => Ok(Self::Bot),
+            "relay" => Ok(Self::Relay),
+            "trusted" => Ok(Self::Trusted),
+            "desktop" => Ok(Self::Desktop),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for ApiInventoryRoutesItemClientChannel {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ApiInventoryRoutesItemClientChannel {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+#[doc = "`ApiInventoryRoutesItemClientId`"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct ApiInventoryRoutesItemClientId(::std::string::String);
+impl ::std::ops::Deref for ApiInventoryRoutesItemClientId {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<ApiInventoryRoutesItemClientId> for ::std::string::String {
+    fn from(value: ApiInventoryRoutesItemClientId) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for ApiInventoryRoutesItemClientId {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl ::std::convert::TryFrom<&str> for ApiInventoryRoutesItemClientId {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        static PATTERN: ::std::sync::LazyLock<::regress::Regex> =
+            ::std::sync::LazyLock::new(|| {
+                ::regress::Regex::with_flags("^[a-z][a-zA-Z0-9]+$", "u").unwrap()
+            });
+        if PATTERN.find(value).is_none() {
+            return Err("doesn't match pattern \"^[a-z][a-zA-Z0-9]+$\"".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ApiInventoryRoutesItemClientId {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for ApiInventoryRoutesItemClientId {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(::std::string::String::deserialize(deserializer)?)
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
 }
 #[doc = "`ApiInventoryRoutesItemMethod`"]
 #[derive(
@@ -338,6 +463,39 @@ pub struct ApiInventoryShared {
     pub notes: ::std::vec::Vec<::std::string::String>,
     pub sources: ::std::vec::Vec<::std::string::String>,
 }
+#[doc = "`ClientBotRevision`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ClientBotRevision {
+    pub file: ::std::string::String,
+    pub revision: ::std::string::String,
+}
+#[doc = "`ClientBotSync`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ClientBotSync {
+    pub changed: i64,
+    #[serde(rename = "changedKeys")]
+    pub changed_keys: ::std::vec::Vec<::std::string::String>,
+    pub conflicts: i64,
+    #[serde(
+        rename = "missingAttachments",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub missing_attachments: ::std::option::Option<i64>,
+    pub pending: i64,
+    #[serde(rename = "pendingKeys")]
+    pub pending_keys: ::std::vec::Vec<::std::string::String>,
+    pub total: i64,
+}
+#[doc = "`ClientCapabilities`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ClientCapabilities {
+    pub modules: ::std::vec::Vec<ClientModule>,
+    #[serde(rename = "nativeRelay")]
+    pub native_relay: bool,
+}
 #[doc = "`ClientContracts`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -346,12 +504,54 @@ pub struct ClientContracts {
     pub abort_run: AbortRun,
     #[serde(rename = "apiInventory")]
     pub api_inventory: ApiInventory,
+    #[serde(rename = "clientBotRevision")]
+    pub client_bot_revision: ClientBotRevision,
+    #[serde(rename = "clientBotSync")]
+    pub client_bot_sync: ClientBotSync,
+    #[serde(rename = "clientCapabilities")]
+    pub client_capabilities: ClientCapabilities,
+    #[serde(rename = "clientKernelAccess")]
+    pub client_kernel_access: ClientKernelAccess,
+    #[serde(rename = "clientKernelCatalog")]
+    pub client_kernel_catalog: ClientKernelCatalog,
+    #[serde(rename = "clientKernelChoice")]
+    pub client_kernel_choice: ClientKernelChoice,
+    #[serde(rename = "clientLease")]
+    pub client_lease: ClientLease,
+    #[serde(rename = "clientLoginProgress")]
+    pub client_login_progress: ClientLoginProgress,
+    #[serde(rename = "clientModel")]
+    pub client_model: ClientModel,
+    #[serde(rename = "clientModule")]
+    pub client_module: ClientModule,
+    #[serde(rename = "clientReadState")]
+    pub client_read_state: ClientReadState,
+    #[serde(rename = "clientReleaseNotes")]
+    pub client_release_notes: ClientReleaseNotes,
+    #[serde(rename = "clientSession")]
+    pub client_session: ClientSession,
     #[serde(rename = "compactSession")]
     pub compact_session: CompactSession,
     #[serde(rename = "compactionResult")]
     pub compaction_result: CompactionResult,
     #[serde(rename = "createSession")]
     pub create_session: CreateSession,
+    #[serde(rename = "harnessDevice")]
+    pub harness_device: HarnessDevice,
+    #[serde(rename = "harnessHandback")]
+    pub harness_handback: HarnessHandback,
+    #[serde(rename = "harnessPairInput")]
+    pub harness_pair_input: HarnessPairInput,
+    #[serde(rename = "harnessPairRequest")]
+    pub harness_pair_request: HarnessPairRequest,
+    #[serde(rename = "harnessRelayState")]
+    pub harness_relay_state: HarnessRelayState,
+    #[serde(rename = "harnessSessionAddress")]
+    pub harness_session_address: HarnessSessionAddress,
+    #[serde(rename = "harnessTerminalInput")]
+    pub harness_terminal_input: HarnessTerminalInput,
+    #[serde(rename = "harnessTerminalSize")]
+    pub harness_terminal_size: HarnessTerminalSize,
     #[serde(rename = "hostAsrInput")]
     pub host_asr_input: HostAsrInput,
     #[serde(rename = "hostAsrOutput")]
@@ -516,12 +716,22 @@ pub struct ClientContracts {
     pub kernel_event: KernelEvent,
     #[serde(rename = "kernelVersion")]
     pub kernel_version: KernelVersion,
+    #[serde(rename = "newsCompanion")]
+    pub news_companion: NewsCompanion,
     #[serde(rename = "pluginManifestV2")]
     pub plugin_manifest_v2: PluginManifestV2,
+    #[serde(rename = "providerProbe")]
+    pub provider_probe: ProviderProbe,
+    #[serde(rename = "providerTestResult")]
+    pub provider_test_result: ProviderTestResult,
+    #[serde(rename = "relayPair")]
+    pub relay_pair: RelayPair,
     #[serde(rename = "resumeSession")]
     pub resume_session: ResumeSession,
     #[serde(rename = "runOptions")]
     pub run_options: RunOptions,
+    #[serde(rename = "scienceSeat")]
+    pub science_seat: ScienceSeat,
     #[serde(rename = "sessionEntry")]
     pub session_entry: SessionEntry,
     #[serde(rename = "sessionHandle")]
@@ -530,6 +740,122 @@ pub struct ClientContracts {
     pub session_header: SessionHeader,
     #[serde(rename = "toolDescriptor")]
     pub tool_descriptor: ToolDescriptor,
+    #[serde(rename = "workspaceDocumentSave")]
+    pub workspace_document_save: WorkspaceDocumentSave,
+    #[serde(rename = "workspaceTodoChange")]
+    pub workspace_todo_change: WorkspaceTodoChange,
+}
+#[doc = "`ClientKernelAccess`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ClientKernelAccess {
+    pub detected: bool,
+    pub devices: i64,
+    pub kernel: ::std::string::String,
+    pub remembered: bool,
+    pub revision: ::std::string::String,
+}
+#[doc = "`ClientKernelCatalog`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ClientKernelCatalog {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub effort: ::std::option::Option<::std::string::String>,
+    pub efforts: ::std::vec::Vec<ClientKernelChoice>,
+    pub kernel: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub model: ::std::option::Option<::std::string::String>,
+    pub models: ::std::vec::Vec<ClientKernelChoice>,
+}
+#[doc = "`ClientKernelChoice`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ClientKernelChoice {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub audio: ::std::option::Option<bool>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub image: ::std::option::Option<bool>,
+    pub key: ::std::string::String,
+    pub name: ::std::string::String,
+}
+#[doc = "`ClientLease`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ClientLease {
+    #[serde(rename = "clientId")]
+    pub client_id: ::std::string::String,
+    pub directory: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub force: ::std::option::Option<bool>,
+}
+#[doc = "`ClientLoginProgress`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ClientLoginProgress {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub completing: ::std::option::Option<bool>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub message: ::std::option::Option<::std::string::String>,
+    pub state: ::std::string::String,
+}
+#[doc = "`ClientModel`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ClientModel {
+    #[serde(
+        rename = "customProviderId",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub custom_provider_id: ::std::option::Option<::std::string::String>,
+    pub label: ::std::string::String,
+    #[serde(rename = "modelId")]
+    pub model_id: ::std::string::String,
+    #[serde(rename = "providerLabel")]
+    pub provider_label: ::std::string::String,
+}
+#[doc = "`ClientModule`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ClientModule {
+    pub enabled: bool,
+    pub id: ::std::string::String,
+    pub installed: bool,
+}
+#[doc = "`ClientReadState`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default)]
+#[serde(deny_unknown_fields)]
+pub struct ClientReadState {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub bookmarked: ::std::option::Option<bool>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub dismissed: ::std::option::Option<bool>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub read: ::std::option::Option<bool>,
+    #[serde(
+        rename = "readLater",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub read_later: ::std::option::Option<bool>,
+    #[serde(
+        rename = "userNote",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub user_note: ::std::option::Option<::std::string::String>,
+}
+#[doc = "`ClientReleaseNotes`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ClientReleaseNotes {
+    pub content: ::std::string::String,
+    pub version: ::std::string::String,
+}
+#[doc = "`ClientSession`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ClientSession {
+    pub directory: ::std::string::String,
+    #[serde(rename = "sessionFile")]
+    pub session_file: ::std::string::String,
 }
 #[doc = "`CompactSession`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
@@ -956,6 +1282,69 @@ impl ::std::convert::TryFrom<::std::string::String> for FileRoot {
     ) -> ::std::result::Result<Self, self::error::ConversionError> {
         value.parse()
     }
+}
+#[doc = "`HarnessDevice`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct HarnessDevice {
+    pub key: ::std::string::String,
+    pub name: ::std::string::String,
+}
+#[doc = "`HarnessHandback`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct HarnessHandback {
+    pub epoch: ::std::string::String,
+    pub key: ::std::string::String,
+    pub title: ::std::string::String,
+}
+#[doc = "`HarnessPairInput`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct HarnessPairInput {
+    pub name: ::std::string::String,
+}
+#[doc = "`HarnessPairRequest`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct HarnessPairRequest {
+    pub code: ::std::string::String,
+    pub id: ::std::string::String,
+    pub name: ::std::string::String,
+}
+#[doc = "`HarnessRelayState`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct HarnessRelayState {
+    pub controls: ::std::vec::Vec<HarnessHandback>,
+    pub devices: ::std::vec::Vec<HarnessDevice>,
+    pub pending: ::std::vec::Vec<HarnessPairRequest>,
+}
+#[doc = "`HarnessSessionAddress`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct HarnessSessionAddress {
+    pub directory: ::std::string::String,
+    #[serde(rename = "sessionId")]
+    pub session_id: ::std::string::String,
+    pub vendor: ::std::string::String,
+}
+#[doc = "`HarnessTerminalInput`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct HarnessTerminalInput {
+    pub data: ::std::string::String,
+    pub encoding: ::std::string::String,
+    #[serde(rename = "inputSeq")]
+    pub input_seq: i64,
+    pub origin: ::std::string::String,
+}
+#[doc = "`HarnessTerminalSize`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct HarnessTerminalSize {
+    pub cols: i64,
+    pub rows: i64,
 }
 #[doc = "`HostAsrInput`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
@@ -3971,6 +4360,15 @@ impl<'de> ::serde::Deserialize<'de> for KernelVersion {
             .map_err(|e| <D::Error as ::serde::de::Error>::custom(e.to_string()))
     }
 }
+#[doc = "`NewsCompanion`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct NewsCompanion {
+    pub kind: ::std::string::String,
+    #[serde(rename = "modelId")]
+    pub model_id: ::std::string::String,
+    pub tone: ::std::string::String,
+}
 #[doc = "`PluginManifestV2`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -4589,6 +4987,56 @@ impl<'de> ::serde::Deserialize<'de> for PluginManifestV2Version {
             })
     }
 }
+#[doc = "`ProviderProbe`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderProbe {
+    #[serde(
+        rename = "apiKey",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub api_key: ::std::option::Option<::std::string::String>,
+    #[serde(rename = "baseUrl")]
+    pub base_url: ::std::string::String,
+    #[serde(
+        rename = "clearApiKey",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub clear_api_key: ::std::option::Option<bool>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub id: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "modelId",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub model_id: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "modelType",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub model_type: ::std::option::Option<::std::string::String>,
+    pub protocol: ::std::string::String,
+}
+#[doc = "`ProviderTestResult`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderTestResult {
+    pub detail: ::std::string::String,
+    #[serde(rename = "latencyMs")]
+    pub latency_ms: i64,
+    pub mode: ::std::string::String,
+    pub ok: bool,
+}
+#[doc = "`RelayPair`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct RelayPair {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub code: ::std::option::Option<::std::string::String>,
+    pub status: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub ticket: ::std::option::Option<::std::string::String>,
+}
 #[doc = "`ResumeSession`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -4940,6 +5388,22 @@ impl ::std::convert::From<::std::collections::HashMap<::std::string::String, Sch
     fn from(value: ::std::collections::HashMap<::std::string::String, Schema0>) -> Self {
         Self::Object(value)
     }
+}
+#[doc = "`ScienceSeat`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ScienceSeat {
+    #[serde(rename = "modelId")]
+    pub model_id: ::std::string::String,
+    #[serde(rename = "roleName")]
+    pub role_name: ::std::string::String,
+    #[serde(rename = "seatId")]
+    pub seat_id: ::std::string::String,
+    #[serde(
+        rename = "thinkingLevel",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub thinking_level: ::std::option::Option<::std::string::String>,
 }
 #[doc = "`ScopedPath`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
@@ -6199,6 +6663,50 @@ impl<'de> ::serde::Deserialize<'de> for WireBytes {
                 <D::Error as ::serde::de::Error>::custom(e.to_string())
             })
     }
+}
+#[doc = "`WorkspaceDocumentSave`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceDocumentSave {
+    #[serde(
+        rename = "contentMd",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub content_md: ::std::option::Option<::std::string::String>,
+    #[serde(rename = "docId")]
+    pub doc_id: ::std::string::String,
+    #[serde(rename = "expectedRevision")]
+    pub expected_revision: i64,
+    #[serde(rename = "workspaceId")]
+    pub workspace_id: ::std::string::String,
+}
+#[doc = "`WorkspaceTodoChange`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceTodoChange {
+    #[serde(
+        rename = "bodyMd",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub body_md: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "expectedRevision",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub expected_revision: ::std::option::Option<i64>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub id: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "spaceId",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub space_id: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub status: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub title: ::std::option::Option<::std::string::String>,
+    #[serde(rename = "workspaceId")]
+    pub workspace_id: ::std::string::String,
 }
 #[doc = " Error types."]
 pub mod error {

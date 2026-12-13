@@ -51,5 +51,9 @@ pub(super) async fn handle(
                 .await?
         }
     };
+    #[cfg(feature = "harness")]
+    if matches!(op, Op::Config) && !link.relayEnabled() {
+        { control.harnessRelay.reset(); control.botRelay.reset(); }
+    }
     Ok((value, "成功"))
 }

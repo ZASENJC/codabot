@@ -55,6 +55,7 @@ impl Turns {
             }
             context.source = RequestSource::Relay(format!("{}:{}", relay.tenant, relay.userId));
         }
+        context.harnessEpoch = None;
         context.localOwner = turn.localClient && !turn.restricted && turn.connector.is_none();
         let mut body = json!({"sessionFile":turn.file,"prompt":turn.prompt,"modelId":turn.modelId,"clientRequestId":turn.requestId,"maxOutputTokens":turn.maxOutputTokens,"contextWindow":turn.contextWindow,"thinkingLevel":turn.thinkingLevel});
         body.as_object_mut()
@@ -74,6 +75,8 @@ impl Turns {
             pending.insert(
                 id,
                 Pending {
+                    botPeer: None,
+                    harnessEpoch: None,
                     key: Key::bot(&turn.thread),
                     source: context.source.clone(),
                     localOwner: context.localOwner,

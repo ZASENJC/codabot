@@ -1,10 +1,14 @@
 # `coda-harness`（`crates/codaHarness`）
 
+内核通过 `relayView` 提供指定会话的状态，远程终端在原有输入闸门中分开跟踪桌面序号和每次接管的设备序号。可信设备的路由、审批与签名验证在 [codaRuntime](../codaRuntime/readme.md)，详见[接管设计](../../docs/iosNativeDesign.md)。
+
 Coda Harness 专属 Rust 后端模块 crate，隶属于客户端 workspace 成员（详见 [`docs/productFamily.md`](../../docs/productFamily.md) 第 3.2、4.4、5、7.6 节及 [`docs/developerWhitepaper.md`](../../docs/developerWhitepaper.md)）。由 `crates/codaRuntime` 的 `harness` Cargo feature 按构建档可选链接：Coda Bot 与独立 `Coda Harness` App 链接本 crate，不包含 Harness 的独立桌面 App（如 `Coda for Work`、`Coda for Science`）通过 `--no-default-features` 不链接本 crate。
 
 Codex 工具调用沿用 ACP 轨迹分类，合并同一调用的开始和结束时间。回放只读取原始时间戳，缺失时不推算耗时。
 
 ## 公开模块与职责
+
+[桌面 Bot 单聊](../../docs/botLocalKernelsDesign.md)也使用本 crate 的 ACP 与 Codex 中枢。宿主按回合独立装配，工程页面不持有 Bot 授权。单聊只接受当前已认证且列入实时目录的 Codex 原生模型，或当前可用的 Coda 桥接模型。[Codex 适配](./src/codex/mapper.rs)按明确的工具审批标识识别 Bot 回合中的内部 MCP 授权。单聊文件通过宿主内部资源变体交给协议适配器，能力见[输入矩阵](../../docs/botLocalKernelsDesign.md#附件输入)。
 
 - `src/lib.rs`：
   - `harnessSpec`：Harness 前端签名模块包规格（`ModuleSpec { kind: "harness", expectedHostVersion: 7 }`），供 `crates/codaRuntime/src/routes/workbench.rs` 下载与验签使用。

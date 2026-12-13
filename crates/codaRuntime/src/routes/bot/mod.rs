@@ -1,8 +1,8 @@
 //! Bot 管理路由与例行任务入口，登记和写入共用 Bot 领域的单一注册表。
 //!
-//! 覆盖 14 条管理路由（另 4 条 `POST /api/bot`、`GET /api/bot/{list,state}`、
+//! 覆盖角色、群聊、记忆与内核授权管理路由（另有 `POST /api/bot`、`GET /api/bot/{list,state}`、
 //! `POST /api/bot/workbenchResult` 已由 N1 `NativeDispatch` 原生接管并复用同一 `BotRegistryStore`）：
-//! - `POST /api/bot/{avatar/save,create,dock/order,folder/move,folder/save,intro,members/save,model/save,persona/save,timer/save,workspace/save}`
+//! - `POST /api/bot/{avatar/save,create,dock/order,folder/move,folder/save,intro,kernelAccess,members/save,model/save,persona/save,timer/save,workspace/save}`
 //! - `DELETE /api/bot/{folder/remove,remove,timer/remove}`
 #![allow(non_snake_case, non_upper_case_globals)]
 
@@ -12,6 +12,8 @@ pub(crate) mod crud;
 mod group;
 #[cfg(feature = "bot")]
 mod intro;
+#[cfg(all(feature = "bot",feature = "harness"))]
+mod kernelAccess;
 #[cfg(feature = "bot")]
 mod memory;
 // 保留现有 Rust 宿主对登记类型的公开导入路径。
@@ -41,6 +43,8 @@ pub(super) enum Op {
     GroupSend,
     GroupStop,
     Intro,
+    #[cfg(feature = "harness")]
+    KernelAccess,
     MembersSave,
     MemoryGet,
     MemorySave,
@@ -73,6 +77,8 @@ impl Op {
             "/api/bot/group/send" if post => Self::GroupSend,
             "/api/bot/group/stop" if post => Self::GroupStop,
             "/api/bot/intro" if post => Self::Intro,
+            #[cfg(feature = "harness")]
+            "/api/bot/kernelaccess" if post => Self::KernelAccess,
             "/api/bot/members/save" if post => Self::MembersSave,
             "/api/bot/memory" if get => Self::MemoryGet,
             "/api/bot/memory" if put => Self::MemorySave,
@@ -89,6 +95,10 @@ impl Op {
     }
 
     pub(super) fn noStore(self) -> bool {
+        #[cfg(feature = "harness")]
+        if self == Self::KernelAccess {
+            return true;
+        }
         matches!(self, Self::MemoryGet | Self::MemorySave | Self::RemovePreview)
     }
 }
@@ -120,6 +130,8 @@ pub(super) async fn handle(
         Op::FolderMove => crud::folderMove(control, input).await?,
         Op::FolderRemove => crud::folderRemove(control, input).await?,
         Op::FolderSave => crud::folderSave(control, input).await?,
+        #[cfg(feature = "harness")]
+        Op::KernelAccess => kernelAccess::handle(control, caller, input).await?,
         Op::MembersSave => crud::membersSave(control, input).await?,
         Op::MemoryGet => memory::getSessionMemory(control, caller, input).await?,
         Op::MemorySave => memory::saveSessionMemory(control, caller, input).await?,

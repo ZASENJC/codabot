@@ -45,6 +45,7 @@
 </template>
 
 <script lang="ts">
+import { clientApi } from "@coda/contracts/clientApi";
 import { computed, ref, shallowRef, watch } from "vue";
 import axios from "axios";
 import formCreate, { type Api, type Options, type Rule } from "@form-create/element-ui";
@@ -156,7 +157,7 @@ async function submitAnswer(skip: boolean) {
   submitting.value = true;
   try {
     if (!skip && formRules.value.length && !(await formApi.value?.validate().catch(() => false))) return;
-    const response = await axios.post(props.toolSessionId ? "/api/singleAgent/answer" : "/api/agent/answer", {
+    const response = await axios.post(props.toolSessionId ? "/api/singleAgent/answer" : clientApi.agentAnswer.path, {
       ...(props.toolSessionId ? { sessionId: props.toolSessionId } : { directory: props.directory }),
       callId,
       ...(skip ? { skipped: true } : formRules.value.length ? { values: formApi.value!.formData() } : { answer: value }),

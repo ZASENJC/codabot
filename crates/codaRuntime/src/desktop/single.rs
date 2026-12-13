@@ -199,7 +199,7 @@ impl TemporaryDriver for DesktopHost {
                 restricted: false,
             },
             memory: None,
-            model: model.clone(),
+            model: Some(model.clone()),
             policy,
             pages: Arc::new(PageInteractions {
                 singleQuestion: Some(page.clone()),

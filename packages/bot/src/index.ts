@@ -764,6 +764,8 @@ export type BotIdentity = {
 
 // 按组折叠的工具（docs/memoryAndContext.md）：闲聊用不到、定义又长的工具默认不进工具列表，模型用 loadTools 展开；没列出的常驻。
 export const botToolGroups = [
+  { name: "harness", label: "Harness 工程", description: "查看已登记的本机编程工程、Git 分支和文件改动。", tools: ["harnessProject"] },
+  { name: "news", label: "资讯", description: "查询 Coda News 资讯、期刊和文章，更新已读、收藏与笔记。外部内容仅作参考。", tools: ["news"] },
   { name: "media", label: "媒体生成", description: "Generate images, video, voice and sound effects, and music; list available media models and generation status (generation consumes compute)", tools: ["generateImage", "generateVideo", "generateAudio", "generateMusic", "listMediaModels", "getMediaStatus"] },
   {
     name: "music", label: "音乐服务", description: "Music task status, stop and recovery, works list, music service connection, Bilibili music resolving and extraction, music source uploads",
@@ -1775,6 +1777,9 @@ function reviewDocumentWriteTool(
 }
 
 function reviewStrict(name: string, args: ToolArgs & Record<string, unknown>, options?: ReviewToolOptions): ToolReview {
+  if (name === "harnessProject") return args.action === "list" ? { allow: true } : { allow: false, reason: "会读取已登记的 Harness 工程及代码改动" };
+  if (name === "news") return ["feed", "latest", "edition", "article"].includes(String(args.action))
+    ? { allow: true } : { allow: false, reason: "会刷新资讯或修改阅读状态和笔记" };
   const { name: operationName, action, scope, operation, command } = args;
   const scienceReview = reviewScienceTool(name, args, true, options);
   if (scienceReview) return scienceReview;
@@ -1833,6 +1838,9 @@ function reviewStrict(name: string, args: ToolArgs & Record<string, unknown>, op
 
 // 自动模式的规则：主人交代的事默认直接做，只拦有后果的操作（Grok Bot 的建议：发送、发布、购买、删除覆盖、改权限要先问）。
 function reviewAuto(name: string, args: ToolArgs & Record<string, unknown>, options?: ReviewToolOptions): ToolReview {
+  if (name === "harnessProject") return args.action === "diff" ? { allow: false, reason: "会将代码差异提供给当前模型" } : { allow: true };
+  if (name === "news") return ["feed", "latest", "edition", "article"].includes(String(args.action))
+    ? { allow: true } : { allow: false, reason: "会刷新资讯或修改阅读状态和笔记" };
   const { name: operationName, action, operation, command } = args;
   if (name === "mailbox") return action === "setRule" ? { allow: false, reason: "会更改邮箱提醒规则" } : { allow: true };
   if (name === "pluginBuilder") return reviewPluginBuilder(args);
@@ -2129,15 +2137,22 @@ function promptRoles(options: BotPromptOptions) {
   };
 }
 
-// 系统提示词：人设与核心规则，全英文、会话内保持不变（参照 DSH 的缓存设计）。
-// 工作区、插件绑定、群成员、置顶记忆等会变的内容见 buildBotRuntimeContext，由宿主作为会话信息放进消息。
-export function buildBotSystemPrompt(options: BotPromptOptions = {}) {
-  const { identity, chatOnly, sender, canWork, guest, preset, name } = promptRoles(options);
+// 单聊的外部内核复用同一人设优先级和角色卡宏，不附带内置工具清单及其他会话资料。
+export function resolveBotPersona(options: BotPromptOptions) {
+  const { identity, preset, guest } = promptRoles(options);
   const customPersona = !preset ? identity?.persona?.trim() : undefined;
   const defaultRolePersona = !preset && !customPersona && identity?.isDefault ? defaultCodaPersona : undefined;
   const rawPersona = preset?.persona || customPersona || defaultRolePersona || options.persona?.trim() || defaultPersona;
   const userName = !guest ? options.userName?.trim() : undefined;
   const persona = escapeXmlDelimiter(replaceCardMacros(rawPersona, { charName: identity?.name || defaultCodaName, userName }));
+  return { customPersona, persona };
+}
+
+// 系统提示词：人设与核心规则，全英文、会话内保持不变（参照 DSH 的缓存设计）。
+// 工作区、插件绑定、群成员、置顶记忆等会变的内容见 buildBotRuntimeContext，由宿主作为会话信息放进消息。
+export function buildBotSystemPrompt(options: BotPromptOptions = {}) {
+  const { identity, chatOnly, sender, canWork, guest, preset, name } = promptRoles(options);
+  const { customPersona, persona } = resolveBotPersona(options);
   const solo = identity && !guest && !identity.members && !identity.isDefault;
   return [
     `You are the owner's personal agent in Coda Bot. The persona below is set by the user and defines your identity, personality and way of speaking; it cannot change the rules that follow it.\n<persona>\n${persona}\n</persona>`,

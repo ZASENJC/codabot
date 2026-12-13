@@ -1,5 +1,7 @@
 # Coda Bot Web (`@coda/web`)
 
+原生 iOS 使用独立的 [UIKit 界面](../../ios/readme.md)。本目录的 `components/harnessRelay.vue` 在电脑本机提供设备审批、撤销与会话收回。跨端调用使用 [C4 生成的入口](../../../packages/contracts/readme.md)，Bot 等待动效使用 [共享像素状态](../../../packages/tokens/readme.md)。
+
 `@coda/web` 是基于 Vue 3、Vite 与 Pinia 的前端应用，由桌面端、Android 端、设备互联与线上 Web（`--mode web`，仅保留 Coda Cloud 与浏览器跨端接力入口）共用同一套实现，提供 Coda Bot 本体 Coda（Bot 助手）与桌面已装可用模块的界面（当前包含 Coda for Work、Coda Harness、Coda for Science 与 Coda News）。
 
 ## 目录结构
@@ -20,6 +22,22 @@
 其他目录：`public/` 存放站点与品牌静态图标资源。
 
 ## 模块边界
+
+[对话内查找](./src/components/bot/chatFind.vue)按当前角色装配，复用消息定位和应用快捷键。过滤范围见 [Bot](../../../docs/botMode.md#对话内查找)。
+
+[开场建议与草稿](./src/components/agent/conversation.vue)、[对话历史](./src/components/agent/conversation/messageList.vue)的虚拟行测量和首次显示见 [Bot 前端](../../../docs/botMode.md#前端)。
+
+[角色删除](./src/components/bot/botRemoveDialog.vue)在桌面与移动页面共用逐会话版本预览。单聊、群聊的删除确认说明[双向传播范围](../../../docs/botContinuity.md#双向删除)。
+
+[聊天工具标签](./src/components/bot/botToolLabels.ts)区分 [Harness 工程查询](../../../docs/botLocalKernelsDesign.md#harness-本机工程)与 Work 工程操作。
+
+[账号面板](./src/components/settings/panels/account.vue)区分浏览器授权和[本机凭据处理](../../../docs/botContinuity.md#登录处理)。面板关闭时收到的登录回调由[桌面协议](./src/lib/desktopProtocol.ts)继续轮询。
+
+[工作台转接](./src/lib/botWorkbench.ts)承接本地 Bot 与签名手机回合的页面操作，参见[主工作机工作台](../../../docs/botContinuity.md#工作台操作)。
+
+「设置 → 设备互联」下的[设备授权](./src/components/harnessRelay.vue)分别展示 Bot 和 Harness 的批准与撤销入口，见[主工作机](../../../docs/botContinuity.md)。
+
+桌面 Bot 单聊的[内核选择器](./src/components/bot/kernelPicker.vue)通过[菜单状态](./src/components/bot/kernelMenu.ts)按当前会话缓存原生选项和媒体能力，提供[本机安装提示和分享授权管理](../../../docs/botLocalKernelsDesign.md#查看和撤回分享授权)，经共用对话输入栏发送明确选择，并展示宿主对运行中切换的拒绝原因，见[单聊本地内核](../../../docs/botLocalKernelsDesign.md)。不依赖 Harness 前端。宿主模块活动沿用[工具名称](./src/components/bot/botToolLabels.ts)和原有[授权卡](./src/components/bot/permissionCard.vue)，首次使用可只授权一轮。图片、音频和文件复用消息输入栏和 Bot 上传流程，见[附件输入](../../../docs/botLocalKernelsDesign.md#附件输入)。
 
 [内置会话组件](./src/components/agent/index.vue) 在发出历史列表和改名请求前读取 [AgentScope](./src/components/agent/scope.ts) 中的可选回调。Harness 借此协调宿主与左栏回执，未提供回调的页面保留本地处理。内置编程对话通过可选的 `AgentScope.sessionStart` 渲染 Harness 提供的新会话视图，不导入模块内部组件。
 
@@ -61,7 +79,7 @@
 - 桌面主人及同账号接力的 Bot 单聊、Work、Harness 和 Science 顶层会话共用 [useSessionGoal.ts](./src/components/agent/conversation/useSessionGoal.ts)。[对话输入区](./src/components/agent/conversation.vue)在无目标时也可逐项核实中断操作，保留输入草稿，核实后由主人手动继续。接口与决议语义见[会话目标设计](../../../docs/sessionGoalDesign.md#35-中断后的核实与恢复)。
 
 - **小驼峰与 SFC 顺序**：新建文件与文件夹、自有变量与函数、自有组件标签及组件属性（含第三方组件属性）一律用小驼峰；`.vue` 顶层区块顺序固定为 `<template>` → `<script>` → `<style>`；不手改自动生成的声明文件（见 [AGENTS.md §命名与代码风格](../../../AGENTS.md)）。
-- **应用快捷键**：命令目录与默认键位在 `@coda/contracts/appShortcuts`（对齐 Claude Desktop：⌘, 设置、⌘/ 查看快捷键、⌘N 新建、⌘B 收放左栏、⌘1…⌘5 一级入口、⇧⌘B 在 Coda 与最近模块间切换、⌘ `=` / `-` / `0` 字体大小；Harness 的 ⌘K 搜索、⇧⌘] / ⇧⌘[ 与 Ctrl+Tab / Ctrl+Shift+Tab 切换会话、⇧⌘D 变更面板、Ctrl+`` ` `` 终端面板、`⌘\` 收放右栏、⇧⌘M 放大右栏；Science / News 的 ⇧⌘M；News 伴随抽屉 ⇧⌘N；其他系统把 ⌘ 换成 Ctrl）。`src/lib/appShortcuts.ts` 在 window 冒泡阶段统一识别（页面或编辑器已 `preventDefault` 的按键优先；输入法组字与 Windows / Linux 的 AltGr 打字符不算，非组字态带 ⌘/Ctrl 的按键不受 IME `keyCode === 229` 误拦；终端里不带其他修饰键的 Ctrl+字母等控制字符、富文本（TipTap / ProseMirror）与代码编辑区里的 Ctrl/⌘ + B / I / U 留给焦点处；聊天输入框 `x-sender` 经 `@coda/node-shared/xSenderComposition` 的 `createXSender` + `guardXSenderComposition` 屏蔽其全局 `window` 撤销拦截、接管撤销/重做与常用编辑快捷键并放行 `Ctrl+Tab` / `⌘B` / `⌘N` 等应用快捷键；新手引导期间只响应字体大小），命中后经 `src/lib/menuCommand.ts` 的菜单命令总线交给宿主组件或前台模块页面；字母与常用标点按键盘布局所印字符认键，数字行与反引号键先按物理键位（AZERTY 等布局这一排印的是符号）再按所印字符，其余按物理键位；WebView 自带的页面缩放一律取消；Windows 上 WebView2 自带的页面内查找（Ctrl+F、F3、Ctrl+G）、打印（Ctrl+P）、光标浏览（F7）与前进后退（Alt+←/→、浏览器键）在页面未处理时也取消，Ctrl+R / F5 重新载入保留，与 macOS 的 ⌘R 一致。浏览器宿主（云端接力等）里 Ctrl+N、Ctrl+数字等多被浏览器占用，通用命令只保留一级入口互切，模块命令照常。主人可在「设置 → 通用 → 快捷键」（`src/components/settings/panels/shortcuts.vue`，手机端以外）按「通用」与已安装并启用的各模块分组改键或取消绑定，只列当前用得上的命令（入口栏没有的第 N 个入口不列，也不参与冲突检查），只存与默认不同的项到 `settings.shortcuts`（主人改过的键优先于其他命令的默认键），录制时 Esc 只取消录制；校验要求带 Ctrl 或 ⌘ / Win（F1–F24 除外），拒绝系统保留键（macOS ⌘Q / ⌘W / ⌘H / ⌘M / ⌘R 与编辑键，其他系统 Alt+F4、编辑键与终端复制粘贴）与可同时生效的命令重复。⌘/ 在已开的设置弹窗里就地切到这一栏，否则经 `src/lib/settingsReveal.ts` 挂起切换请求后发出 `settings` 命令，由前台页面打开自己的设置。Work 画布快捷键（`settings.general.canvasShortcuts`）也在这一页的 Work 分组里，「恢复默认」一并复位。宿主经 `appShortcutHint` 把当前键位提供给各模块的提示文字，Harness 终端经 `isAppShortcut`、受控浏览器面板经 `matchAppShortcut`、会话内交互卡片（权限、提问、模型/目标选择、部署等）经 `stopPropagationUnlessAppShortcut` 统一放行已命中的全局与模块应用快捷键（同时继续隔离单键画布快捷键）。macOS 原生菜单的「设置…」「新建」不再带加速键，改键后旧键不会经菜单继续生效，仅在快捷键录制输入（`keyInput.vue`）等显式捕获控件内不响应全局命令，与 Windows / Linux 一致。
+- **应用快捷键**：命令目录与默认键位在 `@coda/contracts/appShortcuts`（对齐 Claude Desktop：⌘, 设置、⌘/ 查看快捷键、⌘N 新建、⌘B 收放左栏、⌘F 查找当前 Bot 对话、⌘1…⌘5 一级入口、⇧⌘B 在 Coda 与最近模块间切换、⌘ `=` / `-` / `0` 字体大小；Harness 的 ⌘K 搜索、⇧⌘] / ⇧⌘[ 与 Ctrl+Tab / Ctrl+Shift+Tab 切换会话、⇧⌘D 变更面板、Ctrl+`` ` `` 终端面板、`⌘\` 收放右栏、⇧⌘M 放大右栏；Science / News 的 ⇧⌘M；News 伴随抽屉 ⇧⌘N；其他系统把 ⌘ 换成 Ctrl）。`src/lib/appShortcuts.ts` 在 window 冒泡阶段统一识别（页面或编辑器已 `preventDefault` 的按键优先；输入法组字与 Windows / Linux 的 AltGr 打字符不算，非组字态带 ⌘/Ctrl 的按键不受 IME `keyCode === 229` 误拦；终端里不带其他修饰键的 Ctrl+字母等控制字符、富文本（TipTap / ProseMirror）与代码编辑区里的 Ctrl/⌘ + B / I / U 留给焦点处；聊天输入框 `x-sender` 经 `@coda/node-shared/xSenderComposition` 的 `createXSender` + `guardXSenderComposition` 屏蔽其全局 `window` 撤销拦截、接管撤销/重做与常用编辑快捷键并放行 `Ctrl+Tab` / `⌘B` / `⌘N` 等应用快捷键；新手引导期间只响应字体大小），命中后经 `src/lib/menuCommand.ts` 的菜单命令总线交给宿主组件或前台模块页面；字母与常用标点按键盘布局所印字符认键，数字行与反引号键先按物理键位（AZERTY 等布局这一排印的是符号）再按所印字符，其余按物理键位；WebView 自带的页面缩放一律取消；Windows 上 WebView2 自带的页面内查找（Ctrl+F、F3、Ctrl+G）、打印（Ctrl+P）、光标浏览（F7）与前进后退（Alt+←/→、浏览器键）在页面未处理时也取消，Ctrl+R / F5 重新载入保留，与 macOS 的 ⌘R 一致。浏览器宿主（云端接力等）里 Ctrl+N、Ctrl+数字等多被浏览器占用，通用命令只保留一级入口互切，模块命令照常。主人可在「设置 → 通用 → 快捷键」（`src/components/settings/panels/shortcuts.vue`，手机端以外）按「通用」与已安装并启用的各模块分组改键或取消绑定，只列当前用得上的命令（入口栏没有的第 N 个入口不列，也不参与冲突检查），只存与默认不同的项到 `settings.shortcuts`（主人改过的键优先于其他命令的默认键），录制时 Esc 只取消录制；校验要求带 Ctrl 或 ⌘ / Win（F1–F24 除外），拒绝系统保留键（macOS ⌘Q / ⌘W / ⌘H / ⌘M / ⌘R 与编辑键，其他系统 Alt+F4、编辑键与终端复制粘贴）与可同时生效的命令重复。⌘/ 在已开的设置弹窗里就地切到这一栏，否则经 `src/lib/settingsReveal.ts` 挂起切换请求后发出 `settings` 命令，由前台页面打开自己的设置。Work 画布快捷键（`settings.general.canvasShortcuts`）也在这一页的 Work 分组里，「恢复默认」一并复位。宿主经 `appShortcutHint` 把当前键位提供给各模块的提示文字，Harness 终端经 `isAppShortcut`、受控浏览器面板经 `matchAppShortcut`、会话内交互卡片（权限、提问、模型/目标选择、部署等）经 `stopPropagationUnlessAppShortcut` 统一放行已命中的全局与模块应用快捷键（同时继续隔离单键画布快捷键）。macOS 原生菜单的「设置…」「新建」不再带加速键，改键后旧键不会经菜单继续生效，仅在快捷键录制输入（`keyInput.vue`）等显式捕获控件内不响应全局命令，与 Windows / Linux 一致。
 - **输入法回车不算提交**：`src/lib/imeEnter.ts` 在窗口捕获阶段拦下属于输入法上屏的回车（组字中、`keyCode` 229，以及 WebKit 上同一输入区在无其他按键或交互插入的极短窗口内紧跟 `compositionend` 的那一下；非回车按键、按键抬起、重新组字、指针按下与失焦时立即清除）及其 keyup，组件里的「回车即发送 / 确认」不必各自判断组字；终端、代码编辑器与富文本编辑器自行处理组字，不受影响。
 - **外部链接**：桌面端由 `src/lib/externalLinks.ts` 的 `registerExternalLinks()` 在冒泡阶段统一接管未被业务组件处理的 `http` / `https` / `mailto` 链接点击（含中键与 ⌘/Ctrl 点击，划选文本时不触发），经 `window.open(..., "_blank")` 交外壳用系统浏览器打开（macOS WKWebView 里 `<a target="_blank">` 会被导航白名单取消）；组件需要主动打开外部地址时调用 `openExternalUrl`，不要自己拼外壳命令。
 - **通知与提示音**：`src/lib/notifications.ts` 统一处理任务完成、向用户提问与请求授权的提醒，配置持久化在 `settings.notifications`（「设置 → 通用 → 通知与声音」，`src/components/settings/panels/notifications.vue`）。任务完成模式（`unfocused` / `always` / `off`）与请求授权、向你提问两个开关同时决定系统通知与提示音：关闭即完全不提醒，`unfocused` 与授权、提问提醒只在窗口未聚焦或在后台时触发。提示音在 `off`、三套 Web Audio 实时合成风格（`glass` / `marimba` / `rhodes`，系统通知传 `silent: true` 防叠音）与「系统默认」（`system`，由系统通知自带提示音播放）间切换。系统通知在 macOS 经外壳 `POST /api/desktop/notification/{permission,show}` 走 `UNUserNotificationCenter`（WKWebView 没有网页通知接口；只在打包好的 `.app` 里可用，点按通知把主窗口带到前台），Windows 用 WebView2 的网页通知，Linux 由外壳放行 WebKitGTK 的通知授权后用网页通知。Harness 模块包经 `HarnessHost.notifyAttention` 可选桥接复用同一套通知与去重逻辑。

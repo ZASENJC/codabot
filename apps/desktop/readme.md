@@ -1,5 +1,7 @@
 # 客户端应用组（`apps/desktop`）
 
+原生 iOS 客户端在同级 [apps/ios](../ios/readme.md)。这里维护电脑上的接力宿主、设备审批界面、共用 Vue 前端和统一构建入口。
+
 本目录汇总桌面端、全端共用前端、Android 移动端与本地更新服务。总纲约束见 [`AGENTS.md`](../../AGENTS.md)，客户端 Rust 与插件规范见 [`docs/developerWhitepaper.md`](../../docs/developerWhitepaper.md)。
 
 | 子目录 | 包名 | 职责与当前边界 | 说明文档 |

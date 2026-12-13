@@ -2453,7 +2453,7 @@ impl MemoryStore {
                         ));
                     }
                     let ephDb = state.ephDb.as_mut().ok_or_else(closed)?;
-                    ephemeral::updateContent(ephDb, id, nextContent)?;
+                    ephemeral::updateContent(ephDb, id, nextContent, eph.source.as_deref())?;
                     let updated = ephemeral::getById(ephDb, id, retentionDays)?;
                     return Ok((None, json!({ "entry": updated })));
                 }

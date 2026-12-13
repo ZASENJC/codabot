@@ -432,6 +432,20 @@ pub enum AcpPromptAttachment {
     File {
         path: String,
     },
+    /// 已由宿主在授权目录校验并读取的 Bot 附件，不能由 Harness HTTP 请求构造。
+    #[serde(skip)]
+    Resource {
+        name: String,
+        uri: String,
+        mimeType: String,
+        body: ResourceBody,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub enum ResourceBody {
+    Text(String),
+    Blob(String),
 }
 
 #[derive(Clone, Debug, Deserialize)]

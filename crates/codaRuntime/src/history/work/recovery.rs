@@ -10,6 +10,7 @@ const conflict: KernelError = KernelError("TOOL_RECOVERY_CONFLICT");
 const required: KernelError = KernelError("TOOL_RECOVERY_REQUIRED");
 const start: &str = "codaToolStart";
 const decision: &str = "codaToolDecision";
+const moduleReceipt: &str = "codaModuleReceipt";
 
 /// 只由驱动核对当前内核记录和实际许可后写入；参数保留在原始意图里。
 pub(crate) fn toolStart(sessionId: &str, intentId: &str, callId: &str, name: &str) -> Value {
@@ -89,7 +90,7 @@ impl Origins {
                         origins.receipts.insert(id.to_owned(), intentId.to_owned());
                     }
                 }
-                "custom" if matches!(text(entry, "name"), start | decision) => {
+                "custom" if matches!(text(entry, "name"), start | decision | moduleReceipt) => {
                     origins.markers.insert(id.to_owned());
                 }
                 _ => {}
@@ -124,13 +125,14 @@ impl RecoveryGate {
 
 struct Action<'a> {
     call: &'a Value,
+    moduleDigest: Option<[u8; 32]>,
     receipt: Option<bool>,
     marker: Option<&'a Value>,
     outcome: Outcome,
 }
 
 impl WorkHistory {
-    pub(super) fn appliedAfter(&self, rows: &[&Value]) -> bool {
+    pub(in crate::history) fn appliedAfter(&self, rows: &[&Value]) -> bool {
         rows.iter().any(|row| {
             self.origins.markers.contains(text(row, "id"))
                 && row["customType"] == decision
@@ -148,6 +150,7 @@ impl WorkHistory {
         let mut calls: HashMap<(&str, &str), Action<'_>> = HashMap::new();
         let mut started = Vec::new();
         let mut batch = None;
+        let mut user = None;
         for row in self.branch(leaf)? {
             let id = text(row, "id");
             let message = &row["message"];
@@ -163,6 +166,9 @@ impl WorkHistory {
                     );
                 }
             } else if row["type"] == "message" {
+                if isMessage(row, "user") {
+                    user = Some(id);
+                }
                 batch = self.origins.intents.contains(id).then_some(id);
                 if batch.is_some() {
                     for call in array(&message["content"])
@@ -171,6 +177,7 @@ impl WorkHistory {
                     {
                         let action = Action {
                             call,
+                            moduleDigest: None,
                             receipt: None,
                             marker: None,
                             outcome: Outcome::Unknown,
@@ -184,11 +191,47 @@ impl WorkHistory {
             } else if self.origins.markers.contains(id) {
                 let data = &row["data"];
                 let key = (text(data, "intentId"), text(data, "callId"));
+                // 本机外核没有 codacli 的 assistant 工具意图。只认宿主在本次用户消息后写的
+                // 开始记录，保留参数指纹，绝不将工具原文和外部结果回灌到模型历史。
+                if row["customType"] == start
+                    && let Some(digest) = data.get("moduleDigest")
+                {
+                    if data["sessionId"] != sessionId
+                        || user != Some(key.0)
+                        || key.1.is_empty()
+                        || text(data, "toolName").is_empty()
+                        || calls.contains_key(&key)
+                    {
+                        return Err(conflict);
+                    }
+                    calls.insert(
+                        key,
+                        Action {
+                            call: data,
+                            moduleDigest: Some(
+                                serde_json::from_value(digest.clone()).map_err(|_| conflict)?,
+                            ),
+                            receipt: None,
+                            marker: Some(row),
+                            outcome: Outcome::Unknown,
+                        },
+                    );
+                    started.push(key);
+                    continue;
+                }
                 let action = calls.get_mut(&key).ok_or(conflict)?;
                 if data["sessionId"] != sessionId || action.call.is_null() {
                     return Err(conflict);
                 }
-                if row["customType"] == start {
+                if row["customType"] == moduleReceipt {
+                    if action.moduleDigest.is_none()
+                        || action.receipt.is_some()
+                        || action.outcome != Outcome::Unknown
+                    {
+                        return Err(conflict);
+                    }
+                    action.receipt = Some(true);
+                } else if row["customType"] == start {
                     if data["toolName"] != action.call["name"] || action.marker.is_some() {
                         return Err(conflict);
                     }
@@ -210,14 +253,28 @@ impl WorkHistory {
         }
         for (intentId, callId) in started {
             let action = &calls[&(intentId, callId)];
-            let name = text(action.call, "name");
+            let name = text(
+                action.call,
+                if action.moduleDigest.is_some() {
+                    "toolName"
+                } else {
+                    "name"
+                },
+            );
             let params = &action.call["arguments"];
             if action.outcome == Outcome::Applied {
-                gate.0.insert(fingerprint(name, params));
+                gate.0.insert(
+                    action
+                        .moduleDigest
+                        .unwrap_or_else(|| fingerprint(name, params)),
+                );
             } else if action.outcome == Outcome::Unknown && action.receipt != Some(true) {
                 let marker = action.marker.ok_or(conflict)?;
                 let time = text(marker, "timestamp");
-                let count = params.as_object().map_or(0, |params| params.len());
+                let count = params.as_object().map_or_else(
+                    || action.call["parameterCount"].as_u64().unwrap_or_default() as usize,
+                    |params| params.len(),
+                );
                 pending.push(RecoveryItem {
                     sessionId: sessionId.into(),
                     intentId: intentId.into(),
@@ -245,6 +302,28 @@ impl WorkHistory {
 }
 
 impl History {
+    #[cfg(feature = "harness")]
+    pub(crate) fn beginModule(
+        &mut self,
+        user: &str,
+        call: &str,
+        name: &str,
+        params: &Value,
+    ) -> Result<()> {
+        let mut row = toolStart(self.id(), user, call, name);
+        row["data"]["moduleDigest"] = json!(fingerprint(name, params));
+        row["data"]["parameterCount"] = json!(params.as_object().map_or(0, serde_json::Map::len));
+        self.appendHost(row)?;
+        Ok(())
+    }
+    #[cfg(feature = "harness")]
+    pub(crate) fn finishModule(&mut self, user: &str, call: &str) -> Result<()> {
+        self.appendHost(json!({"type":"custom","customType":moduleReceipt,"data":{
+            "sessionId":self.id(),"intentId":user,"callId":call
+        }}))?;
+        Ok(())
+    }
+
     /// 复用真实的 C3 编码。notApplied 最长，当前叶会同时写入 parentId 与 revision。
     pub(in crate::history) fn finalDecisionSize(
         &self,

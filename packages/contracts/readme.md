@@ -4,6 +4,8 @@
 
 ## 公开入口
 
+[设置保存](./frontendApi.json)登记运行中切换内核的占用响应。`ClientKernelAccess` 对应[桌面分享授权](../../docs/botLocalKernelsDesign.md#查看和撤回分享授权)。`ClientLoginProgress` 供两端展示[登录进度](../../docs/botContinuity.md#登录处理)。主工作机的工作台领取和回执使用桌面入口。本机管理和受信设备入口从 C4 清单生成，变更、待同步角色和[缺失附件数量](../../docs/botContinuity.md#存量对话与附件)由 `ClientBotSync` 传递，消息删除、角色移除与保留预览共用 Bot 通道入口，`ClientBotRevision` 逐个绑定删除预览与会话文件，调用位置见[对话同步](../../docs/botContinuity.md)。
+
 | 入口 | 源码 | 职责 |
 | --- | --- | --- |
 | `@coda/contracts/hostApi` | [src/hostApi.ts](./src/hostApi.ts) | C1 插件宿主能力门禁契约与参数校验 |
@@ -11,11 +13,14 @@
 | `@coda/contracts/kernelEvent` | [src/kernelEvent.ts](./src/kernelEvent.ts) | C3 v2 内核命令、事件与正文安全处理工具 |
 | `@coda/contracts/sessionFile` | [src/sessionFile.ts](./src/sessionFile.ts) | C3 v2 JSONL 会话头与条目 Schema |
 | `@coda/contracts/apiInventory` | [src/apiInventory.ts](./src/apiInventory.ts) | C4 前后端路由清单 `frontendApi.json` 校验 Schema |
-| `@coda/contracts/agent/types` | [src/agent/types.ts](./src/agent/types.ts) | Agent 事件、引用、上下文、子 Agent 与宿主会话输入动作类型 |
+| `@coda/contracts/agent/types` | [src/agent/types.ts](./src/agent/types.ts) | Agent 事件、Bot 原生模型菜单与输入能力、引用、上下文、子 Agent 与宿主会话输入动作类型 |
 | `@coda/contracts/agent/mentionSources` | [src/agent/mentionSources.ts](./src/agent/mentionSources.ts) | 画布节点输出引用的数据类型、查询和构造（不再有全局素材引用），以及按文件名判断媒体类型的 `mentionAssetType` |
 | `@coda/contracts/singleAgent/types` | [src/singleAgent/types.ts](./src/singleAgent/types.ts) | 单 Agent 工具、结果、状态和事件类型 |
 | `@coda/contracts/desktop` | [src/desktop.ts](./src/desktop.ts) | 桌面运行时、协议请求、更新信息以及工作台 / Harness / Science / News 模块签名包契约类型 |
 | `@coda/contracts/productModules` | [src/productModules.ts](./src/productModules.ts) | 产品系列 ID、模块注册表（`Work`、`Harness`、`Science`、`News`）、固定一级入口顺序与包/设置键元数据 |
+| `@coda/contracts/clientPolicy` | [src/clientPolicy.ts](./src/clientPolicy.ts) | 多端共用数据类型与可信接力操作权限分级 |
+| `@coda/contracts/clientApi` | [src/clientApi.ts](./src/clientApi.ts) | 从 C4 的 client 登记生成的接口清单，和 Swift、Rust 一同输出 |
+| `@coda/contracts/harnessRelay` | [src/harnessRelay.ts](./src/harnessRelay.ts) | 可信设备申请、批准、撤销与会话收回的管理视图及接力事件。仅限原生设备，详见[立项设计](../../docs/iosNativeDesign.md) |
 | `@coda/contracts/harnessAcp` | [src/harnessAcp.ts](./src/harnessAcp.ts) | Coda Harness 外部 ACP 内核（`/api/harness/acp/*`，按供应商 `agy` / `dsh` / `codex`，请求带查询参数 `vendor`，含 Codex 会话写入占用标记 `codexWriterBusy`、本机输入栏操作、目标事件与远程内核标识）前后端共用契约 |
 | `@coda/contracts/harnessRemote` | [src/harnessRemote.ts](./src/harnessRemote.ts) | Coda Harness 远程 VPS（`/api/harness/remote/*`）前后端共用契约，含远程工具包外部授权卡（`toolkit.approval` / `toolkit.approvalResolved` 事件、`/toolkit/approvals`）与对外 MCP 授权（`/toolkit/grants`） |
 | `@coda/contracts/news` | [src/news.ts](./src/news.ts) | Coda News（`/api/news/*`）前后端共用契约：频道/早晚报/快讯条目/正文清洗/三口吻流式锐评/OPML 与 4 源 Agent 脉搏快照 |
@@ -28,7 +33,7 @@
 | `@coda/contracts/agent/toolCalls` | [src/agent/toolCalls.ts](./src/agent/toolCalls.ts) | 工作台调用、提问卡片、工具调用状态与工具执行结果的共享类型 |
 | `@coda/contracts/canvas` | [src/canvas.ts](./src/canvas.ts) | 工作台画布上下文、节点工具接口与画布操作 Zod Schema（`canvasSchemas`、`canvasOperations`） |
 | `@coda/contracts/canvasShortcuts` | [src/canvasShortcuts.ts](./src/canvasShortcuts.ts) | 画布快捷键默认值、字段清单、规范化与按键匹配纯函数 |
-| `@coda/contracts/appShortcuts` | [src/appShortcuts.ts](./src/appShortcuts.ts) | 应用快捷键目录（通用与各模块命令、对齐 Claude Desktop 的默认键位）、系统保留键、绑定校验、冲突判断与按键识别纯函数；应用级快捷键的唯一清单（Work 画布内的键位另见 `canvasShortcuts`） |
+| `@coda/contracts/appShortcuts` | [src/appShortcuts.ts](./src/appShortcuts.ts) | 应用快捷键目录（通用与各模块命令、[Bot 对话内查找](../../docs/botMode.md#对话内查找)和默认键位）、系统保留键、绑定校验、冲突判断与按键识别纯函数；应用级快捷键的唯一清单（Work 画布内的键位另见 `canvasShortcuts`） |
 | `@coda/contracts/workspace` | [src/workspace.ts](./src/workspace.ts) | Coda for Work 协作空间前后端、Worker 与工作台共享类型契约 |
 | `@coda/contracts/pluginManifest` | [src/pluginManifest.ts](./src/pluginManifest.ts) | 四类插件共用的清单字段规则、长度上限、严格 SemVer 比较与文件头解析 |
 | `@coda/contracts/settingsSave` | [src/settingsSave.ts](./src/settingsSave.ts) | `PUT /api/settings/save` 的请求结构（Zod）；`exportContracts` 另导出 input JSON Schema [`settingsSaveInput.json`](./settingsSaveInput.json) 供桌面 Rust 宿主先行校验，不可导出的检查见 [`scripts/settingsSchema.ts`](./scripts/settingsSchema.ts) |
@@ -49,7 +54,7 @@
 | 命令 | 用途 |
 | --- | --- |
 | `bun run typecheck` | 执行本包 TypeScript 类型检查。 |
-| `bun run validate:inventory` | 用 `apiInventorySchema` 校验 `frontendApi.json`，并交叉核对协作空间工具目录 `crates/codaWork/src/toolCatalog.rs` 与路由归类等登记点，防止漂移。 |
+| `bun run validate:inventory` | 用 `apiInventorySchema` 校验 `frontendApi.json`、Rust 路由、Swift 与 TypeScript 入口和原生像素帧是否同步，并交叉核对协作空间工具目录 `crates/codaWork/src/toolCatalog.rs` 与路由归类等登记点，防止漂移。 |
 
 ## 相关规范
 

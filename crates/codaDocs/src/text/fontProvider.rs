@@ -591,7 +591,7 @@ fn scriptFallbackFamilies(ch: char) -> &'static [&'static str] {
 
 /// 返回当前平台的系统字体目录清单（Linux 不链接 fontconfig）。
 pub fn platformFontDirs() -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
+    let mut dirs = Vec::<PathBuf>::new();
     #[cfg(target_os = "windows")]
     {
         if let Some(winDir) = std::env::var_os("WINDIR") {

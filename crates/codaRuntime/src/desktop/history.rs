@@ -87,6 +87,7 @@ impl ManagementHost for DesktopHost {
             self.history(&workspace, subdir, context)?
         };
         Ok(HistoryTarget {
+            botHome:isHome,
             workspace,
             directory: dir,
             file: file.map(str::to_owned),

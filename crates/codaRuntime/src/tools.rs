@@ -4,12 +4,13 @@
 mod entries;
 mod groups;
 use crate::policy::{BotPolicy, SenderTool};
+pub use crate::policy::{BotToolPolicy, ToolGroup};
 use crate::profile::{BotChannel, BotSeat, Entry, Profile, ScienceState, Workbench};
 use coda_contracts::ToolDescriptor;
 use coda_plugin_host::{Cancellation, PluginError, Result};
 pub use entries::{McpTools, SingleReference, TeamMember, mcpTools, singleAgentTools, teamTools};
+pub(crate) use groups::kernelModuleTools;
 pub use groups::{RunTarget, RunTools, ToolChange, ToolSnapshot, loadedToolGroups};
-pub use crate::policy::{BotToolPolicy, ToolGroup};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 #[derive(Clone, Default, Debug)]
@@ -128,6 +129,18 @@ fn restrictedPlugin(name: &str) -> bool {
     )
 }
 
+pub(crate) fn isScienceModuleTool(name: &str) -> bool {
+    #[cfg(feature = "science")]
+    {
+        crate::science::toolBridge::isScienceToolName(name)
+    }
+    #[cfg(not(feature = "science"))]
+    {
+        let _ = name;
+        false
+    }
+}
+
 fn document(name: &str) -> bool {
     matches!(
         name,
@@ -140,6 +153,8 @@ fn hostReserved(name: &str) -> bool {
         || matches!(
             name,
             "runtimeInfo"
+                | "news"
+                | "harnessProject"
                 | "workspaceFiles"
                 | "runTeam"
                 | "listAppOperations"
@@ -260,6 +275,9 @@ fn hostVisible(profile: &Profile, name: &str) -> bool {
     let work = matches!(profile.entry(), Entry::Work { .. });
     let groupRoom = matches!(profile.channel(), Some(BotChannel::GroupRoom { .. }));
     match name {
+        "harnessProject" => matches!(profile.channel(), Some(BotChannel::Page { .. }))
+            && profile.sender().owner && !profile.restricted() && !profile.chatOnly(),
+        "news" => bot && !profile.restricted() && profile.sender().owner,
         "runtimeInfo" | "workspaceFiles" | "runTeam" => true,
         "listAppOperations" | "appOperation" => !mcp,
         "memory" => profile.ownerMemory(),
@@ -275,7 +293,9 @@ fn hostVisible(profile: &Profile, name: &str) -> bool {
         | "scienceKnowledge"
         | "scienceManuscript"
         | "scienceOcrWorkflow" => bot && profile.science() != ScienceState::Missing,
-        "zoteroLibrary" => bot && profile.science() != ScienceState::Missing && !profile.restricted(),
+        "zoteroLibrary" => {
+            bot && profile.science() != ScienceState::Missing && !profile.restricted()
+        }
         "openInScience" => bot && profile.hasSciencePageBridge(),
         "listBots" | "readBotChat" | "copyBotFile" | "routine" => bot,
         "messageBot" => bot && !groupRoom,
@@ -306,8 +326,8 @@ fn hostVisible(profile: &Profile, name: &str) -> bool {
 fn mcpVisible(profile: &Profile, name: &str) -> bool {
     matches!(profile.entry(), Entry::Mcp)
         && match name {
-            "getAppState" | "getSettings" | "updateSettings" | "runAgent" | "listAppOperations"
-            | "appOperation" => true,
+            "news" | "harnessProject" | "getAppState" | "getSettings" | "updateSettings" | "runAgent"
+            | "listAppOperations" | "appOperation" => true,
             "openProject" => profile.workbench() == Workbench::Enabled,
             "literatureSearch"
             | "literatureFeed"
@@ -317,9 +337,7 @@ fn mcpVisible(profile: &Profile, name: &str) -> bool {
             | "scienceManuscript"
             | "runScienceFigure"
             | "scienceOcrWorkflow" => profile.science() != ScienceState::Missing,
-            "zoteroLibrary" => {
-                profile.science() != ScienceState::Missing && !profile.restricted()
-            }
+            "zoteroLibrary" => profile.science() != ScienceState::Missing && !profile.restricted(),
             "openScienceProject" => profile.science() == ScienceState::Enabled,
             n => document(n) && profile.workbench() != Workbench::Missing,
         }

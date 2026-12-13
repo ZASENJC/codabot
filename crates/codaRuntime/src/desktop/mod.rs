@@ -24,6 +24,8 @@ mod modules;
 mod permissions;
 pub(crate) mod reads;
 mod resources;
+#[cfg(feature = "harness")]
+pub(crate) mod recall;
 mod runs;
 mod single;
 #[cfg(feature = "harness")]
@@ -81,7 +83,10 @@ pub struct DesktopHost {
     plugins: Option<Arc<crate::plugins::PluginRuntime>>,
     pageControl: Option<Arc<crate::registry::control::PageControl>>,
     media: Option<Arc<crate::media::NativeMediaTasks>>,
+    #[cfg(feature = "harness")]
+    pub(crate) recall: Arc<recall::Grants>,
     botRegistry: Arc<crate::bot::registry::BotRegistryStore>,
+    pub(crate) continuityIndex: Arc<crate::continuity::IndexCache>,
     activity: Arc<crate::activity::ActivityRegistry>,
     dispatch: Arc<std::sync::OnceLock<AnyWeak>>,
     rooms: Weak<reads::RoomSlot>,
@@ -481,7 +486,10 @@ pub fn routesWithRegistry(
         plugins,
         pageControl,
         media,
+        #[cfg(feature = "harness")]
+        recall: Arc::default(),
         botRegistry,
+        continuityIndex: Arc::default(),
         activity: crate::activity::ActivityRegistry::new(),
         dispatch: Arc::new(std::sync::OnceLock::new()),
         rooms: Arc::downgrade(&rooms),

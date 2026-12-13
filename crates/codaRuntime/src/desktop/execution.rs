@@ -1,5 +1,7 @@
 #[cfg(feature = "harness")]
 mod link;
+#[cfg(feature = "harness")]
+mod localKernel;
 mod goal;
 mod output;
 mod preparation;
@@ -334,13 +336,20 @@ impl Execution {
     ) -> Option<(PathBuf, Arc<PageChannel>)> {
         let pages = self.pages.lock();
         let p = pages.as_ref()?;
-        if ctx.source != p.source || ctx.lease != p.lease {
-            return None;
-        }
         let page = match kind {
             PageKind::Canvas => p.channels.canvas.clone(),
             PageKind::Workbench => p.channels.workbench.as_ref().map(|(v, _)| v.clone()),
         }?;
+        if page.primaryWorkbench() {
+            if !ctx.localDesktopPage
+                || !ctx.localOwner
+                || !matches!(ctx.source, RequestSource::Local)
+            {
+                return None;
+            }
+        } else if ctx.source != p.source || ctx.lease != p.lease {
+            return None;
+        }
         Some((self.workspace.clone(), page))
     }
     pub(super) fn liveMessages(&self) -> Vec<Value> {
@@ -382,14 +391,20 @@ impl Execution {
         let hub = self.host.interactions.clone();
         let sink = Arc::new(Emitter(sink));
         let page = |kind| {
-            Arc::new(PageChannel::new(
+            let mut channel = PageChannel::new(
                 hub.clone(),
                 owner.clone(),
                 ctx.source.clone(),
                 kind,
                 sink.clone(),
                 signals.pageReleased.clone(),
-            ))
+            );
+            if kind == PageKind::Workbench
+                && let Some(permit) = &ctx.botPermit
+            {
+                channel.usePrimary(self.host.operationRouter(), permit.revoked.clone());
+            }
+            Arc::new(channel)
         };
         let host = self.host.clone();
         let context = ctx.clone();
@@ -412,29 +427,31 @@ impl Execution {
             if !known {
                 return Err("工程不在最近列表中".into());
             }
-            Leases::assertWrite(&cwd, context.lease.as_deref()).map_err(|e| match e {
-                StorageError::Lost => {
-                    "该工程正被其他客户端占用，无法在后台操作工作台（leaseLost）".to_owned()
-                }
-                _ => e.to_string(),
-            })?;
+            // 只有获准的手机回合延迟到实际执行窗口领取时核验租约。手机自己不能选择桌面租约。
+            if context.botPermit.is_none() {
+                Leases::assertWrite(&cwd, context.lease.as_deref()).map_err(|e| match e {
+                    StorageError::Lost => {
+                        "该工程正被其他客户端占用，无法在后台操作工作台（leaseLost）".to_owned()
+                    }
+                    _ => e.to_string(),
+                })?;
+            }
             Ok(cwd.to_string_lossy().into_owned())
         });
-        let mcpCaller = self
-            .mcpCanvas
-            .lock()
-            .as_ref()
-            .map(|b| b.caller.clone());
+        let mcpCaller = self.mcpCanvas.lock().as_ref().map(|b| b.caller.clone());
         let channels = Arc::new(PageInteractions {
             question: profile.hasQuestion().then(|| {
-                Arc::new(QuestionChannel::new(
-                    hub.clone(),
-                    owner.clone(),
-                    ctx.source.clone(),
-                    sink.clone(),
-                    signals.questionsReleased.clone(),
-                    signals.cancelled.clone(),
-                ))
+                Arc::new(
+                    QuestionChannel::new(
+                        hub.clone(),
+                        owner.clone(),
+                        ctx.questionOrigin(),
+                        sink.clone(),
+                        signals.questionsReleased.clone(),
+                        signals.cancelled.clone(),
+                    )
+                    .withHarnessEpoch(ctx.harnessEpoch),
+                )
             }),
             canvas: (profile.hasCanvas() && mcpCaller.is_none()).then(|| page(PageKind::Canvas)),
             canvasCaller: profile.hasCanvas().then_some(mcpCaller).flatten(),
@@ -662,7 +679,7 @@ impl Execution {
         if let Some(plan) = turn.sidecar {
             plan.finish(
                 &self.workspace,
-                &finished,
+                finished.as_ref().ok(),
                 result.is_ok(),
                 approval.isTainted(),
             );
@@ -697,6 +714,17 @@ impl TurnExecution for Execution {
     fn appendableChild(&self) -> bool {
         self.childFile.load(Ordering::Acquire)
     }
+    #[cfg(feature = "harness")]
+    fn harnessOwner(&self) -> Option<Owner> {
+        if self.isBot.load(Ordering::Acquire) || self.childFile.load(Ordering::Acquire) {
+            return None;
+        }
+        self.pages.lock().as_ref().map(|p| Owner {
+            directory: self.workspace.clone(),
+            sessionId: p.target.sessionId.clone(),
+            runId: p.target.runId.clone(),
+        })
+    }
     fn pendingQuestion(&self) -> bool {
         self.pages.lock().as_ref().is_some_and(|p| {
             self.host
@@ -725,6 +753,7 @@ impl TurnExecution for Execution {
             } else {
                 return Err(TurnError::ended());
             }
+            *self.recorded.lock() = Some(id);
         }
         Ok(())
     }
@@ -795,6 +824,10 @@ impl TurnExecution for Execution {
             && bg.wasAccepted(&history.work().map_err(turnError)?)
         {
             return Ok(());
+        }
+        #[cfg(feature = "harness")]
+        if let Some(kernel) = request.input.localKernel.as_deref() {
+            return self.runLocalKernel(kernel, history, request, signals, output).await;
         }
         // 全新会话建档后立即告诉页面档名（之后 drive 里还会再发一次，页面按档名幂等处理）：
         // 绑定模型等步骤失败时页面已记住这个会话，重发沿用它，不会每失败一次就在会话列表里多留一个空会话。

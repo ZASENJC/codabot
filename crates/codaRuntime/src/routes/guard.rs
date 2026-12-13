@@ -10,6 +10,9 @@ const relayDenied: &str = "请在电脑本机上完成此操作";
 
 // 同账号接力等同电脑本机主人，只拦必须在电脑本机完成或会切断接力本身的操作。
 const relayLocalOnly: &[&str] = &[
+    "/api/bot/kernelaccess",
+    "/api/bot/relay/manage",
+    "/api/harness/relay/manage",
     "/mcp",
     "/a2a",
     "/api/agent/services",
@@ -44,6 +47,9 @@ const relayLocalOnly: &[&str] = &[
 ];
 // 本地配对设备未核验账号身份，按此清单限权。
 const pairedLocalOnly: &[&str] = &[
+    "/api/bot/kernelaccess",
+    "/api/bot/relay",
+    "/api/harness/relay",
     "/mcp",
     "/a2a",
     "/api/agent/services",

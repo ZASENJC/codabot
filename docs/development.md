@@ -129,6 +129,21 @@ bun run build:desktop
 
 根 `appVersion.ts` 解析版本（`appVersion` 环境变量优先，默认取根 `package.json` 的 `version`）；`apps/desktop/shell/tauri.conf.json` 定义应用名与 bundle ID，`apps/desktop/shell/scripts/desktopConfig.ts` 汇总桌面构建配置。 沿用既有 Tauri 的 bundle ID `local.coda.desktop`、签名与安装位置。桌面更新只读写 `stable-<平台>-<架构>-tauri-*`（独立 App 为 `stable-<product>-<平台>-<架构>-tauri-*`）；Electrobun 用户需手动安装 Tauri 版。
 
+### 原生 iOS 构建
+
+原生工程位于 [apps/ios](../apps/ios/readme.md)。从仓库根目录运行，外置 Xcode 可用 `DEVELOPER_DIR` 指向其开发者目录。模拟器使用 Xcode 的本地签名，确保系统能识别应用的钥匙串身份。实际设备安装须使用合法的 Apple 签名和描述文件。
+
+| 目标 | 入口与参数 |
+| --- | --- |
+| 本地产物 | `bun run build:ios` 或 `cargo run --locked -p coda-ios --bin iosRelease --`。缺省 `CODA_IOS_MODE=unsigned`，生成不可直接安装的真机应用 |
+| 联合构建 | 在选择 `macArm64` 的 Coda Bot `selfBuild.ts` 命令中追加 `--ios` 或设置 `CODA_SELF_BUILD_IOS=1`。独立桌面产品不触发 iOS |
+| 签名归档 | 设置 `CODA_IOS_MODE=archive`、`IOS_DEVELOPMENT_TEAM`，使用本机已有的证书和签名配置 |
+| 本地导出 | 设置 `CODA_IOS_MODE=export` 并提供同一团队以及 `IOS_EXPORT_OPTIONS_PLIST`。仅接受本机导出，禁用上传符号和自动改版本 |
+
+输出默认在 `build/ios/outputs/<version>/`。可通过 `CODA_IOS_BUILD_DIR` 选择独立的构建目录。已有同类产物不会覆盖。独立 Cargo 缓存可通过 `CARGO_TARGET_DIR` 指定，联合构建使用 `CODA_IOS_CARGO_TARGET_DIR`。
+
+版本从根版本和统一的 `appVersion` 参数读取。完整版本写入 `codaVersion`，商店显示版本与构建号由它派生。设置中的本版更新从统一更新源读取当前版本说明。iOS 不进入桌面发布清单或上传任务。联合构建原有平台的发布行为仍遵守现有发布参数。
+
 ### 常用命令
 
 以下命令在仓库根目录执行：

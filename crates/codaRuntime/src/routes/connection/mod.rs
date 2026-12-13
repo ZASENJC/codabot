@@ -146,7 +146,19 @@ pub(super) async fn handle(
     match op {
         Op::Connection => {
             requireLocalConnectionAccess(caller, false)?;
-            Ok(rawJson(StatusCode::OK, client.statusPayload()))
+            let mut status = client.statusPayload();
+            // 手动暂停连接时仍需在本机查看和解除绑定。接力来源、配对设备和工具不能读取。
+            if control.desktopHost.isMobile() && caller.localOwner && !caller.agentOperation
+                && let Some(account) = &client.account
+                && let Ok(view) = account.currentAccount().await
+                && let Some(snapshot) = view.snapshot
+                && let Ok(store) = crate::continuity::claim(&control.data, &snapshot)
+                && let Ok(bytes) = store.read("primary", 256)
+                && let Ok(id) = String::from_utf8(bytes)
+                && uuid::Uuid::parse_str(&id).is_ok() {
+                status["botPrimaryDevice"] = serde_json::json!(id);
+            }
+            Ok(rawJson(StatusCode::OK, status))
         }
         Op::Devices => {
             requireLocalConnectionAccess(caller, false)?;

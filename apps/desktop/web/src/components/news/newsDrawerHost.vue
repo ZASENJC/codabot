@@ -59,6 +59,7 @@
 </template>
 
 <script setup lang="ts">
+import { clientApi } from "@coda/contracts/clientApi";
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { IconNews } from "@tabler/icons-vue";
 import { newsDrawerEnabled, newsDrawerPosition } from "@/lib/newsDrawerPreferences";
@@ -244,14 +245,14 @@ const newsHeaders = { "x-coda-desktop": "1", "x-coda-workspace": "1" };
 
 async function probeUnread(signal: AbortSignal) {
   try {
-    await fetch("/api/news/refresh", {
+    await fetch(clientApi.newsRefresh.path, {
       method: "POST",
       headers: { ...newsHeaders, "Content-Type": "application/json" },
       body: JSON.stringify({ scope: "cloud" }),
       signal,
     });
     if (signal.aborted) return;
-    const res = await fetch("/api/news/editions/latest", { headers: newsHeaders, signal });
+    const res = await fetch(clientApi.newsEditionsLatest.path, { headers: newsHeaders, signal });
     const payload: { data?: { edition?: { itemCount?: number; readCount?: number } } } | null = res.ok ? await res.json() : null;
     if (signal.aborted) return;
     const edition = payload?.data?.edition;

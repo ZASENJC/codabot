@@ -124,6 +124,7 @@
 </template>
 
 <script setup lang="ts">
+import { clientApi } from "@coda/contracts/clientApi";
 import { defineAsyncComponent, onBeforeUnmount, onMounted, ref } from "vue";
 import {
   IconBrandGithub,
@@ -182,7 +183,7 @@ async function refreshAccount() {
 
 async function refreshProviders() {
   try {
-    const res = await fetch("/api/desktop/providers/list", {
+    const res = await fetch(clientApi.desktopProvidersList.path, {
       method: "GET",
       headers: {
         "Content-Type": "application/json",

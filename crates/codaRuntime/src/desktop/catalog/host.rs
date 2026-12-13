@@ -25,6 +25,7 @@ impl RegisteredTools {
         ws: &Workspace,
         access: &CatalogAccess,
         pageControl: &Arc<PageControl>,
+        moduleOnly: bool,
     ) -> Result<()> {
         self.host([runtimeInfoDescriptor()], Arc::new(RuntimeInfoExecutor))?;
         self.host(
@@ -36,12 +37,39 @@ impl RegisteredTools {
         )?;
 
         if let Some(router) = access.host.operationRouter() {
+            #[cfg(feature = "harness")]
+            if !access.host.isMobile()
+                && matches!(input.profile.channel(), Some(crate::profile::BotChannel::Page { .. }))
+                && (input.profile.isLocalHost() || access.context.botPermit.is_some())
+                && router.enter().is_ok_and(|active| active.target.harnessAvailable())
+            {
+                use crate::registry::operations::harness;
+                self.host(
+                    [harness::descriptor()],
+                    Arc::new(harness::Project {
+                        router: router.clone(),
+                        scope: harness::Scope::Bot,
+                        permit: access.context.botPermit.clone(),
+                    }),
+                )?;
+            }
+            #[cfg(feature = "news")]
+            if input.profile.channel().is_some() && !access.host.isMobile() {
+                self.host(
+                    [crate::registry::operations::news::descriptor()],
+                    Arc::new(crate::registry::operations::news::News {
+                        router: router.clone(),
+                        source: access.context.source.clone(),
+                    }),
+                )?;
+            }
             self.host(
                 [
-                    crate::registry::operations::listAppOperationsDescriptor(),
+                    crate::registry::operations::operationsDescriptor(moduleOnly),
                     crate::registry::operations::appOperationDescriptor(),
                 ],
                 Arc::new(crate::registry::operations::AppOperationsExecutor {
+                    moduleOnly,
                     router,
                     pageControl: pageControl.clone(),
                     agentDirectory: ws.cwd.to_string_lossy().into_owned(),
@@ -210,7 +238,13 @@ impl RegisteredTools {
             home: botsHome,
             selfFile,
             selfStoreId,
-            modelId: input.model.description().modelId.clone(),
+            modelId: input
+                .model
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("协作回合需要 Coda 模型"))?
+                .description()
+                .modelId
+                .clone(),
             localClient: input.profile.localClient(),
             restricted: input.profile.restricted(),
             depth: collab.depth,

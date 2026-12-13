@@ -90,8 +90,10 @@ export function useMcpControl() {
   const router = useRouter();
   const workspaceStore = useWorkspaceStore();
   const calls = new Map<string, AbortController>();
-  const readSettings = () => JSON.parse(JSON.stringify(settings.value, (key, value) =>
-    /(?:api.?key|token|password|secret)$/i.test(key) && value ? "[REDACTED]" : value));
+  const readSettings = () => JSON.parse(JSON.stringify(settings.value, (key, value) => {
+    if (key === "botLocalKernels" || key === "botPermissionMode" || key === "coda.harness.projectList") return undefined;
+    return /(?:api.?key|token|password|secret)$/i.test(key) && value ? "[REDACTED]" : value;
+  }));
   const getState = () => ({
     directory: null, canvasId: null, panel: router.currentRoute.value.path.slice(1), tools: [] as NodeToolInfo[],
     ...activeWorkspaceControl()?.getState(),
@@ -145,6 +147,9 @@ export function useMcpControl() {
           else if (request.name === "updateSettings") {
             const patch = request.args.patch;
             if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw new Error("设置 patch 必须是对象");
+            if (Object.hasOwn(patch, "botLocalKernels") || Object.hasOwn(patch, "botPermissionMode")) {
+              throw new Error("Bot 内核和权限模式只能由主人在电脑上选择");
+            }
             if (Object.hasOwn(patch, "mcp") || Object.hasOwn(patch, "stores")) throw new Error("MCP 不允许修改连接配置或持久化 Store");
             JSON.stringify(patch, (_key, value) => {
               if (value === "[REDACTED]") throw new Error("不能将脱敏占位符保存为设置，请填写实际值");

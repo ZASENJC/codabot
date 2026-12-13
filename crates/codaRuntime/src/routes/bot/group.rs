@@ -2,7 +2,7 @@
 //!
 //! 守卫边界（`botGroupChatDesign` §4.8.2）：
 //! - `/api/bot/group` 列入 `routes/guard.rs` `pairedLocalOnly`（`Paired` 一律 403）；
-//! - 移动端本机（`Platform::Phone`）拒绝访问；
+//! - Android 本机拒绝访问，iOS 复用群聊房间与纯聊天能力；
 //! - 仅允许向已登记的群聊会话文件发送或订阅事件流。
 #![allow(non_snake_case, non_upper_case_globals)]
 
@@ -15,7 +15,7 @@ use axum::http::StatusCode;
 use serde_json::{Map, Value, json};
 
 fn ensureDesktopGroupEnabled(control: &Control) -> Result<(), Fail> {
-    if control.desktopHost.isMobile() {
+    if control.desktopHost.isMobile() && !cfg!(target_os = "ios") {
         return Err(Fail::from(TurnError::bad(
             "移动端本机不支持群聊，请连接电脑使用",
         )));

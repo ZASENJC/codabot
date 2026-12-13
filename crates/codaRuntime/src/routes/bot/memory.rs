@@ -1,4 +1,4 @@
-use super::crud::findBotSync;
+use super::crud::{findBotSync, removalRevision};
 use super::registry::isValidBotFile;
 use crate::{
     memory::{MemoryError, listSessionSkillsFromDisk, migrateSessionSkillsToGlobal},
@@ -171,6 +171,27 @@ pub(super) async fn removePreview(
         let home = host.ensureBotHome()?;
         let bots = host.listBotSummariesSync(&home, false)?;
         let mut nameByFile = HashMap::new();
+        let root = coda_core::storage::ScopedFiles::openUnleased(&home)
+            .map_err(crate::turnError::turnError)?;
+        let mut revisions = Vec::new();
+        let mut singles = Vec::new();
+        for file in &files {
+            let bot = bots
+                .iter()
+                .find(|b| b["file"] == file.as_str())
+                .ok_or_else(|| invalidField("file"))?;
+            revisions.push(coda_contracts::ClientBotRevision {
+                file: file.clone(),
+                revision: removalRevision(&root, file)?,
+            });
+            if !bot["members"].is_array() {
+                singles.push(file.clone());
+            }
+        }
+        let files = singles;
+        if files.is_empty() {
+            return Ok(json!({"revisions":revisions,"memories":[],"skills":[]}));
+        }
         for b in &bots {
             if let Some(f) = b["file"].as_str() {
                 let name = b["name"].as_str().unwrap_or("对话").to_owned();
@@ -222,6 +243,7 @@ pub(super) async fn removePreview(
         }
 
         Ok(json!({
+            "revisions": revisions,
             "memories": memoriesJson,
             "skills": skillsJson,
         }))

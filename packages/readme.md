@@ -1,5 +1,7 @@
 # 共享包与插件生态主目录（`packages`）
 
+多端客户端调用入口与数据结构从 [contracts](./contracts/readme.md) 导出，像素等待状态来自 [tokens](./tokens/readme.md)。Vue 与 [原生 iOS](../apps/ios/readme.md) 分别呈现同一执行宿主的能力。
+
 本目录存放前后端共享契约、领域与基础设施库、Bot 纯策略核心、Work 工作台独立前端包，以及五类可扩展能力（工具、节点、文件扩展、团队、技能）的脚手架与内置实现。全仓硬性约束见 [`AGENTS.md`](../AGENTS.md)，插件与跨语言契约规范唯一以 [`docs/developerWhitepaper.md`](../docs/developerWhitepaper.md) 为准。
 
 ## 包分类索引

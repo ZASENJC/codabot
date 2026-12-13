@@ -34,6 +34,7 @@ pub enum WorkAction {
     Answer,
     CanvasResult,
     WorkbenchResult,
+    WorkbenchClaim,
     /// Harness 会话的后台服务：列表、查看输出、停止（仅本机主人页面）。
     Services,
     ServiceOutput,
@@ -43,6 +44,10 @@ pub enum WorkAction {
 }
 impl WorkAction {
     pub(crate) fn lookup(method: &Method, path: &str) -> Option<Self> {
+        #[cfg(feature = "bot")]
+        if *method == Method::POST && path.eq_ignore_ascii_case("/api/bot/workbenchClaim") {
+            return Some(Self::WorkbenchClaim);
+        }
         #[cfg(feature = "bot")]
         if *method == Method::POST && path.eq_ignore_ascii_case("/api/bot/workbenchResult") {
             return Some(Self::WorkbenchResult);
@@ -92,6 +97,7 @@ impl WorkAction {
 }
 
 pub struct HistoryTarget {
+    pub(crate) botHome:bool,
     pub workspace: PathBuf,
     pub directory: HistoryDirectory,
     pub file: Option<String>,
@@ -150,7 +156,7 @@ pub(crate) async fn handle(
 ) -> Result<Value, TurnError> {
     if matches!(
         action,
-        WorkAction::Answer | WorkAction::CanvasResult | WorkAction::WorkbenchResult
+        WorkAction::Answer | WorkAction::CanvasResult | WorkAction::WorkbenchResult | WorkAction::WorkbenchClaim
     ) {
         return callbacks::handle(host.as_ref(), action, context, &body).await;
     }
@@ -170,14 +176,26 @@ pub(crate) async fn handle(
     let target = host
         .resolveHistory(context, &request.directory, action, request.file.as_deref())
         .await?;
-    tokio::task::spawn_blocking(move || execute(host.as_ref(), action, &target, request))
+    let cards=target.botHome.then(||host.interactions().clone());
+    let mut response = tokio::task::spawn_blocking(move || execute(host.as_ref(), action, &target, request))
         .await
         .map_err(|_| {
             TurnError::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "服务暂时不可用，请稍后再试",
             )
-        })?
+        })??;
+    if let Some(cards)=cards
+        && let Some(messages)=response.get_mut("messages").and_then(Value::as_array_mut){
+        for message in messages{
+            for part in message.get_mut("parts").and_then(Value::as_array_mut).into_iter().flatten(){
+                if let Some(card)=part.pointer_mut("/tool/question"){
+                    cards.projectBotCard(context,card);
+                }
+            }
+        }
+    }
+    Ok(response)
 }
 
 fn execute(

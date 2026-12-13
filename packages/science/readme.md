@@ -1,5 +1,7 @@
 # `@coda/science`
 
+`src/api.ts` 和 [原生 iOS](../../apps/ios/readme.md) 使用同一套[工程、文献与圆桌接口](../contracts/readme.md)。工程、模型和知识库执行在电脑上。
+
 Coda for Science 前端独立模块包，供桌面端在内置打包、按需下载模块与独立桌面 App 构建下共同加载使用，只通过 `.` 暴露公开入口（`installScience(host)`、`loadSciencePage()`、`scienceHostVersion` 与契约类型）。
 
 ## 规范依据

@@ -120,7 +120,7 @@ impl Op {
     }
 }
 
-fn acpFail(error: AcpError) -> Fail {
+pub(super) fn acpFail(error: AcpError) -> Fail {
     let status = StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     TurnError {
         status,
@@ -228,6 +228,10 @@ pub(super) async fn handle(
     body: Body,
 ) -> Result<Out, Fail> {
     guard::strictLocal(caller)?;
+    if matches!(op, Op::SessionPrompt | Op::SessionConfig | Op::SessionCancel | Op::SessionPermission | Op::SessionElicit | Op::SessionFork | Op::SessionCodex | Op::SessionModelsRefresh)
+        && control.harnessRelay.hasControl(&super::harnessRelay::kernelKey(vendorFromQuery(parts)?, &sessionIdFromParts(parts)?)) {
+        return Err(TurnError::busy("手机正在控制此会话，请先收回控制权").into());
+    }
     let hub = control.kernels.hub(
         vendorFromQuery(parts)?,
         &control.data,
@@ -268,6 +272,7 @@ pub(super) async fn handle(
         }
         Op::SessionsClose => {
             let req: AcpCloseSessionRequest = required(op, parts, body).await?;
+            control.harnessRelay.reclaim(&super::harnessRelay::kernelKey(vendorFromQuery(parts)?, &req.sessionId));
             hub.closeSession(req).await.map_err(acpFail)?;
             ok()
         }

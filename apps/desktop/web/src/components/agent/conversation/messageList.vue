@@ -4,15 +4,27 @@
       <div v-if="!messages.length && !disabled" class="chatEntry assistant">
         <section v-if="scope.kind === 'bot'" class="botIntro" aria-label="开始对话" :aria-busy="intro?.loading || undefined">
           <template v-if="intro?.greeting">
-            <!-- 开场白流式生成时招呼先出来，推荐逐条补上；生成完之前推荐不可点，也不显示“其他”。 -->
-            <p class="introGreeting">{{ intro.greeting }}</p>
-            <div v-if="intro.suggestions?.length" class="introCard" role="group" aria-labelledby="introQuestion">
-              <p id="introQuestion" class="introQuestion">你最想让我先帮你做哪件事？</p>
-              <button v-for="(item, index) in intro.loading ? intro.suggestions : [...intro.suggestions, '']" :key="index" type="button" class="introOption" :style="{ '--optionIndex': index }" :class="{ other: !item }" :disabled="locked || intro.loading" @click="item ? emit('sendPrompt', item) : emit('fillPrompt', '')">
-                <span class="optionKey" aria-hidden="true">{{ String.fromCharCode(65 + index) }}</span>
-                <span>{{ item || "其他" }}</span>
-              </button>
+            <div class="introGreeting">
+              <botAvatar v-if="botFile" :file="botFile" :animate="active" :size="48" />
+              <p>{{ intro.greeting }}</p>
             </div>
+            <div v-if="intro.suggestions?.length" class="introCard" role="group" aria-label="从这里开始">
+              <div v-for="(item, index) in intro.suggestions" :key="index" class="introOption" :style="{ '--optionIndex': index }">
+                <button type="button" class="introFill" :disabled="locked || intro.loading || remoteRunning"
+                  :title="draftOccupied ? '追加到草稿' : '填入草稿'" :aria-label="(draftOccupied ? '追加到草稿，' : '填入草稿，') + item" @click="emit('fillPrompt', item)">
+                  <span>{{ item }}</span>
+                  <icon-pencil v-if="draftOccupied" :size="15" aria-hidden="true" />
+                </button>
+                <actionButton v-if="!draftOccupied" class="introSend" iconOnly compactTouch :disabled="locked || intro.loading || remoteRunning"
+                  :aria-label="'直接发送，' + item" title="直接发送" @click="emit('sendPrompt', item)">
+                  <icon-arrow-up-right :size="17" aria-hidden="true" />
+                </actionButton>
+              </div>
+            </div>
+            <actionButton v-if="!intro.loading && intro.suggestions?.length" class="writeOwn" compactTouch :disabled="locked" @click="emit('fillPrompt', '')">
+              <icon-pencil :size="15" aria-hidden="true" />
+              {{ draftOccupied ? "继续编辑" : "自己输入" }}
+            </actionButton>
           </template>
           <p v-else-if="intro?.loading" class="introStatus" role="status" aria-busy="true">正在准备开场…</p>
           <p v-else-if="intro?.error" class="introStatus" role="alert">
@@ -52,6 +64,7 @@
             :data-message-id="item.id"
             :data-live-message="item.streaming || item.id === browserMessages.liveMessageId || undefined"
             class="messageRow"
+            :data-search-hit="item.id === searchHit || undefined"
             :style="{ transform: `translateY(${row.start}px)` }"
             :class="{ userMessage: item.role === 'user' && !item.relay && !item.link && !item.goalRound, editingMessage: editingId === item.id, enteringMessage: enteringIds.has(item.id), flyingMessage: flyingIds.has(item.id), streamingMessage: scope.kind === 'bot' && item.streaming }">
             <div v-if="timeLabels.has(item.id)" class="messageTime">{{ timeLabels.get(item.id) }}</div>
@@ -77,6 +90,9 @@
                   <span class="thinkingLabel">正在思考…</span>
                 </div>
                 <div class="messageContent">
+                  <div v-if="scope.kind === 'bot' && item.kernel && !item.report" class="kernelOrigin" data-quote-skip="1">
+                    <span>{{ kernelLabels[item.kernel] }}</span>
+                  </div>
                   <div v-if="item.report" class="reportHeader" data-quote-skip="1"><icon-users-group :size="14" />{{ item.report.kind === "group" ? `在群聊「${item.report.name}」里被叫到` : `${item.report.name} 上报` }}</div>
                   <div v-if="item.relay" class="relayHeader" data-quote-skip="1">
                     <component :is="item.relay.kind === 'timer' ? IconClock : IconMessageForward" :size="14" aria-hidden="true" />
@@ -321,6 +337,7 @@ import { mentionPlainText } from "../mentionText";
 import toolMessage from "../toolMessage.vue";
 import type { AgentIntro, AgentMessage, AgentMessagePart } from "../types";
 import { useAgentScope } from "../scope";
+import { kernelLabels } from "@/components/bot/kernelMenu";
 import botAvatar from "@/components/bot/botAvatar.vue";
 import chatLocator, { type LocatorItem } from "@/components/bot/chatLocator.vue";
 import { narrowScreen, touchInput } from "@/lib/viewport";
@@ -333,7 +350,7 @@ import { isLongQuoteText, splitLeadingQuotes } from "./quoteReply";
 
 const browserPanel = defineAsyncComponent(() => import("@/components/builtinTools/browser/browserPanel.vue"));
 
-const props = defineProps<{ messages: AgentMessage[]; directory?: string; active: boolean; disabled: boolean; locked: boolean; busy: boolean; remoteRunning: boolean; compacting: boolean; editingId?: string; deletingId?: string; rewindingId?: string; forkingId?: string; isSubAgent?: boolean; voiceActive: boolean; intro?: AgentIntro; bottomInset?: number }>();
+const props = defineProps<{ messages: AgentMessage[]; botFile?: string; directory?: string; active: boolean; disabled: boolean; locked: boolean; busy: boolean; remoteRunning: boolean; compacting: boolean; editingId?: string; deletingId?: string; rewindingId?: string; forkingId?: string; isSubAgent?: boolean; voiceActive: boolean; draftOccupied?: boolean; intro?: AgentIntro; bottomInset?: number }>();
 const emit = defineEmits<{ fillPrompt: [prompt: string]; sendPrompt: [prompt: string]; retryIntro: []; copy: [content: string]; resend: [message: AgentMessage]; edit: [message: AgentMessage]; rewind: [message: AgentMessage]; fork: [message: AgentMessage]; delete: [message: AgentMessage]; cancelEdit: [] }>();
 const scope = useAgentScope();
 function readBrowserSessionHint(tool: AgentToolCall): { id?: string; closed?: boolean } {
@@ -1248,7 +1265,17 @@ function scrollToLatest() {
     if (props.active && atLatestMessage.value) syncBottom();
   });
 }
-defineExpose({ scrollToBottom: scrollToLatest });
+const searchHit = ref("");
+function locateResult(id: string) {
+  searchHit.value = id;
+  if (id) scrollToMessage(id);
+}
+function searchMessages(): AgentMessage[] {
+  return displayedMessages.value.map(item => ({
+    id: item.id, role: item.role, kernel: item.kernel, content: copyText(item), attachments: item.attachments,
+  }));
+}
+defineExpose({ scrollToBottom: scrollToLatest, locateResult, searchMessages });
 
 // bot 对话里用户本人发出超过三条时，右缘显示定位条；窄屏与触屏没有悬停，不显示。
 // 每条用户消息一条刻度；预览气泡的正文取它之后、下一条用户消息之前 Coda 第一段最终回复（去掉 Markdown 标记）。
@@ -1396,21 +1423,22 @@ watch([() => props.active, messageList], async ([active, element], _previous, on
     const items = instance.getVirtualItems();
     const measured = items.every(item => {
       const row = element.querySelector<HTMLDivElement>(`.messageRow[data-index="${item.index}"]`);
-      const height = instance.itemSizeCache.get(item.key);
-      return row && height !== undefined && Math.abs(row.offsetHeight - height) < 1;
+      // 实测行高恰好等于预估值时，虚拟列表没有高度差，不一定写入尺寸缓存。
+      return row && Math.abs(row.offsetHeight - item.size) < 1;
     });
     const atLastRow = !displayedMessages.value.length || items.at(-1)?.index === displayedMessages.value.length - 1;
-    if (!element.clientHeight || !atLastRow || !measured || !instance.isAtEnd(1)) {
+    if (!element.clientHeight) {
       motionFrame = requestAnimationFrame(() => { void position(); });
       return;
     }
-    // 图片读取、自定义卡片列表等异步内容会在测量后继续改变行高：等行高连续几帧不变且可见区的媒体读完再显示，超时也显示。
+    // 从视口首次可见开始计时。行高、贴底位置或媒体迟迟不稳定时仍要显示已加载的历史。
     const now = performance.now();
     revealStart ||= now;
-    const signature = `${instance.getTotalSize()}|${items.map(item => instance.itemSizeCache.get(item.key)).join(",")}`;
+    const signature = `${instance.getTotalSize()}|${items.map(item => item.size).join(",")}`;
     stableFrames = signature === layoutSignature ? stableFrames + 1 : 0;
     layoutSignature = signature;
-    const settled = stableFrames >= revealFrames && (scope.kind !== "bot" || isMobile || customCardToolsReady.value) && !mediaPending(element);
+    const settled = atLastRow && measured && (!displayedMessages.value.length || instance.isAtEnd(1)) && stableFrames >= revealFrames
+      && (scope.kind !== "bot" || isMobile || customCardToolsReady.value) && !mediaPending(element);
     if (!settled && now - revealStart < revealLimitMs) {
       motionFrame = requestAnimationFrame(() => { void position(); });
       return;
@@ -1461,6 +1489,11 @@ const welcomeSuggestions = [
     }
 
     // 外层裁剪轨道的位移：变换后的内容也会计入滚动高度，不裁剪时滚动会追着位移走，动画就抵消了。
+    .messageRow[data-search-hit] > .chatEntry {
+      border-radius: var(--uiRadiusMd);
+      background: var(--uiFillSubtle);
+    }
+
     .messageSpace {
       position: relative;
       width: 100%;
@@ -1614,8 +1647,13 @@ const welcomeSuggestions = [
       align-items: flex-start;
       gap: var(--uiSpace12);
       width: 100%;
-      padding: var(--uiSpace24) 12px var(--uiSpace12);
+      padding: var(--uiSpace24) var(--uiSpace12) var(--uiSpace12);
       box-sizing: border-box;
+      container: welcome / inline-size;
+      @media (min-width: 961px) and (min-height: 760px) { padding-top: clamp(var(--uiSpace40), 7vh, 84px); }
+      // 窄窗中给右侧资讯入口留出空间。
+      @media (max-width: 960px) { padding-right: var(--uiSpace40); }
+      @container codaPane (max-width: 960px) { padding-right: var(--uiSpace40); }
 
       // 开场依次弹入：招呼、卡片、每条推荐错开出现（流式生成时推荐逐条补上，也逐条入场）。
       .introGreeting, .introCard {
@@ -1626,69 +1664,81 @@ const welcomeSuggestions = [
       .introStatus { animation: messageFade var(--uiDurationSlow) var(--uiEaseOutExpo) both; }
 
       .introGreeting {
-        margin: 0;
-        padding: 10px 16px;
-        border-radius: var(--uiRadiusMd);
-        background: var(--uiFillSubtle);
-        color: var(--uiTextPrimary);
-        font-size: var(--uiFontBody);
-        line-height: var(--uiLineBody);
+        display: flex;
+        align-items: center;
+        gap: var(--uiSpace16);
+        max-width: 640px;
+        > :not(p) { flex: none; }
+        p {
+          min-width: 0;
+          margin: 0;
+          color: var(--uiTextPrimary);
+          font-size: var(--uiFontTitle);
+          font-weight: 500;
+          line-height: 1.55;
+          white-space: pre-wrap;
+          overflow-wrap: anywhere;
+          text-wrap: pretty;
+        }
+        @container welcome (max-width: 520px) {
+          flex-direction: column;
+          align-items: flex-start;
+          gap: var(--uiSpace12);
+        }
       }
 
       .introCard {
-        display: flex;
-        flex-direction: column;
-        gap: var(--uiSpace4);
-        width: min(100%, 560px);
-        box-sizing: border-box;
-        padding: var(--uiSpace16);
-        border-radius: var(--uiRadiusMd);
-        background: var(--uiFillSubtle);
-        box-shadow: none;
-
-        .introQuestion {
-          margin: 0 0 var(--uiSpace8);
-          color: var(--uiTextPrimary);
-          font-size: var(--uiFontBody);
-          font-weight: 600;
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: var(--uiSpace8);
+        width: 100%;
+        padding-top: var(--uiSpace12);
+        @container welcome (min-width: 620px) {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          .introOption { --suggestionHeight: 60px; }
+          .introOption:last-child:nth-child(odd) { grid-column: 1 / -1; }
         }
 
         .introOption {
           display: flex;
           align-items: center;
-          gap: var(--uiSpace12);
-          min-height: 44px;
-          padding: 6px 8px;
-          border: none;
+          min-height: var(--suggestionHeight, var(--uiControlLg));
           border-radius: var(--uiRadiusMd);
-          background: transparent;
-          color: var(--uiTextPrimary);
-          font: inherit;
-          font-size: var(--uiFontBody);
-          text-align: left;
-          cursor: pointer;
-          transition: background-color var(--uiDurationInstant) var(--uiEaseStandard), transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
-          animation: messageFade var(--uiDurationSlow) var(--uiEaseOutExpo) calc(160ms + var(--optionIndex, 0) * 45ms) both;
-
-          &:hover:not(:disabled), &:focus-visible { outline: none; background: var(--uiFillDefault); }
-          &:active:not(:disabled) { transform: scale(0.98); transition-duration: var(--uiDurationInstant); }
-          &:focus-visible .optionKey { background: var(--uiBrandTint); color: var(--uiBrandText); }
-          &:disabled { color: var(--uiTextDisabled); cursor: not-allowed; }
-          &.other { color: var(--uiTextSecondary); }
-
-          .optionKey {
-            display: inline-flex;
-            flex-shrink: 0;
+          background: var(--uiFillSubtle);
+          transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+          animation: messageFade var(--uiDurationSlow) var(--uiEaseOutExpo) calc(100ms + var(--optionIndex, 0) * 45ms) both;
+          &:hover { background: var(--uiFillDefault); }
+          .introFill {
+            display: flex;
+            align-self: stretch;
+            flex: 1;
             align-items: center;
-            justify-content: center;
-            width: 28px;
-            height: 28px;
-            border-radius: var(--uiRadiusSm);
-            background: var(--uiFillDefault);
+            gap: var(--uiSpace8);
+            min-width: 0;
+            padding: var(--uiSpace12) var(--uiSpace12) var(--uiSpace12) var(--uiSpace16);
+            border: 0;
+            border-radius: inherit;
+            background: transparent;
+            color: var(--uiTextPrimary);
+            font: inherit;
+            text-align: left;
+            cursor: pointer;
+            span { flex: 1; overflow-wrap: anywhere; }
+            svg { color: var(--uiTextSecondary); flex: none; }
+            &:focus-visible { outline: none; background: var(--uiFocusPlate); }
+            &:disabled { color: var(--uiTextDisabled); cursor: default; }
+          }
+          .introSend {
+            flex: none;
+            margin: var(--uiSpace4) var(--uiSpace8) var(--uiSpace4) 0;
             color: var(--uiTextSecondary);
-            font-size: var(--uiFontLabel);
+            &:hover:not(:disabled), &:focus-visible { color: var(--uiAccent); }
           }
         }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .introGreeting, .introCard, .introCard .introOption { animation: none; }
       }
 
       .introStatus {
@@ -1698,6 +1748,25 @@ const welcomeSuggestions = [
         margin: 0;
         color: var(--uiTextSecondary);
         font-size: var(--uiFontBodySm);
+      }
+    }
+
+    .kernelOrigin {
+      display: flex;
+      align-items: center;
+      gap: var(--uiSpace6);
+      margin-bottom: var(--uiSpace4);
+      color: var(--uiTextTertiary);
+      font-size: var(--uiFontCaption);
+      line-height: var(--uiLineCaption);
+      font-weight: 500;
+      user-select: none;
+      &::before {
+        content: "";
+        width: 5px;
+        height: 5px;
+        background: var(--uiTextTertiary);
+        border-radius: var(--uiRadiusFull);
       }
     }
 

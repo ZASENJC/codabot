@@ -50,6 +50,7 @@
 </template>
 
 <script setup lang="ts">
+import { clientApi } from "@coda/contracts/clientApi";
 import { msg, translate } from "@coda/i18n/vue";
 import { onActivated, reactive, watch } from "vue";
 import axios from "axios";
@@ -140,7 +141,7 @@ async function loadDocument(doc: DocumentState, name: DocumentName, discardChang
   doc.loading = true;
   doc.error = "";
   try {
-    const { data } = await axios.get<DocumentResponse>("/api/settings/personalization/get", {
+    const { data } = await axios.get<DocumentResponse>(clientApi.settingsPersonalizationGet.path, {
       params: { document: name },
       headers,
     });
@@ -184,7 +185,7 @@ async function saveDocument(doc: DocumentState, name: DocumentName) {
   doc.error = "";
   try {
     const { data } = await axios.put<DocumentResponse>(
-      "/api/settings/personalization/save",
+      clientApi.settingsPersonalizationSave.path,
       { document: name, content, revision: doc.revision },
       { headers },
     );

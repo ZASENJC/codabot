@@ -22,6 +22,7 @@ flowchart TB
     ui["Vue 页面与产品包"]
     desktop["桌面 Tauri 与回环网关"]
     phone["Android 移动网关"]
+    ios["iOS / iPadOS UIKit 与 Rust 宿主"]
     routes["ControlRoutes 与 NativeDispatch"]
     turn["回合与驱动"]
     domains["产品服务"]
@@ -42,6 +43,9 @@ flowchart TB
   relay <-->|桌面发起的连接| desktop
   desktop --> routes
   phone -->|本机允许的端点| routes
+  ios -->|本机 Bot| routes
+  ios -->|设备接力| relay
+  ios <-->|已批准设备签名，合并单聊和群聊| desktop
   routes --> turn
   routes --> domains
   turn --> kernel
@@ -69,6 +73,8 @@ flowchart TB
 
 正常桌面启动沿 [desktop.rs](../apps/desktop/shell/src/desktop.rs) → [child.rs](../apps/desktop/shell/src/child.rs) → [native.rs](../apps/desktop/shell/src/native.rs) 查找。外壳管理窗口和生命周期，`Native::start` 装配服务、路由与静态页面。退出、更新交接和后台资源释放从 `child.rs` 追踪。
 
+原生客户端从 [UIKit](../apps/ios/readme.md) 经 [进程内入口](../crates/codaRuntime/src/mobile/native.rs) 选择本机或主工作机。见[原生设计](./iosNativeDesign.md)。
+
 ## Rust 宿主与对话回合
 
 [ControlRoutes](../crates/codaRuntime/src/routes/mod.rs) 先按方法和路径匹配产品与管理接口，未接管的请求交给 [NativeDispatch](../crates/codaRuntime/src/dispatch.rs) 处理对话等端点。前者依赖 `Control` 持有的业务服务，后者通过回合接口使用 [DesktopHost](../crates/codaRuntime/src/desktop/mod.rs) 提供的桌面能力。遇到路由缺失先核对实际构建的 [Cargo features](../crates/codaRuntime/Cargo.toml)。
@@ -77,14 +83,31 @@ flowchart TB
 
 ```mermaid
 sequenceDiagram
-  participant P as botChat.vue
+  participant P as Bot 对话页
   participant D as NativeDispatch
   participant T as Turns 与 Driver
+  participant CLI as 本机外部内核
   participant K as codaKernel
   participant A as 审查与交互
   participant X as 工具执行器
+  participant W as 主工作机 Work 执行窗口
   P->>D: POST /api/bot
   D->>T: 建立回合，准备会话与历史
+  alt 本机主人或已授权 iOS 主工作机单聊选择外部内核
+    T->>T: 校验来源、准备增量和只读回忆授权
+    T->>CLI: Codex 或 agy 原生会话
+    opt 按需调用模块
+      CLI->>T: 查询可用声明并提交工具和参数
+      T->>A: 当前 Bot 绑定、来源与权限审查
+      A->>X: 许可有效后执行
+      opt 手机请求操作桌面画布
+        X->>W: 发送请求编号
+        W->>X: 领取并回传执行结果
+      end
+      X-->>CLI: 经宿主脱敏返回
+    end
+    CLI-->>T: 流式回复，保存到当前单聊
+  else 内置内核
   T->>K: 运行模型循环
   K-->>T: 文本或工具调用
   opt 请求工具
@@ -96,9 +119,14 @@ sequenceDiagram
     A-->>T: 审查结果
     opt 已获许可
       T->>X: 执行
+      opt 手机请求操作桌面画布
+        X->>W: 发送请求编号
+        W->>X: 领取并回传执行结果
+      end
       X-->>T: 工具结果
     end
     T->>K: 继续回合
+  end
   end
   T-->>P: NDJSON 事件与结束状态
 ```
@@ -108,9 +136,10 @@ sequenceDiagram
 | 切换会话后旧回复覆盖页面 | [前端流分发](../apps/desktop/web/src/lib/streamMux.ts) | [回合归属与停止](../crates/codaRuntime/src/turn/mod.rs) → [桌面执行](../crates/codaRuntime/src/desktop/execution.rs) |
 | 模型请求过长或摘要不完整 | [请求构造](../crates/codaRuntime/src/context/request.rs) | [压缩](../crates/codaRuntime/src/context/compact.rs) 与 [内核传输](../crates/codaKernel/src/transport.rs) 分别检查历史输入和模型预算 |
 | 回合结束后重开内容不同 | [驱动历史](../crates/codaRuntime/src/driver/history.rs) | [会话历史](../crates/codaRuntime/src/history/mod.rs) 与 [内核存档](../crates/codaKernel/src/session.rs) 区分回合内状态与持久化 |
+| Bot 查看 Harness 工程 | [模块工具](../crates/codaRuntime/src/registry/operations/harness.rs) | [工程过滤与分页](../crates/codaRuntime/src/routes/harnessGit/project.rs) → [原生 Git](../crates/codaRuntime/src/routes/harnessGit.rs) |
 | 工具可见但无法调用 | [工具目录](../crates/codaRuntime/src/registry/tools.rs) | [审批](../crates/codaRuntime/src/approval/mod.rs) → [工具执行](../crates/codaRuntime/src/driver/tools.rs) |
 
-继续深入可查[内核适配](../crates/codaKernel/readme.md)、[记忆与上下文](./memoryAndContext.md)和 [Runtime 依赖快照](./codaRuntimeDependencies.md)。跨层箭头表示排查顺序，精确函数签名与调用关系以当前源码为准。
+[单聊与群聊同步](./botContinuity.md)只在两端保存历史。[索引与提交](../crates/codaRuntime/src/continuity/store.rs)、[版本合并](../crates/codaRuntime/src/continuity/merge.rs)、[分块与回执](../crates/codaRuntime/src/continuity/transfer.rs)由手机协调。单聊切换与回忆见[本地内核立项](./botLocalKernelsDesign.md)。继续深入可查[内核适配](../crates/codaKernel/readme.md)、[记忆与上下文](./memoryAndContext.md)和 [Runtime 依赖快照](./codaRuntimeDependencies.md)。跨层箭头表示排查顺序，精确函数签名与调用关系以当前源码为准。
 
 ## 产品和状态归属
 

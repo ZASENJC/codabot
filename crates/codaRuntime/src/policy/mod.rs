@@ -216,6 +216,20 @@ impl BotPolicy {
         self.request(PolicyOp::Prompt, input, &cancellation)
     }
 
+    /// 只返回角色人设。外部通道的角色卡用默认主人称呼，不向 CLI 附送登录名或工作区配置。
+    #[cfg(feature = "harness")]
+    pub(crate) fn kernelPersona(&self, identity: &BotIdentity, persona: Option<String>) -> Result<String> {
+        self.request(
+            PolicyOp::Prompt,
+            &serde_json::json!({
+                "personaOnly":true, "persona":persona,
+                "identity":{"name":identity.name,"preset":identity.preset,
+                    "isDefault":identity.isDefault, "persona":identity.persona}
+            }),
+            &Cancellation::new(),
+        )
+    }
+
     pub fn workPrompt(
         &self,
         input: &WorkPromptInput,
