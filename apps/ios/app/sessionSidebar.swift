@@ -10,7 +10,6 @@ final class SessionSidebar: NSObject, UIViewControllerTransitioningDelegate, UIV
     private var interaction: UIPercentDrivenInteractiveTransition?
     private var touchDown = CGPoint.zero
     private var panOrigin: CGFloat = 0
-    private var direction: CGFloat = -1
     private var travel: CGFloat { min(260, max(160, (show.view?.bounds.width ?? 390) * 0.55)) }
 
     init(_ root: RootTabs) {
@@ -82,8 +81,8 @@ final class SessionSidebar: NSObject, UIViewControllerTransitioningDelegate, UIV
         guard panel == nil, let host = presenter, let target = touch.view, target.isDescendant(of: host.view) else { return false }
         var ancestor: UIView? = target
         while let view = ancestor {
-            if view is ModuleDock || view is AttachmentStrip || view is SessionSwipeExclusion ||
-                view is UITextField || view is UISlider || (view as? UITextView)?.isEditable == true { return false }
+            if view is ModuleDock || view is AttachmentStrip || view is SessionSwipeExclusion || view is UISlider { return false }
+            if view.isFirstResponder && (view is UITextField || (view as? UITextView)?.isEditable == true) { return false }
             if let scroll = view as? UIScrollView, scroll.isScrollEnabled,
                scroll.contentSize.width > scroll.bounds.width + 1 { return false }
             ancestor = view.superview
@@ -99,25 +98,26 @@ final class SessionSidebar: NSObject, UIViewControllerTransitioningDelegate, UIV
         // 刚起手的瞬时速度容易受抖动影响。已有明确位移时按位移锁定方向。
         let vector = max(abs(delta.x), abs(delta.y)) >= 4 ? delta : velocity
         guard abs(vector.x) > abs(vector.y) * 1.15 else { return false }
-        if pan === show {
-            guard panel == nil, let host = presenter else { return false }
-            // 页面任意位置左滑打开。仍允许从左边缘右滑，给系统返回手势留出优先权。
-            if vector.x > 0 {
-                guard touchDown.x <= 24, host === root, root?.allowsEdgeOpen == true else { return false }
-            }
-            direction = vector.x < 0 ? -1 : 1
-            return true
-        }
-        direction = 1
-        return vector.x > 0 && panel?.transitionCoordinator == nil && panel?.presentedViewController == nil
+        if pan === show { return vector.x > 0 && panel == nil && presenter != nil }
+        return vector.x < 0 && panel?.transitionCoordinator == nil && panel?.presentedViewController == nil
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
-        guard gestureRecognizer === show, let scroll = other.view as? UIScrollView else { return false }
-        return other === scroll.panGestureRecognizer
+        guard gestureRecognizer === show else { return false }
+        if let scroll = other.view as? UIScrollView, other === scroll.panGestureRecognizer { return true }
+        // 二级页面也从任意位置右滑展开。仅在侧栏能响应的区域优先于系统返回，保留导航栏返回按钮。
+        var responder: UIResponder? = other.view
+        while let current = responder {
+            if let nav = current as? UINavigationController {
+                return other === nav.interactivePopGestureRecognizer || other === nav.interactiveContentPopGestureRecognizer
+            }
+            responder = current.next
+        }
+        return false
     }
 
     @objc private func pan(_ gesture: UIPanGestureRecognizer) {
+        let direction: CGFloat = gesture === show ? 1 : -1
         let translation = gesture.translation(in: nil).x
         // 手势在第一帧就跨过识别阈值时，UIKit 的平移量仍可能是零。
         if gesture.state == .began {
@@ -173,8 +173,8 @@ final class SessionSidebar: NSObject, UIViewControllerTransitioningDelegate, UIV
             panel.view.layoutIfNeeded()
         }
         let interactive = context.isInteractive
-        // 位置和进度使用同一段行程。向左拖时卡片也向左走，按钮打开仍从左侧进入。
-        let offset = interactive ? travel * (opening ? -direction : direction) : -min(120, panel.view.bounds.width * 0.32)
+        // 内容始终停在左侧，右划拉出、左划送回。位置和进度使用同一段行程。
+        let offset = interactive ? -travel : -min(120, panel.view.bounds.width * 0.32)
         panel.reveal(!opening, offset: offset)
         UIView.animate(withDuration: transitionDuration(using: context), delay: 0,
                        options: interactive ? .curveLinear : .curveEaseOut) {

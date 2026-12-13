@@ -134,10 +134,6 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
         if let window = view.window { sidebar.attach(to: window) }
     }
 
-    var allowsEdgeOpen: Bool {
-        pages[selectedIndex].viewControllers.count == 1 && columns.isEmpty
-    }
-
     func openSessions() { sidebar.open() }
 
     private func sessionColumn(_ page: BotPage) -> UINavigationController {

@@ -700,6 +700,18 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         }
     }
 
+    func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
+        guard displayed.indices.contains(indexPath.row), let remove = removalAction(for: displayed[indexPath.row]) else { return nil }
+        let action = UIContextualAction(style: .destructive, title: "删除") { _, _, complete in
+            complete(false)
+            remove()
+        }
+        action.image = icon("trash")
+        let swipe = UISwipeActionsConfiguration(actions: [action])
+        swipe.performsFirstActionWithFullSwipe = false
+        return swipe
+    }
+
     func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath,
                    point: CGPoint) -> UIContextMenuConfiguration? {
         guard displayed.indices.contains(indexPath.row), let remove = removalAction(for: displayed[indexPath.row]) else { return nil }
