@@ -17,74 +17,30 @@ private final class ModuleButton: UIButton {
     required init?(coder: NSCoder) { nil }
 }
 
-/// 只在系统把整行材质和标签内容分开合成时去除底托，保持系统点击区域和手势。
-private final class ModuleTabBar: UITabBar {
-    private lazy var updates: UIUpdateLink = {
-        let link = UIUpdateLink(view: self)
-        // 按压时系统会另加整行高光。仅观察已有的显示更新，不请求连续刷新。
-        link.addAction(to: .beforeCATransactionCommit) { [weak self] _, _ in
-            self?.updateMaterial(resize: false)
-        }
-        return link
-    }()
-
-    override func didMoveToWindow() {
-        super.didMoveToWindow()
-        updates.isEnabled = window != nil
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        updateMaterial(resize: true)
-    }
-
-    // ACT: iOS 26 的材质与内容共用一组图层。系统层次变化时保留原生外观，不隐藏未知图层。
-    private func updateMaterial(resize: Bool) {
-        for container in layer.sublayers ?? [] {
-            guard let group = container.delegate as? UIView,
-                  let planes = container.sublayers, (2...3).contains(planes.count),
-                  let content = planes.first(where: { $0 === group.layer }),
-                  !content.bounds.isEmpty else { continue }
-            for plane in planes where plane !== content && !plane.isHidden {
-                guard plane.bounds.size == content.bounds.size,
-                      let decoration = plane.delegate as? UIView, decoration !== group,
-                      !(decoration is UIControl), !group.subviews.contains(decoration) else { continue }
-                plane.isHidden = true
-            }
-            guard resize else { continue }
-            // 只收窄选中材质，图标和标签响应范围不变。
-            let candidates = group.subviews.filter { child in
-                child.bounds.width > 0 && child.bounds.width < group.bounds.width &&
-                child.subviews.count == 1 && !(child is UIControl) && !(child.subviews.first is UIControl)
-            }
-            if candidates.count == 1, let capsule = candidates.first {
-                let scale = min(1, max(0.76, 50 / capsule.bounds.width))
-                let adjustment = CATransform3DMakeScale(scale, 1, 1)
-                if !CATransform3DEqualToTransform(capsule.layer.sublayerTransform, adjustment) {
-                    capsule.layer.sublayerTransform = adjustment
-                }
-            }
-        }
-    }
-}
-
-/// 选中胶囊、按压和跟手滑动全部由 UIKit 的标签栏渲染。
-final class ModuleDock: UIView, UITabBarDelegate, UIDragInteractionDelegate, UIDropInteractionDelegate {
+/// 按钮只表示实际打开的页面。横滑时单独移动系统玻璃，不修改标签栏的内部图层。
+final class ModuleDock: UIView, UIGestureRecognizerDelegate, UIDragInteractionDelegate, UIDropInteractionDelegate {
     static let height: CGFloat = 62
     private let storageKey = "coda.ios.pinnedModules"
     private var pinned: [ClientProduct] = []
-    private let bar = ModuleTabBar()
+    private let bar = UIView()
     private let launcher = UpperMenuAnchor()
-    private let more = UITabBarItem(title: nil, image: icon("circle.grid.2x2"), selectedImage: nil)
-    private var items: [ClientProduct: UITabBarItem] = [:]
+    private let more = UIButton(type: .custom)
+    private let grid = icon("circle.grid.2x2")
+    private var items: [ClientProduct: UIButton] = [:]
+    private var buttons: [UIButton] = []
     private var images: [ClientProduct: UIImage] = [:]
+    private let lens = UIVisualEffectView()
+    private let slide = UIPanGestureRecognizer()
+    private let feedback = UISelectionFeedbackGenerator()
+    private var hovered: Int?
     private var dragOrder: [ClientProduct]?
     private weak var editor: DockEditor?
     weak var presenter: UIViewController?
     var select: ((ClientProduct) -> Void)?
     var selected: ClientProduct = .bot {
         didSet {
-            if selected != oldValue { configureMenu() }
+            guard selected != oldValue else { return }
+            configureMenu()
             syncSelection()
         }
     }
@@ -95,28 +51,48 @@ final class ModuleDock: UIView, UITabBarDelegate, UIDragInteractionDelegate, UID
             if let id = ClientProduct(rawValue: raw), !pinned.contains(id) { pinned.append(id) }
         }
         if !pinned.contains(.bot) { pinned.insert(.bot, at: 0) }
-        launcher.onClose = { [weak self] in self?.syncSelection() }
         addSubview(launcher)
-        bar.delegate = self
-        // 只让系统对增删项目做一次布局动画，不在动画中同时改变标签栏宽度。
-        bar.itemPositioning = .centered
-        bar.itemWidth = 80
-        bar.itemSpacing = 8
-        bar.tintColor = .label
-        bar.unselectedItemTintColor = .secondaryLabel
-        let appearance = UITabBarAppearance()
-        appearance.configureWithTransparentBackground()
-        bar.standardAppearance = appearance
-        bar.scrollEdgeAppearance = appearance
         addSubview(bar)
+        bar.accessibilityTraits = .tabBar
+        let glass = UIGlassEffect(style: .regular)
+        glass.isInteractive = true
+        lens.cornerConfiguration = .capsule()
+        lens.effect = glass
+        lens.isUserInteractionEnabled = false
+        lens.accessibilityElementsHidden = true
+        lens.isHidden = true
+        bar.addSubview(lens)
+        for id in ClientProduct.allCases {
+            let button = UIButton(type: .custom)
+            button.accessibilityLabel = id.title
+            button.addAction(UIAction { [weak self] _ in self?.activate(id) }, for: .primaryActionTriggered)
+            items[id] = button
+            bar.addSubview(button)
+        }
         more.accessibilityLabel = "模块"
+        more.accessibilityHint = "打开模块菜单"
+        more.tintColor = .label
+        more.setPreferredSymbolConfiguration(.init(pointSize: 22, weight: .semibold), forImageIn: .normal)
+        more.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            if let editor { editor.dismiss(animated: true) }
+            else { launcher.performPrimaryAction() }
+        }, for: .primaryActionTriggered)
+        bar.addSubview(more)
+        slide.addTarget(self, action: #selector(scrub))
+        slide.maximumNumberOfTouches = 1
+        slide.delegate = self
+        bar.addGestureRecognizer(slide)
         enableDragging(bar)
         bar.addInteraction(UIDropInteraction(delegate: self))
         prepareImages()
+        refreshItems(animated: false)
         registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitDisplayScale.self]) { (dock: ModuleDock, _: UITraitCollection) in
             dock.prepareImages()
+            dock.configureMenu()
+            dock.syncSelection()
         }
-        NotificationCenter.default.addObserver(self, selector: #selector(reset), name: UIApplication.didEnterBackgroundNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(reset), name: UIApplication.willResignActiveNotification, object: nil)
     }
     required init?(coder: NSCoder) { nil }
 
@@ -126,48 +102,52 @@ final class ModuleDock: UIView, UITabBarDelegate, UIDragInteractionDelegate, UID
             guard let original = id.logo else { continue }
             let thumb = original.preparingThumbnail(of: CGSize(width: size, height: size)) ?? original
             let image = thumb.cgImage.map { UIImage(cgImage: $0, scale: CGFloat($0.width) / size, orientation: .up) } ?? thumb
-            let full = image.withRenderingMode(.alwaysOriginal)
-            images[id] = full
-            let faded = UIGraphicsImageRenderer(size: full.size).image { _ in
-                full.draw(at: .zero, blendMode: .normal, alpha: 0.56)
-            }.withRenderingMode(.alwaysOriginal)
-            let item = UITabBarItem(title: nil, image: faded, selectedImage: full)
-            item.accessibilityLabel = id.title
-            items[id] = item
+            images[id] = image.withRenderingMode(.alwaysOriginal)
+            items[id]?.setImage(images[id], for: .normal)
         }
-        refreshItems(animated: false)
     }
 
     private func refreshItems(animated: Bool) {
+        reset()
+        let previous = buttons
+        buttons = pinned.compactMap { items[$0] } + [more]
+        for (id, item) in items {
+            item.isUserInteractionEnabled = pinned.contains(id)
+            if !previous.contains(item) { item.alpha = 0 }
+        }
+        bar.accessibilityElements = buttons
         configureMenu()
         configureAccessibility()
-        bar.setItems(pinned.compactMap { items[$0] } + [more], animated: animated && !UIAccessibility.isReduceMotionEnabled)
-        syncSelection()
+        // 新图标在终点淡入，原有按钮只移动一次，收纳菜单始终锚定末项。
+        for (index, button) in buttons.enumerated() where !previous.contains(button) {
+            button.frame = buttonFrame(index)
+        }
         setNeedsLayout()
+        let update = {
+            self.layoutIfNeeded()
+            self.syncSelection()
+        }
+        if animated && !UIAccessibility.isReduceMotionEnabled {
+            UIView.animate(withDuration: 0.25, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction], animations: update)
+        } else { update() }
     }
 
     private func syncSelection() {
-        let item = pinned.contains(selected) ? items[selected] : more
-        if bar.selectedItem !== item { bar.selectedItem = item }
-    }
-
-    func tabBar(_ tabBar: UITabBar, didSelect item: UITabBarItem) {
-        if item === more {
-            if let editor {
-                editor.dismiss(animated: true)
-                syncSelection()
-            } else {
-                launcher.performPrimaryAction()
-            }
-        } else if let id = pinned.first(where: { items[$0] === item }) {
-            activate(id)
-            syncSelection()
+        // 未固定的当前模块借用收纳入口展示标识，不改动保存的排列。
+        let stored = !pinned.contains(selected)
+        let current = stored ? more : items[selected]
+        more.setImage(stored ? images[selected] ?? grid : grid, for: .normal)
+        more.accessibilityValue = stored ? selected.title : nil
+        for button in Array(items.values) + [more] {
+            let active = button === current
+            button.alpha = !button.isUserInteractionEnabled ? 0 : active ? 1 : 0.48
+            button.accessibilityTraits = active ? [.button, .selected] : .button
         }
     }
 
     private func activate(_ id: ClientProduct) {
-        editor?.dismiss(animated: true)
-        select?(id)
+        if let editor { editor.dismiss(animated: true) { [weak self] in self?.select?(id) } }
+        else { select?(id) }
     }
 
     private func configureMenu() {
@@ -215,7 +195,7 @@ final class ModuleDock: UIView, UITabBarDelegate, UIDragInteractionDelegate, UID
     private func configureAccessibility() {
         for (index, id) in pinned.enumerated() {
             let item = items[id]
-            item?.accessibilityHint = "长按拖动以调整位置"
+            item?.accessibilityHint = pinned.count > 1 ? "长按拖动以调整位置" : nil
             var actions: [UIAccessibilityCustomAction] = []
             for offset in [-1, 1] where pinned.indices.contains(index + offset) {
                 actions.append(UIAccessibilityCustomAction(name: offset < 0 ? "向左移" : "向右移") { [weak self] _ in
@@ -240,22 +220,55 @@ final class ModuleDock: UIView, UITabBarDelegate, UIDragInteractionDelegate, UID
         bar.frame.contains(point)
     }
 
+    private var step: CGFloat { min(88, bar.bounds.width / CGFloat(max(1, buttons.count))) }
+
+    private func buttonFrame(_ index: Int) -> CGRect {
+        let x = bar.bounds.midX + (CGFloat(index) - CGFloat(buttons.count) / 2) * step
+        return CGRect(x: x, y: 0, width: step, height: bar.bounds.height)
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         let safe = bounds.inset(by: safeAreaInsets)
         let width = min(max(0, safe.width - 16), 560)
-        let originY = safe.maxY - Self.height + min(14, safeAreaInsets.bottom)
-        bar.frame = CGRect(x: safe.midX - width / 2, y: originY, width: width, height: Self.height)
-        bar.layoutIfNeeded()
-        let item = more.frame(in: self).flatMap { $0.isEmpty ? nil : $0 }
-        // 菜单展开前，系统读取上一次布局的来源位置。
-        let size = CGSize(width: 44, height: 32)
-        let center = item?.midX ?? bar.frame.midX
-        launcher.frame = CGRect(origin: CGPoint(x: center - size.width / 2, y: bar.frame.minY - 14 - size.height), size: size)
+        bar.frame = CGRect(x: safe.midX - width / 2, y: safe.maxY - 52, width: width, height: 48)
+        for (i, button) in buttons.enumerated() { button.frame = buttonFrame(i) }
+        lens.bounds.size = CGSize(width: max(0, min(70, step - 4)), height: 40)
+        launcher.frame = CGRect(x: bar.frame.minX + more.center.x - 22, y: bar.frame.minY - 42, width: 44, height: 32)
+    }
+
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === slide else { return super.gestureRecognizerShouldBegin(gestureRecognizer) }
+        let velocity = slide.velocity(in: bar)
+        return editor == nil && abs(velocity.x) > abs(velocity.y)
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        buttons.contains { $0.frame.contains(touch.location(in: bar)) }
+    }
+
+    @objc private func scrub() {
+        let point = slide.location(in: bar)
+        switch slide.state {
+        case .began, .changed:
+            guard let first = buttons.first, let last = buttons.last else { return }
+            let index = slot(at: point)
+            if let hovered, hovered != index { feedback.selectionChanged() }
+            hovered = index
+            let x = min(last.center.x, max(first.center.x, point.x))
+            lens.center = CGPoint(x: x, y: bar.bounds.midY)
+            lens.isHidden = false
+        case .ended:
+            let target = buttons[slot(at: point)]
+            let inside = hovered != nil && target.frame.insetBy(dx: 0, dy: -16).contains(point)
+            reset()
+            if inside { target.performPrimaryAction() }
+        default: reset()
+        }
     }
 
     private func commit(_ next: [ClientProduct]) {
-        guard next.contains(.bot), Set(next).count == next.count else { return }
+        guard next != pinned, next.contains(.bot), Set(next).count == next.count else { return }
         pinned = next
         UserDefaults.standard.set(next.map(\.rawValue), forKey: storageKey)
         refreshItems(animated: true)
@@ -269,14 +282,7 @@ final class ModuleDock: UIView, UITabBarDelegate, UIDragInteractionDelegate, UID
     }
 
     private func slot(at point: CGPoint) -> Int {
-        let tabs = bar.items ?? []
-        let step = min(bar.itemWidth + bar.itemSpacing, bar.bounds.width / CGFloat(max(1, tabs.count)))
-        func center(_ index: Int) -> CGFloat {
-            if let rect = tabs[index].frame(in: bar), !rect.isEmpty { return rect.midX }
-            let offset = CGFloat(index) - CGFloat(tabs.count - 1) / 2
-            return bar.bounds.midX + offset * step
-        }
-        return tabs.indices.min { abs(center($0) - point.x) < abs(center($1) - point.x) } ?? pinned.count
+        buttons.indices.min { abs(buttons[$0].center.x - point.x) < abs(buttons[$1].center.x - point.x) } ?? pinned.count
     }
 
     func dragInteraction(_ interaction: UIDragInteraction, sessionIsRestrictedToDraggingApplication session: UIDragSession) -> Bool { true }
@@ -284,7 +290,8 @@ final class ModuleDock: UIView, UITabBarDelegate, UIDragInteractionDelegate, UID
         let id: ClientProduct?
         if interaction.view === bar {
             let index = slot(at: session.location(in: bar))
-            guard pinned.indices.contains(index) else { return [] }
+            guard hovered == nil, pinned.indices.contains(index),
+                  buttons[index].frame.contains(session.location(in: bar)) else { return [] }
             id = pinned[index]
         } else { id = (interaction.view as? ModuleButton)?.product }
         guard let id, id != .bot || pinned.count > 1 else { return [] }
@@ -299,7 +306,11 @@ final class ModuleDock: UIView, UITabBarDelegate, UIDragInteractionDelegate, UID
     }
 
     func dragInteraction(_ interaction: UIDragInteraction, session: UIDragSession, didEndWith operation: UIDropOperation) { reset() }
-    @objc private func reset() { dragOrder = nil; syncSelection() }
+    @objc private func reset() {
+        dragOrder = nil
+        hovered = nil
+        lens.isHidden = true
+    }
 
     func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
         session.localDragSession?.localContext as? ModuleDock === self && session.items.count == 1
@@ -320,7 +331,7 @@ final class ModuleDock: UIView, UITabBarDelegate, UIDragInteractionDelegate, UID
         let next = proposedOrder(interaction, session)
         if next != dragOrder {
             dragOrder = next
-            UISelectionFeedbackGenerator().selectionChanged()
+            feedback.selectionChanged()
         }
         return UIDropProposal(operation: next == nil ? .cancel : .move)
     }
