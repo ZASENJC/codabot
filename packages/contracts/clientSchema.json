@@ -4997,6 +4997,12 @@
         },
         "name": {
           "type": "string"
+        },
+        "image": {
+          "type": "boolean"
+        },
+        "audio": {
+          "type": "boolean"
         }
       },
       "required": [

@@ -64,7 +64,7 @@
 
 [对话合并](./src/continuity/)处理可见消息和附件，按已确认的前缀传增量，冲突或重发时核对完整视图。[消息删除](./src/history/work/delete.rs)一并处理显示行及原始标识，保留相邻回复边界。[手机](./src/mobile/companion.rs)与[电脑](./src/routes/harnessRelay/bot.rs)复用设备证明而分开授权，签名回合的停止及撤权由[回合管理](./src/turn/mod.rs)核对来源，边界见[主工作机](../../docs/botContinuity.md)。
 
-[单聊外部内核](./src/desktop/execution/localKernel.rs)在现有回合内接入本机 Codex 和 agy。[原生选项](./src/desktop/execution/localKernel/options.rs)按本次会话目录核对模型，[提问适配](./src/desktop/execution/localKernel/questions.rs)转交普通表单。[单聊附件](./src/desktop/execution/localKernel/attachments.rs)按上传目录和模型能力读取。[回忆授权](./src/desktop/recall.rs)与[模块调用](./src/desktop/execution/localKernel/actions.rs)分开注册到 MCP，单个匹配的工具直接带回参数声明。[资讯](./src/registry/operations/news.rs)复用本机读取、刷新和阅读状态路由，生命周期和交接约束见[立项设计](../../docs/botLocalKernelsDesign.md)。
+[单聊外部内核](./src/desktop/execution/localKernel.rs)在现有回合内接入本机 Codex 和 agy。[原生选项](./src/desktop/execution/localKernel/options.rs)按本次会话目录核对模型，[提问适配](./src/desktop/execution/localKernel/questions.rs)转交普通表单。[单聊附件](./src/desktop/execution/localKernel/attachments.rs)按上传目录和模型能力读取，[音频兼容](./src/desktop/execution/localKernel/audio.rs)复用宿主 FFmpeg 解析与进程管理。[回忆授权](./src/desktop/recall.rs)与[模块调用](./src/desktop/execution/localKernel/actions.rs)分开注册到 MCP，单个匹配的工具直接带回参数声明。[资讯](./src/registry/operations/news.rs)复用本机读取、刷新和阅读状态路由，生命周期和交接约束见[立项设计](../../docs/botLocalKernelsDesign.md)。
 
 ### Bot 登记与资料
 

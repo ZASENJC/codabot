@@ -164,6 +164,8 @@ struct ClientBotSync: Codable {
 struct ClientKernelChoice: Codable {
     var key: String
     var name: String
+    var image: Bool? = nil
+    var audio: Bool? = nil
 }
 
 struct ClientKernelCatalog: Codable {

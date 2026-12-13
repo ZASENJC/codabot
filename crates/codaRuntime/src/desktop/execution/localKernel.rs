@@ -1,6 +1,7 @@
 //! 桌面主人单聊的外部内核入口。沿用 Turns 占用和 History 锁，外部线程从不接收页面指定的目录或线程号。
 mod actions;
 mod attachments;
+mod audio;
 mod handoff;
 mod native;
 mod options;

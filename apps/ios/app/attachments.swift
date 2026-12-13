@@ -173,7 +173,7 @@ final class SpeechInput {
 }
 
 extension BotPage: PHPickerViewControllerDelegate, UIDocumentPickerDelegate {
-    func attachmentMenu(remaining: Int, computer: Bool) -> UIMenu {
+    func attachmentMenu(remaining: Int, computer: Bool, audio: Bool) -> UIMenu {
         var actions = [
             UIAction(title: "照片", image: icon("photo")) { [weak self] _ in
                 guard let self, remaining > 0 else { return }
@@ -188,7 +188,9 @@ extension BotPage: PHPickerViewControllerDelegate, UIDocumentPickerDelegate {
             UIAction(title: "文件", image: icon("folder")) { [weak self] _ in self?.pickFile([.data]) }
         ]
         if computer {
-            actions.append(UIAction(title: "音频", image: icon("waveform")) { [weak self] _ in self?.pickFile([.audio]) })
+            if audio {
+                actions.append(UIAction(title: "音频", image: icon("waveform")) { [weak self] _ in self?.pickFile([.audio]) })
+            }
             actions.append(UIAction(title: "PDF 与 Office 文档", image: icon("doc.richtext")) { [weak self] _ in
                 let office = ["doc", "docx", "xls", "xlsx", "ppt", "pptx"].compactMap { UTType(filenameExtension: $0) }
                 self?.pickFile([.pdf] + office)

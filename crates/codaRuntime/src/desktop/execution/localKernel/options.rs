@@ -46,10 +46,25 @@ fn choices<'a>(
         .collect()
 }
 
-fn menuEntry(choice: &AcpConfigChoice) -> coda_contracts::ClientKernelChoice {
+fn modalities(session: &Session<'_>, choice: &AcpConfigChoice) -> Option<(bool, bool)> {
+    match session.hub {
+        KernelHub::Codex(hub) => hub.botInputCapabilities(&choice.value),
+        KernelHub::Acp(hub) => {
+            let caps = hub.botInputCapabilities();
+            Some((caps.image, caps.audio))
+        }
+    }
+}
+
+fn menuEntry(
+    choice: &AcpConfigChoice,
+    supported: Option<(bool, bool)>,
+) -> coda_contracts::ClientKernelChoice {
     coda_contracts::ClientKernelChoice {
         key: hashToken(&choice.value),
         name: choice.name.clone(),
+        image: supported.map(|(image, _)| image),
+        audio: supported.map(|(_, audio)| audio),
     }
 }
 
@@ -71,8 +86,11 @@ fn nativeMenu(session: &Session<'_>, kernel: &str, options: &[AcpConfigOption]) 
         .find(|item| effort.is_some_and(|o| o.currentValue == item.value));
     let menu = coda_contracts::ClientKernelCatalog {
         kernel: kernel.to_owned(),
-        models: models.iter().map(|item| menuEntry(item)).collect(),
-        efforts: levels.iter().map(|item| menuEntry(item)).collect(),
+        models: models
+            .iter()
+            .map(|item| menuEntry(item, modalities(session, item)))
+            .collect(),
+        efforts: levels.iter().map(|item| menuEntry(item, None)).collect(),
         model: current.map(|item| hashToken(&item.value)),
         effort: level.map(|item| hashToken(&item.value)),
     };
@@ -122,7 +140,15 @@ impl LocalTurn<'_> {
                 let labels: Vec<_> = list
                     .iter()
                     .enumerate()
-                    .map(|(i, c)| format!("{}. {}", i + 1, c.name))
+                    .map(|(i, c)| {
+                        let label = match modalities(session, c) {
+                            Some((true, true)) => " · 图片和音频",
+                            Some((true, false)) => " · 图片",
+                            Some((false, true)) => " · 音频",
+                            _ => "",
+                        };
+                        format!("{}. {}{label}", i + 1, c.name)
+                    })
                     .collect();
                 let answer = self
                     .askNative(

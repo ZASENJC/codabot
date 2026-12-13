@@ -46,7 +46,7 @@ const clientBotSync = z.strictObject({
   changedKeys: z.array(z.string()), pendingKeys: z.array(z.string()),
 }).meta({ id: "ClientBotSync" });
 const clientKernelChoice = z.strictObject({
-  key: z.string(), name: z.string(),
+  key: z.string(), name: z.string(), image: z.boolean().optional(), audio: z.boolean().optional(),
 }).meta({ id: "ClientKernelChoice" });
 const clientKernelCatalog = z.strictObject({
   kernel: z.string(), models: z.array(clientKernelChoice), efforts: z.array(clientKernelChoice),
@@ -127,4 +127,5 @@ export type ClientReadState = z.infer<typeof clientReadState>;
 export type ClientModel = z.infer<typeof clientModel>;
 export type ClientBotRevision = z.infer<typeof clientBotRevision>;
 export type ClientBotSync = z.infer<typeof clientBotSync>;
+export type ClientKernelChoice = z.infer<typeof clientKernelChoice>;
 export type ClientKernelCatalog = z.infer<typeof clientKernelCatalog>;

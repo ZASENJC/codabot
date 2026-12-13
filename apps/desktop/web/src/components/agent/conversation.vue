@@ -897,10 +897,13 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
   if (localKernel && (goalRequest || resend || remoteRunning.value)) return toast.warning("请等当前回合结束或切回 Coda");
   if (localKernel && mentions.length) return toast.warning("外部内核不支持提及，请改用附件或切回 Coda");
   if (localKernel && attachments.length) {
+    const choice = nativeSelection.value.catalog?.models.find(m => m.key === requestedNative.kernelModel);
     let total = 0;
     for (const item of attachments) {
       const audio = item.mimeType.startsWith("audio/");
       if (item.mimeType.startsWith("video/")) return toast.warning("外部内核不支持视频附件，请切回 Coda");
+      if ((audio && choice?.audio === false) || (item.mimeType.startsWith("image/") && choice?.image === false))
+        return toast.warning("当前原生模型不支持此附件，请在内核菜单里选择其他模型");
       if (audio && localKernel === "codexCoda") return toast.warning("Codex 的 Coda 模型通道不支持音频，请换用支持音频的原生模型");
       const limit = audio ? (localKernel === "agy" ? 16 : 12) : item.mimeType.startsWith("image/") ? 16 : 10;
       const size = item.file?.size ?? 0;

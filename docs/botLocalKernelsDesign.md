@@ -9,7 +9,7 @@
 ## 原生模型与对话
 
 - Codex 原生与 Antigravity 默认沿用各自的原生模型。桌面在内核菜单进入原生模型，iOS 在主工作机单聊的模型菜单选择。选择「发送前选择」时，下一次发送先取得 CLI 会话实际提供的选项，由用户选定后再交接聊天和附件。选择模型本身不调用模型。Codex 的 Coda 通道继续使用 Coda 模型选择器。
-- [原生选项](../crates/codaRuntime/src/desktop/execution/localKernel/options.rs)通过 `kernelCatalog` 事件投影可用模型与当前模型的推理档位，数据结构见 [ClientKernelCatalog](../packages/contracts/src/clientPolicy.ts)。菜单只保存当前页面会话收到的显示名和不透明选项键。发起时的 `kernelModel` 与 `kernelEffort` 每次都与实时目录比对，失效则提示重选。权限档位由电脑单独确定，菜单不能下发任意配置。CLI 的配置和登录状态不会随历史同步。
+- [原生选项](../crates/codaRuntime/src/desktop/execution/localKernel/options.rs)通过 `kernelCatalog` 事件投影可用模型与当前模型的推理档位，数据结构见 [ClientKernelCatalog](../packages/contracts/src/clientPolicy.ts)。菜单只记录显示名、不透明选项键及图片和音频支持情况。两端按返回的选项提示能力，发送时由宿主再次核对。发起时的 `kernelModel` 与 `kernelEffort` 每次都与实时目录比对，失效则提示重选。权限档位由电脑单独确定，菜单不能下发任意配置。CLI 的配置和登录状态不会随历史同步。
 - [外部提问](../crates/codaRuntime/src/desktop/execution/localKernel/questions.rs)复用当前消息的提问卡，普通文本、单选和布尔字段逐项回答，取消不作为同意。遇到嵌套或不支持的表单，向 CLI 返回取消。消息上标出外部内核来源。Codex 的线程累计用量按成功保存的游标计算差值，agy 使用回合用量。没有可靠基数时不把旧线程累计量算作本次用量。
 
 ## 执行与授权
@@ -50,8 +50,10 @@
 | 输入 | Codex 原生 | Codex 使用 Coda 模型 | Antigravity |
 | --- | --- | --- | --- |
 | 图片 | 视觉模型的图片块 | 模型目录支持视觉时经模型桥发送 | ACP 声明支持图片时发送图片块 |
-| 音频 | 所选模型明确声明音频输入时直接发送，单个 12 MiB | 暂不支持 | ACP 声明支持音频时直接发送，单个 16 MiB |
+| 音频 | 所选模型明确声明音频输入时发送音频块，单个 12 MiB | 暂不支持 | ACP 声明支持音频时直接发送，单个 16 MiB |
 | 文本、代码、文档 | 文本直接解码，文档由本机引擎抽取正文后随文件名发送 | 同原生 Codex | 支持嵌入时使用 ACP 资源块，文档传原始字节，其他情况下发送正文 |
+
+Codex 原生通道发送 WAV 或 MP3。AIFF、FLAC、OGG、AAC、M4A 等容器先由[本机兼容处理](../crates/codaRuntime/src/desktop/execution/localKernel/audio.rs)按文件头识别，使用电脑已有的 FFmpeg 将第一条音轨转换为单声道 24 kHz PCM WAV，保留原件。转换只使用隔离临时目录中的文件，Unix 下目录创建时即限制为当前用户可访问，退出后清理。识别音频帧时跳过合法 ID3 标签，原始与交付内容分开累计大小。FFmpeg 不可用、转换失败或转换后超限时提示使用 WAV、MP3 或较短片段，不截短音频。Antigravity 仍接收原音频。
 
 单图上限 16 MiB，普通文件上限 10 MiB，解码或抽取后每份正文上限 512 KiB。音频不做语音转写，无法读取时给出错误。已上传的文件在草稿恢复时复用。原始附件按 Bot 引用保留在本机，使用 `codaUserMessage` 回放和重发。自动交接和查原话仅带名称，不再次发送历史附件字节。对方 CLI 的原生历史可能保存文件内容。
 

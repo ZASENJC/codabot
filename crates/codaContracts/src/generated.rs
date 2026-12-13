@@ -752,6 +752,10 @@ pub struct ClientKernelCatalog {
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct ClientKernelChoice {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub audio: ::std::option::Option<bool>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub image: ::std::option::Option<bool>,
     pub key: ::std::string::String,
     pub name: ::std::string::String,
 }

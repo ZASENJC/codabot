@@ -34,6 +34,7 @@ impl LocalTurn<'_> {
             .workspaceClient(&exec.workspace, &self.request.context);
         let files = Arc::new(Leases::open(&exec.workspace, client)?.scope("")?);
         let mut remaining = maxBatch;
+        let mut outbound = maxBatch;
         let mut output = Vec::with_capacity(items.len());
         for item in items {
             let name = item["name"].as_str().context("缺少文件名")?.to_owned();
@@ -94,6 +95,7 @@ impl LocalTurn<'_> {
             })?;
             ensure!(!bytes.is_empty(), "附件为空：{name}");
             remaining -= bytes.len();
+            let mut outgoingSize = bytes.len();
             let payload = if mimeType.starts_with("image/") {
                 AcpPromptAttachment::Image {
                     data: STANDARD.encode(bytes),
@@ -101,6 +103,18 @@ impl LocalTurn<'_> {
                     name: Some(name),
                 }
             } else if mimeType.starts_with("audio/") {
+                let (bytes, mimeType) = if self.kernel == "codex" {
+                    audio::codex(
+                        exec.host.dataDir(),
+                        bytes,
+                        limit.min(outbound),
+                        &self.signals.cancelled,
+                    )
+                    .await?
+                } else {
+                    (bytes, mimeType)
+                };
+                outgoingSize = bytes.len();
                 AcpPromptAttachment::Audio {
                     data: STANDARD.encode(bytes),
                     mimeType,
@@ -132,6 +146,7 @@ impl LocalTurn<'_> {
                             text.len() <= 512 * 1024,
                             "文件正文超过 512 KiB，请拆分后发送：{name}"
                         );
+                        outgoingSize = text.len();
                         (ResourceBody::Text(text), "text/plain".to_owned())
                     }
                 };
@@ -142,6 +157,9 @@ impl LocalTurn<'_> {
                     body,
                 }
             };
+            outbound = outbound
+                .checked_sub(outgoingSize)
+                .context("转换后的附件总计超过 20 MiB")?;
             output.push(payload);
         }
         Ok(output)

@@ -36,9 +36,10 @@ final class BotPage: ConversationPage {
         var catalog: ClientKernelCatalog?
         var model = ""
         var effort = ""
+        var selected: ClientKernelChoice? { catalog?.models.first { $0.key == model } }
         var title: String {
             if model == "ask" { return "发送前选择" }
-            return catalog?.models.first { $0.key == model }?.name ?? "原生模型"
+            return selected?.name ?? "原生模型"
         }
         var levels: [ClientKernelChoice] {
             guard let catalog, !model.isEmpty, model == catalog.model else { return [] }
@@ -218,6 +219,7 @@ final class BotPage: ConversationPage {
             }
         })
         showModelName()
+        configureAttachmentMenu()
     }
 
     private func showModelName() {
@@ -242,6 +244,7 @@ final class BotPage: ConversationPage {
                 }
                 nativeMenu[key] = selected
                 showModelName()
+                configureAttachmentMenu()
             }
         }
         let ask = option("发送前选择", "ask")
@@ -256,7 +259,16 @@ final class BotPage: ConversationPage {
         let models = menu.catalog?.models ?? []
         if !models.isEmpty {
             rows.append(UIMenu(title: kernel == "agy" ? "Antigravity" : "Codex", options: .displayInline,
-                               children: models.map { option($0.name, $0.key) }))
+                               children: models.map { model in
+                let choice = option(model.name, model.key)
+                switch (model.image, model.audio) {
+                case (true, true): choice.subtitle = "图片、音频和文本文件"
+                case (true, _): choice.subtitle = "图片和文本文件"
+                case (_, true): choice.subtitle = "音频和文本文件"
+                default: break
+                }
+                return choice
+            }))
         }
         return rows
     }
@@ -855,7 +867,8 @@ final class BotPage: ConversationPage {
             guard files.reduce(0, { $0 + $1.data.count }) <= 20 * mib else { showError(ServiceError("每条消息的附件合计不能超过 20 MiB")); return }
             for file in files {
                 let audio = file.mime.hasPrefix("audio/")
-                if file.mime.hasPrefix("video/") || (audio && selected == "codexCoda") {
+                if file.mime.hasPrefix("video/") || (audio && (selected == "codexCoda" || menu?.selected?.audio == false))
+                    || (file.mime.hasPrefix("image/") && menu?.selected?.image == false) {
                     showError(ServiceError("当前内核通道不支持这个媒体类型，请切换内核再发送"))
                     return
                 }
@@ -963,6 +976,7 @@ final class BotPage: ConversationPage {
                                selected == catalog.kernel {
                                 nativeMenu[catalogKey] = NativeMenu(catalog: catalog, model: catalog.model ?? "", effort: catalog.effort ?? "")
                                 showModelName()
+                                configureAttachmentMenu()
                             }
                             return
                         }
@@ -1092,9 +1106,14 @@ final class BotPage: ConversationPage {
         }
     }
 
-    private func configureAttachments() {
+    private func configureAttachmentMenu() {
         let remaining = max(0, Attachment.countLimit - files.count)
-        paperclip.menu = attachmentMenu(remaining: remaining, computer: api.device != nil && !room)
+        let supportsAudio = kernel != "codexCoda" && (!native || nativeMenu[menuKey]?.selected?.audio != false)
+        paperclip.menu = attachmentMenu(remaining: remaining, computer: api.device != nil && !room, audio: supportsAudio)
+    }
+
+    private func configureAttachments() {
+        configureAttachmentMenu()
         paperclip.accessibilityValue = "\(files.count) 个附件"
         attachmentStrip.display(files)
     }

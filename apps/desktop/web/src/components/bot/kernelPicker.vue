@@ -57,6 +57,8 @@
       <div v-else class="options" role="group" :aria-label="heading">
         <button v-for="option in options" :key="option.key" type="button" class="kernelRow" :aria-pressed="activeKey === option.key" :disabled="locked" @click="selectOption(option.key)">
           <span class="choiceText">{{ option.name }}</span>
+          <icon-photo v-if="option.image" class="mediaIcon" :size="15" role="img" aria-label="支持图片" />
+          <icon-wave-sine v-if="option.audio" class="mediaIcon" :size="16" role="img" aria-label="支持音频" />
           <icon-check v-if="activeKey === option.key" class="check" :size="17" aria-hidden="true" />
         </button>
       </div>
@@ -69,9 +71,10 @@
 import { computed, nextTick, ref, watch } from "vue";
 import {
   IconAdjustmentsHorizontal, IconCheck, IconChevronDown, IconChevronLeft, IconChevronRight,
-  IconCpu, IconLayersLinked, IconPlanet, IconSparkles, IconTerminal2,
+  IconCpu, IconLayersLinked, IconPhoto, IconPlanet, IconSparkles, IconTerminal2, IconWaveSine,
 } from "@tabler/icons-vue";
 import type { BotKernel } from "@coda/contracts/agent/types";
+import type { ClientKernelChoice } from "@coda/contracts/clientPolicy";
 import actionButton from "@/components/ui/actionButton.vue";
 import popoverPanel from "@/components/ui/popoverPanel.vue";
 import { saveSettings } from "@/stores/settings";
@@ -95,7 +98,7 @@ const panel = ref<HTMLDivElement>();
 type Page = "kernels" | "models" | "efforts";
 const page = ref<Page>("kernels");
 const native = computed(() => props.model === "codex" || props.model === "agy");
-const models = computed(() => [
+const models = computed<ClientKernelChoice[]>(() => [
   { key: "", name: "沿用内核当前模型" },
   { key: "ask", name: "发送前选择" },
   ...(selection.value.catalog?.models ?? []),
@@ -109,7 +112,7 @@ const activeKey = computed(() => (page.value === "models" ? selection.value.mode
 const heading = computed(() => ({ kernels: "对话内核", models: "原生模型", efforts: "推理强度" })[page.value]);
 const triggerLabel = computed(() => kernelLabels[props.model] + (native.value ? " · " + modelName.value : ""));
 const note = computed(() => {
-  if (page.value === "models") return "模型由本机 CLI 提供。选择「发送前选择」可在交接内容前查看最新列表。";
+  if (page.value === "models") return "图标标出图片和音频支持。「发送前选择」会从本机内核读取最新列表。";
   if (page.value === "efforts") return "按当前模型提供的档位选择。更换模型后会更新列表。";
   return "这个角色会记住选择。切换保留聊天记录，发送时再交接必要内容。";
 });
@@ -243,6 +246,7 @@ async function choose(id: BotKernel) {
       background: var(--uiFillDefault);
     }
     &[aria-pressed="true"] .mark { color: var(--uiAccent); background: var(--uiFillStrong); }
+    .mediaIcon { color: var(--uiTextSecondary); }
     .check { color: var(--uiAccent); }
     .choiceText {
       min-width: 0;
