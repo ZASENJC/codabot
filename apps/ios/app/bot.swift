@@ -322,19 +322,36 @@ final class BotPage: ConversationPage {
     }
 
     private func syncActions() -> [UIMenuElement] {
-        guard root?.continuity.ready == true else {
-            return [UIAction(title: "绑定主工作机", image: icon("desktopcomputer.and.arrow.down")) { [weak self] _ in
-                guard let self else { return }
-                root?.bindBot(from: self)
-            }]
-        }
-        return [
-            UIAction(title: "立即同步全部对话", image: icon("arrow.triangle.2.circlepath")) { [weak self] _ in self?.root?.continuity.refresh() },
-            UIAction(title: "解除绑定", image: icon("link.badge.minus")) { [weak self] _ in
-                guard let self else { return }
-                root?.continuity.forget(from: self)
+        guard let root else { return [] }
+        let sync = root.continuity
+        var rows: [UIMenuElement] = []
+        if sync.ready {
+            rows.append(UIAction(title: "立即同步全部对话", image: icon("arrow.triangle.2.circlepath")) { [weak root] _ in
+                root?.continuity.refresh()
+            })
+        } else {
+            if sync.primaryDevice != nil {
+                let title = sync.bound ? "重试对话同步" : root.remote == nil ? "重新连接主工作机" : "选择主工作机连接"
+                rows.append(UIAction(title: title, image: icon("arrow.clockwise")) { [weak self] _ in
+                    guard let self else { return }
+                    self.root?.resumePrimary(from: self)
+                })
             }
-        ]
+            if sync.primaryDevice == nil || root.remote != nil {
+                let title = sync.bound ? "重新申请授权" : sync.primaryDevice != nil ? "改绑当前电脑" : "绑定主工作机"
+                rows.append(UIAction(title: title, image: icon("desktopcomputer.and.arrow.down")) { [weak self] _ in
+                    guard let self else { return }
+                    self.root?.bindBot(from: self)
+                })
+            }
+        }
+        if sync.primaryDevice != nil {
+            rows.append(UIAction(title: "解除主工作机绑定", image: icon("link.badge.minus"), attributes: .destructive) { [weak self, weak root] _ in
+                guard let self, let root else { return }
+                root.continuity.forget(from: self) { [weak root] in root?.pauseReconnect() }
+            })
+        }
+        return rows
     }
 
     private func settings() {

@@ -66,6 +66,8 @@
 
 [账号入口](./src/routes/account.rs)只在有效登录状态下认领对话，见[登录处理](../../docs/botContinuity.md#登录处理)。
 
+[本机连接状态](./src/routes/connection/mod.rs)向手机提供已登录账号的主工作机标识，[手机接力](./src/mobile/companion.rs)在解除本机绑定时单独核对原目标，见[离线和手动断开](../../docs/botContinuity.md#离线和手动断开)。
+
 [对话合并](./src/continuity/)处理可见消息和附件，与列表共用[旧会话候选](./src/desktop/reads/bots.rs)，支持[原件补传](../../docs/botContinuity.md#存量对话与附件)，按已确认的前缀传增量，冲突或重发时核对完整视图。[消息删除](./src/history/work/delete.rs)一并处理显示行及原始标识，保留相邻回复边界。[手机](./src/mobile/companion.rs)与[电脑](./src/routes/harnessRelay/bot.rs)复用设备证明而分开授权，签名回合的停止及撤权由[回合管理](./src/turn/mod.rs)核对来源，边界见[主工作机](../../docs/botContinuity.md)。
 
 [Harness 工程工具](./src/registry/operations/harness.rs)供单聊与对外 MCP 共用。[工程范围与分页](./src/routes/harnessGit/project.rs)和[原生 Git 读取](./src/routes/harnessGit.rs)见[本机工程](../../docs/botLocalKernelsDesign.md#harness-本机工程)。

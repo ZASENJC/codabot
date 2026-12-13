@@ -46,11 +46,16 @@ struct Connection<'a> {
 
 impl Connection<'_> {
     async fn check(&self) -> Result<(), TurnError> {
+        self.checkAccount().await?;
+        if self.host.remoteClient.statusPayload()["deviceId"] != self.target {
+            return Err(changed());
+        }
+        Ok(())
+    }
+
+    async fn checkAccount(&self) -> Result<(), TurnError> {
         let client = &self.host.remoteClient;
-        if !self.host.lifecycle.acceptingWork()
-            || client.isSwitching()
-            || client.statusPayload()["deviceId"] != self.target
-        {
+        if !self.host.lifecycle.acceptingWork() || client.isSwitching() {
             return Err(changed());
         }
         client
@@ -176,19 +181,29 @@ impl MobileHost {
         } else {
             None
         };
-        connection.check().await?;
+        // 仅原生手机可在离线时解除自己的既有绑定。不能在此路径切换目标、批准设备或请求电脑。
+        let forget = path == "/api/bot/relay/pair" && value["forget"] == true;
+        if forget {
+            if value.as_object().is_none_or(|obj| obj.len() != 1) {
+                return Err(TurnError::bad("解除绑定参数无效"));
+            }
+            connection.checkAccount().await?;
+        } else {
+            connection.check().await?;
+        }
         let bound = match store.read("primary", 1024) {
             Ok(bytes) => bytes == target.as_bytes(),
             Err(err) if err.code() == "ENOENT" => false,
             Err(err) => return Err(crate::turnError::turnError(err)),
         };
         if path == "/api/bot/relay/pair" {
-            if value["forget"] == true {
-                if bound {
-                    store
-                        .remove("primary", false)
-                        .map_err(crate::turnError::turnError)?;
+            if forget {
+                if !bound {
+                    return Err(changed());
                 }
+                store
+                    .remove("primary", false)
+                    .map_err(crate::turnError::turnError)?;
                 self.companion.clear();
                 return Ok(reply(json!({"status":"unbound"})));
             }

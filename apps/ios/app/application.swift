@@ -150,32 +150,80 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
         continuity.request(api, from: page, host: computer.text("name", "电脑"))
     }
 
-    @objc private func refreshConnection() {
+    func pauseReconnect() {
         connectionRefresh?.cancel()
-        connectionRefresh = Task {
+        connectionRefresh = nil
+    }
+
+    @objc fileprivate func refreshConnection() {
+        pauseReconnect()
+        connectionRefresh = Task { [weak self] in
             let api = API()
-            guard var status = try? await api.json(.connectionConnection), !Task.isCancelled else { return }
-            if let primary = status.text("botPrimaryDevice").nilIfEmpty, status.text("mode") == "local" {
-                do {
-                    _ = try await api.json(.connectionConnect, ["deviceId": primary])
-                    status = try await api.json(.connectionConnection)
-                    try api.validate()
-                    guard status.text("deviceId") == primary else { return }
-                } catch {
-                    // 不打断本机聊天，不覆盖手动断开。下次尝试从当前账号重读绑定。
-                    try? await Task.sleep(for: .seconds(45))
-                    if !Task.isCancelled && UIApplication.shared.applicationState == .active { refreshConnection() }
+            while !Task.isCancelled {
+                guard let status = try? await api.json(.connectionConnection), !Task.isCancelled else { return }
+                guard let primary = status.text("botPrimaryDevice").nilIfEmpty,
+                      status.text("mode") == "local", !status.flag("manualDisconnect") else {
+                    self?.applyConnection(status)
                     return
                 }
+                self?.applyConnection(status)
+                do {
+                    try await self?.connectPrimary(primary, using: api)
+                    return
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    // 电脑未上线时不打断本机对话，下一轮先重新读取同账号绑定和手动断开状态。
+                    try? await Task.sleep(for: .seconds(45))
+                    guard UIApplication.shared.applicationState == .active else { return }
+                }
             }
-            let value = status.text("kind") == "relay" ? status : [:]
-            if value.text("deviceId") != computer.text("deviceId") {
-                switchComputer(value)
-            } else {
-                computer = value
-                computerBot?.updateLocation()
-                continuity.connect(remote)
+        }
+    }
+
+    private func connectPrimary(_ primary: String, using api: API) async throws {
+        try api.validate()
+        guard continuity.primaryDevice == primary, remote == nil else { throw CancellationError() }
+        _ = try await api.json(.connectionConnect, ["deviceId": primary])
+        let state = try await api.json(.connectionConnection)
+        try api.validate()
+        guard state.text("deviceId") == primary, state.text("kind") == "relay",
+              state.text("botPrimaryDevice") == primary else { throw ServiceError("主工作机已变化，请重新选择") }
+        applyConnection(state)
+    }
+
+    func resumePrimary(from page: UIViewController) {
+        guard let primary = continuity.primaryDevice else { return }
+        if remote?.device == primary {
+            continuity.refresh()
+        } else if remote != nil {
+            selectComputer(from: page) {}
+        } else {
+            pauseReconnect()
+            connectionRefresh = page.performTask { [weak self] in
+                guard let self else { return }
+                let api = API()
+                let current = try await api.json(.connectionConnection)
+                guard current.text("botPrimaryDevice") == primary, current.text("mode") == "local" else {
+                    applyConnection(current)
+                    return
+                }
+                do { try await connectPrimary(primary, using: api) }
+                catch {
+                    if !Task.isCancelled { refreshConnection() }
+                    throw error
+                }
             }
+        }
+    }
+
+    private func applyConnection(_ status: Record) {
+        let value = status.text("kind") == "relay" ? status : [:]
+        if value.text("deviceId") != computer.text("deviceId") {
+            switchComputer(status, fromRefresh: true)
+        } else {
+            computer = value
+            computerBot?.updateLocation()
+            continuity.connect(remote, status: status)
         }
     }
 
@@ -270,13 +318,13 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
         presenter.sheet(picker)
     }
 
-    func switchComputer(_ device: Record) {
+    func switchComputer(_ device: Record, fromRefresh: Bool = false) {
         handoff?.cancel()
         openingModule?.cancel()
         Native.disconnect()
-        computer = device
-        continuity.connect(remote)
-        connectionRefresh?.cancel()
+        computer = device.text("kind") == "relay" ? device : [:]
+        continuity.connect(remote, status: device)
+        if !fromRefresh { pauseReconnect() }
         if selectedIndex != 0 { selectedIndex = 0 }
         if computerBot != nil {
             showBot(botPage)
@@ -361,8 +409,10 @@ final class DevicePage: ListPage {
                 let available = target.flag("online") && target.flag("enabled")
                 let status = !target.flag("enabled") ? "电脑未开启接力" : target.flag("online") ? "在线" : "离线"
                 let name = target.text("name", "电脑")
-                if !available { return Item(name, status, symbol: "desktopcomputer") }
-                return Item(name, target.flag("primary") ? "主力机 · 在线" : status, symbol: "desktopcomputer") { [weak self] in
+                let isBotHost = root.continuity.primaryDevice == target.text("deviceId")
+                let subtitle = isBotHost ? "Bot 主工作机 · " + status : target.flag("primary") ? "主力机 · " + status : status
+                if !available { return Item(name, subtitle, symbol: "desktopcomputer") }
+                return Item(name, subtitle, symbol: "desktopcomputer") { [weak self] in
                     self?.connect(target.text("deviceId"))
                 }
             }
@@ -378,19 +428,24 @@ final class DevicePage: ListPage {
     private func connect(_ id: String?) {
         guard !connecting, let root else { return }
         connecting = true
+        root.pauseReconnect()
         isModalInPresentation = true
         tableView.isUserInteractionEnabled = false
         navigationItem.leftBarButtonItem?.isEnabled = false
         navigationItem.prompt = id == nil ? "正在断开…" : "正在连接…"
         performTask { [self] in
+            let api = API()
+            var applied = false
             defer {
+                if !applied, (try? api.validate()) != nil, UIApplication.shared.applicationState == .active {
+                    root.refreshConnection()
+                }
                 connecting = false
                 isModalInPresentation = false
                 tableView.isUserInteractionEnabled = true
                 navigationItem.leftBarButtonItem?.isEnabled = true
                 navigationItem.prompt = nil
             }
-            let api = API()
             if let id {
                 _ = try await api.json(.connectionConnect, ["deviceId": id])
                 let state = try await api.json(.connectionConnection)
@@ -400,8 +455,9 @@ final class DevicePage: ListPage {
                 root.switchComputer(state)
             } else {
                 _ = try await api.json(.connectionDisconnect, [:])
-                root.switchComputer([:])
+                root.switchComputer(try await api.json(.connectionConnection))
             }
+            applied = true
             dismiss(animated: true) { [completion] in if id != nil { completion() } }
         }
     }

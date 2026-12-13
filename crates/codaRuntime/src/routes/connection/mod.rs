@@ -147,8 +147,8 @@ pub(super) async fn handle(
         Op::Connection => {
             requireLocalConnectionAccess(caller, false)?;
             let mut status = client.statusPayload();
+            // 手动暂停连接时仍需在本机查看和解除绑定。接力来源、配对设备和工具不能读取。
             if control.desktopHost.isMobile() && caller.localOwner && !caller.agentOperation
-                && status["mode"] == "local" && status["manualDisconnect"] != true
                 && let Some(account) = &client.account
                 && let Ok(view) = account.currentAccount().await
                 && let Some(snapshot) = view.snapshot
