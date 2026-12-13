@@ -524,7 +524,6 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         closeExpiredQuestion()
         rendering?.cancel()
         rendering = nil
-        if !lines.isEmpty { table.backgroundView = nil }
         let nearEnd = table.contentOffset.y + table.bounds.height >= table.contentSize.height - 70
         let follow = toBottom || (nearEnd && !table.isDragging && !table.isDecelerating)
         let previous = displayed

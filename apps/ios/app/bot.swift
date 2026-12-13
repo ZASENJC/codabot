@@ -11,6 +11,7 @@ final class BotPage: ConversationPage {
     private var files: [Attachment] = []
     private var importing = false
     private var syncPending = false
+    private weak var welcome: Welcome?
     private weak var attachmentPicker: UIViewController?
     private var queued: [String: Task<Void, Never>] = [:]
     private var restoring: Task<Void, Never>?
@@ -84,7 +85,7 @@ final class BotPage: ConversationPage {
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (page: BotPage, _: UITraitCollection) in
             page.updateLocation()
             page.updatePrompt()
-            if page.table.backgroundView is Welcome { page.showWelcome() }
+            if page.welcome != nil { page.showWelcome() }
         }
         paperclip = addTool("plus", "附件", leading: true) {}
         paperclip.showsMenuAsPrimaryAction = true
@@ -319,7 +320,7 @@ final class BotPage: ConversationPage {
         configureAttachments()
         UserDefaults.standard.set(currentFile, forKey: selectionKey)
         avatar = bot.text("avatar", "codaAvatar")
-        table.backgroundView = nil
+        hideWelcome()
         lines = []
         modelId = ""
         modelButton.setTitle(room ? "群成员" : "选择模型", for: .normal)
@@ -383,15 +384,41 @@ final class BotPage: ConversationPage {
         placeholder.text = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? "消息" : prompt
     }
 
+    private func hideWelcome() {
+        welcome?.removeFromSuperview()
+        table.isHidden = false
+    }
+
+    override func render(_ toBottom: Bool = false) {
+        if !lines.isEmpty && welcome != nil { hideWelcome() }
+        super.render(toBottom)
+    }
+
     private func showWelcome() {
+        hideWelcome()
         let token = generation
-        table.backgroundView = Welcome(bot: current, portraits: portraits) { [weak self] prompt in
+        let page = Welcome(bot: current, portraits: portraits) { [weak self] prompt in
             guard let self, token == generation, canWrite, !busy, !posting, dictation == nil else { return }
-            if field.text.isEmpty { field.text = prompt }
-            else { field.insertText(prompt) }
-            textViewDidChange(field)
             field.becomeFirstResponder()
+            let text = (field.text ?? "") as NSString
+            let range = field.selectedRange
+            if range.location <= text.length, NSMaxRange(range) <= text.length {
+                let before = text.substring(to: range.location).last
+                let after = text.substring(from: NSMaxRange(range)).first
+                field.insertText((before?.isWhitespace == false ? "\n" : "") + prompt
+                                 + (after?.isWhitespace == false ? "\n" : ""))
+            } else { field.insertText(prompt) }
+            textViewDidChange(field)
         }
+        // 空表的背景既会被滚动手势拦截，也不会进入 VoiceOver 的单元格列表。
+        table.isHidden = true
+        page.translatesAutoresizingMaskIntoConstraints = false
+        view.insertSubview(page, aboveSubview: table)
+        NSLayoutConstraint.activate([
+            page.leadingAnchor.constraint(equalTo: table.leadingAnchor), page.trailingAnchor.constraint(equalTo: table.trailingAnchor),
+            page.topAnchor.constraint(equalTo: table.topAnchor), page.bottomAnchor.constraint(equalTo: table.bottomAnchor)
+        ])
+        welcome = page
     }
 
     private func applyHistory(_ session: Record) {
