@@ -270,17 +270,27 @@ impl LocalTurn<'_> {
         self.tx.send(tool("running")).await?;
         let allow = p.options.iter().find(|o| o.kind == "allow_once");
         let mut optionId = None;
+        let mut denied = true;
         if let (Some(channel), Some(once)) = (native.question, allow) {
             let question = json!({"title":"外部内核请求授权","question":format!("{}\n{}",p.toolName,p.title),"options":["允许一次","拒绝"],"permission":true,"relayOnce":true,"toolArgs":crate::approval::redactSecrets(&p.args)});
             let (answer, _) = channel
                 .askOwner(&id, question, &self.signals.cancelled)
                 .await
                 .map_err(|e| anyhow!(e))?;
-            if answer["answer"] == "允许一次" && answer["skipped"] != true {
-                optionId = Some(once.optionId.clone());
+            if answer["skipped"] != true {
+                if answer["answer"] == "允许一次" {
+                    denied = false;
+                    optionId = Some(once.optionId.clone());
+                } else if answer["answer"] == "拒绝" {
+                    optionId = p
+                        .options
+                        .iter()
+                        .find(|o| o.kind == "reject_once")
+                        .map(|o| o.optionId.clone());
+                }
             }
         }
-        let denied = optionId.is_none();
+        let cancelled = optionId.is_none();
         native
             .hub
             .replyPermission(
@@ -288,7 +298,7 @@ impl LocalTurn<'_> {
                 AcpPermissionReplyRequest {
                     requestId: p.requestId,
                     optionId,
-                    cancelled: Some(denied),
+                    cancelled: Some(cancelled),
                 },
             )
             .map_err(external)?;

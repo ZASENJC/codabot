@@ -2238,6 +2238,11 @@ impl CodexHub {
         }
     }
 
+    fn hasBotGrant(&self, sessionId: &str) -> bool {
+        let grant = self.sessions.lock().get(sessionId).and_then(|s| s.toolkitGrant.clone());
+        grant.is_some_and(|id| self.injector.lock().as_ref().is_some_and(|inj| inj.hasBotGrant(&id)))
+    }
+
     fn isSessionTainted(&self, sessionId: &str) -> bool {
         let grant = self
             .sessions
@@ -2846,7 +2851,10 @@ impl CodexHub {
         match method {
             "item/commandExecution/requestApproval"
             | "item/fileChange/requestApproval"
-            | "item/permissions/requestApproval" => {
+            | "item/permissions/requestApproval"
+            | "mcpServer/elicitation/request"
+                if method != "mcpServer/elicitation/request"
+                    || (super::mapper::botModuleApproval(params) && self.hasBotGrant(&sessionId)) => {
                 let tainted = self.isSessionTainted(&sessionId);
                 let itemId = params["itemId"].as_str().unwrap_or("");
                 let existingTool = (!itemId.is_empty()).then(|| {

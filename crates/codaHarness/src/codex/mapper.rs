@@ -101,6 +101,7 @@ pub struct CodexQuestionMeta {
 
 #[derive(Clone, Debug)]
 pub enum CodexApprovalKind {
+    BotModule,
     CommandExecution,
     FileChange,
     Permissions { requested: Value },
@@ -1146,6 +1147,19 @@ pub fn replayTurns(turns: &[Value]) -> Vec<AcpMessage> {
 
 // ---------- 审批、提问、计划、用量、技能与额度映射 ----------
 
+/// 仅处理 Codex 明确标注的 Bot 工具调用批准。普通 MCP 表单、登录与 URL 挑战不能变成许可。
+pub(super) fn botModuleApproval(params: &Value) -> bool {
+    matches!(
+        (params["serverName"].as_str(), params["_meta"]["tool_name"].as_str()),
+        (Some("coda-recall"), Some("readConversation" | "recallMemory"))
+            | (Some("coda-actions"), Some("findCodaTools" | "callCodaTool"))
+    ) && params["_meta"]["codex_approval_kind"] == "mcp_tool_call"
+        && matches!(
+            params["mode"].as_str(),
+            Some("form" | "openai/form" | "openaiForm")
+        )
+}
+
 pub fn parseApprovalRequest(
     method: &str,
     params: &Value,
@@ -1156,6 +1170,52 @@ pub fn parseApprovalRequest(
 ) -> Option<(AcpPermissionRequest, CodexApprovalKind)> {
     let mut options = Vec::new();
     match method {
+        "mcpServer/elicitation/request" if botModuleApproval(params) => {
+            let meta = &params["_meta"];
+            let server = params["serverName"].as_str()?;
+            let name = meta["tool_name"].as_str().unwrap_or("MCP");
+            let title = match name {
+                "readConversation" => "查阅当前单聊记录",
+                "recallMemory" => "检索已授权的记忆",
+                "findCodaTools" => "查询当前角色的工具目录",
+                "callCodaTool" => "向 Coda 提交模块操作，仍需通过工具审查",
+                _ => "请检查本次模块工具调用",
+            };
+            let args = match &meta["tool_params"] {
+                Value::Object(_) => meta["tool_params"].clone(),
+                Value::String(s) => serde_json::from_str::<Value>(s)
+                    .ok()
+                    .filter(Value::is_object)
+                    .unwrap_or_default(),
+                _ => Value::Null,
+            };
+            Some((
+                AcpPermissionRequest {
+                    requestId: requestId.to_owned(),
+                    sessionId: sessionId.to_owned(),
+                    toolCallId: params["itemId"].as_str().unwrap_or(requestId).to_owned(),
+                    toolName: format!("{server} · {name}"),
+                    title: title.into(),
+                    kind: "other".into(),
+                    args,
+                    diffs: Vec::new(),
+                    options: vec![
+                        AcpPermissionOption {
+                            optionId: "accept".into(),
+                            name: "允许一次".into(),
+                            kind: "allow_once".into(),
+                        },
+                        AcpPermissionOption {
+                            optionId: "decline".into(),
+                            name: "拒绝".into(),
+                            kind: "reject_once".into(),
+                        },
+                    ],
+                    tainted,
+                },
+                CodexApprovalKind::BotModule,
+            ))
+        }
         "item/commandExecution/requestApproval" => {
             let itemId = params["itemId"].as_str().unwrap_or("").to_owned();
             let command = params["command"]
@@ -1291,6 +1351,13 @@ pub fn parseApprovalRequest(
 
 pub fn buildApprovalReply(kind: &CodexApprovalKind, optionId: Option<&str>, cancelled: bool) -> Value {
     match kind {
+        CodexApprovalKind::BotModule => {
+            if !cancelled && optionId == Some("accept") {
+                json!({"action":"accept","content":{}})
+            } else {
+                json!({"action":if cancelled{"cancel"}else{"decline"},"content":null})
+            }
+        }
         CodexApprovalKind::CommandExecution | CodexApprovalKind::FileChange => {
             let decision = if cancelled {
                 "cancel"

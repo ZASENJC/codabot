@@ -70,6 +70,7 @@ impl Actions {
             "超出查询范围"
         );
         let mut found = vec![];
+        let mut single = None;
         for item in self.catalog.tools.iterDescriptors() {
             let name = item["name"].as_str().unwrap_or_default();
             if !exact.is_empty() {
@@ -88,9 +89,13 @@ impl Actions {
             {
                 continue;
             }
+            single = Some(item);
             found.push(json!({"name":name,"module":group,"label":label,"summary":description.chars().take(100).collect::<String>()}));
         }
         let count = found.len();
+        if count == 1 && start == 0 && !query.is_empty() {
+            return Ok(json!({"total":1,"tool":single}));
+        }
         input = json!({"total":count,"tools":found.into_iter().skip(start).take(20).collect::<Vec<_>>()});
         if start + 20 < count {
             input["nextOffset"] = json!(start + 20);
@@ -186,7 +191,7 @@ impl Actions {
 
 impl ToolSource for Actions {
     fn instructions(&self) -> Option<String> {
-        Some("Coda 模块功能：先用 findCodaTools 按关键词或模块查找，再传 name 查询单个工具的参数定义，最后用 callCodaTool 调用。不得代替主人回答授权，操作失败时先核对执行结果。".into())
+        Some("Coda 模块功能：用 findCodaTools 查找。唯一匹配已包含参数定义，可直接用 callCodaTool。若匹配多个，用 name 取选中工具的参数。不得代替主人回答授权，操作失败时先核对执行结果。".into())
     }
     fn listTools(&self, _: CallContext) -> SourceFuture<'_, ListToolsResult> {
         Box::pin(async move {
@@ -202,10 +207,10 @@ impl ToolSource for Actions {
                 tools: vec![
                     spec(
                         "findCodaTools",
-                        "搜索当前 Bot 可用的工具和模块，query 支持 work、harness、science、news、app、bot 或关键词。用 name 读取完整参数。",
+                        "搜索当前 Bot 可用的工具和模块，query 支持 work、harness、science、news、app、bot 或关键词。唯一匹配时直接返回完整参数，也可指定 name。",
                         json!({"name":{"type":"string"},"query":{"type":"string"},"offset":{"type":"integer","minimum":0}}),
                         vec![],
-                    ),
+                    ).with_annotations(rmcp::model::ToolAnnotations::new().read_only(true).open_world(false)),
                     spec(
                         "callCodaTool",
                         "按工具名和已查询的参数调用 Coda 模块，调用遵守本轮授权。",

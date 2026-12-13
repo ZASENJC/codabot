@@ -31,7 +31,8 @@
 ## 模块调用
 
 - 首次确认包含附件和模块结果，桌面与每台已绑定的 iOS 设备分别记住，旧授权需补充确认。宿主为 `coda-recall` 和 `coda-actions` 分配独立短期令牌，不能相互代用。两者都在回合结束、停止或撤权时失效。
-- 内置内核依旧通过 `loadTools` 展开工具。外部内核用 [`findCodaTools`](../crates/codaRuntime/src/desktop/execution/localKernel/actions.rs) 检索当前角色可用的工具，按名称取得完整参数，再用 `callCodaTool` 调用。只发送匹配的说明，每页 20 个。复用[同一份注册](../crates/codaRuntime/src/desktop/catalog.rs)、参数校验、逐次审查、取消和结果脱敏。不同入口不共享批准凭证。
+- 内置内核依旧通过 `loadTools` 展开工具。外部内核用 [`findCodaTools`](../crates/codaRuntime/src/desktop/execution/localKernel/actions.rs) 检索当前角色可用的工具，按名称取得完整参数，再用 `callCodaTool` 调用。只发送匹配的说明，每页 20 个。只有一个匹配时直接提供它的参数，减少一次额外查询。回忆和目录查询在 MCP 声明中标为只读，操作入口不做这一声明。复用[同一份注册](../crates/codaRuntime/src/desktop/catalog.rs)、参数校验、逐次审查、取消和结果脱敏。不同入口不共享批准凭证。
+- Codex 对这两项内部服务发起的工具审批先核对当前线程的有效 Bot 注入授权、服务和工具名，再按协议中的 `codex_approval_kind` 判定，单独映射到允许一次或拒绝。不能用普通提问、空表单或登录请求替代授权，也不回传会话级常允。
 - Work 工程、协作空间、文档和画布，Harness 已绑定的远程工具，Science 学术研究及 [News](./newsDesign.md) 阅读操作按真实装配情况出现。需要页面的工具须有对应的页面桥。仅限本机的远程工具和桌面批准仍由电脑处理。已删除模块、未绑定插件、未启用功能不因切换内核而恢复。不会转接对外 MCP、权限连接器、Bot 历史管理和记忆写入工具。
 - 可能产生外部副作用的 Coda 工具，先在当前用户消息后持久化参数指纹与开始标记，执行器返回且许可有效后才登记回执。中断或结果未知时沿用[会话核对](./sessionGoalDesign.md)，未确认前禁止继续派发。该约束不覆盖 CLI 自行运行的原生命令。
 

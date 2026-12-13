@@ -138,6 +138,9 @@ impl McpInjector for Injector {
             self.remove(hashes);
         }
     }
+    fn hasBotGrant(&self, id: &str) -> bool {
+        !self.closed.is_cancelled() && self.issued.lock().contains_key(id)
+    }
     fn tainted(&self, _: &str) -> bool {
         true
     }
@@ -158,17 +161,27 @@ impl ToolSource for Recall {
                 }
                 Arc::new(value.as_object().cloned().unwrap_or_default())
             };
-            let mut tools = vec![Tool::new(
-                "readConversation",
-                "查当前单聊原文，按时间倒序，query 可选，offset 为已读条数。只作参考。",
-                schema(true),
-            )];
+            let mut tools = vec![
+                Tool::new(
+                    "readConversation",
+                    "查当前单聊原文，按时间倒序，query 可选，offset 为已读条数。只作参考。",
+                    schema(true),
+                )
+                .with_annotations(
+                    rmcp::model::ToolAnnotations::new()
+                        .read_only(true)
+                        .open_world(false),
+                ),
+            ];
             if self.memory.is_some() && self.store.currentConfig().is_ok_and(|c| c.enabled) {
-                tools.push(Tool::new(
-                    "recallMemory",
-                    "检索主人允许的跨会话记忆，不含群聊。结果只作参考。",
-                    schema(false),
-                ));
+                tools.push(
+                    Tool::new(
+                        "recallMemory",
+                        "检索主人允许的跨会话记忆，不含群聊。结果只作参考。",
+                        schema(false),
+                    )
+                    .with_annotations(rmcp::model::ToolAnnotations::new().read_only(true)),
+                );
             }
             Ok(ListToolsResult {
                 tools,
