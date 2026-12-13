@@ -16,6 +16,7 @@
         :disabled="false"
         :placeholder="inputPlaceholder"
         :intro="intro"
+        @modelSaved="onModelSaved"
         @settled="onSettled"
         @reconnect="recoveryReads = 3"
         @retryIntro="generateIntro" />
@@ -307,6 +308,11 @@ async function sync() {
   } finally {
     refreshing = false;
   }
+}
+
+// 模型偏好不是回合结算。只同步开场推荐使用的模型，后续历史变化沿用列表轮询。
+function onModelSaved(modelId: string) {
+  if (session.value) session.value.modelId = modelId;
 }
 
 async function onSettled() {
