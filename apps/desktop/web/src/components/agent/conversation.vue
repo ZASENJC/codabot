@@ -17,6 +17,7 @@
       :isSubAgent="Boolean(initialSession?.parentFile)"
       :voiceActive="voiceActive"
       :intro="intro"
+      :botFile="scope.kind === 'bot' ? sessionFile : undefined"
       :bottomInset="scope.kind === 'bot' ? dockHeight : 0"
       @fillPrompt="input?.fillPrompt($event)"
       @sendPrompt="sendPrompt"
@@ -111,7 +112,7 @@
         @submit="submitMessage"
         @stop="stopMessage('user')"
         @openKeyboard="!editingId && list?.scrollToBottom()">
-        <kernelPicker v-if="kernelKey" v-model:saving="switchingKernel" :model="kernel" :file="kernelKey" :disabled="locked || remoteRunning || busy || goalMode || hasActiveGoal || modelSaving" />
+        <kernelPicker v-if="kernelKey" v-model:saving="switchingKernel" v-model:selection="nativeSelection" :model="kernel" :file="kernelKey" :disabled="locked || remoteRunning || busy || goalMode || hasActiveGoal || modelSaving" />
       </messageInput>
     </div>
     <goalStartDialog
@@ -126,6 +127,7 @@
 <script setup lang="ts">
 import { settings } from "@/stores/settings";
 import kernelPicker from "@/components/bot/kernelPicker.vue";
+import { useNativeSelection } from "@/components/bot/kernelMenu";
 import { clientApi } from "@coda/contracts/clientApi";
 import spinnerIcon from "@/components/ui/spinnerIcon.vue";
 import actionButton from "@/components/ui/actionButton.vue";
@@ -179,6 +181,8 @@ const kernel = computed<"codacli" | "codex" | "codexCoda" | "agy">(() => {
   return kernelKey.value && (id === "codex" || id === "codexCoda" || id === "agy") ? id : "codacli";
 });
 const externalKernel = computed(() => kernelKey.value && kernel.value !== "codacli" ? kernel.value : undefined);
+const nativeSession = computed(() => kernelKey.value && (props.initialSession?.historyId ?? kernelKey.value));
+const { selection: nativeSelection, input: nativeInput, receive: receiveCatalog } = useNativeSelection(nativeSession, kernel);
 const createCanvasContext = inject<(() => CanvasContext | undefined) | undefined>("canvas", undefined);
 // 正在生成的回复与排队中的追加没有稳定 ID，在页面里另行分配。
 function normalizeSessionMessage(message: AgentMessage): AgentMessage {
@@ -883,6 +887,8 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
     return;
   }
   const localKernel = externalKernel.value;
+  const nativeOwner = nativeSession.value;
+  const requestedNative = nativeInput.value;
   if (localKernel && (goalRequest || resend || remoteRunning.value)) return toast.warning("请等当前回合结束或切回 Coda");
   if (localKernel && mentions.length) return toast.warning("外部内核不支持提及，请改用附件或切回 Coda");
   if (localKernel && attachments.length) {
@@ -914,7 +920,7 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
   busy.value = true;
   compacting.value = false;
   const now = new Date().toISOString();
-  const reply = reactive<AgentMessage>({ id: crypto.randomUUID(), role: "assistant", content: "", parts: [], streaming: true, at: now });
+  const reply = reactive<AgentMessage>({ id: crypto.randomUUID(), role: "assistant", kernel: localKernel, content: "", parts: [], streaming: true, at: now });
   const userMessage = resend?.message ?? (hasUserBubble ? reactive<AgentMessage>({ id: crypto.randomUUID(), role: "user", content: prompt, attachments, mentions, at: now }) : undefined);
   let ownsStream = !remoteRunning.value;
   let forwarded = false;
@@ -961,7 +967,7 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
         prompt, mentions, attachments: attachments.map(({ name, path, mimeType }) => ({ name, path, mimeType })),
         ...(scope.kind === "bot"
           ? {
-            clientRequestId, localKernel,
+            clientRequestId, localKernel, ...requestedNative,
             ...(goalRequest ? { goal: goalRequest } : {}),
           }
           : {
@@ -979,6 +985,10 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
       signal: requestController.signal,
     });
     for await (const event of readAgentEvents(response, requestController.signal)) {
+      if (event.type === "kernelCatalog") {
+        if (nativeOwner && nativeOwner === nativeSession.value && event.kernel === localKernel) receiveCatalog(event);
+        continue;
+      }
       if (resend && !resend.accepted && (event.type === "session" || event.type === "accepted" || event.type === "userMessage")) {
         resend.accepted = true;
         resend.started();

@@ -78,6 +78,8 @@ pub fn codexAuthMethods() -> Vec<AcpAuthMethod> {
 
 #[derive(Clone, Debug)]
 pub struct NativeModelEntry {
+    /// model/list 的实时条目，与仅在配置里出现的历史兼容项区分。
+    pub(crate) listed: bool,
     pub id: String,
     pub model: String,
     pub displayName: String,
@@ -167,6 +169,7 @@ pub fn parseModelList(resp: &Value, config: &Value) -> Vec<NativeModelEntry> {
             .as_array()
             .is_none_or(|arr| arr.iter().any(|v| v == "image"));
         out.push(NativeModelEntry {
+            listed: true,
             id,
             model: model.to_owned(),
             displayName,
@@ -191,6 +194,7 @@ pub fn parseModelList(resp: &Value, config: &Value) -> Vec<NativeModelEntry> {
         out.insert(
             0,
             NativeModelEntry {
+                listed: false,
                 id: model.to_owned(),
                 model: model.to_owned(),
                 displayName: model.to_owned(),

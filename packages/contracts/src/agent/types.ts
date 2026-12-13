@@ -1,3 +1,4 @@
+import type { ClientKernelCatalog } from "../clientPolicy";
 import type { CanvasToolCall, QuestionRequest, ToolCall, TrajectoryLane } from "./toolCalls";
 import type { ThinkingLevel } from "../modelReasoning";
 
@@ -86,7 +87,12 @@ export type SessionGoalSnapshot = {
   running: boolean;
 };
 
+// 原生菜单由本轮 CLI 权威提供，只暴露显示名和不透明选项标识，不含登录信息或权限档位。
+export type BotKernel = "codacli" | "codex" | "codexCoda" | "agy";
+export type BotKernelCatalog = ClientKernelCatalog & { type: "kernelCatalog"; kernel: "codex" | "agy" };
+
 export type AgentEvent =
+  | BotKernelCatalog
   | { type: "text" | "thinking"; blockId: string; delta?: string; content?: string; done?: boolean; startedAt?: number; durationMs?: number }
   | { type: "modelRetry"; attempt: number; code: string }
   | { type: "compaction"; active: boolean }

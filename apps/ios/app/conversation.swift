@@ -39,7 +39,8 @@ struct Line {
             var result: [Line] = []
             let id = message.text("entryId", message.text("id", UUID().uuidString))
             if !text.isEmpty {
-                result.append(Line(text, role: role, name: speaker.text("name", message.text("name")),
+                let kernelName = ["codex": "Codex", "codexCoda": "Codex · Coda 模型", "agy": "Antigravity"][message.text("kernel")]
+                result.append(Line(text, role: role, name: speaker.text("name", message.text("name", kernelName ?? "")),
                                    id: id, note: reply.text("preview", reply.text("text")),
                                    reference: reply.text("id").nilIfEmpty,
                                    avatar: portraits[speaker.text("file")] ?? speaker.text("avatar").nilIfEmpty))
@@ -312,6 +313,12 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         field.accessibilityLabel = "消息"
         field.delegate = self
         placeholder.font = field.font
+        placeholder.adjustsFontForContentSizeCategory = true
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (page: ConversationPage, _: UITraitCollection) in
+            page.field.font = .preferredFont(forTextStyle: .body, compatibleWith: page.traitCollection)
+            page.placeholder.font = page.field.font
+            page.textViewDidChange(page.field)
+        }
         placeholder.textColor = .placeholderText
         placeholder.isUserInteractionEnabled = false
         placeholder.translatesAutoresizingMaskIntoConstraints = false
@@ -340,7 +347,7 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         picker.contentInsets = .init(top: 4, leading: 13, bottom: 4, trailing: 13)
         picker.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
             var attributes = attributes
-            attributes.font = .preferredFont(forTextStyle: .subheadline)
+            attributes.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .systemFont(ofSize: 15), maximumPointSize: 19)
             return attributes
         }
         picker.titleLineBreakMode = .byTruncatingTail
@@ -435,6 +442,7 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
     func addTool(_ symbol: String, _ title: String, leading: Bool = false, action: @escaping () -> Void) -> UIButton {
         var config = UIButton.Configuration.glass()
         config.cornerStyle = .capsule
+        config.preferredSymbolConfigurationForImage = .init(pointSize: 18)
         config.contentInsets = .zero
         let button = UIButton(configuration: config)
         button.accessibilityLabel = title

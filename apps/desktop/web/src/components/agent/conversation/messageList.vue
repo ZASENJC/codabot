@@ -4,14 +4,24 @@
       <div v-if="!messages.length && !disabled" class="chatEntry assistant">
         <section v-if="scope.kind === 'bot'" class="botIntro" aria-label="开始对话" :aria-busy="intro?.loading || undefined">
           <template v-if="intro?.greeting">
-            <!-- 开场白流式生成时招呼先出来，推荐逐条补上；生成完之前推荐不可点，也不显示“其他”。 -->
-            <p class="introGreeting">{{ intro.greeting }}</p>
-            <div v-if="intro.suggestions?.length" class="introCard" role="group" aria-labelledby="introQuestion">
-              <p id="introQuestion" class="introQuestion">你最想让我先帮你做哪件事？</p>
-              <button v-for="(item, index) in intro.loading ? intro.suggestions : [...intro.suggestions, '']" :key="index" type="button" class="introOption" :style="{ '--optionIndex': index }" :class="{ other: !item }" :disabled="locked || intro.loading" @click="item ? emit('sendPrompt', item) : emit('fillPrompt', '')">
-                <span class="optionKey" aria-hidden="true">{{ String.fromCharCode(65 + index) }}</span>
-                <span>{{ item || "其他" }}</span>
-              </button>
+            <div class="introGreeting">
+              <botAvatar v-if="botFile" :file="botFile" :animate="active" :size="48" />
+              <p>{{ intro.greeting }}</p>
+            </div>
+            <div v-if="intro.suggestions?.length" class="introCard" role="group" aria-label="从这里开始">
+              <div v-for="(item, index) in intro.suggestions" :key="index" class="introOption" :style="{ '--optionIndex': index }">
+                <button type="button" class="introSend" :disabled="locked || intro.loading" @click="emit('sendPrompt', item)">
+                  <span>{{ item }}</span>
+                  <icon-arrow-up-right :size="16" aria-hidden="true" />
+                </button>
+                <actionButton class="introEdit" iconOnly compactTouch :disabled="locked || intro.loading" :aria-label="'编辑后再发送，' + item" title="编辑后再发送" @click="emit('fillPrompt', item)">
+                  <icon-pencil :size="15" aria-hidden="true" />
+                </actionButton>
+              </div>
+              <actionButton v-if="!intro.loading" class="writeOwn" compactTouch :disabled="locked" @click="emit('fillPrompt', '')">
+                <icon-pencil :size="15" aria-hidden="true" />
+                自己输入
+              </actionButton>
             </div>
           </template>
           <p v-else-if="intro?.loading" class="introStatus" role="status" aria-busy="true">正在准备开场…</p>
@@ -77,6 +87,9 @@
                   <span class="thinkingLabel">正在思考…</span>
                 </div>
                 <div class="messageContent">
+                  <div v-if="scope.kind === 'bot' && item.kernel && !item.report" class="kernelOrigin" data-quote-skip="1">
+                    <span>{{ kernelLabels[item.kernel] }}</span>
+                  </div>
                   <div v-if="item.report" class="reportHeader" data-quote-skip="1"><icon-users-group :size="14" />{{ item.report.kind === "group" ? `在群聊「${item.report.name}」里被叫到` : `${item.report.name} 上报` }}</div>
                   <div v-if="item.relay" class="relayHeader" data-quote-skip="1">
                     <component :is="item.relay.kind === 'timer' ? IconClock : IconMessageForward" :size="14" aria-hidden="true" />
@@ -321,6 +334,7 @@ import { mentionPlainText } from "../mentionText";
 import toolMessage from "../toolMessage.vue";
 import type { AgentIntro, AgentMessage, AgentMessagePart } from "../types";
 import { useAgentScope } from "../scope";
+import { kernelLabels } from "@/components/bot/kernelMenu";
 import botAvatar from "@/components/bot/botAvatar.vue";
 import chatLocator, { type LocatorItem } from "@/components/bot/chatLocator.vue";
 import { narrowScreen, touchInput } from "@/lib/viewport";
@@ -333,7 +347,7 @@ import { isLongQuoteText, splitLeadingQuotes } from "./quoteReply";
 
 const browserPanel = defineAsyncComponent(() => import("@/components/builtinTools/browser/browserPanel.vue"));
 
-const props = defineProps<{ messages: AgentMessage[]; directory?: string; active: boolean; disabled: boolean; locked: boolean; busy: boolean; remoteRunning: boolean; compacting: boolean; editingId?: string; deletingId?: string; rewindingId?: string; forkingId?: string; isSubAgent?: boolean; voiceActive: boolean; intro?: AgentIntro; bottomInset?: number }>();
+const props = defineProps<{ messages: AgentMessage[]; botFile?: string; directory?: string; active: boolean; disabled: boolean; locked: boolean; busy: boolean; remoteRunning: boolean; compacting: boolean; editingId?: string; deletingId?: string; rewindingId?: string; forkingId?: string; isSubAgent?: boolean; voiceActive: boolean; intro?: AgentIntro; bottomInset?: number }>();
 const emit = defineEmits<{ fillPrompt: [prompt: string]; sendPrompt: [prompt: string]; retryIntro: []; copy: [content: string]; resend: [message: AgentMessage]; edit: [message: AgentMessage]; rewind: [message: AgentMessage]; fork: [message: AgentMessage]; delete: [message: AgentMessage]; cancelEdit: [] }>();
 const scope = useAgentScope();
 function readBrowserSessionHint(tool: AgentToolCall): { id?: string; closed?: boolean } {
@@ -1614,8 +1628,11 @@ const welcomeSuggestions = [
       align-items: flex-start;
       gap: var(--uiSpace12);
       width: 100%;
-      padding: var(--uiSpace24) 12px var(--uiSpace12);
+      padding: var(--uiSpace24) var(--uiSpace12) var(--uiSpace12);
       box-sizing: border-box;
+      // 窄窗中让出右侧资讯悬浮入口，编辑按钮保留完整命中区域。
+      @media (max-width: 960px) { padding-right: var(--uiSpace40); }
+      @container codaPane (max-width: 960px) { padding-right: var(--uiSpace40); }
 
       // 开场依次弹入：招呼、卡片、每条推荐错开出现（流式生成时推荐逐条补上，也逐条入场）。
       .introGreeting, .introCard {
@@ -1626,69 +1643,68 @@ const welcomeSuggestions = [
       .introStatus { animation: messageFade var(--uiDurationSlow) var(--uiEaseOutExpo) both; }
 
       .introGreeting {
-        margin: 0;
-        padding: 10px 16px;
-        border-radius: var(--uiRadiusMd);
-        background: var(--uiFillSubtle);
-        color: var(--uiTextPrimary);
-        font-size: var(--uiFontBody);
-        line-height: var(--uiLineBody);
+        display: grid;
+        align-items: start;
+        justify-items: start;
+        gap: var(--uiSpace16);
+        max-width: 560px;
+        p {
+          margin: 0;
+          color: var(--uiTextPrimary);
+          font-size: var(--uiFontTitle);
+          font-weight: 500;
+          line-height: 1.55;
+          white-space: pre-wrap;
+          overflow-wrap: anywhere;
+        }
       }
 
       .introCard {
         display: flex;
         flex-direction: column;
-        gap: var(--uiSpace4);
-        width: min(100%, 560px);
-        box-sizing: border-box;
-        padding: var(--uiSpace16);
-        border-radius: var(--uiRadiusMd);
-        background: var(--uiFillSubtle);
-        box-shadow: none;
-
-        .introQuestion {
-          margin: 0 0 var(--uiSpace8);
-          color: var(--uiTextPrimary);
-          font-size: var(--uiFontBody);
-          font-weight: 600;
-        }
+        align-items: flex-start;
+        gap: var(--uiSpace6);
+        width: min(100%, 520px);
+        padding-top: var(--uiSpace8);
 
         .introOption {
           display: flex;
           align-items: center;
-          gap: var(--uiSpace12);
-          min-height: 44px;
-          padding: 6px 8px;
-          border: none;
+          width: 100%;
+          min-height: var(--uiControlLg);
           border-radius: var(--uiRadiusMd);
-          background: transparent;
-          color: var(--uiTextPrimary);
-          font: inherit;
-          font-size: var(--uiFontBody);
-          text-align: left;
-          cursor: pointer;
-          transition: background-color var(--uiDurationInstant) var(--uiEaseStandard), transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
-          animation: messageFade var(--uiDurationSlow) var(--uiEaseOutExpo) calc(160ms + var(--optionIndex, 0) * 45ms) both;
-
-          &:hover:not(:disabled), &:focus-visible { outline: none; background: var(--uiFillDefault); }
-          &:active:not(:disabled) { transform: scale(0.98); transition-duration: var(--uiDurationInstant); }
-          &:focus-visible .optionKey { background: var(--uiBrandTint); color: var(--uiBrandText); }
-          &:disabled { color: var(--uiTextDisabled); cursor: not-allowed; }
-          &.other { color: var(--uiTextSecondary); }
-
-          .optionKey {
-            display: inline-flex;
-            flex-shrink: 0;
+          background: var(--uiFillSubtle);
+          transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+          animation: messageFade var(--uiDurationSlow) var(--uiEaseOutExpo) calc(100ms + var(--optionIndex, 0) * 45ms) both;
+          &:hover { background: var(--uiFillDefault); }
+          .introSend {
+            display: flex;
+            flex: 1;
             align-items: center;
-            justify-content: center;
-            width: 28px;
-            height: 28px;
-            border-radius: var(--uiRadiusSm);
-            background: var(--uiFillDefault);
-            color: var(--uiTextSecondary);
-            font-size: var(--uiFontLabel);
+            gap: var(--uiSpace12);
+            min-width: 0;
+            min-height: var(--uiControlLg);
+            padding: var(--uiSpace10) var(--uiSpace12) var(--uiSpace10) var(--uiSpace16);
+            border: 0;
+            border-radius: inherit;
+            background: transparent;
+            color: var(--uiTextPrimary);
+            font: inherit;
+            text-align: left;
+            cursor: pointer;
+            span { flex: 1; overflow-wrap: anywhere; }
+            svg {
+              color: var(--uiTextSecondary);
+              flex: none;
+              transition: transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
+            }
+            &:hover:not(:disabled) svg { transform: translate(1px, -1px); color: var(--uiAccent); }
+            &:focus-visible { outline: none; background: var(--uiFocusPlate); }
+            &:disabled { color: var(--uiTextDisabled); cursor: default; }
           }
+          .introEdit { margin-right: var(--uiSpace6); }
         }
+        .writeOwn { margin-top: var(--uiSpace4); }
       }
 
       .introStatus {
@@ -1698,6 +1714,25 @@ const welcomeSuggestions = [
         margin: 0;
         color: var(--uiTextSecondary);
         font-size: var(--uiFontBodySm);
+      }
+    }
+
+    .kernelOrigin {
+      display: flex;
+      align-items: center;
+      gap: var(--uiSpace6);
+      margin-bottom: var(--uiSpace4);
+      color: var(--uiTextTertiary);
+      font-size: var(--uiFontCaption);
+      line-height: var(--uiLineCaption);
+      font-weight: 500;
+      user-select: none;
+      &::before {
+        content: "";
+        width: 5px;
+        height: 5px;
+        background: var(--uiTextTertiary);
+        border-radius: var(--uiRadiusFull);
       }
     }
 

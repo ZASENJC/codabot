@@ -156,7 +156,7 @@
                 <modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" v-model:contextLimit="contextLimit" v-model:outputLimit="outputLimit" limits hideEffortBadge :active="active" :disabled="disabled || voiceActive" />
               </template>
               <input ref="attachmentInput" type="file" :accept="attachmentAccept" multiple hidden :disabled="attachmentLocked" @change="selectAttachments" />
-              <actionButton v-if="!harnessSurface && (localKernel || mobileChat || !compact || touchInput || narrowScreen)" class="attachButton" iconOnly compactTouch :disabled="attachmentLocked" aria-label="添加附件" title="添加附件" @pointerdown="mobileChat && $event.preventDefault()" @click="attachmentInput?.click()"><icon-paperclip :size="mobileChat ? 20 : 16" aria-hidden="true" /></actionButton>
+              <actionButton v-if="!harnessSurface" class="attachButton" iconOnly compactTouch :disabled="attachmentLocked" aria-label="添加附件" title="添加附件" @pointerdown="mobileChat && $event.preventDefault()" @click="attachmentInput?.click()"><icon-paperclip :size="mobileChat ? 20 : 16" aria-hidden="true" /></actionButton>
               <mentionMenu v-if="!harnessSurface && scope.kind === 'project'" ref="mentionMenuRef" :directory="directory" :active="active" :disabled="locked || !directory" :query="mentionQuery" :editor="senderElement" :currentCanvasId="createCanvasContext?.()?.id" @open="captureMentionPosition" @select="insertMentions" @dismiss="mentionQuery = undefined" />
               <groupMentionMenu v-if="scope.kind === 'bot' && groupMembers.length" ref="groupMentionMenuRef" :members="groupMembers" :active="active" :disabled="locked" :query="mentionQuery" :editor="senderElement" @select="insertGroupMention" @dismiss="mentionQuery = undefined" />
               <skillMenu v-if="!harnessSurface && scope.kind === 'project'" ref="skillMenuRef" :directory="directory" :active="active" :disabled="locked || !directory" :query="skillQuery" :editor="senderElement" @select="selectSkill" @dismiss="skillQuery = undefined" />
@@ -276,7 +276,7 @@ import permissionMode from "@/components/bot/permissionMode.vue";
 import groupMentionMenu from "@/components/bot/groupMentionMenu.vue";
 import { botLastModel, type BotModelPick } from "@/components/bot/botState";
 import useVoiceInput from "./useVoiceInput";
-import { keyboardOpen, narrowScreen, touchInput } from "@/lib/viewport";
+import { keyboardOpen, touchInput } from "@/lib/viewport";
 import { isMobile } from "@/lib/platform";
 import { matchAppShortcut } from "@/lib/appShortcuts";
 import xSender, { type AnyTagProps } from "x-sender";
@@ -2091,6 +2091,8 @@ defineExpose({
         line-height: 24px;
       }
 
+      &:not(.mobileChat) { container: botComposer / inline-size; }
+
       .senderBody {
         display: flex;
         align-items: flex-end;
@@ -2119,6 +2121,23 @@ defineExpose({
         padding: 0;
 
         .sendButton { margin-left: 4px; }
+      }
+    }
+
+    // 分屏、文档预览或窄窗下先保证编辑区可用，再让操作自然分行。
+    @container botComposer (max-width: 510px) {
+      &.compact:not(.mobileChat) {
+        .senderBody { display: grid; grid-template-columns: auto minmax(0, 1fr); padding: var(--uiSpace8); }
+        .senderInput { grid-column: 1 / -1; grid-row: 1; }
+        .modelSlot { grid-column: 1; grid-row: 2; margin: 0; align-self: center; }
+        .senderActions {
+          grid-column: 2;
+          grid-row: 2;
+          flex-wrap: wrap;
+          justify-content: flex-end;
+          margin: 0;
+          gap: var(--uiSpace2);
+        }
       }
     }
 

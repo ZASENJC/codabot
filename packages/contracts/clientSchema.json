@@ -56,6 +56,12 @@
     "compactionResult": {
       "$ref": "#/definitions/CompactionResult"
     },
+    "clientKernelChoice": {
+      "$ref": "#/definitions/ClientKernelChoice"
+    },
+    "clientKernelCatalog": {
+      "$ref": "#/definitions/ClientKernelCatalog"
+    },
     "providerProbe": {
       "$ref": "#/definitions/ProviderProbe"
     },
@@ -370,6 +376,8 @@
     "abortRun",
     "compactSession",
     "compactionResult",
+    "clientKernelChoice",
+    "clientKernelCatalog",
     "providerProbe",
     "providerTestResult",
     "clientReleaseNotes",
@@ -4908,6 +4916,54 @@
       },
       "required": [
         "entryId"
+      ],
+      "additionalProperties": false
+    },
+    "ClientKernelChoice": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "ClientKernelCatalog": {
+      "type": "object",
+      "properties": {
+        "kernel": {
+          "type": "string"
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ClientKernelChoice"
+          }
+        },
+        "efforts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ClientKernelChoice"
+          }
+        },
+        "model": {
+          "type": "string"
+        },
+        "effort": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kernel",
+        "models",
+        "efforts"
       ],
       "additionalProperties": false
     },

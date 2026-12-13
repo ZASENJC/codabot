@@ -39,6 +39,8 @@ pub(super) struct Line {
     pub at: String,
     pub user: bool,
     pub offline: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kernel: Option<String>,
     pub source: Option<String>,
     pub interrupted: bool,
     pub text: String,
@@ -144,7 +146,8 @@ impl Document {
                 || row["message"]["model"]
                     .as_str()
                     .is_some_and(|s| s.starts_with("custom:")))
-                && let Some(id)=row["id"].as_str() {
+                && let Some(id) = row["id"].as_str()
+            {
                 offline.insert(id);
             }
             if row["customType"] == "codaSyncOrigin"
@@ -220,6 +223,11 @@ impl Document {
                 at,
                 user,
                 offline: offline.contains(entry),
+                kernel: if group || user || source.is_some() {
+                    None
+                } else {
+                    item["kernel"].as_str().map(str::to_owned)
+                },
                 source,
                 interrupted: item["cancelled"] == true,
                 text,
@@ -288,6 +296,12 @@ impl Document {
                 .source
                 .as_deref()
                 .is_some_and(|k| !matches!(k, "report" | "relay" | "error"))
+                || line.kernel.as_deref().is_some_and(|k| {
+                    line.user
+                        || line.source.is_some()
+                        || self.members.is_some()
+                        || !matches!(k, "codex" | "codexCoda" | "agy")
+                })
                 || !validId(&line.id)
                 || !ids.insert(&line.id)
                 || line.at.len() > 64
@@ -428,7 +442,7 @@ impl Document {
                     .map_err(|_| KernelError("INVALID_TIMESTAMP"))?
                     .timestamp_millis();
                 history.appendSyncRow(json!({"type":"message","message":{
-                    "role":"assistant","api":"botLocalKernel","provider":"sync","model":"sync","stopReason":if line.interrupted{"aborted"}else{"stop"},"timestamp":timestamp,
+                    "role":"assistant","api":"botLocalKernel","provider":line.kernel.as_deref().unwrap_or("sync"),"model":"sync","stopReason":if line.interrupted{"aborted"}else{"stop"},"timestamp":timestamp,
                     "content":[{"type":"text","text":line.text}],
                     "usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}}
                 }}),&line.at)?

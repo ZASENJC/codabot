@@ -273,15 +273,20 @@ impl CodexHub {
         *self.injector.lock() = Some(injector);
     }
 
-    /// 按实际所选通道和模型预检单聊媒体，不把其他模型的音频支持当作本轮能力。
-    pub fn botInputCapabilities(&self, value: &str) -> (bool, bool) {
-        let Some((route, id)) = decodeModelValue(value) else { return (false, false) };
+    /// 按登录与实际模型目录预检单聊。Harness 的回放菜单可能附带已经下线的旧值。
+    pub fn botInputCapabilities(&self, value: &str) -> Option<(bool, bool)> {
+        let (route, id) = decodeModelValue(value)?;
         let meta = self.meta.lock();
         if isCodaRoute(&route) {
-            return (meta.codaCatalog.models.iter().any(|m| m.route == route && m.id == id && m.vision), false);
+            return meta.codaCatalog.models.iter()
+                .find(|m| m.route == route && m.id == id)
+                .map(|m| (m.vision, false));
         }
-        meta.nativeModels.iter().find(|m| m.model == id)
-            .map(|m| (m.vision, m.audio)).unwrap_or_default()
+        if route != super::mapper::codexOwnRouteId || !meta.nativeAuthenticated {
+            return None;
+        }
+        meta.nativeModels.iter().find(|m| m.model == id && m.listed && !m.hidden)
+            .map(|m| (m.vision, m.audio))
     }
 
     /// 延迟草稿在首次 prompt 后才有可恢复的原生线程 ID。

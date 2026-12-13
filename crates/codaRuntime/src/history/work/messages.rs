@@ -184,6 +184,10 @@ impl<'a> Relations<'a> {
         let message = &row["message"];
         let mut item = json!({"id":id,"entryId":id,"role":role,"content":"","parts":[],"cancelled":false,"at":row["timestamp"]});
         if role == "assistant" {
+            if message["api"]=="botLocalKernel"
+                && matches!(message["provider"].as_str(),Some("codex"|"codexCoda"|"agy")) {
+                item["kernel"]=message["provider"].clone();
+            }
             let cancelled = message["stopReason"] == "aborted";
             item["cancelled"] = json!(cancelled);
             if !cancelled {

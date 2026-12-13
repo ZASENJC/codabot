@@ -144,6 +144,19 @@ struct Endpoint {
     static let workspacesLeaseRelease = Endpoint(method: "POST", path: "/api/workspaces/lease/release")
 }
 
+struct ClientKernelChoice: Codable {
+    var key: String
+    var name: String
+}
+
+struct ClientKernelCatalog: Codable {
+    var kernel: String
+    var models: [ClientKernelChoice]
+    var efforts: [ClientKernelChoice]
+    var model: String? = nil
+    var effort: String? = nil
+}
+
 struct ProviderProbe: Codable {
     var baseUrl: String
     var `protocol`: String

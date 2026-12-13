@@ -3,6 +3,8 @@ mod actions;
 mod attachments;
 mod handoff;
 mod native;
+mod options;
+mod questions;
 use super::super::recall::{Injector, Recall};
 use super::*;
 use crate::harnessAccess::hashToken;
@@ -22,6 +24,8 @@ struct LocalTurn<'a> {
     tx: mpsc::Sender<Value>,
     reply: String,
     usedTools: bool,
+    nativeModel: Option<String>,
+    usage: Option<AcpUsage>,
 }
 
 struct Cleanup<'a>(&'a Execution);
@@ -74,6 +78,8 @@ impl Execution {
             tx,
             reply: String::new(),
             usedTools: false,
+            nativeModel: None,
+            usage: None,
         };
         let mut deliveryError = None;
         let result = {
@@ -399,11 +405,14 @@ impl LocalTurn<'_> {
     }
 
     fn saveReply(&self, reason: &str) -> Result<()> {
-        let usage = json!({"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}});
+        let usage = self.usage.clone().unwrap_or_default();
+        let usage = json!({"input":usage.inputTokens,"output":usage.outputTokens,"cacheRead":usage.cachedReadTokens,
+            "cacheWrite":usage.cachedWriteTokens,"totalTokens":usage.totalTokens,
+            "cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}});
         let model = if self.kernel == "codexCoda" {
             self.request.input.modelId.as_deref().unwrap_or(self.kernel)
         } else {
-            self.kernel
+            self.nativeModel.as_deref().unwrap_or(self.kernel)
         };
         self.exec.withDirectHistoryMut(|h|{
             h.appendHost(json!({"type":"message","message":{"role":"assistant","timestamp":chrono::Utc::now().timestamp_millis(),"provider":self.kernel,"model":model,"api":"botLocalKernel","stopReason":reason,"usage":usage,"content":[{"type":"text","text":self.reply}]}}))?;

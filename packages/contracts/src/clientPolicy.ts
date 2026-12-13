@@ -37,6 +37,14 @@ const clientModel = z.object({
   modelId: z.string(), label: z.string(), providerLabel: z.string(), customProviderId: z.string().optional(),
 }).meta({ id: "ClientModel" });
 
+const clientKernelChoice = z.strictObject({
+  key: z.string(), name: z.string(),
+}).meta({ id: "ClientKernelChoice" });
+const clientKernelCatalog = z.strictObject({
+  kernel: z.string(), models: z.array(clientKernelChoice), efforts: z.array(clientKernelChoice),
+  model: z.string().optional(), effort: z.string().optional(),
+}).meta({ id: "ClientKernelCatalog" });
+
 const providerProbe = z.strictObject({
   baseUrl: z.string(), protocol: z.string(), id: z.string().optional(), apiKey: z.string().optional(),
   clearApiKey: z.boolean().optional(), modelId: z.string().optional(), modelType: z.string().optional(),
@@ -83,6 +91,7 @@ const newsCompanion = z.strictObject({
 }).meta({ id: "NewsCompanion" });
 
 export const clientSchemas = {
+  clientKernelChoice, clientKernelCatalog,
   providerProbe, providerTestResult, clientReleaseNotes, harnessDevice, harnessPairRequest, harnessHandback, harnessRelayState, harnessPairInput,
   harnessTerminalInput, harnessTerminalSize, harnessSessionAddress, workspaceDocumentSave, scienceSeat, newsCompanion,
   clientCapabilities, clientModule, relayPair, workspaceTodoChange, clientSession, clientLease, clientReadState, clientModel,
@@ -108,3 +117,4 @@ export type ClientSession = z.infer<typeof clientSession>;
 export type ClientLease = z.infer<typeof clientLease>;
 export type ClientReadState = z.infer<typeof clientReadState>;
 export type ClientModel = z.infer<typeof clientModel>;
+export type ClientKernelCatalog = z.infer<typeof clientKernelCatalog>;

@@ -64,7 +64,7 @@
 
 [对话合并](./src/continuity/)处理可见消息和附件。[手机](./src/mobile/companion.rs)与[电脑](./src/routes/harnessRelay/bot.rs)复用设备证明而分开授权，边界见[主工作机](../../docs/botContinuity.md)。
 
-[单聊外部内核](./src/desktop/execution/localKernel.rs)在现有回合内接入本机 Codex 和 agy。[单聊附件](./src/desktop/execution/localKernel/attachments.rs)按上传目录和模型能力读取。[回忆授权](./src/desktop/recall.rs)与[模块调用](./src/desktop/execution/localKernel/actions.rs)分开注册到 MCP，[资讯](./src/registry/operations/news.rs)复用本机读取、刷新和阅读状态路由，生命周期和交接约束见[立项设计](../../docs/botLocalKernelsDesign.md)。
+[单聊外部内核](./src/desktop/execution/localKernel.rs)在现有回合内接入本机 Codex 和 agy。[原生选项](./src/desktop/execution/localKernel/options.rs)按本次会话目录核对模型，[提问适配](./src/desktop/execution/localKernel/questions.rs)转交普通表单。[单聊附件](./src/desktop/execution/localKernel/attachments.rs)按上传目录和模型能力读取。[回忆授权](./src/desktop/recall.rs)与[模块调用](./src/desktop/execution/localKernel/actions.rs)分开注册到 MCP，[资讯](./src/registry/operations/news.rs)复用本机读取、刷新和阅读状态路由，生命周期和交接约束见[立项设计](../../docs/botLocalKernelsDesign.md)。
 
 ### Bot 登记与资料
 

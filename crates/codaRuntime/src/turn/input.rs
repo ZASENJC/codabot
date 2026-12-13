@@ -10,6 +10,9 @@ pub struct TurnInput {
     pub directory: Option<String>,
     pub sessionFile: Option<String>,
     pub localKernel: Option<String>,
+    /// 仅接受宿主给出的原生选项摘要，或显式请求发送前询问模型。
+    pub kernelModel: Option<String>,
+    pub kernelEffort: Option<String>,
     pub modelId: Option<String>,
     pub thinkingLevel: Option<String>,
     pub contextWindow: Option<u32>,
@@ -47,12 +50,31 @@ impl TurnInput {
         let invalid = || TurnError::bad("参数错误");
         let fields = value.as_object_mut().ok_or_else(invalid)?;
         // Work 保持独立端点语义：只额外开放显式停止（写 userStopped 区别于断页）与会话目标，不开放追加或群传话。
-        if fields.contains_key("localKernel") && (entry != Entry::Bot || !cfg!(feature = "harness")) {
+        if ["localKernel", "kernelModel", "kernelEffort"]
+            .iter()
+            .any(|key| fields.contains_key(*key))
+            && (entry != Entry::Bot || !cfg!(feature = "harness"))
+        {
             return Err(TurnError::forbidden("此入口不支持本地内核"));
         }
         let allowed = match entry {
-            Entry::Bot => &["clientRequestId", "append", "stop", "goal", "localKernel"][..],
-            Entry::Work => &["directory", "canvas", "harness", "linkMessageId", "goal", "stop"][..],
+            Entry::Bot => &[
+                "clientRequestId",
+                "append",
+                "stop",
+                "goal",
+                "localKernel",
+                "kernelModel",
+                "kernelEffort",
+            ][..],
+            Entry::Work => &[
+                "directory",
+                "canvas",
+                "harness",
+                "linkMessageId",
+                "goal",
+                "stop",
+            ][..],
         };
         fields.retain(|name, _| {
             matches!(
@@ -87,10 +109,7 @@ impl TurnInput {
                     || (input.stop && input.sessionFile.is_none())
                     || (!input.stop
                         && input.prompt.is_none()
-                        && !matches!(
-                            input.goal,
-                            Some(crate::goal::GoalTurnInput::Resume { .. })
-                        ))))
+                        && !matches!(input.goal, Some(crate::goal::GoalTurnInput::Resume { .. })))))
             || input.modelId.as_deref() == Some("")
             || input
                 .contextWindow
@@ -125,9 +144,7 @@ impl TurnInput {
         let trimmedPrompt = input.prompt.as_deref().unwrap_or("").trim().to_owned();
         if let Some(goalInput) = &input.goal {
             if input.stop || input.append || input.resendFrom.is_some() {
-                return Err(TurnError::bad(
-                    "会话目标请求不能与停止、追加或重发同时使用",
-                ));
+                return Err(TurnError::bad("会话目标请求不能与停止、追加或重发同时使用"));
             }
             if matches!(goalInput, crate::goal::GoalTurnInput::Start { .. }) {
                 let goalPrompt = crate::goal::trimText(input.prompt.as_deref().unwrap_or(""));
@@ -142,13 +159,36 @@ impl TurnInput {
                 }
             }
         }
-        if let Some(kernel) = input.localKernel.as_deref()
-            && (!matches!(kernel, "codex" | "codexCoda" | "agy") || input.stop || input.append
-                || input.goal.is_some() || input.mentions.as_ref().is_some_and(|m| !m.is_empty())
-                || (trimmedPrompt.is_empty() && !input.hasReferences())) {
-            return Err(TurnError::bad("外部内核仅支持单聊文字和附件，不支持提及或目标"));
+        if input.kernelModel.is_some() || input.kernelEffort.is_some() {
+            let valid = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
+            if !matches!(input.localKernel.as_deref(), Some("codex" | "agy"))
+                || input
+                    .kernelModel
+                    .as_deref()
+                    .is_some_and(|m| m != "ask" && !valid(m))
+                || input.kernelEffort.as_deref().is_some_and(|e| {
+                    !valid(e) || input.kernelModel.as_deref().is_none_or(|m| m == "ask")
+                })
+            {
+                return Err(TurnError::bad("原生模型选项无效，请重新选择"));
+            }
         }
-        if !input.stop && input.modelId.is_none() && !matches!(input.localKernel.as_deref(),Some("codex" | "agy")) {
+        if let Some(kernel) = input.localKernel.as_deref()
+            && (!matches!(kernel, "codex" | "codexCoda" | "agy")
+                || input.stop
+                || input.append
+                || input.goal.is_some()
+                || input.mentions.as_ref().is_some_and(|m| !m.is_empty())
+                || (trimmedPrompt.is_empty() && !input.hasReferences()))
+        {
+            return Err(TurnError::bad(
+                "外部内核仅支持单聊文字和附件，不支持提及或目标",
+            ));
+        }
+        if !input.stop
+            && input.modelId.is_none()
+            && !matches!(input.localKernel.as_deref(), Some("codex" | "agy"))
+        {
             return Err(TurnError::bad("请先选择模型"));
         }
         input.prompt = Some(trimmedPrompt);

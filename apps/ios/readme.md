@@ -4,6 +4,8 @@
 
 ## 入口
 
+[开场](./app/welcome.swift)将角色建议填入草稿。[Bot 对话](./app/bot.swift)负责内核和模型菜单，选项来自[宿主事件](../../docs/botLocalKernelsDesign.md#原生模型与对话)。
+
 [主工作机](./app/botContinuity.swift)负责绑定和前台同步时机，Rust 维护授权与合并。见[对话同步](../../docs/botContinuity.md)。
 
 | 位置 | 职责 |

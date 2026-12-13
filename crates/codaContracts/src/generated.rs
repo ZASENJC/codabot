@@ -481,6 +481,10 @@ pub struct ClientContracts {
     pub api_inventory: ApiInventory,
     #[serde(rename = "clientCapabilities")]
     pub client_capabilities: ClientCapabilities,
+    #[serde(rename = "clientKernelCatalog")]
+    pub client_kernel_catalog: ClientKernelCatalog,
+    #[serde(rename = "clientKernelChoice")]
+    pub client_kernel_choice: ClientKernelChoice,
     #[serde(rename = "clientLease")]
     pub client_lease: ClientLease,
     #[serde(rename = "clientModel")]
@@ -707,6 +711,25 @@ pub struct ClientContracts {
     pub workspace_document_save: WorkspaceDocumentSave,
     #[serde(rename = "workspaceTodoChange")]
     pub workspace_todo_change: WorkspaceTodoChange,
+}
+#[doc = "`ClientKernelCatalog`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ClientKernelCatalog {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub effort: ::std::option::Option<::std::string::String>,
+    pub efforts: ::std::vec::Vec<ClientKernelChoice>,
+    pub kernel: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub model: ::std::option::Option<::std::string::String>,
+    pub models: ::std::vec::Vec<ClientKernelChoice>,
+}
+#[doc = "`ClientKernelChoice`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ClientKernelChoice {
+    pub key: ::std::string::String,
+    pub name: ::std::string::String,
 }
 #[doc = "`ClientLease`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]

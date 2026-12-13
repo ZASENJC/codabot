@@ -17,6 +17,24 @@ final class BotPage: ConversationPage {
     private let location = UIButton(type: .system)
     private let speech = SpeechInput()
     private var kernelButton: UIButton?
+    private var nativeMenu: [String: NativeMenu] = [:]
+    private var native: Bool { kernel == "codex" || kernel == "agy" }
+    private var menuKey: String { kernelKey + "." + kernel }
+
+    private struct NativeMenu {
+        var catalog: ClientKernelCatalog?
+        var model = ""
+        var effort = ""
+        var title: String {
+            if model == "ask" { return "发送前选择" }
+            return catalog?.models.first { $0.key == model }?.name ?? "原生模型"
+        }
+        var levels: [ClientKernelChoice] {
+            guard let catalog, !model.isEmpty, model == catalog.model else { return [] }
+            return catalog.efforts
+        }
+    }
+
     private let kernels = [("codacli", "Coda", "sparkles"), ("codex", "Codex", "terminal"),
                            ("codexCoda", "Codex · Coda 模型", "point.3.connected.trianglepath.dotted"), ("agy", "Antigravity", "orbit")]
     private var kernelKey: String { "botLocalKernel." + (api.device ?? "") + "." + currentFile }
@@ -63,6 +81,11 @@ final class BotPage: ConversationPage {
             buttonItem("ellipsis", "会话选项") { [weak self] in self?.options() }
         ]
         navigationItem.titleView = location
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (page: BotPage, _: UITraitCollection) in
+            page.updateLocation()
+            page.updatePrompt()
+            if page.table.backgroundView is Welcome { page.showWelcome() }
+        }
         paperclip = addTool("plus", "附件", leading: true) {}
         paperclip.showsMenuAsPrimaryAction = true
         if api.device != nil {
@@ -145,7 +168,48 @@ final class BotPage: ConversationPage {
                 updateLocation()
             }
         })
-        modelButton.isHidden = kernel == "codex" || kernel == "agy"
+        showModelName()
+    }
+
+    private func showModelName() {
+        let title = room ? "群成员" : native ? (nativeMenu[menuKey] ?? NativeMenu()).title :
+            modelId.isEmpty ? "选择模型" : modelName(modelId)
+        modelButton.setTitle(title, for: .normal)
+        modelButton.accessibilityLabel = native ? "原生模型，" + title : title
+    }
+
+    private func nativeActions() -> [UIMenuElement] {
+        let token = generation, key = menuKey
+        let menu = nativeMenu[key] ?? NativeMenu()
+        func option(_ title: String, _ id: String, effort: Bool = false) -> UIAction {
+            UIAction(title: title, state: (effort ? menu.effort : menu.model) == id ? .on : .off) { [weak self] _ in
+                guard let self, generation == token, menuKey == key, native, !busy, canWrite,
+                      !posting, !importing, dictation == nil else { return }
+                var selected = menu
+                if effort { selected.effort = id }
+                else {
+                    selected.model = id
+                    selected.effort = id == menu.catalog?.model ? (menu.catalog?.effort ?? "") : ""
+                }
+                nativeMenu[key] = selected
+                showModelName()
+            }
+        }
+        let ask = option("发送前选择", "ask")
+        ask.subtitle = "在本轮交接前从主工作机获取模型"
+        var rows: [UIMenuElement] = [
+            UIMenu(options: .displayInline, children: [option("沿用当前模型", ""), ask])
+        ]
+        if !menu.levels.isEmpty {
+            rows.append(UIMenu(title: "推理强度", image: icon("slider.horizontal.3"), options: .singleSelection,
+                               children: menu.levels.map { option($0.name, $0.key, effort: true) }))
+        }
+        let models = menu.catalog?.models ?? []
+        if !models.isEmpty {
+            rows.append(UIMenu(title: kernel == "agy" ? "Antigravity" : "Codex", options: .displayInline,
+                               children: models.map { option($0.name, $0.key) }))
+        }
+        return rows
     }
 
     func updateLocation() {
@@ -161,6 +225,17 @@ final class BotPage: ConversationPage {
         } else if local && root?.continuity.ready == true {
             config.subtitle = "本机 · " + (root?.continuity.status ?? "")
         }
+        config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { input in
+            var output = input
+            output.font = UIFontMetrics(forTextStyle: .headline).scaledFont(for: .systemFont(ofSize: 16, weight: .semibold), maximumPointSize: 18)
+            return output
+        }
+        config.subtitleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { input in
+            var output = input
+            output.font = UIFontMetrics(forTextStyle: .caption1).scaledFont(for: .systemFont(ofSize: 12), maximumPointSize: 13)
+            output.foregroundColor = .secondaryLabel
+            return output
+        }
         config.titleAlignment = .center
         config.titleLineBreakMode = .byTruncatingTail
         config.image = icon("chevron.down")?.applyingSymbolConfiguration(.init(pointSize: 10))
@@ -168,6 +243,8 @@ final class BotPage: ConversationPage {
         config.imagePadding = 6
         config.contentInsets = .zero
         location.configuration = config
+        location.accessibilityLabel = config.title
+        location.accessibilityValue = config.subtitle
         location.sizeToFit()
         location.showsMenuAsPrimaryAction = true
         location.menu = UIMenu(children: [
@@ -231,7 +308,7 @@ final class BotPage: ConversationPage {
         generation = UUID()
         current = bot
         sidebarList?.reload()
-        placeholder.text = "给 \(bot.text("name", "Coda")) 发消息"
+        updatePrompt()
         latestSequence = 0
         roomMembers = []
         posting = false
@@ -300,17 +377,32 @@ final class BotPage: ConversationPage {
         }
     }
 
+    private func updatePrompt() {
+        let prompt = "给 \(current.text("name", "Coda")) 发消息"
+        field.accessibilityLabel = prompt
+        placeholder.text = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? "消息" : prompt
+    }
+
+    private func showWelcome() {
+        let token = generation
+        table.backgroundView = Welcome(bot: current, portraits: portraits) { [weak self] prompt in
+            guard let self, token == generation, canWrite, !busy, !posting, dictation == nil else { return }
+            if field.text.isEmpty { field.text = prompt }
+            else { field.insertText(prompt) }
+            textViewDidChange(field)
+            field.becomeFirstResponder()
+        }
+    }
+
     private func applyHistory(_ session: Record) {
         let initial = lines.isEmpty
         let history = session.rows("messages")
         lines = Line.history(history, portraits: portraits?.byMember ?? [:])
         latestSequence = history.map { $0.object("groupMessage").number("seq") }.max() ?? 0
-        if lines.isEmpty {
-            table.backgroundView = Welcome(bot: current, portraits: portraits)
-        }
+        if lines.isEmpty { showWelcome() }
         if !room, let id = session.text("modelId").nilIfEmpty, !(api.device != nil && id.hasPrefix("custom:")) {
             modelId = id
-            modelButton.setTitle(modelName(id), for: .normal)
+            showModelName()
         }
         busy = session.flag("running") || queued[currentFile] != nil
         if busy, let card = lines.last(where: { $0.question != nil })?.question {
@@ -491,6 +583,7 @@ final class BotPage: ConversationPage {
 
     override var conversationContext: String { generation.uuidString }
     override func modelActions() async throws -> [UIMenuElement] {
+        if native { return nativeActions() }
         guard room else { return try await super.modelActions() }
         let members = current["members"] as? [String] ?? []
         let token = generation
@@ -513,6 +606,8 @@ final class BotPage: ConversationPage {
     override func submit() {
         guard hasInput, !currentFile.isEmpty else { return }
         let selected = kernel
+        let menu = native ? nativeMenu[menuKey] : nil
+        let catalogKey = menuKey
         if selected != "codacli" && root?.continuity.ready != true {
             root?.bindBot(from: self)
             return
@@ -593,7 +688,21 @@ final class BotPage: ConversationPage {
                 } else {
                     if !model.isEmpty && (origin.device == nil || !model.hasPrefix("custom:")) { body["modelId"] = model }
                     if selected != "codacli" { body["localKernel"] = selected }
+                    if let menu, !menu.model.isEmpty {
+                        body["kernelModel"] = menu.model
+                        if !menu.effort.isEmpty { body["kernelEffort"] = menu.effort }
+                    }
                     try await origin.stream(selected == "codacli" ? .bot : .botRelayTurn, body) { [weak self] frame in
+                        if frame.text("type") == "kernelCatalog" {
+                            if let self, generation == token, menuKey == catalogKey, native,
+                               let data = try? JSONSerialization.data(withJSONObject: frame),
+                               let catalog = try? JSONDecoder().decode(ClientKernelCatalog.self, from: data),
+                               selected == catalog.kernel {
+                                nativeMenu[catalogKey] = NativeMenu(catalog: catalog, model: catalog.model ?? "", effort: catalog.effort ?? "")
+                                showModelName()
+                            }
+                            return
+                        }
                         if ["accepted", "userMessage"].contains(frame.text("type")) { accepted = true }
                         if frame.text("type") == "done" { completed = true }
                         if frame.text("type") == "error" {
@@ -642,7 +751,8 @@ final class BotPage: ConversationPage {
 
     override func updateActions() {
         super.updateActions()
-        kernelButton?.isEnabled = !busy && !posting && canWrite && !importing && dictation == nil
+        modelButton.isEnabled = modelButton.isEnabled && !posting && !importing && dictation == nil
+        kernelButton?.isEnabled = modelButton.isEnabled
         paperclip?.isEnabled = canWrite && !posting && !importing && files.count < Attachment.countLimit
     }
 

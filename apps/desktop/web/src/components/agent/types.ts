@@ -1,5 +1,6 @@
 import type {
   AgentContext,
+  BotKernel,
   AgentGoalRound,
   AgentMention,
   AgentStats,
@@ -53,6 +54,7 @@ export type GroupMessageMeta = {
 };
 
 export type AgentMessage = {
+  kernel?: BotKernel;
   id: string;
   entryId?: string;
   replyTo?: string;

@@ -12,7 +12,7 @@ pub(super) struct Session<'a> {
     pub question: Option<&'a QuestionChannel>,
 }
 
-fn external(e: AcpError) -> anyhow::Error {
+pub(super) fn external(e: AcpError) -> anyhow::Error {
     anyhow!(e.message)
 }
 
@@ -49,73 +49,6 @@ impl Session<'_> {
             .map_err(external)?;
         Ok((detail, false))
     }
-
-    async fn configure(
-        &self,
-        detail: &AcpSessionDetail,
-        model: Option<&str>,
-    ) -> Result<AcpPromptCapabilities> {
-        let codex = match self.hub {
-            KernelHub::Acp(hub) => return Ok(hub.botInputCapabilities()),
-            KernelHub::Codex(hub) => hub,
-        };
-        let choices = detail
-            .configOptions
-            .iter()
-            .find(|o| o.id == "model")
-            .context("请在本机登录 Codex 或选择 Coda 模型")?;
-        let value = match model {
-            Some(id) => {
-                let route = if id.starts_with("custom:") {
-                    mapper::codaCustomRouteId
-                } else {
-                    mapper::codaRouteId
-                };
-                let value = mapper::encodeModelValue(route, id);
-                ensure!(
-                    choices.options.iter().any(|o| o.value == value),
-                    "此模型不支持 Codex，请选择支持流式工具调用的 Coda 模型"
-                );
-                value
-            }
-            None => {
-                let mut native = choices
-                    .options
-                    .iter()
-                    .filter(|o| o.group.as_deref() == Some(mapper::codexOwnRouteId));
-                let first = native.next().context("请先在本机登录 Codex CLI")?;
-                native
-                    .find(|o| o.value == choices.currentValue)
-                    .unwrap_or(first)
-                    .value
-                    .clone()
-            }
-        };
-        let (image, audio) = codex.botInputCapabilities(&value);
-        let preset = if self.full {
-            mapper::fullAccessPreset
-        } else {
-            mapper::defaultPreset
-        };
-        for (id, value) in [("model", value), ("mode", preset.to_owned())] {
-            self.hub
-                .setConfigOption(
-                    &detail.sessionId,
-                    AcpSetConfigRequest {
-                        configId: id.into(),
-                        value,
-                    },
-                )
-                .await
-                .map_err(external)?;
-        }
-        Ok(AcpPromptCapabilities {
-            image,
-            audio,
-            embeddedContext: false,
-            ..Default::default()
-        })
-    }
 }
 
 impl LocalTurn<'_> {
@@ -125,17 +58,8 @@ impl LocalTurn<'_> {
             !detail.running && !detail.background,
             "该外部线程仍有任务正在执行"
         );
+        let caps = self.configure(native, &detail).await?;
         let input = &self.request.input;
-        let caps = native
-            .configure(
-                &detail,
-                if self.kernel == "codexCoda" {
-                    input.modelId.as_deref()
-                } else {
-                    None
-                },
-            )
-            .await?;
         let mut attachments = self.prepareAttachments(&caps).await?;
         let originals = input.attachments.as_deref().unwrap_or_default();
         let content = attachments::withNames(input.text(), originals);
@@ -246,6 +170,7 @@ impl LocalTurn<'_> {
                     event["message"].as_str().unwrap_or("外部内核执行失败")
                 ),
                 "acp.turn.done" => {
+                    self.usage = serde_json::from_value(event["usage"].clone()).ok();
                     ensure!(event["stopReason"] != "cancelled", "外部内核已停止");
                     break;
                 }
@@ -282,23 +207,44 @@ impl LocalTurn<'_> {
                     let request: AcpElicitRequest =
                         serde_json::from_value(event["elicit"].clone())?;
                     ensure!(request.sessionId == *sid, "提问会话不匹配");
-                    native
-                        .hub
-                        .replyElicit(
-                            sid,
-                            AcpElicitReplyRequest {
-                                requestId: request.requestId,
-                                action: "cancel".into(),
-                                content: None,
-                            },
-                        )
-                        .map_err(external)?;
-                    bail!("请在消息中补充外部内核所需信息：{}", request.message);
+                    self.usedTools = true;
+                    self.elicit(native, request).await?;
+                    block += 1;
                 }
                 _ => {}
             }
         }
         ensure!(!self.reply.trim().is_empty(), "外部内核没有返回文字回复");
+        // Codex 上报线程累计用量，agy 上报本轮用量。旧游标没有基数时不将整段历史计作一轮。
+        let mut cumulative = None;
+        if self.kernel != "agy" {
+            cumulative = self.usage.take();
+            let baseline = if resumed {
+                native.handoff.usage.clone()
+            } else {
+                Some(AcpUsage::default())
+            };
+            if let Some((total, before)) = cumulative.as_ref().zip(baseline) {
+                let cache = total
+                    .cachedReadTokens
+                    .saturating_sub(before.cachedReadTokens);
+                let write = total
+                    .cachedWriteTokens
+                    .saturating_sub(before.cachedWriteTokens);
+                self.usage = Some(AcpUsage {
+                    inputTokens: total
+                        .inputTokens
+                        .saturating_sub(before.inputTokens)
+                        .saturating_sub(cache)
+                        .saturating_sub(write),
+                    outputTokens: total.outputTokens.saturating_sub(before.outputTokens),
+                    cachedReadTokens: cache,
+                    cachedWriteTokens: write,
+                    thoughtTokens: total.thoughtTokens.saturating_sub(before.thoughtTokens),
+                    totalTokens: total.totalTokens.saturating_sub(before.totalTokens),
+                });
+            }
+        }
         let persisted = self.saveReply("stop");
         self.reply.clear();
         persisted?;
@@ -308,7 +254,9 @@ impl LocalTurn<'_> {
         };
         let stats = self.exec.withDirectHistory(|h| {
             if let Some(id) = thread {
-                native.handoff.finish(h, &self.exec.file, &id)?;
+                native
+                    .handoff
+                    .finish(h, &self.exec.file, &id, cumulative.as_ref())?;
             }
             Ok(branchStats(&h.work()?.branch(h.leaf())?))
         })?;

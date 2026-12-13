@@ -10,6 +10,7 @@ pub(super) struct Handoff {
     pub lines: Arc<Vec<Value>>,
     pub thread: Option<String>,
     pub offline: bool,
+    pub usage: Option<AcpUsage>,
     start: usize,
     cache: ScopedFiles,
     summary: Option<String>,
@@ -116,6 +117,7 @@ impl Handoff {
         Ok(Self {
             lines: Arc::new(lines),
             cache,
+            usage: serde_json::from_value(cursor["usage"].clone()).ok(),
             thread,
             start,
             summary,
@@ -128,12 +130,18 @@ impl Handoff {
         write(&self.cache, "cursor.json", Value::Null)
     }
 
-    pub fn finish(&self, history: &History, file: &str, thread: &str) -> Result<()> {
+    pub fn finish(
+        &self,
+        history: &History,
+        file: &str,
+        thread: &str,
+        usage: Option<&AcpUsage>,
+    ) -> Result<()> {
         let lines = visible(&history.work()?, history.leaf(), file)?;
         write(
             &self.cache,
             "cursor.json",
-            json!({"thread":thread,"count":lines.len(),"digest":fingerprint(&lines)}),
+            json!({"thread":thread,"count":lines.len(),"digest":fingerprint(&lines),"usage":usage}),
         )
     }
 
