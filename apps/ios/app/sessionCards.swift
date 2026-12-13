@@ -218,12 +218,12 @@ final class SessionPanel: UIViewController {
         return UIButton(configuration: style, primaryAction: touchAction { [weak self] _ in self?.perform?(destination) })
     }
 
-    func reveal(_ visible: Bool) {
+    func reveal(_ visible: Bool, offset: CGFloat = 0) {
         blur.effect = visible ? UIBlurEffect(style: .systemMaterial) : nil
         blur.contentView.alpha = visible ? 1 : 0
         content.alpha = visible ? 1 : 0
         content.transform = visible || UIAccessibility.isReduceMotionEnabled ? .identity :
-            CGAffineTransform(translationX: -min(120, view.bounds.width * 0.32), y: 0)
+            CGAffineTransform(translationX: offset, y: 0)
     }
 
     @objc func close() {

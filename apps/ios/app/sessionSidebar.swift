@@ -8,7 +8,10 @@ final class SessionSidebar: NSObject, UIViewControllerTransitioningDelegate, UIV
     private weak var panel: SessionPanel?
     private let show = UIPanGestureRecognizer()
     private var interaction: UIPercentDrivenInteractiveTransition?
+    private var touchDown = CGPoint.zero
+    private var panOrigin: CGFloat = 0
     private var direction: CGFloat = -1
+    private var travel: CGFloat { min(260, max(160, (show.view?.bounds.width ?? 390) * 0.55)) }
 
     init(_ root: RootTabs) {
         self.root = root
@@ -73,6 +76,8 @@ final class SessionSidebar: NSObject, UIViewControllerTransitioningDelegate, UIV
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard interaction == nil, gestureRecognizer.numberOfTouches == 0 else { return false }
+        touchDown = touch.location(in: nil)
         guard gestureRecognizer === show else { return true }
         guard panel == nil, let host = presenter, let target = touch.view, target.isDescendant(of: host.view) else { return false }
         var ancestor: UIView? = target
@@ -89,14 +94,16 @@ final class SessionSidebar: NSObject, UIViewControllerTransitioningDelegate, UIV
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard let pan = gestureRecognizer as? UIPanGestureRecognizer, interaction == nil else { return false }
         let velocity = pan.velocity(in: nil)
-        let delta = pan.translation(in: nil)
-        let vector = velocity == .zero ? delta : velocity
-        guard abs(vector.x) > abs(vector.y) * 1.4 else { return false }
+        let point = pan.location(in: nil)
+        let delta = CGPoint(x: point.x - touchDown.x, y: point.y - touchDown.y)
+        // 刚起手的瞬时速度容易受抖动影响。已有明确位移时按位移锁定方向。
+        let vector = max(abs(delta.x), abs(delta.y)) >= 4 ? delta : velocity
+        guard abs(vector.x) > abs(vector.y) * 1.15 else { return false }
         if pan === show {
             guard panel == nil, let host = presenter else { return false }
             // 页面任意位置左滑打开。仍允许从左边缘右滑，给系统返回手势留出优先权。
             if vector.x > 0 {
-                guard pan.location(in: nil).x - delta.x <= 24, host === root, root?.allowsEdgeOpen == true else { return false }
+                guard touchDown.x <= 24, host === root, root?.allowsEdgeOpen == true else { return false }
             }
             direction = vector.x < 0 ? -1 : 1
             return true
@@ -111,8 +118,13 @@ final class SessionSidebar: NSObject, UIViewControllerTransitioningDelegate, UIV
     }
 
     @objc private func pan(_ gesture: UIPanGestureRecognizer) {
-        let distance = max(1, min(390, gesture.view?.window?.bounds.width ?? 390))
-        let progress = direction * gesture.translation(in: nil).x / distance
+        let translation = gesture.translation(in: nil).x
+        // 手势在第一帧就跨过识别阈值时，UIKit 的平移量仍可能是零。
+        if gesture.state == .began {
+            panOrigin = gesture.location(in: nil).x - touchDown.x - translation
+        }
+        let offset = direction * (panOrigin + translation)
+        let progress = min(1, max(0, offset / travel))
         switch gesture.state {
         case .began:
             let driver = UIPercentDrivenInteractiveTransition()
@@ -120,14 +132,20 @@ final class SessionSidebar: NSObject, UIViewControllerTransitioningDelegate, UIV
             interaction = driver
             if gesture === show { open() }
             else { panel?.dismiss(animated: true) }
+            guard panel != nil else { interaction = nil; return }
+            driver.update(progress)
         case .changed:
-            interaction?.update(min(1, max(0, progress)))
+            interaction?.update(progress)
         case .ended, .cancelled, .failed:
             guard let interaction else { return }
             let velocity = direction * gesture.velocity(in: nil).x
-            if gesture.state == .ended && (velocity > 520 || (progress > 0.32 && velocity > -480)) {
-                interaction.finish()
-            } else { interaction.cancel() }
+            // 短促的划动也能打开，拖回起点或反向甩手则撤销。
+            let projected = offset + max(-80, min(80, velocity * 0.14))
+            let flick = velocity >= 460 && offset >= 0
+            let dragged = offset >= 12 && velocity > -320 && projected >= travel * 0.26
+            let finish = gesture.state == .ended && (flick || dragged)
+            interaction.completionSpeed = min(2, max(1, abs(velocity) / 700))
+            if finish { interaction.finish() } else { interaction.cancel() }
             self.interaction = nil
         default: break
         }
@@ -154,17 +172,20 @@ final class SessionSidebar: NSObject, UIViewControllerTransitioningDelegate, UIV
             context.containerView.addSubview(panel.view)
             panel.view.layoutIfNeeded()
         }
-        panel.reveal(!opening)
+        let interactive = context.isInteractive
+        // 位置和进度使用同一段行程。向左拖时卡片也向左走，按钮打开仍从左侧进入。
+        let offset = interactive ? travel * (opening ? -direction : direction) : -min(120, panel.view.bounds.width * 0.32)
+        panel.reveal(!opening, offset: offset)
         UIView.animate(withDuration: transitionDuration(using: context), delay: 0,
-                       options: context.isInteractive ? .curveLinear : .curveEaseOut) {
-            panel.reveal(opening)
+                       options: interactive ? .curveLinear : .curveEaseOut) {
+            panel.reveal(opening, offset: offset)
         } completion: { [weak self] _ in
             let completed = !context.transitionWasCancelled
             if opening != completed {
                 panel.view.removeFromSuperview()
                 self?.panel = nil
             } else if !completed { panel.reveal(true) }
-            if completed && context.isInteractive { TouchFeedback.play(.selection) }
+            if completed && interactive { TouchFeedback.play(.selection) }
             context.completeTransition(completed)
         }
     }
