@@ -8,7 +8,7 @@
             <p class="introGreeting">{{ intro.greeting }}</p>
             <div v-if="intro.suggestions?.length" class="introCard" role="group" aria-labelledby="introQuestion">
               <p id="introQuestion" class="introQuestion">你最想让我先帮你做哪件事？</p>
-              <button v-for="(item, index) in intro.loading ? intro.suggestions : [...intro.suggestions, '']" :key="index" type="button" class="introOption" :style="{ '--optionIndex': index }" :class="{ other: !item }" :disabled="locked || intro.loading" @click="item ? emit('sendPrompt', item) : emit('fillPrompt', '')">
+              <button v-for="(item, index) in intro.loading ? intro.suggestions : [...intro.suggestions, '']" :key="index" type="button" class="introOption" :style="{ '--optionIndex': index }" :class="{ other: !item }" :disabled="locked || intro.loading" :aria-disabled="modelSaving || undefined" @click="!modelSaving && (item ? emit('sendPrompt', item) : emit('fillPrompt', ''))">
                 <span class="optionKey" aria-hidden="true">{{ String.fromCharCode(65 + index) }}</span>
                 <span>{{ item || "其他" }}</span>
               </button>
@@ -251,24 +251,24 @@
                 <template v-if="item.role === 'user' && !item.relay && !item.link">
                   <time v-if="harnessTime(item)" class="messageTimestamp tabularNums" :datetime="harnessTime(item)!.iso" :title="harnessTime(item)!.full">{{ harnessTime(item)!.short }}</time>
                   <actionButton v-if="copyText(item)" iconOnly aria-label="复制消息" title="复制" @click="emit('copy', mentionPlainText(copyText(item), item.mentions))"><icon-copy :size="14" aria-hidden="true" /></actionButton>
-                  <actionButton v-if="!item.entryId && item.error" iconOnly :disabled="locked || remoteRunning" aria-label="重新发送" title="重新发送" @click="emit('resend', item)"><icon-refresh :size="14" aria-hidden="true" /></actionButton>
-                  <actionButton v-if="!item.directTo" iconOnly :disabled="locked || remoteRunning" aria-label="改写消息" title="改写" @click="emit('edit', item)"><icon-pencil :size="14" aria-hidden="true" /></actionButton>
-                  <actionButton v-if="!item.directTo && !isSubAgent && item.entryId" iconOnly :loading="rewindingId === item.id" :disabled="locked || remoteRunning" aria-label="回退到此消息前" title="回退" @click="emit('rewind', item)"><icon-arrow-back-up :size="14" aria-hidden="true" /></actionButton>
+                  <actionButton v-if="!item.entryId && item.error" iconOnly :disabled="historyLocked" aria-label="重新发送" title="重新发送" @click="emit('resend', item)"><icon-refresh :size="14" aria-hidden="true" /></actionButton>
+                  <actionButton v-if="!item.directTo" iconOnly :disabled="historyLocked" aria-label="改写消息" title="改写" @click="emit('edit', item)"><icon-pencil :size="14" aria-hidden="true" /></actionButton>
+                  <actionButton v-if="!item.directTo && !isSubAgent && item.entryId" iconOnly :loading="rewindingId === item.id" :disabled="historyLocked" aria-label="回退到此消息前" title="回退" @click="emit('rewind', item)"><icon-arrow-back-up :size="14" aria-hidden="true" /></actionButton>
                 </template>
                 <template v-else>
                   <time v-if="harnessTime(item)" class="messageTimestamp tabularNums" :datetime="harnessTime(item)!.iso" :title="harnessTime(item)!.full">{{ harnessTime(item)!.short }}</time>
                   <actionButton v-if="copyText(item)" iconOnly aria-label="复制消息" title="复制" @click="emit('copy', mentionPlainText(copyText(item), item.mentions))"><icon-copy :size="14" aria-hidden="true" /></actionButton>
-                  <actionButton v-if="item.role === 'assistant' && !item.report && !isNoticeMessage(item) && !isSubAgent && (item.entryId || item.replyTo)" iconOnly :loading="forkingId === item.id" :disabled="locked || remoteRunning" aria-label="从此回复创建对话分支" title="对话分支" @click="emit('fork', item)"><icon-git-fork :size="14" aria-hidden="true" /></actionButton>
-                  <actionButton v-if="!item.report && !isNoticeMessage(item)" iconOnly :loading="deletingId === item.id" :disabled="locked || remoteRunning" aria-label="删除回复" title="删除" @click="emit('delete', item)"><icon-trash :size="14" aria-hidden="true" /></actionButton>
+                  <actionButton v-if="item.role === 'assistant' && !item.report && !isNoticeMessage(item) && !isSubAgent && (item.entryId || item.replyTo)" iconOnly :loading="forkingId === item.id" :disabled="historyLocked" aria-label="从此回复创建对话分支" title="对话分支" @click="emit('fork', item)"><icon-git-fork :size="14" aria-hidden="true" /></actionButton>
+                  <actionButton v-if="!item.report && !isNoticeMessage(item)" iconOnly :loading="deletingId === item.id" :disabled="historyLocked" aria-label="删除回复" title="删除" @click="emit('delete', item)"><icon-trash :size="14" aria-hidden="true" /></actionButton>
                 </template>
               </template>
               <template v-else>
                 <actionButton v-if="copyText(item)" iconOnly aria-label="复制消息" title="复制消息" @click="emit('copy', mentionPlainText(copyText(item), item.mentions))"><icon-copy :size="14" aria-hidden="true" /></actionButton>
-                <actionButton v-if="item.role === 'user' && !item.relay && !item.link && !item.entryId && item.error" iconOnly :disabled="locked || remoteRunning" aria-label="重新发送" title="重新发送" @click="emit('resend', item)"><icon-refresh :size="14" aria-hidden="true" /></actionButton>
+                <actionButton v-if="item.role === 'user' && !item.relay && !item.link && !item.entryId && item.error" iconOnly :disabled="historyLocked" aria-label="重新发送" title="重新发送" @click="emit('resend', item)"><icon-refresh :size="14" aria-hidden="true" /></actionButton>
                 <template v-if="item.role === 'user' && !item.relay && !item.link && !item.directTo">
-                  <actionButton iconOnly :disabled="locked || remoteRunning" aria-label="编辑消息" title="编辑消息" @click="emit('edit', item)"><icon-pencil :size="14" aria-hidden="true" /></actionButton>
+                  <actionButton iconOnly :disabled="historyLocked" aria-label="编辑消息" title="编辑消息" @click="emit('edit', item)"><icon-pencil :size="14" aria-hidden="true" /></actionButton>
                 </template>
-                <actionButton v-if="!item.report && !isNoticeMessage(item)" iconOnly :loading="deletingId === item.id" :disabled="locked || remoteRunning" aria-label="删除消息" title="删除消息" @click="emit('delete', item)"><icon-trash :size="14" aria-hidden="true" /></actionButton>
+                <actionButton v-if="!item.report && !isNoticeMessage(item)" iconOnly :loading="deletingId === item.id" :disabled="historyLocked" aria-label="删除消息" title="删除消息" @click="emit('delete', item)"><icon-trash :size="14" aria-hidden="true" /></actionButton>
               </template>
             </div>
           </div>
@@ -333,7 +333,8 @@ import { isLongQuoteText, splitLeadingQuotes } from "./quoteReply";
 
 const browserPanel = defineAsyncComponent(() => import("@/components/builtinTools/browser/browserPanel.vue"));
 
-const props = defineProps<{ messages: AgentMessage[]; directory?: string; active: boolean; disabled: boolean; locked: boolean; busy: boolean; remoteRunning: boolean; compacting: boolean; editingId?: string; deletingId?: string; rewindingId?: string; forkingId?: string; isSubAgent?: boolean; voiceActive: boolean; intro?: AgentIntro; bottomInset?: number }>();
+const props = defineProps<{ messages: AgentMessage[]; directory?: string; active: boolean; disabled: boolean; locked: boolean; modelSaving?: boolean; busy: boolean; remoteRunning: boolean; compacting: boolean; editingId?: string; deletingId?: string; rewindingId?: string; forkingId?: string; isSubAgent?: boolean; voiceActive: boolean; intro?: AgentIntro; bottomInset?: number }>();
+const historyLocked = computed(() => props.locked || props.modelSaving || props.remoteRunning);
 const emit = defineEmits<{ fillPrompt: [prompt: string]; sendPrompt: [prompt: string]; retryIntro: []; copy: [content: string]; resend: [message: AgentMessage]; edit: [message: AgentMessage]; rewind: [message: AgentMessage]; fork: [message: AgentMessage]; delete: [message: AgentMessage]; cancelEdit: [] }>();
 const scope = useAgentScope();
 function readBrowserSessionHint(tool: AgentToolCall): { id?: string; closed?: boolean } {

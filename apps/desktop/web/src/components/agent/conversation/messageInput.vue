@@ -53,7 +53,7 @@
       <quoteTray
         v-if="harnessSurface && draftQuotes.length"
         :quotes="draftQuotes"
-        :disabled="inputDisabled || voiceActive"
+        :disabled="disabled || voiceActive"
         @remove="removeDraftQuote"
         @clear="draftQuotes = []"
         @updateReply="updateDraftQuoteReply"
@@ -168,7 +168,7 @@
                 :disabled="thinkingDisabled"
                 @commit="commitThinkingEffort" />
               <contextUsagePopover v-if="!mobileChat || hasMobileContextUsage" v-model:visible="contextMenuVisible" :usage="contextUsage" :stats="stats" :contextWindow="contextWindow" :disabled="voiceActive" />
-              <permissionMode v-if="(compact || harnessSurface) && !mobileChat" :disabled="inputDisabled || voiceActive" />
+              <permissionMode v-if="(compact || harnessSurface) && !mobileChat" :disabled="disabled || voiceActive" />
               <tooltipHint
                 v-if="showGoalToggle && !mobileChat"
                 :content="goalMode ? '已设为会话目标（再次点击取消）' : '设为会话目标（自动多轮推进）'"
@@ -375,9 +375,7 @@ const hasMobileContextUsage = computed(() => (
   || ((props.stats?.tokens.input ?? 0) + (props.stats?.tokens.output ?? 0) + (props.stats?.tokens.cacheRead ?? 0) + (props.stats?.tokens.cacheWrite ?? 0)) > 0
 ));
 const running = computed(() => props.busy || props.remoteRunning);
-// 保存模型配置期间只锁输入与发送；模型与思考强度控件保持可用，否则刚点选一档就因保存变成禁用而把弹层关掉。
-// 保存本身按快照串行排队，连续点选不会被先发后到的旧请求覆盖。
-const inputDisabled = computed(() => props.disabled || Boolean(props.modelSaving));
+// 配置保存由 sendBlocked 拦截提交。禁用再启用编辑器会把焦点从模型菜单抢走。
 const modelDisabled = computed(() => props.disabled || voiceActive.value || (compact && running.value));
 const thinkingDisabled = computed(() => (compact ? modelDisabled.value : props.disabled || voiceActive.value));
 function commitThinkingEffort(value: string) {
@@ -391,7 +389,7 @@ function commitThinkingEffort(value: string) {
   });
 }
 // appendable：回复进行中仍可输入并追加文字（Coda），附件要等回复结束。
-const locked = computed(() => inputDisabled.value || (running.value && !props.appendable) || props.deletingId !== undefined || restoringAttachment.value || voiceActive.value);
+const locked = computed(() => props.disabled || (running.value && !props.appendable) || props.deletingId !== undefined || restoringAttachment.value || voiceActive.value);
 const attachmentLocked = computed(() => locked.value || running.value);
 const hasDraft = ref(false);
 // 回复中输入了文字时发送键改为追加，清空输入后恢复为停止。
@@ -401,7 +399,7 @@ const sendLabel = computed(() => running.value ? appendReady.value ? translate("
 const { voiceSupported, voiceState, voiceText, voiceActive, voiceButtonLabel, voiceLevel, voiceIntent, armVoiceInput, startVoiceInput, clearVoicePress, cancelVoiceInput } = useVoiceInput({
   getSender: () => sender,
   active: () => props.active,
-  disabled: () => inputDisabled.value,
+  disabled: () => props.disabled,
   locked: () => locked.value,
   onStart() {
     mentionQuery.value = undefined;
@@ -423,7 +421,7 @@ if (mobileChat) {
   watch(voiceActive, active => document.documentElement.classList.toggle("codaVoiceCapsule", active));
   onBeforeUnmount(() => { if (voiceActive.value) document.documentElement.classList.remove("codaVoiceCapsule"); });
 }
-const goalToggleLocked = computed(() => Boolean(props.goalToggleDisabled || inputDisabled.value || voiceActive.value || running.value || editingId.value !== undefined));
+const goalToggleLocked = computed(() => Boolean(props.goalToggleDisabled || props.disabled || voiceActive.value || running.value || editingId.value !== undefined));
 watch(goalToggleLocked, disabled => {
   if (disabled && goalMode.value) goalMode.value = false;
 });
@@ -987,7 +985,7 @@ async function fillPrompt(prompt: string, optionsOrAttachments?: FillPromptOptio
 }
 
 function removeDraftQuote(id: string) {
-  if (inputDisabled.value || voiceActive.value) return;
+  if (props.disabled || voiceActive.value) return;
   draftQuotes.value = draftQuotes.value.filter(item => item.id !== id);
   if (!sender && pendingDraft) {
     pendingDraft = { ...pendingDraft, quotes: draftQuotes.value.map(entry => ({ ...entry })) };
@@ -995,7 +993,7 @@ function removeDraftQuote(id: string) {
 }
 
 function updateDraftQuoteReply(id: string, reply: string) {
-  if (inputDisabled.value || voiceActive.value) return;
+  if (props.disabled || voiceActive.value) return;
   const target = draftQuotes.value.find(item => item.id === id);
   if (!target) return;
   target.reply = reply;
@@ -1138,7 +1136,7 @@ async function restoreTextAttachment(index: number) {
   restoringAttachment.value = true;
   try {
     const text = await readTextAttachment(attachment, props.directory);
-    if (sender !== instance || !props.active || inputDisabled.value || !draftAttachments.value.includes(attachment)) return;
+    if (sender !== instance || !props.active || props.disabled || !draftAttachments.value.includes(attachment)) return;
     instance.focus("last");
     await instance.setText(`${instance.isEmpty(false) ? "" : "\n"}${text}`);
     if (sender === instance) draftAttachments.value = draftAttachments.value.filter(item => item !== attachment);

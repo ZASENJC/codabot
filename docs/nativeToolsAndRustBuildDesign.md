@@ -21,7 +21,7 @@
 
 ### 2.1 工具组与实现位置
 
-现有 17 个原生内置工具组，组 ID 与导出的工具名以 `packages/bot/src/index.ts` 的 `builtinToolPlugins` 为唯一权威表：`files`、`askUser`、`canvas`、`webSearch`、`webFetch`、`browser`、`ffmpeg`、`mediaGeneration`、`skillOperator`、`pluginBuilder`、`fishPet`、`biliEyes`、`mailbox`、`qqOfficial`、`permissionConnector`、`workspace`（Coda for Work 协作空间，仅 `work` feature，目录在 `crates/codaWork/src/toolCatalog.rs`）与 `harnessRemote`（远程 VPS，仅 `harness` feature）。实现位于 `crates/codaRuntime/src/builtinTools/<组 ID>.rs`（`harnessRemote` 拆为 `harnessRemote*.rs`；`browser` 的 `action: "task"` 子控制器在 `browserAgent.rs`）；`fishPet`、`mailbox`、`qqOfficial`、`permissionConnector` 只在 `bot` 特性下编入。新增或修改内置工具的登记位置见白皮书 §6.1。
+原生插件由 `bun run map --tools` 列出注册位置与编译特性，组 ID 与导出的工具名以 [`builtinToolPlugins`](../packages/bot/src/index.ts) 为唯一权威表。文档会话工具 `documents` 受 `docsSession` 控制；`notionImport` 是界面插件，不暴露模型工具。实现位于 `crates/codaRuntime/src/builtinTools/<组 ID>.rs`（`harnessRemote` 拆为 `harnessRemote*.rs`；`browser` 的 `action: "task"` 子控制器在 `browserAgent.rs`）；`fishPet`、`mailbox`、`qqOfficial`、`permissionConnector` 只在 `bot` 特性下编入。新增或修改内置工具的登记位置见白皮书 §6.1。
 
 ### 2.2 统一原生内置工具抽象与权限红线
 

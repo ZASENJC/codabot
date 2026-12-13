@@ -153,14 +153,6 @@ const displayTitle = computed(() => {
   return "电子表格预览";
 });
 
-function isDarkTheme(): boolean {
-  if (typeof document === "undefined") return false;
-  return (
-    document.documentElement.classList.contains("dark") ||
-    document.documentElement.getAttribute("data-theme") === "dark"
-  );
-}
-
 function schedulePaint() {
   if (!renderer) return;
   const sh = activeSheetMeta.value;
@@ -181,7 +173,6 @@ function schedulePaint() {
     defaultColW: sh?.defaultColWidthPx ?? defaultColWidth,
     selection,
     readOnly: true,
-    dark: isDarkTheme(),
     fillPreviewRange: null,
   });
 }

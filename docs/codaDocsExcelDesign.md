@@ -183,6 +183,7 @@ P0 合计 100 个，P1 合计 14 个。
 ## 5. 前端 Canvas 表格编辑器（`packages/docEditors/src/excel/`）
 
 - `gridCanvas.ts`：2D Canvas 渲染（独立 `requestAnimationFrame` 脏重绘）：冻结窗格四象限分别裁剪绘制；网格线、填充、合并区、文字溢出 / 换行 / 省略、边框优先级、活动单元格外框、选区高亮与填充柄；文本宽度缓存，按 `devicePixelRatio` 保证 HiDPI 清晰；「未重算」「可能过期」单元格角标提示。
+- 编辑与只读网格在主题切换时复用当前视口重绘。深色下无填充单元格的低对比字色仅在绘制时提亮，默认黑字跟随界面正文色。显式填充沿用表格配色，不修改工作簿或导出样式。
 - `excelEditor.vue`：名称框 + `fx` 公式栏（引用高亮）、Canvas 主视口、唯一悬浮编辑框、底部 Sheet 标签栏与状态栏（选区计数 / 求和 / 平均值）。
 - **键盘**：方向键、`Tab` / `Enter`、`Ctrl/Cmd+方向` 跳边缘、`Shift` 扩选；输入法组合期间方向键、`Tab`、`Enter` 不跳格（[`codaDocsCoreDesign.md`](./codaDocsCoreDesign.md) §7.3）。
 - **剪贴板**：`Ctrl/Cmd+C/V/X` 与 Excel / WPS / Numbers 经 TSV + HTML 互通。

@@ -54,7 +54,8 @@ export interface GridRenderState {
   defaultColW: number;
   selection: GridSelection;
   readOnly: boolean;
-  dark: boolean;
+  /** 默认跟随文档根节点，独立宿主可显式指定。 */
+  dark?: boolean;
   fillPreviewRange: { r0: number; c0: number; r1: number; c1: number } | null;
 }
 
@@ -72,6 +73,7 @@ interface AxisSlot {
 }
 
 interface Palette {
+  dark: boolean;
   bg: string;
   headerBg: string;
   headerActiveBg: string;
@@ -92,7 +94,8 @@ function resolvePalette(canvas: HTMLCanvasElement, dark: boolean): Palette {
   const cs = typeof window !== "undefined" ? window.getComputedStyle(canvas) : null;
   const tok = (name: string, fallback: string) => cs?.getPropertyValue(name).trim() || fallback;
   return {
-    bg: tok("--uiBgSurface", dark ? "#14161a" : "#ffffff"),
+    dark,
+    bg: tok("--uiBgSurface", dark ? "#17181c" : "#ffffff"),
     headerBg: tok("--uiBgCanvas", dark ? "#1c1f26" : "#f4f6f8"),
     headerActiveBg: tok("--uiBrandContainer", dark ? "#1c334a" : "#deefff"),
     headerText: tok("--uiTextSecondary", dark ? "#9aa4b2" : "#4b5059"),
@@ -114,6 +117,8 @@ export class GridCanvasRenderer {
   private ctx: CanvasRenderingContext2D;
   private rafId: number | null = null;
   private state: GridRenderState | null = null;
+  private readonly themeObserver: MutationObserver;
+  private readonly darkTextCache = new Map<string, string>();
   private textWidthCache = new Map<string, number>();
 
   private lastColSlots: AxisSlot[] = [];
@@ -127,6 +132,15 @@ export class GridCanvasRenderer {
     const context = canvas.getContext("2d");
     if (!context) throw new Error("无法创建 2D Canvas 上下文");
     this.ctx = context;
+    // CSS 主题变化不会使 Canvas 重绘。只复用已有视口，不重新读工作簿。
+    this.themeObserver = new MutationObserver(() => {
+      this.darkTextCache.clear();
+      if (this.state) this.scheduleRender(this.state);
+    });
+    this.themeObserver.observe(canvas.ownerDocument.documentElement, {
+      attributes: true,
+      attributeFilter: ["class", "theme-mode", "data-theme"],
+    });
   }
 
   scheduleRender(state: GridRenderState) {
@@ -139,6 +153,9 @@ export class GridCanvasRenderer {
   }
 
   destroy() {
+    this.themeObserver.disconnect();
+    this.state = null;
+    this.darkTextCache.clear();
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
@@ -284,7 +301,9 @@ export class GridCanvasRenderer {
 
     const ctx = this.ctx;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const pal = resolvePalette(this.canvas, state.dark);
+    const root = this.canvas.ownerDocument.documentElement;
+    const dark = state.dark ?? (root.classList.contains("dark") || root.dataset.theme === "dark" || root.getAttribute("theme-mode") === "dark");
+    const pal = resolvePalette(this.canvas, dark);
 
     ctx.fillStyle = pal.bg;
     ctx.fillRect(0, 0, cssWidth, cssHeight);
@@ -576,7 +595,7 @@ export class GridCanvasRenderer {
     ctx.fillStyle =
       cell.rawValType === rawValTypeError
         ? pal.errorText
-        : (style?.colorRgb || (style?.bgRgb ? contrastTextForBg(style.bgRgb, pal.cellText) : pal.cellText));
+        : this.cellTextColor(style, pal);
     ctx.textBaseline = "middle";
 
     // 默认对齐：数字右对齐，布尔/错误居中，文本左对齐
@@ -625,6 +644,20 @@ export class GridCanvasRenderer {
     }
 
     ctx.restore();
+  }
+
+  private cellTextColor(style: ExcelStyleDto | undefined, pal: Palette): string {
+    const color = style?.colorRgb;
+    if (style?.bgRgb) return color || contrastTextForBg(style.bgRgb, pal.cellText);
+    if (!color) return pal.cellText;
+    if (!pal.dark) return color;
+
+    // Excel 的默认主题字色也可能解析为黑色。仅适配无填充的屏幕显示，保留原样式供写回。
+    const cached = this.darkTextCache.get(color);
+    if (cached) return cached;
+    const adapted = readableOnDark(color, pal.cellText);
+    this.darkTextCache.set(color, adapted);
+    return adapted;
   }
 
   private drawEdge(
@@ -850,6 +883,20 @@ export class GridCanvasRenderer {
     }
     return lo > 0 ? text.slice(0, lo) + ellipsis : ellipsis;
   }
+}
+
+// 对照深色表面 #17181C（相对亮度约 0.0092），正文目标对比度为 4.5:1。
+function readableOnDark(color: string, foreground: string): string {
+  if (!/^#[0-9a-f]{6}$/i.test(color)) return color;
+  const linear = (offset: number) => {
+    const c = Number.parseInt(color.slice(offset, offset + 2), 16) / 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  };
+  const luminance = 0.2126 * linear(1) + 0.7152 * linear(3) + 0.0722 * linear(5);
+  if ((luminance + 0.05) / (0.0092 + 0.05) >= 4.5) return color;
+  if (color === "#000000") return foreground;
+  const lighter = `color-mix(in srgb-linear, ${color}, ${foreground} 35%)`;
+  return CSS.supports("color", lighter) ? lighter : foreground;
 }
 
 /** 根据显式单元格背景色亮度自动挑选深/浅文字色，防止深色主题下浅色表头出现白底白字。 */

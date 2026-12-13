@@ -11,7 +11,7 @@ import type { AgentConversation } from "../types";
 export default function useConversationModel(
   props: { initialSession: AgentConversation | null; sessionFile?: string },
   contextUsage: Ref<AgentContext | undefined>,
-  onSaved: () => void,
+  onSaved: (modelId: string) => void,
 ) {
   const scope = useAgentScope();
   const selectedModel = ref(props.initialSession?.providerId && props.initialSession.modelId
@@ -42,6 +42,7 @@ export default function useConversationModel(
         if (!file) throw new Error("会话尚未创建，请重新打开后选择模型");
         await botRequest("post", "/api/bot/model/save", { file, ...pick, thinkingLevel: pick.thinkingLevel || undefined });
         saved = { ...pick };
+        onSaved(pick.modelId);
         rememberBotModel({ modelId: pick.modelId, thinkingLevel: pick.thinkingLevel });
       } catch (error) {
         if (current === revision) {
@@ -54,7 +55,6 @@ export default function useConversationModel(
       } finally {
         if (current === revision) {
           modelSaving.value = false;
-          onSaved();
         }
       }
     });

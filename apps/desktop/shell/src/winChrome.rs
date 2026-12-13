@@ -1,14 +1,65 @@
-use super::Navigation;
+#![allow(non_snake_case)]
+use super::{Navigation, moduleOfLabel};
 use crate::navigation::is_desktop_main_page;
-use std::{
-    io,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
-};
-use tauri::{Manager, WebviewWindow, WindowEvent};
-use webview2_com::{WebMessageReceivedEventHandler, take_pwstr};
+use std::sync::atomic::{AtomicBool, Ordering};
+use tauri::{AppHandle, Manager, WebviewWindow, WindowEvent, ipc::CapabilityBuilder};
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum WindowAction {
+    Minimize,
+    ToggleMaximize,
+    Close,
+    Sync,
+}
+
+pub fn configure(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
+    builder.invoke_handler(tauri::generate_handler![windowControl])
+}
+
+pub fn allowControls(app: &AppHandle, port: u16) -> tauri::Result<()> {
+    app.add_capability(
+        CapabilityBuilder::new("desktop-window-controls")
+            .local(false)
+            .remote(format!("http://127.0.0.1:{port}/"))
+            .webviews(["main", "module-*"])
+            .permission("allow-window-control"),
+    )
+}
+
+// Tauri 根据调用来源和窗口匹配权限。切换服务后旧端口可能仍在 ACL 内，
+// 因此执行时另查当前窗口地址和活动端口，不接受调用方指定目标窗口。
+#[tauri::command]
+async fn windowControl(
+    window: WebviewWindow,
+    source: String,
+    action: WindowAction,
+) -> Result<(), String> {
+    let port = window.state::<Navigation>().port();
+    if (window.label() != "main" && moduleOfLabel(window.label()).is_none())
+        || !is_desktop_main_page(&source, port)
+        || !window
+            .url()
+            .is_ok_and(|url| is_desktop_main_page(url.as_str(), port))
+    {
+        return Err("窗口操作仅限当前桌面主页".into());
+    }
+    match action {
+        WindowAction::Minimize => window.minimize(),
+        WindowAction::ToggleMaximize => window.is_maximized().and_then(|maximized| {
+            if maximized {
+                window.unmaximize()
+            } else {
+                window.maximize()
+            }
+        }),
+        WindowAction::Close => window.close(),
+        WindowAction::Sync => window
+            .is_maximized()
+            .and_then(|value| report_state(&window, value)),
+    }
+    .map_err(|err| err.to_string())
+}
 
 fn report_state(main: &WebviewWindow, maximized: bool) -> tauri::Result<()> {
     main.eval(format!(
@@ -17,58 +68,6 @@ fn report_state(main: &WebviewWindow, maximized: bool) -> tauri::Result<()> {
 }
 
 pub fn attach(main: &WebviewWindow) -> tauri::Result<()> {
-    let window = main.clone();
-    let (tx, rx) = mpsc::channel();
-    // 只訂閱主 WebView 的頂層消息，不訂閱 frame。這四個固定動作不經 Tauri invoke 或 HTTP。
-    main.with_webview(move |view| unsafe {
-        let result = view.controller().CoreWebView2().and_then(|webview| {
-            let handler = WebMessageReceivedEventHandler::create(Box::new(move |sender, args| {
-                let (Some(sender), Some(args)) = (sender, args) else {
-                    return Ok(());
-                };
-                let mut uri = Default::default();
-                args.Source(&mut uri)?;
-                let port = window.state::<Navigation>().port();
-                if !is_desktop_main_page(&take_pwstr(uri), port) {
-                    return Ok(());
-                }
-                sender.Source(&mut uri)?;
-                if !is_desktop_main_page(&take_pwstr(uri), port) {
-                    return Ok(());
-                }
-                // 頁面發的是 JSON 字串（見 winChrome.js）。非字串消息不屬於這裡，回 Ok 以免擋住其他處理器。
-                let mut message = Default::default();
-                if args.TryGetWebMessageAsString(&mut message).is_err() {
-                    return Ok(());
-                }
-                let message = take_pwstr(message);
-                let Ok(["codaWindow", action]) = serde_json::from_str::<[&str; 2]>(&message) else {
-                    return Ok(());
-                };
-                let result = match action {
-                    "minimize" => window.minimize(),
-                    "toggleMaximize" => match window.is_maximized() {
-                        Ok(true) => window.unmaximize(),
-                        Ok(false) => window.maximize(),
-                        Err(e) => Err(e),
-                    },
-                    "close" => window.close(),
-                    "sync" => window
-                        .is_maximized()
-                        .and_then(|value| report_state(&window, value)),
-                    _ => return Ok(()),
-                };
-                if let Err(error) = result {
-                    tracing::warn!("Windows 視窗操作失敗：{error}");
-                }
-                Ok(())
-            }));
-            webview.add_WebMessageReceived(&handler, &mut 0)
-        });
-        let _ = tx.send(result.map_err(io::Error::other));
-    })?;
-    rx.recv().map_err(io::Error::other)??;
-
     let window = main.clone();
     let maximized = main.is_maximized()?;
     let last = AtomicBool::new(maximized);

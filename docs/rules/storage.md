@@ -33,6 +33,6 @@
   - 接力由独立中继服务 `apps/relay` 承担，只依赖 SSO、不依赖线上 Web（Web 可随时独立下线）。Tauri 桌面登录后由 `coda_core::desktopAccount::RelayAgent` 带 SSO 工作台访问令牌与中继保持一条 WebSocket（注册、状态与请求都在这条连接上），在内存中直接交本机路由转发。
     中继直接向 SSO 核验令牌（本地验 ES256，注册、续验与每个写请求调 SSO `/api/auth/me` 实时核验），按令牌里的 SSO 用户 ID 隔离账号，设备列表、开关与设备元数据都在中继；中继地址取自 SSO 公开 `GET /api/meta` 的 `relay`（`mode` 与 `workerOrigin`）。
   - 浏览器接力是线上 Web 的可选入口：只有它用 Web 签发的票据，写请求回 Web 实时核验；Web 下线时只有浏览器入口不可用。
-  - 接力默认关闭。开启后线上 Web 与手机的页面与接口都交给桌面执行；同账号接力已逐请求核验本人账号，权限等同电脑本机主人，只有必须在电脑本机完成或会切断接力的操作除外（以 `routes/guard.rs` 的 `relayLocalOnly` 为准：账号与供应商、设备配对、切换电脑自身连接、本机文件对话框、`/mcp`、`/a2a`、Harness 远程与 ACP、Science 的 Zotero 本机桥接与绘图重跑、Work 协作空间的本地空间增删切换、Cloudflare 部署、代理令牌签发吊销、归档与 Notion 导入）。
+  - 登录后的接力默认值、用户选择与主工作区例外见[跨端接力](../crossDeviceHandoff.md#4-跨端接力)。开启后线上 Web 与手机的页面与接口都交给桌面执行；同账号接力已逐请求核验本人账号，权限等同电脑本机主人，只有必须在电脑本机完成或会切断接力的操作除外（以 `routes/guard.rs` 的 `relayLocalOnly` 为准：账号与供应商、设备配对、切换电脑自身连接、本机文件对话框、`/mcp`、`/a2a`、Harness 远程与 ACP、Science 的 Zotero 本机桥接与绘图重跑、Work 协作空间的本地空间增删切换、Cloudflare 部署、代理令牌签发吊销、归档与 Notion 导入）。
     离线自定义模型经接力不可用，经接力保存的例行任务执行时也只用账号模型；未核验账号的本地配对设备按共享设备规则限权。
   - 同一项目同一时刻只在一个客户端编辑（占用记录在 `coda_core::lease::Leases`，他端接管须用户确认）。

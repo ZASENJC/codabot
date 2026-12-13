@@ -6,7 +6,8 @@
       :directory="directory"
       :active="active"
       :disabled="disabled"
-      :locked="locked"
+      :locked="contentLocked"
+      :modelSaving="modelSaving"
       :busy="busy"
       :remoteRunning="remoteRunning"
       :compacting="compacting"
@@ -95,7 +96,7 @@
         :modelSaving="modelSaving"
         :busy="busy"
         :remoteRunning="remoteRunning"
-        :sendBlocked="sendBlocked"
+        :sendBlocked="sendBlocked || modelSaving"
         :appendable="appendable"
         :deletingId="deletingId ?? rewindingId ?? forkingId"
         :directory="directory"
@@ -105,7 +106,7 @@
         :placeholder="placeholder"
         :inputHistory="inputHistory"
         :showGoalToggle="showGoalToggle"
-        :goalToggleDisabled="hasActiveGoal || locked || remoteRunning || editingId !== undefined"
+        :goalToggleDisabled="hasActiveGoal || contentLocked || remoteRunning || editingId !== undefined"
         @modelPicked="saveModel"
         @submit="submitMessage"
         @stop="stopMessage('user')"
@@ -161,7 +162,7 @@ import { notifyAttention } from "@/lib/notifications";
 import { useAgentScope } from "./scope";
 
 const props = defineProps<{ active: boolean; initialSession: AgentConversation | null; sessionFile?: string; disabled: boolean; placeholder?: string; intro?: AgentIntro }>();
-const emit = defineEmits<{ session: [file: string]; sent: [prompt: string]; settled: []; reconnect: []; event: [event: AgentEvent]; retryIntro: []; busy: [active: boolean]; forked: [session: AgentConversation] }>();
+const emit = defineEmits<{ session: [file: string]; sent: [prompt: string]; modelSaved: [modelId: string]; settled: []; reconnect: []; event: [event: AgentEvent]; retryIntro: []; busy: [active: boolean]; forked: [session: AgentConversation] }>();
 const workspaceStore = useWorkspaceStore();
 const scope = useAgentScope();
 const directory = scope.directory();
@@ -259,7 +260,7 @@ watch(dock, (element, _previous, onCleanup) => {
   onCleanup(() => observer.disconnect());
 }, { immediate: true });
 const voiceActive = ref(false);
-const interactionLocked = computed(() => props.disabled || modelSaving.value || busy.value || deletingId.value !== undefined || rewindingId.value !== undefined || forkingId.value !== undefined || restoringAttachment.value || voiceActive.value);
+const interactionLocked = computed(() => props.disabled || busy.value || deletingId.value !== undefined || rewindingId.value !== undefined || forkingId.value !== undefined || restoringAttachment.value || voiceActive.value);
 const editingId = ref<string>();
 // Coda 回复进行中可追加文字；等主人回答提问或授权时先答卡，不追加（服务端会把新消息当作结束提问另起一轮）。
 const appendingCount = ref(0);
@@ -270,7 +271,7 @@ let stopRequested: "user" | "detach" | undefined;
 const appendControllers = new Set<AbortController>();
 let appendQueue = Promise.resolve();
 const { selectedModel, reasoningEffort, contextLimit, outputLimit, selectedModelChoice, contextWindow, modelSaving, saveModel }
-  = useConversationModel(props, contextUsage, () => emit("settled"));
+  = useConversationModel(props, contextUsage, modelId => emit("modelSaved", modelId));
 function applyEvent(event: AgentEvent) {
   switch (event.type) {
     case "subAgent":
@@ -501,7 +502,7 @@ const {
   activeSessionFile,
   busy,
   remoteRunning,
-  locked: interactionLocked,
+  locked: computed(() => interactionLocked.value || modelSaving.value),
   editingId,
   hasSelectedModel: computed(() => Boolean(selectedModelChoice.value)),
   readDraftPrompt: () => input.value?.getDraft().prompt,
@@ -512,7 +513,9 @@ const {
 });
 
 const sendBlocked = computed(() => recoveryBlocked.value || !!writingGoal.value);
-const locked = computed(() => interactionLocked.value || sendBlocked.value);
+// 保存模型只拦截发送和会话写操作，不影响草稿编辑、目标开关和开场卡。
+const contentLocked = computed(() => interactionLocked.value || sendBlocked.value);
+const locked = computed(() => contentLocked.value || modelSaving.value);
 const appendable = computed(() => scope.kind === "bot" && (busy.value || remoteRunning.value) && !asking.value && !props.disabled && !sendBlocked.value);
 
 defineExpose({

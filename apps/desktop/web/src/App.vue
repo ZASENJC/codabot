@@ -574,9 +574,14 @@ if (isMobile) watch(darkTheme, (dark) => {
   else window.addEventListener("load", notify, { once: true });
 }, { immediate: true });
 
-watchEffect(() => {
-  const { fontScale, fontFamily, customFontFamily, theme } = uiSettings.value;
-  const dark = darkTheme.value;
+// 仅外观字段变化时更新根节点，避免保存模型等无关设置时触发全局主题监听。
+watch(() => uiSettings.value.theme, theme => syncMacAppearance(theme), { immediate: true });
+watch([
+  darkTheme,
+  () => uiSettings.value.fontScale,
+  () => uiSettings.value.fontFamily,
+  () => uiSettings.value.customFontFamily,
+], ([dark, fontScale, fontFamily, customFontFamily]) => {
   const root = document.documentElement;
   root.classList.toggle("dark", dark);
   root.classList.toggle("macWindowInset", isMacWindow);
@@ -594,8 +599,7 @@ watchEffect(() => {
     root.style.removeProperty("--uiFontSans");
     root.style.removeProperty("--uiFontDisplayFamily");
   }
-  syncMacAppearance(theme);
-});
+}, { immediate: true });
 </script>
 
 <style lang="scss">
