@@ -15,6 +15,7 @@
 | 位置 | 职责 |
 | --- | --- |
 | `app/application.swift`、`app/controls.swift` | 五入口导航、设备选择、iPad 分栏、系统菜单定位、编辑器和通用列表 |
+| [触控反馈](./app/touchFeedback.swift) | 前台窗口的 UIKit 触感、菜单及确认操作 |
 | [会话侧栏](./app/sessionSidebar.swift) | 紧凑宽度下的左侧转场与滑动手势，列表复用 [Bot](./app/bot.swift) |
 | `app/transport.swift`、`bridge.h`、`src/lib.rs` | 进程内调用、受限分块通道、取消、宿主生命周期与[容器变更后的会话恢复](../../docs/iosNativeDesign.md#43-覆盖安装后的会话恢复) |
 | `app/clientApi.swift`、`app/pixelFrames.json` | 跨端契约和设计资源的生成结果，不直接修改 |

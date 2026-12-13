@@ -382,7 +382,7 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         tools.addArrangedSubview(modelButton)
         stop.setImage(icon("stop.circle.fill"), for: .normal)
         stop.accessibilityLabel = "停止"
-        stop.addAction(UIAction { [weak self] _ in self?.stopTurn() }, for: .touchUpInside)
+        stop.addAction(touchAction(.stop) { [weak self] _ in self?.stopTurn() }, for: .touchUpInside)
         send.configurationUpdateHandler = { button in
             var style = UIButton.Configuration.filled()
             style.image = icon("arrow.up")
@@ -515,6 +515,7 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
     var conversationContext: String { "" }
     func pickModel() {
         guard modelButton.isEnabled, !modelButton.isHidden else { return }
+        TouchFeedback.play(.tap)
         modelMenu.reveal()
     }
     func modelActions() async throws -> [UIMenuElement] {
@@ -678,9 +679,10 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         guard displayed.indices.contains(indexPath.row) else { return }
         let line = displayed[indexPath.row]
-        if let file = line.file { openFile(file) }
+        if let file = line.file { TouchFeedback.play(.tap); openFile(file) }
         else if let q = line.question { openQuestion(q) }
         else if let reference = line.reference, let index = displayed.firstIndex(where: { $0.id == reference }) {
+            TouchFeedback.play(.selection)
             tableView.scrollToRow(at: IndexPath(row: index, section: 0), at: .middle, animated: true)
         }
     }
@@ -714,6 +716,7 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         let id = q.text("callId")
         guard !answering.contains(id), canAnswer(q, context: context) else { return }
         // 界面展示时与实际提交前都要核对请求，电脑可能在这期间处理或收回。
+        TouchFeedback.play(.tap)
         askQuestion(q) { [weak self] input in
             self?.performTask { [weak self] in
                 guard let self, canAnswer(q, context: context), answering.insert(id).inserted else { return }
@@ -724,6 +727,7 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
                     return
                 }
                 guard context == conversationContext else { return }
+                TouchFeedback.play(.success, from: self)
                 lines.removeAll { $0.question != nil && $0.id == id }
                 render()
             }
@@ -757,22 +761,22 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         }
         for name in options {
             let reject = permission && name == "拒绝"
-            alert.addAction(UIAlertAction(title: name, style: reject ? .destructive : .default) { _ in
+            alert.addAction(dialogAction(title: name, style: reject ? .destructive : .default) { _ in
                 reply(["answer": name])
             })
         }
         if options.isEmpty && !permission {
             alert.addTextField()
-            alert.addAction(UIAlertAction(title: "回答", style: .default) { [weak alert] _ in
+            alert.addAction(dialogAction(title: "回答", style: .default) { [weak alert] _ in
                 if let value = alert?.textFields?.first?.text?.trimmed.nilIfEmpty { reply(["answer": value]) }
             })
         }
         if permission && !options.contains("拒绝") {
-            alert.addAction(UIAlertAction(title: "拒绝", style: .destructive) { _ in reply(["cancelled": true]) })
+            alert.addAction(dialogAction(title: "拒绝", style: .destructive) { _ in reply(["cancelled": true]) })
         } else if !permission {
-            alert.addAction(UIAlertAction(title: "跳过", style: .destructive) { _ in reply(["skipped": true]) })
+            alert.addAction(dialogAction(title: "跳过", style: .destructive) { _ in reply(["skipped": true]) })
         }
-        alert.addAction(UIAlertAction(title: "稍后", style: .cancel))
+        alert.addAction(dialogAction(title: "稍后", style: .cancel))
         present(alert, animated: true)
     }
 }

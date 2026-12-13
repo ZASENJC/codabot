@@ -95,16 +95,17 @@ final class BotPage: ConversationPage {
             buttonItem("ellipsis", "会话选项") { [weak self] in self?.options() }
         ]
         navigationItem.titleView = location
+        location.enableTouchMenu()
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (page: BotPage, _: UITraitCollection) in
             page.updateLocation()
             page.updatePrompt()
             if page.welcome != nil { page.showWelcome() }
         }
         paperclip = addTool("plus", "附件", leading: true) {}
-        paperclip.showsMenuAsPrimaryAction = true
+        paperclip.enableTouchMenu()
         if api.device != nil {
             kernelButton = addTool("cpu", "主工作机内核", leading: true) {}
-            kernelButton?.showsMenuAsPrimaryAction = true
+            kernelButton?.enableTouchMenu()
         }
         composer.insertArrangedSubview(attachmentStrip, at: 0)
         attachmentStrip.preview = { [weak self] path in
@@ -216,6 +217,7 @@ final class BotPage: ConversationPage {
                     root?.bindBot(from: self)
                     return
                 }
+                TouchFeedback.play(.selection)
                 UserDefaults.standard.set(entry.0, forKey: key)
                 updateLocation()
             }
@@ -238,6 +240,7 @@ final class BotPage: ConversationPage {
             UIAction(title: title, state: (effort ? menu.effort : menu.model) == id ? .on : .off) { [weak self] _ in
                 guard let self, generation == token, menuKey == key, native, !busy, canWrite,
                       !posting, !importing, dictation == nil else { return }
+                TouchFeedback.play(.selection)
                 var selected = menu
                 if effort { selected.effort = id }
                 else {
@@ -309,16 +312,15 @@ final class BotPage: ConversationPage {
         location.accessibilityLabel = config.title
         location.accessibilityValue = config.subtitle
         location.sizeToFit()
-        location.showsMenuAsPrimaryAction = true
         location.menu = UIMenu(children: [
-            UIAction(title: local ? "切换到电脑 Bot" : "回到手机 Bot", image: icon(local ? "desktopcomputer" : "iphone")) { [weak self] _ in self?.root?.switchBot() },
-            UIAction(title: "选择接力电脑", image: icon("network")) { [weak self] _ in
+            touchAction(.selection, title: local ? "切换到电脑 Bot" : "回到手机 Bot", image: icon(local ? "desktopcomputer" : "iphone")) { [weak self] _ in self?.root?.switchBot() },
+            touchAction(title: "选择接力电脑", image: icon("network")) { [weak self] _ in
                 guard let self, let root else { return }
                 root.selectComputer(from: self) {}
             },
             UIMenu(title: root?.continuity.status ?? "对话同步", options: .displayInline, children: syncActions()),
-            UIAction(title: "刷新会话", image: icon("arrow.clockwise")) { [weak self] _ in self?.reload() },
-            UIAction(title: "设置", image: icon("gearshape")) { [weak self] _ in self?.settings() }
+            touchAction(title: "刷新会话", image: icon("arrow.clockwise")) { [weak self] _ in self?.reload() },
+            touchAction(title: "设置", image: icon("gearshape")) { [weak self] _ in self?.settings() }
         ])
     }
 
@@ -327,27 +329,27 @@ final class BotPage: ConversationPage {
         let sync = root.continuity
         var rows: [UIMenuElement] = []
         if sync.ready {
-            rows.append(UIAction(title: "立即同步全部对话", image: icon("arrow.triangle.2.circlepath")) { [weak root] _ in
+            rows.append(touchAction(title: "立即同步全部对话", image: icon("arrow.triangle.2.circlepath")) { [weak root] _ in
                 root?.continuity.refresh()
             })
         } else {
             if sync.primaryDevice != nil {
                 let title = sync.bound ? "重试对话同步" : root.remote == nil ? "重新连接主工作机" : "选择主工作机连接"
-                rows.append(UIAction(title: title, image: icon("arrow.clockwise")) { [weak self] _ in
+                rows.append(touchAction(title: title, image: icon("arrow.clockwise")) { [weak self] _ in
                     guard let self else { return }
                     self.root?.resumePrimary(from: self)
                 })
             }
             if sync.primaryDevice == nil || root.remote != nil {
                 let title = sync.bound ? "重新申请授权" : sync.primaryDevice != nil ? "改绑当前电脑" : "绑定主工作机"
-                rows.append(UIAction(title: title, image: icon("desktopcomputer.and.arrow.down")) { [weak self] _ in
+                rows.append(touchAction(title: title, image: icon("desktopcomputer.and.arrow.down")) { [weak self] _ in
                     guard let self else { return }
                     self.root?.bindBot(from: self)
                 })
             }
         }
         if sync.primaryDevice != nil {
-            rows.append(UIAction(title: "解除主工作机绑定", image: icon("link.badge.minus"), attributes: .destructive) { [weak self, weak root] _ in
+            rows.append(touchAction(title: "解除主工作机绑定", image: icon("link.badge.minus"), attributes: .destructive) { [weak self, weak root] _ in
                 guard let self, let root else { return }
                 root.continuity.forget(from: self) { [weak root] in root?.pauseReconnect() }
             })
@@ -363,7 +365,7 @@ final class BotPage: ConversationPage {
     private func reload(file: String? = nil, fromSync: Bool = false) {
         let context = generation
         restoring?.cancel()
-        restoring = performTask { [self] in
+        restoring = performTask(feedbackOnError: !fromSync) { [self] in
             let state = try await api.json(.botState)
             let list = try await api.json(.botList).rows("bots")
             if fromSync && (generation != context || removing || busy || posting || importing || attachmentPicker != nil || presentedViewController != nil || field.isFirstResponder || dictation != nil) {
@@ -499,6 +501,7 @@ final class BotPage: ConversationPage {
         let token = generation
         let page = Welcome(bot: current, portraits: portraits) { [weak self] prompt in
             guard let self, token == generation, canWrite, !busy, !posting, dictation == nil else { return }
+            TouchFeedback.play(.tap)
             field.becomeFirstResponder()
             let text = (field.text ?? "") as NSString
             let range = field.selectedRange
@@ -626,9 +629,9 @@ final class BotPage: ConversationPage {
     private func create() {
         let alert = UIAlertController(title: "新建", message: nil, preferredStyle: .actionSheet)
         alert.popoverPresentationController?.barButtonItem = navigationItem.rightBarButtonItems?.first
-        alert.addAction(UIAlertAction(title: "新建角色", style: .default) { [weak self] _ in self?.newBot([]) })
-        alert.addAction(UIAlertAction(title: "新建群聊", style: .default) { [weak self] _ in self?.members([]) })
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(dialogAction(title: "新建角色", style: .default) { [weak self] _ in self?.newBot([]) })
+        alert.addAction(dialogAction(title: "新建群聊", style: .default) { [weak self] _ in self?.members([]) })
+        alert.addAction(dialogAction(title: "取消", style: .cancel))
         present(alert, animated: true)
     }
 
@@ -640,6 +643,7 @@ final class BotPage: ConversationPage {
                 if !members.isEmpty { input["members"] = members }
                 if !self.modelId.isEmpty && members.isEmpty { input["modelId"] = self.modelId }
                 let bot = try await self.api.json(.botCreate, input)
+                TouchFeedback.play(.success, from: self)
                 self.reload(file: bot.text("file"))
             }
         }
@@ -661,6 +665,7 @@ final class BotPage: ConversationPage {
             else {
                 performTask {
                     _ = try await self.api.json(.botMembersSave, ["file": file, "members": added])
+                    TouchFeedback.play(.success, from: self)
                     self.reload(file: file)
                 }
             }
@@ -673,7 +678,7 @@ final class BotPage: ConversationPage {
         let alert = UIAlertController(title: current.text("name"), message: nil, preferredStyle: .actionSheet)
         alert.popoverPresentationController?.barButtonItem = navigationItem.rightBarButtonItems?.last
         func add(_ name: String, _ action: @escaping () -> Void) {
-            alert.addAction(UIAlertAction(title: name, style: .default) { _ in action() })
+            alert.addAction(dialogAction(title: name, style: .default) { _ in action() })
         }
         if !lines.isEmpty {
             let context = generation
@@ -688,6 +693,7 @@ final class BotPage: ConversationPage {
                     _ = try await self.api.json(.agentRename, [
                         "directory": self.directory, "sessionFile": file, "name": name
                     ])
+                    TouchFeedback.play(.success, from: self)
                     self.reload(file: file)
                 }
             }
@@ -721,12 +727,12 @@ final class BotPage: ConversationPage {
         }
         if !current.flag("isDefault") && canHandoff && canWrite {
             let token = generation
-            alert.addAction(UIAlertAction(title: room ? "删除群聊" : "删除角色", style: .destructive) { [weak self] _ in
+            alert.addAction(dialogAction(title: room ? "删除群聊" : "删除角色", style: .destructive) { [weak self] _ in
                 guard let self, token == generation, currentFile == file else { return }
                 prepareRemoval(file: file, token: token)
             })
         }
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(dialogAction(title: "取消", style: .cancel))
         present(alert, animated: true)
     }
 
@@ -776,6 +782,7 @@ final class BotPage: ConversationPage {
         let session = try await api.json(.agentMessage, body)
         root?.continuity.afterTurn()
         guard token == generation, file == currentFile else { return }
+        TouchFeedback.play(.success, from: self)
         liveTask?.cancel()
         applyHistory(session)
         sidebarList?.reload()
@@ -845,6 +852,7 @@ final class BotPage: ConversationPage {
         nativeMenu = nativeMenu.filter { !$0.key.hasPrefix("botLocalKernel." + (api.device ?? "") + "." + file + ".") }
         root?.continuity.afterTurn()
         guard token == generation && file == currentFile else { sidebarList?.reload(); return }
+        TouchFeedback.play(.success, from: self)
         UserDefaults.standard.removeObject(forKey: kernelKey)
         generation = UUID()
         current = [:]
@@ -869,6 +877,7 @@ final class BotPage: ConversationPage {
             let name = member.text("name")
             return UIAction(title: name, image: icon("at")) { [weak self] _ in
                 guard let self, generation == token, canWrite else { return }
+                TouchFeedback.play(.selection)
                 field.insertText("@\(name) ")
                 field.becomeFirstResponder()
             }
@@ -915,6 +924,7 @@ final class BotPage: ConversationPage {
         let requestId = UUID().uuidString.lowercased()
         let origin = api
         let dir = directory
+        TouchFeedback.play(.press)
         let delivery = Delivery(signed: signed)
         if !group { sending[file] = delivery }
         posting = true
@@ -1164,6 +1174,7 @@ final class BotPage: ConversationPage {
                 batch.append(file)
             }
             files.append(contentsOf: batch)
+            TouchFeedback.play(.selection, from: self)
         }
     }
 
@@ -1229,6 +1240,7 @@ final class BotPage: ConversationPage {
         heldMic = false
         guard let id = dictation, speech.recording else { stopSpeech(); return }
         speech.finish()
+        TouchFeedback.play(.stop)
         surface.setVoice(false)
         updateActions()
         // 等待系统补完最后一个词。回到草稿后，任何手动编辑都优先于迟到的识别结果。
@@ -1248,7 +1260,7 @@ final class BotPage: ConversationPage {
         field.resignFirstResponder()
         surface.setVoice(true)
         updateActions()
-        UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+        TouchFeedback.play(.press)
         Task { [weak self, speech] in
             guard self?.dictation == id else { return }
             do {

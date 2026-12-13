@@ -65,7 +65,11 @@ private final class WorkspacePage: ListPage {
             page.navigationItem.rightBarButtonItem = buttonItem("plus", "新建待办") { [weak page, self] in
                 guard let page else { return }
                 newInSpace("新建待办", from: page) { spaceId, title in
-                    page.performTask { _ = try await self.api.json(.workspaceTodosUpsert, WorkspaceTodoChange(workspaceId: self.workspace.text("workspaceId"), spaceId: spaceId, title: title).fields()); page.reload() }
+                    page.performTask {
+                        _ = try await self.api.json(.workspaceTodosUpsert, WorkspaceTodoChange(workspaceId: self.workspace.text("workspaceId"), spaceId: spaceId, title: title).fields())
+                        TouchFeedback.play(.success, from: page)
+                        page.reload()
+                    }
                 }
             }
         }
@@ -96,10 +100,13 @@ private final class WorkspacePage: ListPage {
             page.reload()
         }
         let done = task.text("status") == "done"
-        form.addAction(UIAlertAction(title: done ? "重新打开" : "标为完成", style: .default) { _ in
-            page.performTask { try await update(["status": done ? "todo" : "done"]) }
+        form.addAction(dialogAction(title: done ? "重新打开" : "标为完成", style: .default) { _ in
+            page.performTask {
+                try await update(["status": done ? "todo" : "done"])
+                TouchFeedback.play(.success, from: page)
+            }
         })
-        form.addAction(UIAlertAction(title: "编辑", style: .default) { _ in
+        form.addAction(dialogAction(title: "编辑", style: .default) { _ in
             let edit = TextPage("编辑待办", text: title + "\n" + task.text("bodyMd")) { text in
                 let parts = text.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
                 guard let name = parts.first.map(String.init)?.trimmed.nilIfEmpty else { throw ServiceError("标题不能为空") }
@@ -108,7 +115,7 @@ private final class WorkspacePage: ListPage {
             edit.navigationItem.prompt = "第一行是标题，以下为说明"
             page.sheet(edit)
         })
-        form.addAction(UIAlertAction(title: "取消", style: .cancel))
+        form.addAction(dialogAction(title: "取消", style: .cancel))
         page.present(form, animated: true)
     }
 
@@ -120,6 +127,7 @@ private final class WorkspacePage: ListPage {
                 newInSpace("新建文档", from: page) { space, title in
                     page.performTask {
                         let doc = try await self.call(.workspaceDocsCreate, ["spaceId": space, "title": title]).object("doc")
+                        TouchFeedback.play(.success, from: page)
                         page.reload()
                         self.document(doc, from: page, proposal: false)
                     }
@@ -202,11 +210,11 @@ private final class WorkspacePage: ListPage {
             guard let page else { return }
             let alert = UIAlertController(title: "检索知识库", message: nil, preferredStyle: .alert)
             alert.addTextField { $0.text = query }
-            alert.addAction(UIAlertAction(title: "查询", style: .default) { [weak alert] _ in
+            alert.addAction(dialogAction(title: "查询", style: .default) { [weak alert] _ in
                 query = alert?.textFields?.first?.text?.trimmed ?? ""
                 page.reload()
             })
-            alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+            alert.addAction(dialogAction(title: "取消", style: .cancel))
             page.present(alert, animated: true)
         }
         page.source = { [weak page, self] in

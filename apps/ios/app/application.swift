@@ -12,12 +12,14 @@ final class CodaApp: UIResponder, UIApplicationDelegate {
 
 final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
+    private(set) var feedback: TouchFeedback?
     private var revision: Int64 = 0
 
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
         guard let scene = scene as? UIWindowScene else { return }
         let window = UIWindow(windowScene: scene)
         self.window = window
+        feedback = TouchFeedback(window: window)
         window.tintColor = .label
         window.rootViewController = StartupPage()
         window.makeKeyAndVisible()
@@ -50,7 +52,7 @@ private final class StartupPage: UIViewController {
                 failed.text = "无法打开 Coda"
                 failed.secondaryText = error.localizedDescription
                 failed.button.title = "重试"
-                failed.buttonProperties.primaryAction = UIAction { [weak self] _ in self?.start() }
+                failed.buttonProperties.primaryAction = touchAction { [weak self] _ in self?.start() }
                 contentUnavailableConfiguration = failed
             }
         }
@@ -458,6 +460,7 @@ final class DevicePage: ListPage {
                 root.switchComputer(try await api.json(.connectionConnection))
             }
             applied = true
+            TouchFeedback.play(.success, from: self)
             dismiss(animated: true) { [completion] in if id != nil { completion() } }
         }
     }

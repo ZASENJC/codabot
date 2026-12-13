@@ -175,7 +175,7 @@ final class SpeechInput {
 extension BotPage: PHPickerViewControllerDelegate, UIDocumentPickerDelegate {
     func attachmentMenu(remaining: Int, computer: Bool, audio: Bool) -> UIMenu {
         var actions = [
-            UIAction(title: "照片", image: icon("photo")) { [weak self] _ in
+            touchAction(title: "照片", image: icon("photo")) { [weak self] _ in
                 guard let self, remaining > 0 else { return }
                 var config = PHPickerConfiguration()
                 config.filter = .images
@@ -185,14 +185,14 @@ extension BotPage: PHPickerViewControllerDelegate, UIDocumentPickerDelegate {
                 picker.delegate = self
                 presentAttachmentPicker(picker)
             },
-            UIAction(title: "文件", image: icon("folder")) { [weak self] _ in self?.pickFile([.data]) }
+            touchAction(title: "文件", image: icon("folder")) { [weak self] _ in self?.pickFile([.data]) }
         ]
         if computer {
             if audio {
-                actions.append(UIAction(title: "录制原声", image: icon("waveform.badge.mic")) { [weak self] _ in self?.recordClip() })
-                actions.append(UIAction(title: "音频文件", image: icon("waveform")) { [weak self] _ in self?.pickFile([.audio]) })
+                actions.append(touchAction(title: "录制原声", image: icon("waveform.badge.mic")) { [weak self] _ in self?.recordClip() })
+                actions.append(touchAction(title: "音频文件", image: icon("waveform")) { [weak self] _ in self?.pickFile([.audio]) })
             }
-            actions.append(UIAction(title: "PDF 与 Office 文档", image: icon("doc.richtext")) { [weak self] _ in
+            actions.append(touchAction(title: "PDF 与 Office 文档", image: icon("doc.richtext")) { [weak self] _ in
                 let office = ["doc", "docx", "xls", "xlsx", "ppt", "pptx"].compactMap { UTType(filenameExtension: $0) }
                 self?.pickFile([.pdf] + office)
             })

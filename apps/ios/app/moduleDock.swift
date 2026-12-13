@@ -31,7 +31,6 @@ final class ModuleDock: UIView, UIGestureRecognizerDelegate, UIDragInteractionDe
     private var images: [ClientProduct: UIImage] = [:]
     private let lens = UIVisualEffectView()
     private let slide = UIPanGestureRecognizer()
-    private let feedback = UISelectionFeedbackGenerator()
     private var hovered: Int?
     private var dragOrder: [ClientProduct]?
     private weak var editor: DockEditor?
@@ -65,7 +64,7 @@ final class ModuleDock: UIView, UIGestureRecognizerDelegate, UIDragInteractionDe
         for id in ClientProduct.allCases {
             let button = UIButton(type: .custom)
             button.accessibilityLabel = id.title
-            button.addAction(UIAction { [weak self] _ in self?.activate(id) }, for: .primaryActionTriggered)
+            button.addAction(touchAction(.selection) { [weak self] _ in self?.activate(id) }, for: .primaryActionTriggered)
             items[id] = button
             bar.addSubview(button)
         }
@@ -73,7 +72,7 @@ final class ModuleDock: UIView, UIGestureRecognizerDelegate, UIDragInteractionDe
         more.accessibilityHint = "打开模块菜单"
         more.tintColor = .label
         more.setPreferredSymbolConfiguration(.init(pointSize: 22, weight: .semibold), forImageIn: .normal)
-        more.addAction(UIAction { [weak self] _ in
+        more.addAction(touchAction { [weak self] _ in
             guard let self else { return }
             if let editor { editor.dismiss(animated: true) }
             else { launcher.performPrimaryAction() }
@@ -157,7 +156,7 @@ final class ModuleDock: UIView, UIGestureRecognizerDelegate, UIDragInteractionDe
         let columns = modules.count == 4 ? 2 : 3
         for i in stride(from: 0, to: modules.count, by: columns) {
             let actions = modules[i..<min(i + columns, modules.count)].map { id in
-                UIAction(title: id.title, image: images[id], state: id == selected ? .on : .off) { [weak self] _ in
+                touchAction(.selection, title: id.title, image: images[id], state: id == selected ? .on : .off) { [weak self] _ in
                     self?.activate(id)
                 }
             }
@@ -165,7 +164,7 @@ final class ModuleDock: UIView, UIGestureRecognizerDelegate, UIDragInteractionDe
             group.preferredElementSize = .medium
             rows.append(group)
         }
-        rows.append(UIAction(title: "编辑底栏", image: icon("slider.horizontal.3")) { [weak self] _ in self?.edit() })
+        rows.append(touchAction(title: "编辑底栏", image: icon("slider.horizontal.3")) { [weak self] _ in self?.edit() })
         launcher.menu = UIMenu(children: rows)
     }
 
@@ -253,7 +252,7 @@ final class ModuleDock: UIView, UIGestureRecognizerDelegate, UIDragInteractionDe
         case .began, .changed:
             guard let first = buttons.first, let last = buttons.last else { return }
             let index = slot(at: point)
-            if let hovered, hovered != index { feedback.selectionChanged() }
+            if hovered != index { TouchFeedback.play(.selection) }
             hovered = index
             let x = min(last.center.x, max(first.center.x, point.x))
             lens.center = CGPoint(x: x, y: bar.bounds.midY)
@@ -269,6 +268,7 @@ final class ModuleDock: UIView, UIGestureRecognizerDelegate, UIDragInteractionDe
 
     private func commit(_ next: [ClientProduct]) {
         guard next != pinned, next.contains(.bot), Set(next).count == next.count else { return }
+        TouchFeedback.play(.selection)
         pinned = next
         UserDefaults.standard.set(next.map(\.rawValue), forKey: storageKey)
         refreshItems(animated: true)
@@ -331,7 +331,7 @@ final class ModuleDock: UIView, UIGestureRecognizerDelegate, UIDragInteractionDe
         let next = proposedOrder(interaction, session)
         if next != dragOrder {
             dragOrder = next
-            feedback.selectionChanged()
+            TouchFeedback.play(.selection)
         }
         return UIDropProposal(operation: next == nil ? .cancel : .move)
     }
@@ -356,7 +356,7 @@ private final class DockEditor: UIViewController, UIPopoverPresentationControlle
         title.text = "编辑底栏"
         title.font = .preferredFont(forTextStyle: .headline)
         title.accessibilityTraits = .header
-        let done = UIButton(configuration: .plain(), primaryAction: UIAction(title: "完成") { [weak self] _ in
+        let done = UIButton(configuration: .plain(), primaryAction: touchAction(title: "完成") { [weak self] _ in
             self?.dismiss(animated: true)
         })
         let header = UIStackView(arrangedSubviews: [title, UIView(), done])

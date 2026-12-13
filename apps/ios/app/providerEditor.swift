@@ -41,7 +41,7 @@ final class ProviderEditor: UITableViewController, UITextFieldDelegate, UIAdapti
         super.init(style: .insetGrouped)
         title = record.isEmpty ? "添加供应商" : "编辑供应商"
         selectedFormat = record.text("protocol", "openai")
-        navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in self?.close() })
+        navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: touchAction { [weak self] _ in self?.close() })
     }
     required init?(coder: NSCoder) { nil }
     deinit { probe?.cancel() }
@@ -51,7 +51,7 @@ final class ProviderEditor: UITableViewController, UITextFieldDelegate, UIAdapti
         tableView.keyboardDismissMode = .interactive
         tableView.rowHeight = UITableView.automaticDimension
         tableView.estimatedRowHeight = 54
-        let save = UIBarButtonItem(image: icon("checkmark"), primaryAction: UIAction(title: "保存") { [weak self] _ in self?.save() })
+        let save = UIBarButtonItem(image: icon("checkmark"), primaryAction: touchAction(title: "保存") { [weak self] _ in self?.save() })
         save.style = .prominent
         save.tintColor = .systemBlue
         save.accessibilityLabel = "保存供应商"
@@ -77,7 +77,7 @@ final class ProviderEditor: UITableViewController, UITextFieldDelegate, UIAdapti
         secret.isSecureTextEntry = true
         if record.flag("hasApiKey") { secret.placeholder = "留空沿用已保存的密钥" }
         models.text = record.rows("models").filter { $0.text("type", "text") == "text" }.map { $0.text("id") }.joined(separator: ", ")
-        protocolPicker.showsMenuAsPrimaryAction = true
+        protocolPicker.enableTouchMenu()
         protocolPicker.contentHorizontalAlignment = .trailing
         protocolPicker.tintColor = .secondaryLabel
         configureMenu()
@@ -98,6 +98,7 @@ final class ProviderEditor: UITableViewController, UITextFieldDelegate, UIAdapti
         protocolPicker.menu = UIMenu(children: formats.map { key, title in
             UIAction(title: title, state: key == selectedFormat ? .on : .off) { [weak self] _ in
                 guard let self, selectedFormat != key else { return }
+                TouchFeedback.play(.selection)
                 selectedFormat = key
                 configureMenu()
                 changed(address)
@@ -253,12 +254,12 @@ final class ProviderEditor: UITableViewController, UITextFieldDelegate, UIAdapti
         button.setImage(icon("chevron.up.chevron.down"), for: .normal)
         button.frame.size = CGSize(width: 44, height: 44)
         button.accessibilityLabel = row == .catalog ? "选择文本模型" : "选择要测试的模型"
-        button.showsMenuAsPrimaryAction = true
+        button.enableTouchMenu()
         button.preferredMenuElementOrder = .fixed
         button.menu = UIMenu(children: [ModelMenu.deferred { [weak self] in
             guard let self, active == nil else { return [] }
             if row == .test {
-                return ids.map { id in UIAction(title: id) { [weak self] _ in self?.test(.test, model: id) } }
+                return ids.map { id in touchAction(.selection, title: id) { [weak self] _ in self?.test(.test, model: id) } }
             }
             let rows = catalog.map { Item($0.text("label", $0.text("id")), $0.text("id"), id: $0.text("id")) }
             return ModelMenu.multiple(rows, selected: ids, title: "选择文本模型") { [weak self] selected in
@@ -272,7 +273,8 @@ final class ProviderEditor: UITableViewController, UITextFieldDelegate, UIAdapti
 
     private func test(_ row: Row, model: String? = nil) {
         view.endEditing(true)
-        guard let endpoint = address.text?.trimmed.nilIfEmpty else { address.becomeFirstResponder(); return }
+        guard let endpoint = address.text?.trimmed.nilIfEmpty else { TouchFeedback.play(.warning); address.becomeFirstResponder(); return }
+        TouchFeedback.play(.tap)
         let probe = ProviderProbe(baseUrl: endpoint, protocol: selectedFormat, id: record.text("id").nilIfEmpty,
                                   apiKey: secret.text?.trimmed.nilIfEmpty)
         if row == .connection { run(probe, row: row); return }
@@ -313,7 +315,10 @@ final class ProviderEditor: UITableViewController, UITextFieldDelegate, UIAdapti
             }
             self?.active = nil
             self?.refreshResults()
-            if let text = self?.status[row]?.detail { UIAccessibility.post(notification: .announcement, argument: text) }
+            if let self, let result = status[row] {
+                TouchFeedback.play(result.ok ? .success : .error, from: self)
+                UIAccessibility.post(notification: .announcement, argument: result.detail)
+            }
         }
     }
 
@@ -362,6 +367,7 @@ final class ProviderEditor: UITableViewController, UITextFieldDelegate, UIAdapti
                 refreshResults()
             }
             _ = try await API().json(endpoint, body)
+            TouchFeedback.play(.success, from: self)
             secret.text = nil
             dirty = false
             dismiss(animated: true, completion: onChange)

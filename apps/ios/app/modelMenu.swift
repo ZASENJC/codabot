@@ -81,7 +81,7 @@ enum ModelMenu {
                         choose: @escaping (String) -> Void) -> [UIMenuElement] {
         let groups = Dictionary(grouping: models, by: \.providerLabel)
         func action(_ model: ClientModel, subtitle: Bool) -> UIAction {
-            let item = UIAction(title: model.label.nilIfEmpty ?? model.modelId,
+            let item = touchAction(.selection, title: model.label.nilIfEmpty ?? model.modelId,
                                 state: model.modelId == selected ? .on : .off) { _ in choose(model.modelId) }
             if subtitle { item.subtitle = model.providerLabel.nilIfEmpty }
             return item
@@ -103,7 +103,7 @@ enum ModelMenu {
                          apply: @escaping ([String]) -> Void) -> [UIMenuElement] {
         var picked = selected
         let items = rows.map { row in
-            let action = UIAction(title: row.title, attributes: .keepsMenuPresented,
+            let action = touchAction(.selection, title: row.title, attributes: .keepsMenuPresented,
                                   state: selected.contains(row.id) ? .on : .off) { item in
                 if picked.contains(row.id) {
                     picked.removeAll { $0 == row.id }
@@ -116,7 +116,7 @@ enum ModelMenu {
             if row.detail != row.title { action.subtitle = row.detail.nilIfEmpty }
             return action
         }
-        let done = UIAction(title: "完成", image: icon("checkmark")) { _ in apply(picked) }
+        let done = touchAction(.press, title: "完成", image: icon("checkmark")) { _ in apply(picked) }
         return [UIMenu(title: title, options: .displayInline, children: items), done]
     }
 }

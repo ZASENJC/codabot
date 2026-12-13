@@ -97,9 +97,14 @@ final class SessionControl {
     }
 
     func toggle(from page: UIViewController) {
-        if active { release(); return }
+        if active { TouchFeedback.play(.stop); release(); return }
+        TouchFeedback.play(.tap)
         page.confirm("接管当前会话？", "接管后可以在这台设备上输入、停止或处理授权。电脑可以随时收回。", button: "接管") { [weak self, weak page] in
-            page?.performTask { try await self?.take() }
+            page?.performTask { [weak page] in
+                guard let self, !self.acquiring, !self.active else { return }
+                try await self.take()
+                if self.active, let page { TouchFeedback.play(.success, from: page) }
+            }
         }
     }
 }
@@ -400,6 +405,7 @@ private final class CodingPage: ConversationPage {
             let id = model.text("id")
             return UIAction(title: model.text("name", id), state: model.flag("selected") ? .on : .off) { [weak self] _ in
                 guard let self, !busy, canWrite, control.epoch == epoch, !model.flag("selected") else { return }
+                TouchFeedback.play(.selection)
                 performTask { [control] in
                     try await control.send(.model, ["modelId": id], expected: epoch)
                     self.apply(try await control.relay.call(control.scope, .snapshot))
@@ -411,6 +417,7 @@ private final class CodingPage: ConversationPage {
     override func submit() {
         guard canWrite, !waiting, !field.text.trimmed.isEmpty else { return }
         if coda && !busy && modelId.isEmpty { pickModel(); return }
+        TouchFeedback.play(.press)
         let text = field.text ?? ""
         waiting = true
         updateActions()
@@ -436,26 +443,26 @@ private final class CodingPage: ConversationPage {
             for choice in choices {
                 let reject = choice.text("kind") == "reject_once"
                 let name = choice.text("name", reject ? "拒绝" : "允许一次")
-                alert.addAction(UIAlertAction(title: name, style: reject ? .destructive : .default) { _ in
+                alert.addAction(dialogAction(title: name, style: reject ? .destructive : .default) { _ in
                     reply(["optionId": choice.text("optionId")])
                 })
             }
             if !choices.contains(where: { $0.text("kind") == "reject_once" }) {
-                alert.addAction(UIAlertAction(title: "拒绝请求", style: .destructive) { _ in reply(["cancelled": true]) })
+                alert.addAction(dialogAction(title: "拒绝请求", style: .destructive) { _ in reply(["cancelled": true]) })
             }
-            alert.addAction(UIAlertAction(title: "稍后", style: .cancel))
+            alert.addAction(dialogAction(title: "稍后", style: .cancel))
             present(alert, animated: true)
         } else {
             let props = q.object("schema").object("properties")
             let alert = UIAlertController(title: "回答问题", message: q.text("message"), preferredStyle: .alert)
             let keys = props.isEmpty ? ["answer"] : props.keys.sorted()
             for key in keys { alert.addTextField { $0.placeholder = (props[key] as? Record)?.text("title", key) ?? key } }
-            alert.addAction(UIAlertAction(title: "回答", style: .default) { [weak alert] _ in
+            alert.addAction(dialogAction(title: "回答", style: .default) { [weak alert] _ in
                 let values = Dictionary(uniqueKeysWithValues: zip(keys, alert?.textFields?.map { $0.text ?? "" } ?? []))
                 reply(["action": "accept", "content": values])
             })
-            alert.addAction(UIAlertAction(title: "跳过", style: .destructive) { _ in reply(["action": "cancel"]) })
-            alert.addAction(UIAlertAction(title: "稍后", style: .cancel))
+            alert.addAction(dialogAction(title: "跳过", style: .destructive) { _ in reply(["action": "cancel"]) })
+            alert.addAction(dialogAction(title: "稍后", style: .cancel))
             present(alert, animated: true)
         }
     }

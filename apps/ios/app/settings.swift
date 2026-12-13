@@ -46,6 +46,7 @@ final class SettingsPage: ListPage, SFSafariViewControllerDelegate {
                     prefs["enabled"] = !enabled
                     snapshot["memory"] = prefs
                     _ = try await api.json(.settingsSave, ["settings": snapshot])
+                    if let self { TouchFeedback.play(.success, from: self) }
                     self?.reload()
                 }
             }
@@ -90,6 +91,7 @@ final class SettingsPage: ListPage, SFSafariViewControllerDelegate {
     }
 
     private func changed() {
+        TouchFeedback.play(.success, from: self)
         root?.resetAccount()
         reload()
         onChange?()

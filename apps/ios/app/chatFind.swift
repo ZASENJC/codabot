@@ -63,7 +63,7 @@ final class ChatFindPage: UITableViewController, UISearchResultsUpdating {
 
     private func updateFilter() {
         let menu = UIMenu(title: "消息来源", options: .singleSelection, children: filters.map { key, name in
-            UIAction(title: name, state: source == key ? .on : .off) { [weak self] _ in
+            touchAction(.selection, title: name, state: source == key ? .on : .off) { [weak self] _ in
                 guard let self else { return }
                 source = key
                 updateFilter()
@@ -140,6 +140,7 @@ final class ChatFindPage: UITableViewController, UISearchResultsUpdating {
 
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         guard results.indices.contains(indexPath.row) else { return }
+        TouchFeedback.play(.selection)
         let id = results[indexPath.row].id
         navigationController?.presentingViewController?.dismiss(animated: true) { [locate] in locate(id) }
     }

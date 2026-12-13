@@ -29,31 +29,32 @@ class UpperMenuAnchor: UIButton {
 }
 
 extension UIViewController {
-    func showError(_ error: Error) {
+    func showError(_ error: Error, feedback: Bool = true) {
         guard !(error is CancellationError) else { return }
         let text = error.localizedDescription
         let alert = UIAlertController(title: "操作未完成", message: text, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "好", style: .default))
+        alert.addAction(dialogAction(title: "好", style: .default))
         if viewIfLoaded?.window != nil && presentedViewController == nil {
+            if feedback { TouchFeedback.play(.error, from: self) }
             present(alert, animated: true)
         } else if let child = presentedViewController as? UINavigationController {
-            child.topViewController?.showError(error)
+            child.topViewController?.showError(error, feedback: feedback)
         }
     }
 
     @discardableResult
-    func performTask(_ action: @escaping @MainActor () async throws -> Void) -> Task<Void, Never> {
+    func performTask(feedbackOnError: Bool = true, _ action: @escaping @MainActor () async throws -> Void) -> Task<Void, Never> {
         Task { @MainActor [weak self] in
             do { try await action() }
-            catch { self?.showError(error) }
+            catch { self?.showError(error, feedback: feedbackOnError) }
         }
     }
 
     func confirm(_ title: String, _ message: String, button: String, destructive: Bool = false,
                  action: @escaping () -> Void) {
         let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        alert.addAction(UIAlertAction(title: button, style: destructive ? .destructive : .default) { _ in action() })
+        alert.addAction(dialogAction(title: "取消", style: .cancel))
+        alert.addAction(dialogAction(title: button, style: destructive ? .destructive : .default) { _ in action() })
         present(alert, animated: true)
     }
 
@@ -61,8 +62,8 @@ extension UIViewController {
              button: String = "确定", action: @escaping (String) -> Void) {
         let alert = UIAlertController(title: title, message: nil, preferredStyle: .alert)
         alert.addTextField { field in field.text = value; field.placeholder = placeholder }
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        alert.addAction(UIAlertAction(title: button, style: .default) { [weak alert] _ in
+        alert.addAction(dialogAction(title: "取消", style: .cancel))
+        alert.addAction(dialogAction(title: button, style: .default) { [weak alert] _ in
             if let text = alert?.textFields?.first?.text?.trimmed.nilIfEmpty { action(text) }
         })
         present(alert, animated: true)
@@ -77,7 +78,7 @@ extension UIViewController {
         }
         if page.navigationItem.leftBarButtonItem == nil {
             page.navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .close,
-                primaryAction: UIAction { [weak navigation] _ in navigation?.dismiss(animated: true) })
+                primaryAction: touchAction { [weak navigation] _ in navigation?.dismiss(animated: true) })
         }
         present(navigation, animated: true)
     }
@@ -109,7 +110,7 @@ func icon(_ symbol: String) -> UIImage? { UIImage(systemName: symbol) }
 
 @MainActor
 func buttonItem(_ symbol: String, _ title: String, action: @escaping () -> Void) -> UIBarButtonItem {
-    let item = UIBarButtonItem(image: icon(symbol), primaryAction: UIAction(title: title) { _ in action() })
+    let item = UIBarButtonItem(image: icon(symbol), primaryAction: touchAction(title: title) { _ in action() })
     item.accessibilityLabel = title
     return item
 }
@@ -204,9 +205,9 @@ class ListPage: UITableViewController {
                     var state = UIContentUnavailableConfiguration.empty()
                     state.text = error.localizedDescription
                     state.button.title = "重新加载"
-                    state.buttonProperties.primaryAction = UIAction { [weak self] _ in self?.reload() }
+                    state.buttonProperties.primaryAction = touchAction { [weak self] _ in self?.reload() }
                     tableView.backgroundView = state.makeContentView()
-                } else { showError(error) }
+                } else { showError(error, feedback: refreshControl?.isRefreshing == true) }
             }
         }
     }
@@ -256,7 +257,9 @@ class ListPage: UITableViewController {
     }
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        sections[indexPath.section].items[indexPath.row].action?()
+        guard let action = sections[indexPath.section].items[indexPath.row].action else { return }
+        TouchFeedback.play(.selection)
+        action()
     }
 }
 
@@ -273,7 +276,7 @@ final class ChoicePage: ListPage {
         self.action = action
         super.init(title)
         if multiple {
-            navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak self] _ in
+            navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: touchAction { [weak self] _ in
                 self?.finish()
             })
         }
@@ -333,12 +336,12 @@ class TextPage: UIViewController {
         ])
         if let save {
             isModalInPresentation = true
-            navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .cancel, primaryAction: UIAction { [weak self] _ in
+            navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .cancel, primaryAction: touchAction { [weak self] _ in
                 guard let self else { return }
                 if editor.text == content { dismiss(animated: true) }
                 else { confirm("放弃更改？", "未保存的内容将丢失。", button: "放弃", destructive: true) { self.dismiss(animated: true) } }
             })
-            navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .save, primaryAction: UIAction { [weak self] _ in
+            navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .save, primaryAction: touchAction { [weak self] _ in
                 guard let self else { return }
                 navigationItem.rightBarButtonItem?.isEnabled = false
                 editor.isEditable = false
@@ -349,19 +352,21 @@ class TextPage: UIViewController {
                     }
                     do {
                         try await save(self.editor.text)
+                        TouchFeedback.play(.success, from: self)
                         self.dismiss(animated: true)
                     } catch let error as ServiceError where error.status == 409 && self.latest != nil {
                         guard let fetch = self.latest else { throw error }
                         let remote = try await fetch()
+                        TouchFeedback.play(.warning, from: self)
                         self.navigationItem.prompt = "版本有变化，当前草稿已保留"
                         let options = UIAlertController(title: "文档已更新", message: "你的修改尚未保存。可先复制草稿，重新打开最新版本再编辑。", preferredStyle: .alert)
-                        options.addAction(UIAlertAction(title: "查看最新版本", style: .default) { _ in
+                        options.addAction(dialogAction(title: "查看最新版本", style: .default) { _ in
                             self.sheet(TextPage("最新版本", text: remote))
                         })
-                        options.addAction(UIAlertAction(title: "复制草稿", style: .default) { _ in
+                        options.addAction(dialogAction(title: "复制草稿", style: .default) { _ in
                             UIPasteboard.general.string = self.editor.text
                         })
-                        options.addAction(UIAlertAction(title: "保留草稿", style: .cancel))
+                        options.addAction(dialogAction(title: "保留草稿", style: .cancel))
                         self.present(options, animated: true)
                     }
                 }

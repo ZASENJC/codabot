@@ -32,7 +32,7 @@ final class VoiceClipPage: UIViewController {
         let close = UIButton(configuration: .glass())
         close.configuration?.image = icon("xmark")
         close.accessibilityLabel = "取消并丢弃录音"
-        close.addAction(UIAction { [weak self] _ in self?.discard() }, for: .touchUpInside)
+        close.addAction(touchAction { [weak self] _ in self?.discard() }, for: .touchUpInside)
         let header = UIStackView(arrangedSubviews: [heading, close])
         header.spacing = 16
         header.alignment = .center
@@ -79,9 +79,11 @@ final class VoiceClipPage: UIViewController {
             stopPlayback()
             do {
                 try action(self, clip)
+                TouchFeedback.play(.success, from: self)
                 accept = nil
                 dismiss(animated: true)
             } catch {
+                TouchFeedback.play(.error, from: self)
                 update(error.localizedDescription)
                 UIAccessibility.post(notification: .announcement, argument: error.localizedDescription)
             }
@@ -145,6 +147,7 @@ final class VoiceClipPage: UIViewController {
     }
 
     private func recordingFailed(_ message: String) {
+        TouchFeedback.play(.error, from: self)
         let explanation = clip == nil ? message : message + "。保留了上一段录音，请试听确认后再加入草稿。"
         update(explanation)
         UIAccessibility.post(notification: .announcement, argument: explanation)
@@ -161,6 +164,7 @@ final class VoiceClipPage: UIViewController {
             guard allowed else { recordingFailed("请在系统设置中允许使用麦克风"); return }
             guard viewIfLoaded?.window != nil, UIApplication.shared.applicationState == .active else { update(); return }
             do {
+                TouchFeedback.play(.press, from: self)
                 try activate(.record)
                 let url = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
                 temporary = url
@@ -190,7 +194,12 @@ final class VoiceClipPage: UIViewController {
                 try? await Task.sleep(for: .milliseconds(100))
                 guard !Task.isCancelled, let self else { return }
                 if let recorder {
-                    guard recorder.isRecording else { finish(); return }
+                    guard recorder.isRecording else {
+                        // 计时任务自行收尾，避免释放音频时把当前任务标为已取消。
+                        timer = nil
+                        finish()
+                        return
+                    }
                     recorder.updateMeters()
                     light.adjustLevel(CGFloat((recorder.averagePower(forChannel: 0) + 54) / 46))
                     showTime(recorder.currentTime)
@@ -206,6 +215,7 @@ final class VoiceClipPage: UIViewController {
         guard let recorder, let temporary else { return }
         recorder.stop()
         self.recorder = nil
+        releaseAudio()
         defer { releaseRecorder() }
         do {
             let bytes = try Data(contentsOf: temporary)
@@ -214,6 +224,7 @@ final class VoiceClipPage: UIViewController {
             guard length.isFinite, length >= 0.25 else { recordingFailed("录音太短，请再试一次"); return }
             clip = try Attachment(name: "原声 \(Int(length.rounded(.up))) 秒.wav", mime: "audio/wav", data: bytes)
             duration = min(limit, length)
+            TouchFeedback.play(.stop, from: self)
             if UIApplication.shared.applicationState == .active {
                 sheetPresentationController?.animateChanges { self.sheetPresentationController?.selectedDetentIdentifier = .large }
             }
@@ -223,15 +234,16 @@ final class VoiceClipPage: UIViewController {
 
     private func listen() {
         guard let clip, recorder == nil, permission == nil else { return }
-        if player != nil { stopPlayback(); return }
+        if player != nil { stopPlayback(); TouchFeedback.play(.stop); return }
         do {
             try activate(.playback)
             let audio = try AVAudioPlayer(data: clip.data)
             guard audio.play() else { throw ServiceError("无法试听") }
             player = audio
+            TouchFeedback.play(.tap)
             update()
             track()
-        } catch { stopPlayback(); update("无法试听，请检查音频输出设备") }
+        } catch { stopPlayback(); TouchFeedback.play(.error); update("无法试听，请检查音频输出设备") }
     }
 
     private func activate(_ category: AVAudioSession.Category) throws {

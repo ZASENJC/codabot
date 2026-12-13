@@ -284,7 +284,7 @@ private final class TerminalPage: UIViewController, TerminalViewDelegate {
         dimensions = (newCols, newRows)
         guard let id = control.epoch else { return }
         resizing?.cancel()
-        resizing = performTask { [control] in
+        resizing = performTask(feedbackOnError: false) { [control] in
             try await Task.sleep(for: .milliseconds(120))
             try await control.send(.resize, HarnessTerminalSize(cols: newCols, rows: newRows).fields(), expected: id)
         }
