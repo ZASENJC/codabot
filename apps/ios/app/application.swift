@@ -72,7 +72,7 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
     private var pages: [UINavigationController] = []
     private var columns: [UISplitViewController] = []
     private var botPage: BotPage!
-    private var computerBot: BotPage?
+    fileprivate private(set) var computerBot: BotPage?
     let continuity = BotContinuity()
     private var connectionRefresh: Task<Void, Never>?
     private var openingModule: Task<Void, Never>?
@@ -464,8 +464,27 @@ final class DevicePage: ListPage {
     }
     required init?(coder: NSCoder) { nil }
 
-    private func connect(_ id: String?) {
+    private func connect(_ id: String?, discarding page: BotPage? = nil) {
         guard !connecting, let root else { return }
+        if let id, id == root.remote?.device {
+            dismiss(animated: true, completion: completion)
+            return
+        }
+        if let bot = root.computerBot {
+            guard !bot.preparingMessage else {
+                showError(ServiceError("请先完成电脑对话中的录音、附件导入或消息发送。"))
+                return
+            }
+            if bot.hasUnsentDraft && bot !== page {
+                confirm(id == nil ? "断开电脑？" : "切换电脑？",
+                        "当前电脑的对话还有未发送内容。继续将丢弃所有角色和群聊的草稿及附件。",
+                        button: "丢弃并继续", destructive: true) { [weak self, weak bot] in
+                    guard let self, let bot, self.root?.computerBot === bot else { return }
+                    self.connect(id, discarding: bot)
+                }
+                return
+            }
+        }
         connecting = true
         root.pauseReconnect()
         isModalInPresentation = true

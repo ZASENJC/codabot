@@ -172,6 +172,17 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
     }
 
     var handoffKey: String { identity(current) }
+    var preparingMessage: Bool {
+        !queued.isEmpty || posting || importing || attachmentPicker != nil || dictation != nil
+    }
+
+    var hasUnsentDraft: Bool {
+        if !field.text.isEmpty || !files.isEmpty { return true }
+        return draft.contains { file, value in
+            file != currentFile && (!value.0.isEmpty || !value.1.isEmpty)
+        }
+    }
+
     var canHandoff: Bool {
         !removing && !currentFile.isEmpty && !busy && !posting && !importing && attachmentPicker == nil
             && dictation == nil && presentedViewController == nil
