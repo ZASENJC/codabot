@@ -517,8 +517,11 @@ async function uploadConnectedAudio(audio: NodeMediaValue, identityRevision: num
   }
 }
 function refreshMusicCatalog() { invalidateNodeModels("media"); void loadMusicFeatures(); void refreshProviderModels(); }
-// 展开模型列表只读取模型，与图片、视频卡片一致；不在展开时清缓存或重载功能配置，避免列表闪烁或因禁用而收起。
-function loadMusicModels() { loadModels().catch(error => showNodeError(error, "模型读取失败")); }
+// 展开时刷新模型目录，复用进行中的请求，不重载音乐功能配置。
+function loadMusicModels() {
+  if (!modelsRequest) invalidateNodeModels("media");
+  loadModels().catch(error => showNodeError(error, "模型读取失败"));
+}
 
 async function loadMusicFeatures() {
   const revision = ++musicFeaturesRevision;

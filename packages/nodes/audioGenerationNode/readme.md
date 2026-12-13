@@ -37,7 +37,7 @@
 ## 运行环境与边界
 
 - `environments` 声明为 `["desktop"]`：音乐身份与来源操作调用桌面本机 `/api/desktop/account/*` 与 `/api/ai/music/*`，且视频无法在浏览器解码时回退使用宿主 FFmpeg 抽帧，因此仅在桌面端提供。
-- 线上账号的模型网关当前只开放文本模型，模型列表为空时节点提示在「设置 → 模型供应商」添加离线自定义供应商（见 [媒体兼容层规范](../../../docs/mediaCompatibilityLayer.md)）。
+- 音乐模型选择器打开时刷新账号和离线模型，按当前操作过滤。语音合成仅使用离线自定义供应商（见 [媒体兼容层规范](../../../docs/mediaCompatibilityLayer.md)）。
 - Vue、`@vue-flow/core`、`element-plus` 从宿主 `window.codaNodeHost` 复用。
 
 ## 构建与开发

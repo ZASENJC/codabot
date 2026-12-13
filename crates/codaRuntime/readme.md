@@ -2,6 +2,8 @@
 
 原生移动入口 `mobile/native.rs` 按 C4 通道把请求送到当前设备或固定的电脑，`mobile/signing.rs` 绑定当前账号和目标设备。iOS 启动时通过 [history/ios.rs](./src/history/ios.rs) 核对容器路径别名与已登记角色，处理[覆盖安装后的会话恢复](../../docs/iosNativeDesign.md#43-覆盖安装后的会话恢复)。电脑的 `routes/harnessRelay/` 负责设备授权与单会话接管。详见[原生 iOS 设计](../../docs/iosNativeDesign.md)。
 
+桌面画布的账号音乐目录与任务选择在 [media/tasks.rs](./src/media/tasks.rs)，网关轮询和产物下载见[媒体兼容层](../../docs/mediaCompatibilityLayer.md)。
+
 本机用量账本仅按目录提供的单价估算文本用量，各类 Token 缺价时分别计入未计价量，详见 [用量说明](../../docs/botMode.md)。
 
 协作文档续期和解锁须带首次取得的 `acquiredAt`，解锁返回实际结果，详见[协作空间设计](../../docs/workWorkspaceDesign.md)。记忆失效与分叉裁剪见[上下文与记忆](../../docs/memoryAndContext.md)，主会话生成预算见[会话目标](../../docs/sessionGoalDesign.md)。

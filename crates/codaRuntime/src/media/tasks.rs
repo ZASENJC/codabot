@@ -16,7 +16,7 @@ use super::{
         assertCompatVideoRequest, executeCompatAudio, executeCompatImage, executeCompatMusic,
         executeCompatVideo, recoverCompatAudio, recoverCompatMusic, recoverCompatVideo,
     },
-    musicCatalog::{resolveMusicVariant, validateMusicInput},
+    musicCatalog::{resolveMusicVariant, validateMusicCapabilities, validateMusicInput},
     storage::{
         AssetFetcher, MediaFailure, RawMediaAsset, WorkspaceOutput, decodeMediaAsset,
         fetchPublicHttpsAsset, maxMediaSize, readWorkspaceReference, resolveSafePath,
@@ -997,21 +997,44 @@ impl MediaTaskEngine {
         Some((p.id, upstream, entry))
     }
 
-    async fn mediaCatalog(
+    async fn gatewayMusicModels(
         &self,
-        _project: Option<&DesktopProjectInfo>,
-        _siteId: Option<Tenant>,
-        allowCustom: bool,
-        _fresh: bool,
-    ) -> (Vec<Value>, Option<MediaFailure>) {
-        // ACT: Rust 网关 MVP 仅开放文本模型，图片、视频、语音与音乐接口待第二期补齐；
-        // 暂不列出线上账号网关媒体模型，避免页面展示后点击触发 404/503，本机离线自定义供应商照常可用。
-        let custom = if allowCustom {
-            self.listCustomMediaModels().await
-        } else {
-            Vec::new()
-        };
-        (custom, None)
+        project: Option<&DesktopProjectInfo>,
+        siteId: Option<Tenant>,
+        fresh: bool,
+    ) -> Result<(Vec<Value>, DesktopAccountSnapshot), MediaFailure> {
+        let bound = project.filter(|p| p.origin == "cloud");
+        if bound.is_some_and(|p| p.boundSiteId.is_none() || p.userId.is_none()) {
+            return Err(MediaFailure::conflict("工程尚未完成站点绑定，不能进行联网生产"));
+        }
+        let authority = self.account.as_ref().ok_or_else(|| MediaFailure::new(401, "尚未登录账号"))?;
+        let tenant = bound.map(|p| p.siteId).or(siteId);
+        let result = authority.listGatewayModels(tenant, fresh).await.map_err(|err| {
+            MediaFailure::new(err.status(), if err.status() >= 500 {
+                "服务暂时不可用，请稍后再试"
+            } else {
+                err.message()
+            })
+        })?;
+        let snapshot = result.snapshot.clone();
+        if snapshot.issuer != authority.issuer()
+            || result.user.id != snapshot.userId
+            || result.user.tenant != snapshot.tenant
+            || tenant.is_some_and(|site| site != snapshot.tenant)
+        {
+            return Err(MediaFailure::forbidden("登录身份不匹配"));
+        }
+        if bound.is_some_and(|p| p.userId.as_ref() != Some(&snapshot.userId)) {
+            return Err(MediaFailure::conflict("工程绑定的账号已切换，请切回原账号"));
+        }
+        let mut models = projectGatewayMediaModels(result)?;
+        models.retain(|m| {
+            m["type"] == "audio"
+                && m["protocol"] == "newApiMusicAsync"
+                && m["music"]["modelId"] == m["modelId"]
+                && validateMusicCapabilities(&m["music"]).is_ok()
+        });
+        Ok((models, snapshot))
     }
 
     /// 供 `/api/ai/media/models` 与插件 `media.listModels` 共用。
@@ -1022,7 +1045,11 @@ impl MediaTaskEngine {
         allowCustom: bool,
         fresh: bool,
     ) -> Vec<Value> {
-        let (models, _) = self.mediaCatalog(project, siteId, allowCustom, fresh).await;
+        let mut models = self.gatewayMusicModels(project, siteId, fresh).await
+            .map(|(models, _)| models).unwrap_or_default();
+        if allowCustom {
+            models.extend(self.listCustomMediaModels().await);
+        }
         models
     }
 
@@ -1103,10 +1130,11 @@ impl MediaTaskEngine {
 
     async fn selectMediaModel(
         &self,
-        _project: &DesktopProjectInfo,
+        project: &DesktopProjectInfo,
         modelId: &str,
         mediaType: &str,
         allowCustom: bool,
+        music: bool,
     ) -> Result<(Value, Option<String>, Option<DesktopAccountSnapshot>), MediaFailure> {
         if parseCustomModelKey(modelId).is_some() {
             if !allowCustom {
@@ -1123,11 +1151,16 @@ impl MediaTaskEngine {
             };
             return Ok((upstreamCustomModel(model, &upstream), Some(providerId), None));
         }
-        // ACT: Rust 网关 MVP 仅开放文本模型，线上账号的媒体生成待第二期开放。
-        Err(MediaFailure::new(
-            501,
-            "当前线上账号暂未开放图片、视频、语音与音乐生成，可前往「设置 → 模型供应商」添加离线自定义供应商使用",
-        ))
+        if !music {
+            return Err(MediaFailure::new(
+                501,
+                "当前线上账号暂未开放图片、视频与语音生成，可前往「设置 → 模型供应商」添加离线自定义供应商使用",
+            ));
+        }
+        let (models, snapshot) = self.gatewayMusicModels(Some(project), None, false).await?;
+        let model = models.into_iter().find(|m| m["modelId"] == modelId)
+            .ok_or_else(|| MediaFailure::bad("当前账号没有可用的所选音乐模型，请刷新模型列表"))?;
+        Ok((model, None, Some(snapshot)))
     }
 
     fn reserveActive(
@@ -1299,7 +1332,7 @@ impl MediaTaskEngine {
         let prompt = request["prompt"].as_str().map(str::to_owned);
         let selected = async {
             let sel = self
-                .selectMediaModel(&project, &modelId, mediaType, allowCustom)
+                .selectMediaModel(&project, &modelId, mediaType, allowCustom, false)
                 .await?;
             let upModelId = sel.0["modelId"].as_str().unwrap_or(&modelId).to_owned();
             let upReq = upstreamRequest(reqVal.clone(), &upModelId);
@@ -1464,7 +1497,7 @@ impl MediaTaskEngine {
 
         let modelId = musicInput["modelId"].as_str().unwrap_or_default().to_owned();
         let selected = match self
-            .selectMediaModel(&project, &modelId, "audio", allowCustom)
+            .selectMediaModel(&project, &modelId, "audio", allowCustom, true)
             .await
         {
             Ok(v) => v,
