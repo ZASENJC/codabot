@@ -10,19 +10,21 @@
             </div>
             <div v-if="intro.suggestions?.length" class="introCard" role="group" aria-label="从这里开始">
               <div v-for="(item, index) in intro.suggestions" :key="index" class="introOption" :style="{ '--optionIndex': index }">
-                <button type="button" class="introSend" :disabled="locked || intro.loading" @click="emit('sendPrompt', item)">
+                <button type="button" class="introFill" :disabled="locked || intro.loading || remoteRunning"
+                  :title="draftOccupied ? '追加到草稿' : '填入草稿'" :aria-label="(draftOccupied ? '追加到草稿，' : '填入草稿，') + item" @click="emit('fillPrompt', item)">
                   <span>{{ item }}</span>
-                  <icon-arrow-up-right :size="16" aria-hidden="true" />
+                  <icon-pencil v-if="draftOccupied" :size="15" aria-hidden="true" />
                 </button>
-                <actionButton class="introEdit" iconOnly compactTouch :disabled="locked || intro.loading" :aria-label="'编辑后再发送，' + item" title="编辑后再发送" @click="emit('fillPrompt', item)">
-                  <icon-pencil :size="15" aria-hidden="true" />
+                <actionButton v-if="!draftOccupied" class="introSend" iconOnly compactTouch :disabled="locked || intro.loading || remoteRunning"
+                  :aria-label="'直接发送，' + item" title="直接发送" @click="emit('sendPrompt', item)">
+                  <icon-arrow-up-right :size="17" aria-hidden="true" />
                 </actionButton>
               </div>
-              <actionButton v-if="!intro.loading" class="writeOwn" compactTouch :disabled="locked" @click="emit('fillPrompt', '')">
-                <icon-pencil :size="15" aria-hidden="true" />
-                自己输入
-              </actionButton>
             </div>
+            <actionButton v-if="!intro.loading && intro.suggestions?.length" class="writeOwn" compactTouch :disabled="locked" @click="emit('fillPrompt', '')">
+              <icon-pencil :size="15" aria-hidden="true" />
+              {{ draftOccupied ? "继续编辑" : "自己输入" }}
+            </actionButton>
           </template>
           <p v-else-if="intro?.loading" class="introStatus" role="status" aria-busy="true">正在准备开场…</p>
           <p v-else-if="intro?.error" class="introStatus" role="alert">
@@ -347,7 +349,7 @@ import { isLongQuoteText, splitLeadingQuotes } from "./quoteReply";
 
 const browserPanel = defineAsyncComponent(() => import("@/components/builtinTools/browser/browserPanel.vue"));
 
-const props = defineProps<{ messages: AgentMessage[]; botFile?: string; directory?: string; active: boolean; disabled: boolean; locked: boolean; busy: boolean; remoteRunning: boolean; compacting: boolean; editingId?: string; deletingId?: string; rewindingId?: string; forkingId?: string; isSubAgent?: boolean; voiceActive: boolean; intro?: AgentIntro; bottomInset?: number }>();
+const props = defineProps<{ messages: AgentMessage[]; botFile?: string; directory?: string; active: boolean; disabled: boolean; locked: boolean; busy: boolean; remoteRunning: boolean; compacting: boolean; editingId?: string; deletingId?: string; rewindingId?: string; forkingId?: string; isSubAgent?: boolean; voiceActive: boolean; draftOccupied?: boolean; intro?: AgentIntro; bottomInset?: number }>();
 const emit = defineEmits<{ fillPrompt: [prompt: string]; sendPrompt: [prompt: string]; retryIntro: []; copy: [content: string]; resend: [message: AgentMessage]; edit: [message: AgentMessage]; rewind: [message: AgentMessage]; fork: [message: AgentMessage]; delete: [message: AgentMessage]; cancelEdit: [] }>();
 const scope = useAgentScope();
 function readBrowserSessionHint(tool: AgentToolCall): { id?: string; closed?: boolean } {
@@ -1424,7 +1426,7 @@ watch([() => props.active, messageList], async ([active, element], _previous, on
     const signature = `${instance.getTotalSize()}|${items.map(item => item.size).join(",")}`;
     stableFrames = signature === layoutSignature ? stableFrames + 1 : 0;
     layoutSignature = signature;
-    const settled = atLastRow && measured && instance.isAtEnd(1) && stableFrames >= revealFrames
+    const settled = atLastRow && measured && (!displayedMessages.value.length || instance.isAtEnd(1)) && stableFrames >= revealFrames
       && (scope.kind !== "bot" || isMobile || customCardToolsReady.value) && !mediaPending(element);
     if (!settled && now - revealStart < revealLimitMs) {
       motionFrame = requestAnimationFrame(() => { void position(); });
@@ -1631,7 +1633,9 @@ const welcomeSuggestions = [
       width: 100%;
       padding: var(--uiSpace24) var(--uiSpace12) var(--uiSpace12);
       box-sizing: border-box;
-      // 窄窗中让出右侧资讯悬浮入口，编辑按钮保留完整命中区域。
+      container: welcome / inline-size;
+      @media (min-width: 961px) and (min-height: 760px) { padding-top: clamp(var(--uiSpace40), 7vh, 84px); }
+      // 窄窗中给右侧资讯入口留出空间。
       @media (max-width: 960px) { padding-right: var(--uiSpace40); }
       @container codaPane (max-width: 960px) { padding-right: var(--uiSpace40); }
 
@@ -1644,12 +1648,13 @@ const welcomeSuggestions = [
       .introStatus { animation: messageFade var(--uiDurationSlow) var(--uiEaseOutExpo) both; }
 
       .introGreeting {
-        display: grid;
-        align-items: start;
-        justify-items: start;
+        display: flex;
+        align-items: center;
         gap: var(--uiSpace16);
-        max-width: 560px;
+        max-width: 640px;
+        > :not(p) { flex: none; }
         p {
+          min-width: 0;
           margin: 0;
           color: var(--uiTextPrimary);
           font-size: var(--uiFontTitle);
@@ -1657,35 +1662,44 @@ const welcomeSuggestions = [
           line-height: 1.55;
           white-space: pre-wrap;
           overflow-wrap: anywhere;
+          text-wrap: pretty;
+        }
+        @container welcome (max-width: 520px) {
+          flex-direction: column;
+          align-items: flex-start;
+          gap: var(--uiSpace12);
         }
       }
 
       .introCard {
-        display: flex;
-        flex-direction: column;
-        align-items: flex-start;
-        gap: var(--uiSpace6);
-        width: min(100%, 520px);
-        padding-top: var(--uiSpace8);
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: var(--uiSpace8);
+        width: 100%;
+        padding-top: var(--uiSpace12);
+        @container welcome (min-width: 620px) {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          .introOption { --suggestionHeight: 60px; }
+          .introOption:last-child:nth-child(odd) { grid-column: 1 / -1; }
+        }
 
         .introOption {
           display: flex;
           align-items: center;
-          width: 100%;
-          min-height: var(--uiControlLg);
+          min-height: var(--suggestionHeight, var(--uiControlLg));
           border-radius: var(--uiRadiusMd);
           background: var(--uiFillSubtle);
           transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
           animation: messageFade var(--uiDurationSlow) var(--uiEaseOutExpo) calc(100ms + var(--optionIndex, 0) * 45ms) both;
           &:hover { background: var(--uiFillDefault); }
-          .introSend {
+          .introFill {
             display: flex;
+            align-self: stretch;
             flex: 1;
             align-items: center;
-            gap: var(--uiSpace12);
+            gap: var(--uiSpace8);
             min-width: 0;
-            min-height: var(--uiControlLg);
-            padding: var(--uiSpace10) var(--uiSpace12) var(--uiSpace10) var(--uiSpace16);
+            padding: var(--uiSpace12) var(--uiSpace12) var(--uiSpace12) var(--uiSpace16);
             border: 0;
             border-radius: inherit;
             background: transparent;
@@ -1694,18 +1708,21 @@ const welcomeSuggestions = [
             text-align: left;
             cursor: pointer;
             span { flex: 1; overflow-wrap: anywhere; }
-            svg {
-              color: var(--uiTextSecondary);
-              flex: none;
-              transition: transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
-            }
-            &:hover:not(:disabled) svg { transform: translate(1px, -1px); color: var(--uiAccent); }
+            svg { color: var(--uiTextSecondary); flex: none; }
             &:focus-visible { outline: none; background: var(--uiFocusPlate); }
             &:disabled { color: var(--uiTextDisabled); cursor: default; }
           }
-          .introEdit { margin-right: var(--uiSpace6); }
+          .introSend {
+            flex: none;
+            margin: var(--uiSpace4) var(--uiSpace8) var(--uiSpace4) 0;
+            color: var(--uiTextSecondary);
+            &:hover:not(:disabled), &:focus-visible { color: var(--uiAccent); }
+          }
         }
-        .writeOwn { margin-top: var(--uiSpace4); }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .introGreeting, .introCard, .introCard .introOption { animation: none; }
       }
 
       .introStatus {

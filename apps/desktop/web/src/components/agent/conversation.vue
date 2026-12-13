@@ -19,8 +19,9 @@
       :intro="intro"
       :botFile="scope.kind === 'bot' ? sessionFile : undefined"
       :bottomInset="scope.kind === 'bot' ? dockHeight : 0"
-      @fillPrompt="input?.fillPrompt($event)"
-      @sendPrompt="sendPrompt"
+      :draftOccupied="input?.draftOccupied || choosingIntro || goalMode"
+      @fillPrompt="fillSuggestion($event)"
+      @sendPrompt="fillSuggestion($event, true)"
       @retryIntro="emit('retryIntro')"
       @copy="copyMessage"
       @resend="sendMessage($event)"
@@ -584,6 +585,34 @@ function sendLink(link: { messageId: string; text: string; source: string; kind:
     if (!resend.accepted) messages.value = messages.value.filter(item => item !== message);
   });
   return true;
+}
+
+// 开场正文只追加草稿。单独的发送按钮在恢复草稿后再次核对，不能带走既有附件、引用或别的会话。
+const choosingIntro = ref(false);
+async function fillSuggestion(prompt: string, send = false) {
+  const editor = input.value;
+  if (!editor || locked.value || choosingIntro.value) return;
+  if (scope.kind !== "bot") return editor.fillPrompt(prompt);
+  if (!prompt) return editor.focus();
+  const file = activeSessionFile();
+  const selected = kernel.value;
+  const current = () => props.active && !locked.value && !remoteRunning.value && editingId.value === undefined &&
+    input.value === editor && activeSessionFile() === file && kernel.value === selected && !messages.value.length;
+  if (!current()) return;
+  choosingIntro.value = true;
+  try {
+    const applied = await editor.fillPrompt(prompt, {
+      append: true,
+      accept: () => current() && (!send || (!editor.draftOccupied && !editor.hasUserDraft() && !goalMode.value)),
+    });
+    if (!send || !applied || !current() || goalMode.value) return;
+    const draft = editor.getDraft();
+    if (draft.attachments.length || draft.mentions.length || draft.quotes.length || draft.mentionedIds.length ||
+        draft.rawPrompt.trim() !== prompt.trim()) return;
+    await submitMessage();
+  } finally {
+    choosingIntro.value = false;
+  }
 }
 
 async function sendPrompt(prompt: string) {

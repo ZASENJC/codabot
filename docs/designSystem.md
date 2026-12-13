@@ -653,13 +653,15 @@ Coda 是 Coda Bot 本体，在严格遵守本规范色彩、统一 `16px` 卡片
 
 实现位于 `apps/site/`（`codabot.app`），布局规则见 D36–D37（展示字号 `--uiFontHero` / `--uiFontSection`、首屏标题 + 下载按钮 + 静态品牌线稿形象 `logoMark.svg`、交流群固定白底二维码），颜色、字体（`Google Sans + MiSans`）与深色（石墨）经 `@coda/tokens` 与客户端完全对齐，大标题句号用 `--uiBrand`，下载与运行按钮独占 `--uiBrandFill`。
 
+桌面 Bot 开场在头像旁显示角色问候，窄窗口改为上下排列。推荐区按阅读列宽度排列一列或两列。正文用于填入草稿，右侧箭头用于直接发送。草稿已有内容或附件时收起箭头。键盘聚焦使用原有焦点底色，减弱动态效果时直接显示内容。交互见 [Bot 启动推荐](./botMode.md)。
+
 ### 11.10 设置引导
 
 实现位于 `apps/desktop/shell/src/macSplash.rs` 与 `apps/desktop/web/src/components/setupGuide/`，全程保持居于**真实路由页面之上**的**八步同级原生毛玻璃悬浮弹窗**形态（禁用伪造底面、多余细线与无意义圆球/泡泡装饰，全部控件与导航统一 `-webkit-user-select: none; user-select: none`）：
 - **原生毛玻璃窗体框架（`.guideWindow`）**：使用 `--uiMaterialGlass` 配合 `backdrop-filter: blur(28px) saturate(180%)` 与 `--uiShadowModal`，与 `.modeSwitch` 保持一致的半透模糊质感；窗顶与窗底不加多余分隔细线，仅以克制留白区分层次——窗顶仅置简洁英文眉题与右侧「跳过引导」（末页隐藏），**不放多余数字序号**；窗底集成「返回」、8 步交互圆点与 `--uiInkFill` 主按钮「继续 / 进入 Coda」（符合 D44）；
 - **逐页聚光灯高光 + 真实只读示例内容（`?guidePreview=1`）**：
   - **01 欢迎与模块装配（`wideSplit`，`880px`）**：叠在真实 `/coda` 上，聚光灯高光框选左侧垂直居中 `.modeSwitch` 一级入口胶囊，支持对 Work / Harness / Science 执行下载、删除与开启/关闭；
-  - **02 Coda Bot（`splitRight`，`780px`）**：叠在真实 `/coda` 上，聚光灯高光框选底部 `.botDock .dockTrack` 多卡栏；
+  - **02 Coda Bot（`splitRight`，`780px`）** 介绍输入栏内核选择和附件能力，叠在真实 `/coda` 上，聚光灯高光框选底部 `.botDock .dockTrack` 多卡栏。
   - **03 画布工作台（`splitLeft`，`780px`）**：叠在真实工程内画布页面 `/workbench?guidePreview=1` 上（空数据时呈现真实顶栏、底栏工具条与四节点连线只读画布示例，绝不落盘），聚光灯框选 `.workspacePage .panelSwitcher`；
   - **04 协作空间（`splitRight`，`780px`）**：作为独立同级步骤叠在真实空间内看板工作区 `/workspace?guidePreview=1` 上（空数据时呈现左侧导航栏 + 三列 TODO 看板只读示例），聚光灯框选 `.collabRoot .todoBoardView .moduleHeader`；
   - **05 Coda Harness（`splitLeft`，`780px`）**：叠在真实 `/harness?guidePreview=1` 上（空数据时呈现三栏只读预览：左栏示例工程与历史会话、中栏执行时间线/Diff/终端、右栏 Git 变更 Diff），聚光灯框选 `.projectSelect`；

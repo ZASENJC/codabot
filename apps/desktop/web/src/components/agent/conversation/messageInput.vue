@@ -934,6 +934,7 @@ async function selectSkill(name: string) {
 
 type FillPromptOptions = {
   append?: boolean;
+  accept?: () => boolean;
   attachments?: AgentAttachment[];
 };
 
@@ -952,6 +953,7 @@ async function fillPrompt(prompt: string, optionsOrAttachments?: FillPromptOptio
   const options: FillPromptOptions = Array.isArray(optionsOrAttachments)
     ? { attachments: optionsOrAttachments }
     : (optionsOrAttachments ?? {});
+  if (options.accept && !options.accept()) return false;
   const append = Boolean(options.append);
   if (append && editingId.value !== undefined) return false;
   const instance = sender;
@@ -1514,6 +1516,7 @@ defineExpose({
   getDraft,
   snapshotDraft,
   hasUserDraft,
+  draftOccupied: computed(() => hasDraft.value || Boolean(draftAttachments.value.length || draftMentions.value.length || draftQuotes.value.length)),
   restoreDraft,
   draftToKeep,
   clearDraft,
