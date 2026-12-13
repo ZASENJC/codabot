@@ -28,6 +28,63 @@ class UpperMenuAnchor: UIButton {
     }
 }
 
+/// 横向移动由控件自己处理的区域，例如远程终端。
+protocol HorizontalInput: AnyObject {}
+
+@MainActor
+func allowsPageSwipe(_ target: UIView?, inside content: UIView) -> Bool {
+    guard let target, target.isDescendant(of: content) else { return false }
+    var ancestor: UIView? = target
+    while let view = ancestor {
+        if view is AttachmentStrip || view is HorizontalInput || view is UISlider { return false }
+        if view.isFirstResponder && (view is UITextField || (view as? UITextView)?.isEditable == true) { return false }
+        if let scroll = view as? UIScrollView, scroll.isScrollEnabled,
+           scroll.contentSize.width > scroll.bounds.width + 1 { return false }
+        if view === content { break }
+        ancestor = view.superview
+    }
+    return true
+}
+
+/// 系统边缘和内容区交互返回优先。只有二者都没有接手的快速右划才退一层。
+final class PageNavigation: UINavigationController, UIGestureRecognizerDelegate {
+    private weak var origin: UIViewController?
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        let back = UISwipeGestureRecognizer(target: self, action: #selector(swipeBack))
+        back.direction = .right
+        back.delegate = self
+        view.addGestureRecognizer(back)
+        if let edge = interactivePopGestureRecognizer { back.require(toFail: edge) }
+        if let content = interactiveContentPopGestureRecognizer { back.require(toFail: content) }
+    }
+
+    private var backPage: UIViewController? {
+        guard viewControllers.count > 1, transitionCoordinator == nil, presentedViewController == nil,
+              let page = topViewController, page === visibleViewController,
+              !page.navigationItem.hidesBackButton, !page.isModalInPresentation else { return nil }
+        return page
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard let page = backPage, allowsPageSwipe(touch.view, inside: page.view) else { return false }
+        origin = page
+        return true
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        guard let scroll = other.view as? UIScrollView else { return false }
+        return other === scroll.panGestureRecognizer
+    }
+
+    @objc private func swipeBack() {
+        guard let origin, origin === backPage else { return }
+        if popViewController(animated: true) != nil { TouchFeedback.play(.selection) }
+    }
+}
+
 extension UIViewController {
     func showError(_ error: Error, feedback: Bool = true) {
         guard !(error is CancellationError) else { return }
@@ -70,7 +127,7 @@ extension UIViewController {
     }
 
     func sheet(_ page: UIViewController, medium: Bool = false) {
-        let navigation = UINavigationController(rootViewController: page)
+        let navigation = PageNavigation(rootViewController: page)
         navigation.modalPresentationStyle = .pageSheet
         if let s = navigation.sheetPresentationController {
             s.detents = medium ? [.medium(), .large()] : [.large()]
@@ -87,7 +144,7 @@ extension UIViewController {
         if let split = splitViewController, !split.isCollapsed,
            let current = split.viewController(for: .primary) as? UINavigationController,
            current === navigationController {
-            split.setViewController(UINavigationController(rootViewController: page), for: .secondary)
+            split.setViewController(PageNavigation(rootViewController: page), for: .secondary)
             split.show(.secondary)
         } else {
             navigationController?.pushViewController(page, animated: true)

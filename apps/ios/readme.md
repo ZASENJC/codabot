@@ -16,7 +16,7 @@
 | --- | --- |
 | `app/application.swift`、`app/controls.swift` | 五入口导航、设备选择、iPad 分栏、系统菜单定位、编辑器和通用列表 |
 | [触控反馈](./app/touchFeedback.swift) | 前台窗口的 UIKit 触感、菜单及确认操作 |
-| [会话侧栏](./app/sessionSidebar.swift) · [会话卡片](./app/sessionCards.swift) | 跨模块右滑展开、卡片与底部操作，复用 [Bot](./app/bot.swift) 列表和宽屏分栏 |
+| [会话侧栏](./app/sessionSidebar.swift) · [会话卡片](./app/sessionCards.swift) | 模块一级页右划展开、卡片与底部操作，复用 [Bot](./app/bot.swift) 列表和宽屏分栏 |
 | `app/transport.swift`、`bridge.h`、`src/lib.rs` | 进程内调用、受限分块通道、取消、宿主生命周期与[容器变更后的会话恢复](../../docs/iosNativeDesign.md#43-覆盖安装后的会话恢复) |
 | `app/clientApi.swift`、`app/pixelFrames.json` | 跨端契约和设计资源的生成结果，不直接修改 |
 | `app/moduleDock.swift`、`app/composerLight.swift`、`app/pixelStatus.swift` | 底栏图标、横滑玻璃胶囊、模块菜单和拖放编辑、输入与录音动效、像素状态 |

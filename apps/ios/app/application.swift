@@ -84,7 +84,7 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
         botPage = BotPage(root: self, api: API())
         sessionOwner = botPage
         pages = ClientProduct.allCases.map { product in
-            UINavigationController(rootViewController: product == .bot ? botPage : UIViewController())
+            PageNavigation(rootViewController: product == .bot ? botPage : UIViewController())
         }
         if UIDevice.current.userInterfaceIdiom == .pad {
             columns = pages.enumerated().map { i, nav in
@@ -110,6 +110,7 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
         dock.presenter = self
         dock.select = { [weak self] product in self?.chooseModule(product) }
         view.addSubview(dock)
+        sidebar.attach(to: view)
         display()
         NotificationCenter.default.addObserver(self, selector: #selector(keyboardChanged),
                                                name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
@@ -129,9 +130,15 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
         return split.viewController(for: .secondary) == nil ? .primary : proposed
     }
 
-    override func viewDidAppear(_ animated: Bool) {
-        super.viewDidAppear(animated)
-        if let window = view.window { sidebar.attach(to: window) }
+    /// 只给当前模块的一级导航区域挂接侧栏。分栏详情、模态页和返回转场交给 UIKit。
+    var sessionEntryView: UIView? {
+        guard pages.indices.contains(selectedIndex), presentedViewController == nil,
+              transitionCoordinator == nil, active?.transitionCoordinator == nil else { return nil }
+        let navigation = pages[selectedIndex]
+        guard navigation.viewControllers.count == 1, navigation.transitionCoordinator == nil,
+              navigation.presentedViewController == nil, let view = navigation.viewIfLoaded,
+              view.window != nil else { return nil }
+        return view
     }
 
     func openSessions() { sidebar.open() }

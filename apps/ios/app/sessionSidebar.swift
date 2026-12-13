@@ -1,8 +1,5 @@
 import UIKit
 
-/// 仅处理应用页面的水平手势。输入、终端和有独立横向操作的控件保留自身手势。
-protocol SessionSwipeExclusion: AnyObject {}
-
 final class SessionSidebar: NSObject, UIViewControllerTransitioningDelegate, UIViewControllerAnimatedTransitioning, UIGestureRecognizerDelegate {
     private weak var root: RootTabs?
     private weak var panel: SessionPanel?
@@ -20,19 +17,8 @@ final class SessionSidebar: NSObject, UIViewControllerTransitioningDelegate, UIV
         show.addTarget(self, action: #selector(pan))
     }
 
-    func attach(to window: UIWindow) {
-        if show.view !== window { window.addGestureRecognizer(show) }
-    }
-
-    // 允许从普通导航列表和只读详情返回会话，不越过确认框、未保存的编辑或系统选择器。
-    private var presenter: UIViewController? {
-        guard let root, root.viewIfLoaded?.window != nil, root.transitionCoordinator == nil else { return nil }
-        guard let modal = root.presentedViewController else { return root }
-        guard let nav = modal as? UINavigationController, !nav.isBeingDismissed, !nav.isBeingPresented,
-              nav.presentedViewController == nil, !nav.isModalInPresentation, nav.transitionCoordinator == nil,
-              let page = nav.topViewController, !page.isModalInPresentation,
-              page is ListPage || page is ChatFindPage || (page as? TextPage)?.editor.isEditable == false else { return nil }
-        return nav
+    func attach(to view: UIView) {
+        view.addGestureRecognizer(show)
     }
 
     func sourceChanged() {
@@ -46,20 +32,14 @@ final class SessionSidebar: NSObject, UIViewControllerTransitioningDelegate, UIV
     }
 
     func open() {
-        guard panel == nil, let root, let host = presenter, let bot = root.sessionOwner,
+        guard panel == nil, let root, root.sessionEntryView != nil, let bot = root.sessionOwner,
               (try? bot.api.validate()) != nil else { return }
         let page = bot.sessionPanel(column: false)
-        page.perform = { [weak self, weak root, weak bot, weak host, weak page] destination in
+        page.perform = { [weak root, weak bot, weak page] destination in
             guard let page, page.transitionCoordinator == nil else { return }
             page.dismiss(animated: true) {
-                guard let self, let root, let bot, let host, self.presenter === host, root.sessionOwner === bot else { return }
-                if host === root {
-                    root.routeSession(destination, from: bot)
-                } else if case .settings = destination, (host as? UINavigationController)?.topViewController is SettingsPage {
-                    return
-                } else {
-                    host.dismiss(animated: true) { root.routeSession(destination, from: bot) }
-                }
+                guard let root, let bot, root.sessionOwner === bot else { return }
+                root.routeSession(destination, from: bot)
             }
         }
         panel = page
@@ -70,24 +50,16 @@ final class SessionSidebar: NSObject, UIViewControllerTransitioningDelegate, UIV
         close.delegate = self
         page.view.addGestureRecognizer(close)
         page.cards.tableView.panGestureRecognizer.require(toFail: close)
-        host.view.endEditing(true)
-        host.present(page, animated: true)
+        root.view.endEditing(true)
+        root.present(page, animated: true)
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         guard interaction == nil, gestureRecognizer.numberOfTouches == 0 else { return false }
         touchDown = touch.location(in: nil)
         guard gestureRecognizer === show else { return true }
-        guard panel == nil, let host = presenter, let target = touch.view, target.isDescendant(of: host.view) else { return false }
-        var ancestor: UIView? = target
-        while let view = ancestor {
-            if view is ModuleDock || view is AttachmentStrip || view is SessionSwipeExclusion || view is UISlider { return false }
-            if view.isFirstResponder && (view is UITextField || (view as? UITextView)?.isEditable == true) { return false }
-            if let scroll = view as? UIScrollView, scroll.isScrollEnabled,
-               scroll.contentSize.width > scroll.bounds.width + 1 { return false }
-            ancestor = view.superview
-        }
-        return true
+        guard panel == nil, let entry = root?.sessionEntryView else { return false }
+        return allowsPageSwipe(touch.view, inside: entry)
     }
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
@@ -98,22 +70,14 @@ final class SessionSidebar: NSObject, UIViewControllerTransitioningDelegate, UIV
         // 刚起手的瞬时速度容易受抖动影响。已有明确位移时按位移锁定方向。
         let vector = max(abs(delta.x), abs(delta.y)) >= 4 ? delta : velocity
         guard abs(vector.x) > abs(vector.y) * 1.15 else { return false }
-        if pan === show { return vector.x > 0 && panel == nil && presenter != nil }
+        if pan === show { return vector.x > 0 && panel == nil && root?.sessionEntryView != nil }
         return vector.x < 0 && panel?.transitionCoordinator == nil && panel?.presentedViewController == nil
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
-        guard gestureRecognizer === show else { return false }
-        if let scroll = other.view as? UIScrollView, other === scroll.panGestureRecognizer { return true }
-        // 二级页面也从任意位置右滑展开。仅在侧栏能响应的区域优先于系统返回，保留导航栏返回按钮。
-        var responder: UIResponder? = other.view
-        while let current = responder {
-            if let nav = current as? UINavigationController {
-                return other === nav.interactivePopGestureRecognizer || other === nav.interactiveContentPopGestureRecognizer
-            }
-            responder = current.next
-        }
-        return false
+        guard gestureRecognizer === show, root?.sessionEntryView != nil,
+              let scroll = other.view as? UIScrollView else { return false }
+        return other === scroll.panGestureRecognizer
     }
 
     @objc private func pan(_ gesture: UIPanGestureRecognizer) {
