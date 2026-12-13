@@ -1410,21 +1410,22 @@ watch([() => props.active, messageList], async ([active, element], _previous, on
     const items = instance.getVirtualItems();
     const measured = items.every(item => {
       const row = element.querySelector<HTMLDivElement>(`.messageRow[data-index="${item.index}"]`);
-      const height = instance.itemSizeCache.get(item.key);
-      return row && height !== undefined && Math.abs(row.offsetHeight - height) < 1;
+      // 实测行高恰好等于预估值时，虚拟列表没有高度差，不一定写入尺寸缓存。
+      return row && Math.abs(row.offsetHeight - item.size) < 1;
     });
     const atLastRow = !displayedMessages.value.length || items.at(-1)?.index === displayedMessages.value.length - 1;
-    if (!element.clientHeight || !atLastRow || !measured || !instance.isAtEnd(1)) {
+    if (!element.clientHeight) {
       motionFrame = requestAnimationFrame(() => { void position(); });
       return;
     }
-    // 图片读取、自定义卡片列表等异步内容会在测量后继续改变行高：等行高连续几帧不变且可见区的媒体读完再显示，超时也显示。
+    // 从视口首次可见开始计时。行高、贴底位置或媒体迟迟不稳定时仍要显示已加载的历史。
     const now = performance.now();
     revealStart ||= now;
-    const signature = `${instance.getTotalSize()}|${items.map(item => instance.itemSizeCache.get(item.key)).join(",")}`;
+    const signature = `${instance.getTotalSize()}|${items.map(item => item.size).join(",")}`;
     stableFrames = signature === layoutSignature ? stableFrames + 1 : 0;
     layoutSignature = signature;
-    const settled = stableFrames >= revealFrames && (scope.kind !== "bot" || isMobile || customCardToolsReady.value) && !mediaPending(element);
+    const settled = atLastRow && measured && instance.isAtEnd(1) && stableFrames >= revealFrames
+      && (scope.kind !== "bot" || isMobile || customCardToolsReady.value) && !mediaPending(element);
     if (!settled && now - revealStart < revealLimitMs) {
       motionFrame = requestAnimationFrame(() => { void position(); });
       return;

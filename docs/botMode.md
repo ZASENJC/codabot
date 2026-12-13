@@ -235,6 +235,8 @@ bot 本体运行在用户自己的设备上，数据只存本机：
 
 ## 前端
 
+[对话列表](../apps/desktop/web/src/components/agent/conversation/messageList.vue)首次显示时，按真实行高与虚拟行的布局尺寸核对。实测值等于预估高度时也能显示。视口可见后最多等待 600 毫秒，之后继续调整异步媒体与卡片的布局。
+
 - Coda 与各模块按路由切换：Coda 为 `/coda`，Work 为 `/work`、`/workbench`、`/workspace`（保留 `/home`、`/canvas` 重定向），Harness 为 `/harness`（保留 `/module/*` 重定向），Science 为 `/science`，News 为 `/news`，当前一级入口由路由决定（`router/index.ts` 在每次导航后更新 `appMode` 与对应最后停留的页面 `workRoute` / `harnessRoute` / `scienceRoute` / `newsRoute`），切回时回到对应页面（各模块默认回到自己的首页）；启动时 `/` 按上次的可用入口进入，不可用或首次启动默认落在 `/coda`。
 - 切换不中断另一边进行中的工作：Coda 页首次进入时挂载，在 Work / Harness 中用 `v-show` 隐藏保留，进行中的回复和工作台调用继续。当用户在 `/workbench` 打开工程后切到 `/coda` 或 `/harness` 时，`App.vue` 通过独立的后台工作区层保持 `/workbench` 挂载：铺满视口垫在最下层、`visibility: hidden`、`opacity: 0` 且 `inert`，保留实际尺寸，Work 的 Agent 继续运行，Coda 的工作台调用也在这里执行；离开工作区去 `/coda` 或 `/harness` 时不保存也不释放占用。另一条路由层独立承载 `/work`、`/workspace` 与 `/harness` 切换，在 Coda 时按需退出。悬浮 Agent 面板挂在 `body` 上，在 Coda 时隐藏但不卸载。后台工作区失去占用时只关闭它，主人留在 `/coda` 或 `/harness`（在 Work 里则回到 `/work`）。
 - Coda 主对话遇到建连失败，或模型端明确可安全重发的 429、502、503、504 时，当前模型请求最多重试 3 次（退避 1、2、4 秒，遵守 Retry-After，超过 60 秒交回用户）。输入框上方显示次数，停止按钮可取消等待。模型已经开始响应、计费结果未知、工具执行失败时均保留原结果。错误帧带免扣费标记（`noCharge: true`，来自网关 `X-Coda-No-Charge`）时，错误文案后补「本次未扣费，可重试」。页面丢失发送回执或代理返回 502、503、504 后只读取原会话核对请求标识，同一标签页在会话重新加载后仍保留整条待确认消息及附件路径，收到对应回执后换回服务端记录。手动重发待确认消息会保留替代关系，新回执同时核销这一串旧记录。

@@ -23,6 +23,8 @@
 
 ## 模块边界
 
+[对话历史](./src/components/agent/conversation/messageList.vue)的虚拟行测量和首次显示见 [Bot 前端](../../../docs/botMode.md#前端)。
+
 [角色删除](./src/components/bot/botRemoveDialog.vue)在桌面与移动页面共用逐会话版本预览。单聊、群聊的删除确认说明[双向传播范围](../../../docs/botContinuity.md#双向删除)。
 
 [聊天工具标签](./src/components/bot/botToolLabels.ts)区分 [Harness 工程查询](../../../docs/botLocalKernelsDesign.md#harness-本机工程)与 Work 工程操作。
