@@ -83,11 +83,12 @@ final class BotPage: ConversationPage {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        let sidebar = SessionSidebar(self)
         navigationItem.leftBarButtonItem = buttonItem("sidebar.left", "会话与设置") { [weak self] in
             guard let self else { return }
             if let split = splitViewController, !split.isCollapsed {
                 if split.displayMode == .secondaryOnly { split.show(.primary) } else { split.hide(.primary) }
-            } else { sheet(sessionList(sidebar: false)) }
+            } else { sidebar.open() }
         }
         navigationItem.rightBarButtonItems = [
             buttonItem("square.and.pencil", "新建角色或群聊") { [weak self] in self?.create() },
@@ -604,13 +605,20 @@ final class BotPage: ConversationPage {
                             symbol: roleIcon,
                             accessory: selected ? .checkmark : .disclosureIndicator) { [weak self, weak page] in
                     if sidebar { self?.select(bot); page?.splitViewController?.show(.secondary) }
-                    else { page?.dismiss(animated: true) { self?.select(bot) } }
+                    else {
+                        page?.dismiss(animated: true) { [weak self] in
+                            guard let self, self.currentFile != bot.text("file") else { return }
+                            self.select(bot)
+                        }
+                    }
                 }
             }
             return [Section(api.device == nil ? "本机" : root?.computer.text("name") ?? "电脑", entries)]
         }
-        page.navigationItem.rightBarButtonItem = buttonItem("gearshape", "设置") { [weak root, weak page] in
-            if let root { page?.navigationController?.pushViewController(SettingsPage(root), animated: true) }
+        page.navigationItem.rightBarButtonItem = buttonItem("gearshape", "设置") { [weak self, weak page] in
+            guard let self, let root else { return }
+            if sidebar { page?.navigationController?.pushViewController(SettingsPage(root), animated: true) }
+            else { page?.dismiss(animated: true) { [weak self] in self?.settings() } }
         }
         return page
     }
