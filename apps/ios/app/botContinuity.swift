@@ -30,6 +30,8 @@ final class BotContinuity {
         }
     }
     var changed: ((Set<String>, Bool) -> Void)?
+    /// 电脑的列表变化通知在线时，定时同步只作兜底。
+    var notified = false
 
     deinit { task?.cancel(); pending?.cancel(); merging?.cancel() }
 
@@ -183,7 +185,7 @@ final class BotContinuity {
                         if !ready { update("正在同步对话", ready: true) }
                         let result = try await synchronize(connection)
                         guard token == version else { return }
-                        interval = result.pending > 0 || result.conflicts > 0 ? 12 : 45
+                        interval = result.pending > 0 || result.conflicts > 0 ? 12 : notified ? 300 : 45
                     case "pending":
                         bindingState = .checking
                         guard explicit, let presenter, Date().timeIntervalSince(started) < 175 else {

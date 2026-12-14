@@ -161,6 +161,21 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
         stopSpeech()
     }
 
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        // 看不见的远端单聊不占用电脑的观看流，回来时重新订阅。
+        if api.device != nil, !room, !busy, !currentFile.isEmpty, queued[currentFile] == nil {
+            liveTask?.cancel()
+            liveTask = nil
+        }
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        if api.device != nil, !room, liveTask == nil, !currentFile.isEmpty, queued[currentFile] == nil,
+           root?.continuity.signedChannel(for: api) == true { observe() }
+    }
+
     override func stopWatching() {
         super.stopWatching()
         portraits?.update(directory: "", bots: [])
@@ -553,6 +568,56 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
                         try await Task.sleep(for: .seconds(2))
                     }
                 } else {
+                    // 远端单聊由电脑推送变化，断线后按缺口补齐再续上。电脑版本较旧不支持时退回轮询。
+                    var following = channel == true
+                    var failures = 0
+                    while following, self?.generation == token {
+                        guard self?.viewIfLoaded?.window != nil, UIApplication.shared.applicationState == .active else {
+                            // 回到前台或重新显示时再订阅。
+                            if !Task.isCancelled { self?.liveTask = nil }
+                            return
+                        }
+                        var seq = 0
+                        var gap = false
+                        do {
+                            try await api.stream(.botRelayEvents, ["sessionFile": file]) { [weak self] event in
+                                guard let self, generation == token else { throw CancellationError() }
+                                seq += 1
+                                guard event.number("seq") == seq, followed(event, file: file) else {
+                                    gap = true
+                                    throw CancellationError()
+                                }
+                                failures = 0
+                            }
+                            // 电脑没发任何一帧就结束（例如会话已删除）时同样退避，避免频繁重连。
+                            if seq == 0 { failures += 1 }
+                        } catch is CancellationError where gap {
+                        } catch let error as ServiceError where error.status == 404 {
+                            following = false
+                            continue
+                        } catch let error as ServiceError where [401, 403].contains(error.status) {
+                            // 授权失效由接力状态提示，等重新连接后再订阅。
+                            return
+                        } catch is CancellationError {
+                            throw CancellationError()
+                        } catch {
+                            failures += 1
+                        }
+                        guard self?.generation == token else { return }
+                        if gap {
+                            // 缺少前缀时按快照重新补齐，再从电脑当前状态续上。
+                            var latest = try await snapshot(self?.remoteMessages[file] ?? []).0
+                            if latest.number("offset") > 0 {
+                                latest = try await BotPage.earlier(api, file: file, session: latest)
+                            }
+                            guard self?.generation == token else { return }
+                            self?.remoteMessages[file] = latest.rows("messages")
+                            self?.applyHistory(latest)
+                        } else {
+                            try await Task.sleep(for: .seconds(min(30, 1 << min(failures, 5))))
+                        }
+                    }
+                    if following { return }
                     while self?.busy == true && self?.queued[file] == nil {
                         try await Task.sleep(for: .seconds(2))
                         let next = try await snapshot(self?.remoteMessages[file] ?? [])
@@ -575,6 +640,31 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
                 if self?.generation == token { self?.setStatus(error.localizedDescription + " · 点顶部刷新") }
             }
         }
+    }
+
+    /// 把观看流的一帧接到已取到的完整历史上并显示。缺少前缀时返回 false，由调用方重新补齐。
+    private func followed(_ event: Record, file: String) -> Bool {
+        guard file == currentFile, queued[file] == nil else { return true }
+        let known = remoteMessages[file] ?? []
+        var session = event.object("session")
+        let rows = session.rows("messages")
+        switch event.text("type") {
+        case "session":
+            let offset = event.number("offset")
+            guard offset == 0 || (!event.flag("reset") && known.count >= offset) else { return false }
+            session["messages"] = Array(known.prefix(offset)) + rows
+        case "sessionDelta":
+            let preserve = event.number("preserve")
+            guard known.count >= preserve else { return false }
+            session["messages"] = Array(known.prefix(preserve)) + rows
+        default:
+            return true
+        }
+        session["offset"] = 0
+        remoteMessages[file] = session.rows("messages")
+        if session.flag("running"), turnChannel[file] == nil { turnChannel[file] = true }
+        applyHistory(session)
+        return true
     }
 
     /// 远端单聊只取最后 40 条。已取到的完整历史够长时按序号接上，否则留给 `earlier` 补齐。

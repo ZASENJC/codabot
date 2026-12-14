@@ -782,8 +782,48 @@ impl DesktopHost {
         reads::readBotSummary(self, home, file, registry)
     }
     /// 与 `GET /api/bot/list` 相同的列表，按调用方身份过滤。
+    #[cfg(feature = "harness")]
     pub(crate) fn botListSync(&self, ctx: &RequestContext) -> Result<Value, TurnError> {
         reads::botList(self, ctx)
+    }
+    /// 角色列表的低成本指纹：注册表、各会话文件的大小与修改时间，以及正在运行的会话。
+    /// 只用来决定是否需要重新生成列表，不参与授权。
+    #[cfg(feature = "harness")]
+    pub(crate) fn botListStamp(&self) -> Option<u64> {
+        use std::hash::{Hash, Hasher};
+        let home = self.ensureBotHome().ok()?;
+        let files = ScopedFiles::openUnleased(&home).ok()?;
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        files
+            .stat("bots.json")
+            .ok()
+            .map(|m| (m.size, m.modifiedMs))
+            .hash(&mut hasher);
+        let mut sessions: Vec<_> = files
+            .list(".agent/sessions")
+            .ok()?
+            .into_iter()
+            .map(|e| (e.name, e.size, e.modifiedMs))
+            .collect();
+        sessions.sort();
+        sessions.hash(&mut hasher);
+        let mut running: Vec<_> = self.runs.files(&home).into_iter().collect();
+        running.sort();
+        running.hash(&mut hasher);
+        Some(hasher.finish())
+    }
+    /// 单聊会话文件的低成本指纹。正在运行时返回 `None`，调用方每次都重新读取。
+    #[cfg(feature = "harness")]
+    pub(crate) fn botSessionStamp(&self, file: &str) -> Option<(u64, u64)> {
+        let home = self.ensureBotHome().ok()?;
+        if self.runs.get(&home, file).is_some() {
+            return None;
+        }
+        let meta = ScopedFiles::openUnleased(&home)
+            .ok()?
+            .stat(&format!(".agent/sessions/{file}"))
+            .ok()?;
+        Some((meta.size, meta.modifiedMs))
     }
     pub(crate) fn listBotSummariesSync(
         &self,

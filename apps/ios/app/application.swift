@@ -84,6 +84,10 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
     private var columnBound: Bool?
     private var remotePortraits: BotPortraits?
     private var portraitsAPI: API?
+    /// 电脑推送的新列表修订，下次刷新时不受宿主的 30 秒节流。
+    private var announcedRevision: String?
+    private var listWatch: Task<Void, Never>?
+    private var listWatchAPI: API?
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -126,6 +130,7 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
             self?.computerBot?.syncChanged(merged, refreshAll: all)
             self?.syncSessionColumn()
             self?.reloadSessions()
+            self?.watchRemoteList()
         }
         // 先读宿主缓存，会话栏第一次打开时就有内容。
         Task { [weak self] in _ = try? await self?.loadSessions(refresh: false) }
@@ -197,6 +202,7 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
         let api = API()
         var query = ["scope": scope]
         if refresh { query["refresh"] = "1" }
+        if refresh, let revision = announcedRevision { query["revision"] = revision }
         let result = try await api.json(.botSessions, query: query)
         try api.validate()
         return result
@@ -208,6 +214,7 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
         let result = try await fetchSessions(scope: sessionScope, refresh: refresh)
         sessionRows = result.rows("sessions")
         remoteState = result.object("remote")
+        if refresh, remoteState.text("revision") == announcedRevision { announcedRevision = nil }
         if let api = remote, api.device == continuity.primaryDevice {
             if portraitsAPI != api {
                 remotePortraits = BotPortraits(api: api)
@@ -253,6 +260,65 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
     func reloadSessions() {
         columnList?.reload()
         floatingList?.reload()
+    }
+
+    /// 主工作机签名通道就绪后订阅它的列表变化通知，取代定时刷新列表和对话同步。
+    private func watchRemoteList() {
+        guard let api = remote, api.device == continuity.primaryDevice, continuity.signedChannel(for: api) == true,
+              UIApplication.shared.applicationState == .active else { return }
+        guard listWatch == nil || listWatchAPI != api else { return }
+        listWatch?.cancel()
+        listWatchAPI = api
+        listWatch = Task { [weak self] in
+            var failures = 0
+            defer { self?.continuity.notified = false }
+            while !Task.isCancelled {
+                guard let self, remote == api, continuity.signedChannel(for: api) == true,
+                      UIApplication.shared.applicationState == .active else { break }
+                let started = Date()
+                do {
+                    try await api.stream(.botRelayEvents, ["revision": remoteState.text("revision")],
+                                         onOpen: { [weak self] in self?.continuity.notified = true }) { [weak self] event in
+                        guard event.text("type") == "list" else { return }
+                        failures = 0
+                        self?.remoteListChanged(event.text("revision"))
+                    }
+                    // 很快就被关闭的流按失败退避，长时间在线后断开则立即重连。
+                    failures = Date().timeIntervalSince(started) < 10 ? failures + 1 : 0
+                } catch let error as ServiceError where [401, 403, 404].contains(error.status) {
+                    break
+                } catch is CancellationError {
+                    break
+                } catch {
+                    failures += 1
+                }
+                continuity.notified = false
+                if failures > 0 { try? await Task.sleep(for: .seconds(min(60, 1 << min(failures, 6)))) }
+            }
+            if self?.listWatchAPI == api {
+                self?.listWatch = nil
+                self?.listWatchAPI = nil
+            }
+        }
+    }
+
+    private func stopRemoteList() {
+        listWatch?.cancel()
+        listWatch = nil
+        listWatchAPI = nil
+        continuity.notified = false
+    }
+
+    private func remoteListChanged(_ revision: String) {
+        guard !revision.isEmpty, revision != remoteState.text("revision") else { return }
+        announcedRevision = revision
+        if columnList?.isViewLoaded == true || floatingList?.isViewLoaded == true {
+            reloadSessions()
+        } else {
+            Task { [weak self] in _ = try? await self?.loadSessions(refresh: true) }
+        }
+        // 电脑上的会话变了，让本机副本尽快合并。
+        continuity.afterTurn()
     }
 
     /// 只更新选中标记，不重新请求。
@@ -351,6 +417,7 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
 
     @objc private func pauseSync() {
         connectionRefresh?.cancel()
+        stopRemoteList()
         continuity.stop()
     }
 

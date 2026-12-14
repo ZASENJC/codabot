@@ -29,6 +29,7 @@ export const clientApi = {
   botRelayKernelCatalog: {"method":"POST","path":"/api/bot/relay/kernelCatalog","channel":"trusted"},
   botRelayList: {"method":"POST","path":"/api/bot/relay/list","channel":"trusted"},
   botRelayKernel: {"method":"POST","path":"/api/bot/relay/kernel","channel":"trusted"},
+  botRelayEvents: {"method":"POST","path":"/api/bot/relay/events","channel":"trusted"},
   botRemove: {"method":"DELETE","path":"/api/bot/remove","channel":"bot"},
   botRemovePreview: {"method":"GET","path":"/api/bot/removePreview","channel":"bot"},
   botState: {"method":"GET","path":"/api/bot/state","channel":"bot"},

@@ -23,7 +23,9 @@ use uuid::Uuid;
 mod bots;
 mod models;
 mod settings;
-pub(crate) use bots::{candidateFiles, list as botList, listBotSummaries, readBotSummary};
+#[cfg(feature = "harness")]
+pub(crate) use bots::list as botList;
+pub(crate) use bots::{candidateFiles, listBotSummaries, readBotSummary};
 pub(crate) use crate::botIdentity::storeId;
 pub(super) use bots::summary;
 

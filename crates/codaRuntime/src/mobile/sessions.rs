@@ -245,7 +245,8 @@ impl MobileHost {
                 if !matches!(scope, "all" | home::local | home::remote) {
                     Err(TurnError::bad("筛选范围无效"))
                 } else {
-                    self.sessionList(scope, query.get("refresh").is_some_and(|v| v == "1"))
+                    let refresh = query.get("refresh").is_some_and(|v| v == "1");
+                    self.sessionList(scope, refresh, query.get("revision").map(String::as_str))
                         .await
                 }
             }
@@ -386,7 +387,13 @@ impl MobileHost {
         .map_err(|_| TurnError::busy("读取会话失败，请稍后再试"))?
     }
 
-    async fn sessionList(self: &Arc<Self>, scope: &str, refresh: bool) -> Result<Value, TurnError> {
+    /// `changed` 是电脑观看流通知的新修订：与缓存不同时不受 30 秒节流，立即重取。
+    async fn sessionList(
+        self: &Arc<Self>,
+        scope: &str,
+        refresh: bool,
+        changed: Option<&str>,
+    ) -> Result<Value, TurnError> {
         let localBots = self.localBots().await?;
         let (state, peer, listed) = match self.companionState().await {
             Remote::Unbound => ("unbound", None, Listed::default()),
@@ -396,7 +403,8 @@ impl MobileHost {
             }
             Remote::Ready { peer, connection } => {
                 let cached = self.cachedList(&peer).unwrap_or_default();
-                let fresh = cached.checked.is_some_and(|at| at.elapsed() < freshFor);
+                let fresh = cached.checked.is_some_and(|at| at.elapsed() < freshFor)
+                    && changed.is_none_or(|r| r == cached.revision);
                 if fresh {
                     ("online", Some(peer), cached)
                 } else if !refresh {

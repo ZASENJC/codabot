@@ -49,6 +49,7 @@ pub fn channel(method: &str, path: &str) -> Option<Channel> {
         ("POST", "/api/bot/relay/kernelCatalog") => Some(Channel::Trusted),
         ("POST", "/api/bot/relay/list") => Some(Channel::Trusted),
         ("POST", "/api/bot/relay/kernel") => Some(Channel::Trusted),
+        ("POST", "/api/bot/relay/events") => Some(Channel::Trusted),
         ("DELETE", "/api/bot/remove") => Some(Channel::Bot),
         ("GET", "/api/bot/removePreview") => Some(Channel::Bot),
         ("GET", "/api/bot/state") => Some(Channel::Bot),

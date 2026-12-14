@@ -376,7 +376,8 @@ impl MobileHost {
             | "/api/bot/relay/answer"
             | "/api/bot/relay/kernelCatalog"
             | "/api/bot/relay/list"
-            | "/api/bot/relay/kernel" => connection.send(path, value).await,
+            | "/api/bot/relay/kernel"
+            | "/api/bot/relay/events" => connection.send(path, value).await,
             _ => Err(unbound()),
         }
     }

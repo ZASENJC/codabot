@@ -40,7 +40,7 @@
 | R-D7 | 一次往返打开 | 签名快照接口增加尾部分页，一次返回会话元数据、继承的内核与模型、历史尾部、运行状态和待答卡。更早的历史上滑时再取。旧客户端不带分页参数时仍取完整历史 |
 | R-D8 | 缓存与预取 | 手机 Rust 缓存电脑列表和最近打开会话的尾部快照，按账号、电脑和会话隔离，切换账号或解绑即清除。前台空闲时预取当前筛选下可见的前几个远端会话。点击先显示缓存，再按修订校验 |
 | R-D9 | 运行中增量推送 | 观看远端回合改为签名事件流，按序号续接，断线后用快照补齐缺口，替代 2 秒全量轮询 |
-| R-D10 | 变化通知驱动同步 | 已绑定设备在前台保持一条签名的变化通知流，电脑有新消息或角色变化时手机按会话拉取。45 秒轮询保留为兜底 |
+| R-D10 | 变化通知驱动同步 | 已绑定设备在前台保持一条签名的变化通知流，电脑有新消息或角色变化时手机重取列表并尽快合并。通知在线时定时同步放宽到 5 分钟作兜底，断开后恢复 45 秒 |
 | R-D11 | 原生内核预热 | 打开远端外部内核会话时，与历史请求并行读取内核目录（沿用宿主去重与 3 秒上限），首次发送不再等目录 |
 | R-D12 | 安全边界不变 | 设备批准、签名、票据、撤销、合并与删除传播、草稿不跨端、群聊不启动外部内核、手机不持电脑凭据，均按现有规则执行。新接口只返回会话元数据与历史，不返回电脑设置、供应商或权限模式 |
 
@@ -59,8 +59,8 @@
 | `POST /api/bot/relay/snapshot` | 签名（trusted） | 现有快照增加 `tail`（1–5000）与 `before`。手机先取最后 40 条显示，再用一次 `before` 请求补齐更早的历史。带 `tail` 时只返回 `before` 之前的最后若干条消息，附 `offset`、`total`、当前 `kernel` 和该内核最近回复的 `kernelModel` |
 | `POST /api/bot/relay/kernel` | 签名（trusted） | 写回某个单聊的内核选择，与电脑本机共用占用检查 |
 | `POST /api/bot/kernel` | 电脑本机（desktop） | 桌面内核选择改为按会话写入。整份设置保存不再携带内核表，避免旧快照覆盖手机写回的选择 |
-| `POST /api/bot/relay/events` | 签名（trusted，长连接） | 指定会话的回合增量（按序号），以及全部会话的变化通知。持续检查撤销与账号 |
-| `GET /api/bot/sessions` | 本机（local） | 手机合并后的会话一览，参数 `scope=all\|local\|remote` 与 `refresh=1`。不带 `refresh` 时立即用缓存返回，带上时向电脑校验列表修订（30 秒内校验过则不再请求）。每项带 `key`、`side`、`localFile`、`remoteFile`、`kernel`、`offline`，整份附 `remote.state`（`unbound`、`connecting`、`cached`、`online`、`offline`） |
+| `POST /api/bot/relay/events` | 签名（trusted，长连接） | 电脑在本机按间隔读取，经接力只推送变化。带 `sessionFile` 时推送该单聊：首帧 `session` 只带最后 40 条并附 `offset`，之后 `sessionDelta` 按完整历史的绝对位置 `preserve` 只发变化的尾部；历史被改写时发带 `reset` 的 `session`。带 `revision` 时在角色列表修订变化后推送 `list` 通知，手机再取列表并尽快合并本机副本。会话文件未变且没有运行中的回合时不读取。设备撤销、账号变化或关闭接力时流随之结束 |
+| `GET /api/bot/sessions` | 本机（local） | 手机合并后的会话一览，参数 `scope=all\|local\|remote` 与 `refresh=1`。不带 `refresh` 时立即用缓存返回，带上时向电脑校验列表修订（30 秒内校验过则不再请求；附上观看流通知的新 `revision` 且与缓存不同时立即重取）。每项带 `key`、`side`、`localFile`、`remoteFile`、`kernel`、`offline`，整份附 `remote.state`（`unbound`、`connecting`、`cached`、`online`、`offline`） |
 | `POST /api/bot/sessions/cached` | 本机（local） | 某个远端会话的缓存尾部，点开时先显示，再经签名快照校验 |
 | `POST /api/bot/sessions/location` | 本机（local） | 改某个会话的执行端。先单独对齐这一个会话，再按账号、电脑和会话标识保存。电脑连不上时只能改到本机 |
 

@@ -78,6 +78,7 @@ struct Endpoint {
     static let botRelayKernelCatalog = Endpoint(method: "POST", path: "/api/bot/relay/kernelCatalog")
     static let botRelayList = Endpoint(method: "POST", path: "/api/bot/relay/list")
     static let botRelayKernel = Endpoint(method: "POST", path: "/api/bot/relay/kernel")
+    static let botRelayEvents = Endpoint(method: "POST", path: "/api/bot/relay/events")
     static let botRemove = Endpoint(method: "DELETE", path: "/api/bot/remove")
     static let botRemovePreview = Endpoint(method: "GET", path: "/api/bot/removePreview")
     static let botState = Endpoint(method: "GET", path: "/api/bot/state")
