@@ -1438,20 +1438,12 @@ dependencies = [
 name = "coda-mobile"
 version = "0.1.0"
 dependencies = [
- "axum",
- "bytes",
- "coda-core",
- "futures-core",
- "hyper",
- "hyper-util",
  "jni 0.22.4",
  "keyring-core",
  "rustls-platform-verifier",
  "serde",
  "serde_json",
  "tauri",
- "tokio",
- "tokio-util",
  "url",
  "uuid",
 ]

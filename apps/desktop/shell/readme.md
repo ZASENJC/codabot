@@ -1,6 +1,6 @@
 # Coda Bot Desktop Shell (`@coda/desktop`)
 
-当前原生 iOS 工程位于 [apps/ios](../../ios/readme.md)。本目录旧 iOS 外壳保留兼容用途。`scripts/selfBuild.ts` 中的 `--ios` 仅在 Coda Bot 的 Mac 构建中调用本机归档工具，参数见[原生 iOS 构建](../../../docs/development.md#原生-ios-构建)。
+原生 iOS 工程位于 [apps/ios](../../ios/readme.md)，本外壳只构建桌面与 Android。`scripts/selfBuild.ts` 中的 `--ios` 仅在 Coda Bot 的 Mac 构建中调用本机归档工具，参数见[原生 iOS 构建](../../../docs/development.md#原生-ios-构建)。
 
 桌面装配时向 `BackgroundPlugins::start` 注入 `BotScheduler::routineResumer`。批准后的例行补跑沿用原任务标识与账户核对，遇忙每 10 秒重试，最多 30 次，停服时中止等待。
 
@@ -16,7 +16,7 @@
 
 ### Rust 宿主
 
-`coda-desktop` crate 拆为共用程序库（`coda_desktop_lib`，`Cargo.toml` 只声明 `crate-type = ["rlib"]`，桌面编译可与依赖流水线并行；Android 由 `apps/desktop/mobile/scripts/build.ts` 以 `cargo rustc --crate-type cdylib` 产出 `.so`，iOS 由 `apps/desktop/mobile/scripts/buildTauriIos.ts` 以 `--crate-type staticlib` 产出静态库）与薄桌面可执行文件：
+`coda-desktop` crate 拆为共用程序库（`coda_desktop_lib`，`Cargo.toml` 只声明 `crate-type = ["rlib"]`，桌面编译可与依赖流水线并行；Android 由 `apps/desktop/mobile/scripts/build.ts` 以 `cargo rustc --crate-type cdylib` 产出 `.so`）与薄桌面可执行文件：
 
 - `src/lib.rs` 公开全平台共用导航策略与页面世代接口 `navigation`（`src/navigation.rs`：`NavigationPolicy`、`PagePhase`、`loopback_url`），通过 `#[cfg(desktop)]`／`#[cfg(mobile)]` 隔离桌面与移动端模块，提供桌面启动参数结构 `LaunchOptions`（支持 `--start-hidden` 无窗常驻）与 `runDesktop(options)`，并以 `#[cfg_attr(mobile, tauri::mobile_entry_point)] pub fn run()` 分派启动入口；`Cargo.toml` 按目标拆分依赖，桌面直接依赖 `coda-core`、`coda-docs`、`coda-runtime`、`coda-contracts`，移动端改连 `coda-mobile` 且不链接桌面原生依赖。
 - `src/main.rs` 保留 Windows 子系统属性，先依次处理五种隐藏工作模式（`coda_runtime::plugins::tryRunCompilerWorker` 插件编译、`coda_docs::extract::tryRunDocExtractWorker` 文档抽取与 PDF 探测、`coda_docs::sandbox::tryRunDocSessionWorker` 通用文档常驻会话子进程（仅启 `session` 的产品构建档实装）、`mcpServer::tryRunStdioWorker` 对外 MCP stdio，以及仅在非移动目标 `product-bot` 启用的 `coda_remote_desktop::tryRunWorker`——承载 `--coda-remote-desktop-worker` 远程桌面媒体工作进程与 `--coda-remote-desktop-probe` 能力探测子进程；`Cargo.toml` 遵循 `RD-D16` 将 `coda-remote-desktop` 门控在非移动目标的 `product-bot` feature 下，独立桌面 App 与移动端均不链接；Windows MSVC 下 `build.rs` 对 `mfplat.dll` 加 `/DELAYLOAD`，主程序启动不依赖 Media Foundation，缺失时只有远控不可用），否则解析 `LaunchOptions::fromCurrentArgs()` 调用 `coda_desktop_lib::runDesktop(options)`；`src/desktop.rs` 承接桌面 Tauri 2 宿主启动、`CODA_UPDATE_TRANSACTION` 与 `CODA_SMOKE_ISOLATED` 早期移除及退出守卫（仅当同时设置 `CODA_SMOKE_ISOLATED=1` 且 `CODA_DATA_DIR` 非空时进入启动检查隔离模式：将应用标识符派生为 `.smoke.<hash>`、跳过单实例锁插件与启动期 `staged` 自动换装，并于 `window.rs` 启用无痕与隔离的 Windows `WebView2` 数据目录，避免阻断本机已打开的日常实例）；当无待确认更新交易且非 `coda://` 深链启动时，依 `--start-hidden` 参数或（非隔离模式）`settings.json` 的 `settings.deviceLink.startHidden` 跳过启动字标并以无窗仅托盘模式启动（单实例二次唤起非 `--start-hidden` 时弹出主窗）；`src/launcher.rs` 的 `startupLauncher` 允许无参数或单一 `--start-hidden` 参数转发给 `bin/launcher.exe`；`src/mobile.rs` 是 Android 进程内单 Rust 宿主组装（`coda_runtime::mobile::MobileHost` + `coda_mobile::androidService` JNI 生命周期桥）。

@@ -462,7 +462,7 @@ flowchart TD
 - 复用 [Shutdown](https://github.com/ZASENJC/codabot/blob/219a923126a3b989bb5c694279333ff4cf87cd67/crates/codaRuntime/src/turn/shutdown.rs#L16) 将关准入与等待排空分开。先拒绝新任务，锁内克隆房间快照，锁外取消、等待和关闭写者。保留房间表供在途历史操作检查冲突，存量守卫退出后释放注册表，再结算历史修复和临时会话。不持房间表锁等待 I/O。
 - [房间 stop](https://github.com/ZASENJC/codabot/blob/219a923126a3b989bb5c694279333ff4cf87cd67/crates/codaRuntime/src/groupRoom/mod.rs#L1033) 有等待上限。超时必须阻止旧任务继续提交，保留失败状态，不能将超时当作已回收。操作冲突仍返回原有 409，不能同时启动两个写者。
 
-**平台差异**　保留[桌面逆序关闭](https://github.com/ZASENJC/codabot/blob/219a923126a3b989bb5c694279333ff4cf87cd67/apps/desktop/shell/src/child.rs#L117)，其中一个步骤失败仍清理剩余服务。普通退出与更新换包使用各自原有排空规则。Android 覆盖[启动被取消、stopHost、同进程重启](https://github.com/ZASENJC/codabot/blob/219a923126a3b989bb5c694279333ff4cf87cd67/apps/desktop/shell/src/mobile.rs#L247)。iOS 瘦客户端不创建本机运行时。三个强环是已核对的持有路径，尚无真实设备内存增长曲线，也未断言它们是进程残留的根因。
+**平台差异**　保留[桌面逆序关闭](https://github.com/ZASENJC/codabot/blob/219a923126a3b989bb5c694279333ff4cf87cd67/apps/desktop/shell/src/child.rs#L117)，其中一个步骤失败仍清理剩余服务。普通退出与更新换包使用各自原有排空规则。Android 覆盖[启动被取消、stopHost、同进程重启](https://github.com/ZASENJC/codabot/blob/219a923126a3b989bb5c694279333ff4cf87cd67/apps/desktop/shell/src/mobile.rs#L247)。原生 iOS 的宿主随应用进程存续，桥接层不调用停机排空。三个强环是已核对的持有路径，尚无真实设备内存增长曲线，也未断言它们是进程残留的根因。
 
 ### A4　把媒体服务从进程全局移到宿主实例
 
