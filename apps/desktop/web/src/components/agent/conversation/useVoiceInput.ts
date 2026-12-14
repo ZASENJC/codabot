@@ -102,8 +102,10 @@ export default function useVoiceInput(options: {
   }
 
   function armVoiceInput(event: PointerEvent) {
-    if (event.button !== 0 || !event.isPrimary || options.locked() || !options.active() || options.getSender()?.chatEditor.isComposition ||
-      (event.target instanceof Element && event.target.closest("[data-agent-mention]"))) return;
+    const sender = options.getSender();
+    // 输入框有文字时长按交给系统光标和选区，只有空输入框长按才开始语音。
+    if (event.button !== 0 || !event.isPrimary || options.locked() || !options.active() || !sender || sender.chatEditor.isComposition ||
+      !sender.isEmpty(false) || (event.target instanceof Element && event.target.closest("[data-agent-mention]"))) return;
     clearVoicePress();
     const pointerId = event.pointerId;
     const x = event.clientX;

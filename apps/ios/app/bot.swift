@@ -142,7 +142,6 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
             configureAttachments()
             updateActions()
         }
-        field.accessibilityHint = "长按可语音输入"
         field.accessibilityCustomActions = [UIAccessibilityCustomAction(name: "开始语音输入") { [weak self] _ in
             guard let self, canDictate else { return false }
             dictate()
@@ -1345,6 +1344,7 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
         modelButton.isEnabled = modelButton.isEnabled && !removing && !posting && !importing && dictation == nil
         kernelButton?.isEnabled = modelButton.isEnabled
         paperclip?.isEnabled = canWrite && !removing && !posting && !importing && dictation == nil && files.count < Attachment.countLimit
+        field.accessibilityHint = field.text.isEmpty ? "长按可语音输入" : nil
     }
 
     func recordClip() {
@@ -1468,12 +1468,8 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        guard canDictate, field.bounds.contains(touch.location(in: field)) else { return false }
-        // 编辑中按住已有文字仍可使用系统光标和选区。
-        if field.isFirstResponder, !field.text.isEmpty,
-           let range = field.characterRange(at: touch.location(in: field)),
-           field.firstRect(for: range).contains(touch.location(in: field)) { return false }
-        return true
+        // 输入框有文字时长按交给系统光标和选区，只有空输入框长按才开始语音。
+        canDictate && field.text.isEmpty && field.bounds.contains(touch.location(in: field))
     }
 
     private func stopSpeech() {
