@@ -89,7 +89,7 @@ extension UIViewController {
     func showError(_ error: Error, feedback: Bool = true) {
         guard !(error is CancellationError) else { return }
         let text = error.localizedDescription
-        let alert = UIAlertController(title: "操作未完成", message: text, preferredStyle: .alert)
+        let alert = UIAlertController(title: text, message: nil, preferredStyle: .alert)
         alert.addAction(dialogAction(title: "好", style: .default))
         if viewIfLoaded?.window != nil && presentedViewController == nil {
             if feedback { TouchFeedback.play(.error, from: self) }
@@ -107,9 +107,9 @@ extension UIViewController {
         }
     }
 
-    func confirm(_ title: String, _ message: String, button: String, destructive: Bool = false,
+    func confirm(_ title: String, _ message: String? = nil, button: String, destructive: Bool = false,
                  action: @escaping () -> Void) {
-        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        let alert = UIAlertController(title: title, message: message?.nilIfEmpty, preferredStyle: .alert)
         alert.addAction(dialogAction(title: "取消", style: .cancel))
         alert.addAction(dialogAction(title: button, style: destructive ? .destructive : .default) { _ in action() })
         present(alert, animated: true)
@@ -396,7 +396,7 @@ class TextPage: UIViewController {
             navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .cancel, primaryAction: touchAction { [weak self] _ in
                 guard let self else { return }
                 if editor.text == content { dismiss(animated: true) }
-                else { confirm("放弃更改？", "未保存的内容将丢失。", button: "放弃", destructive: true) { self.dismiss(animated: true) } }
+                else { confirm("放弃更改？", button: "放弃", destructive: true) { self.dismiss(animated: true) } }
             })
             navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .save, primaryAction: touchAction { [weak self] _ in
                 guard let self else { return }
@@ -416,7 +416,7 @@ class TextPage: UIViewController {
                         let remote = try await fetch()
                         TouchFeedback.play(.warning, from: self)
                         self.navigationItem.prompt = "版本有变化，当前草稿已保留"
-                        let options = UIAlertController(title: "文档已更新", message: "你的修改尚未保存。可先复制草稿，重新打开最新版本再编辑。", preferredStyle: .alert)
+                        let options = UIAlertController(title: "文档已更新", message: "你的修改尚未保存", preferredStyle: .alert)
                         options.addAction(dialogAction(title: "查看最新版本", style: .default) { _ in
                             self.sheet(TextPage("最新版本", text: remote))
                         })

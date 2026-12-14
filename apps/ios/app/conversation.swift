@@ -539,7 +539,7 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         let models = try await api.models()
         guard context == conversationContext, canWrite, !busy else { return [] }
         guard !models.isEmpty else {
-            throw ServiceError(api.device == nil ? "暂无可用模型，请先登录或添加供应商" : "电脑账号当前没有可用模型")
+            throw ServiceError(api.device == nil ? "暂无可用模型，请先登录或添加供应商" : "电脑账号没有可用模型")
         }
         catalog = models
         return ModelMenu.choices(models, selected: modelId) { [weak self] id in

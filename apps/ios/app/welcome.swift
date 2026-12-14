@@ -60,7 +60,7 @@ final class Welcome: UIScrollView {
             let button = UIButton(configuration: config)
             button.addAction(UIAction { _ in compose(text) }, for: .touchUpInside)
             button.accessibilityLabel = text
-            button.accessibilityHint = "填入草稿，可以修改后再发送"
+            button.accessibilityHint = "填入输入框"
             button.titleLabel?.adjustsFontForContentSizeCategory = true
             button.titleLabel?.numberOfLines = 0
             button.setContentCompressionResistancePriority(.required, for: .vertical)

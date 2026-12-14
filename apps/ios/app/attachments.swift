@@ -16,7 +16,7 @@ struct Attachment {
     let path: String
 
     init(name: String, mime: String, data: Data) throws {
-        guard !data.isEmpty, data.count <= Self.byteLimit else { throw ServiceError("附件必须非空且不超过 60 MB") }
+        guard !data.isEmpty, data.count <= Self.byteLimit else { throw ServiceError("附件为空或超过 60 MB") }
         self.data = data
         self.name = String(name.prefix(180))
         self.mime = mime
@@ -31,7 +31,7 @@ struct Attachment {
             defer { if access { url.stopAccessingSecurityScopedResource() } }
             let props = try url.resourceValues(forKeys: [.contentTypeKey, .fileSizeKey, .isRegularFileKey])
             guard props.isRegularFile == true, (props.fileSize ?? 0) <= Self.byteLimit else {
-                throw ServiceError("请选择不超过 60 MB 的文件")
+                throw ServiceError("文件超过 60 MB")
             }
             let bytes = try Data(contentsOf: url, options: .mappedIfSafe)
             let inferred = UTType(filenameExtension: url.pathExtension)
@@ -42,14 +42,14 @@ struct Attachment {
             }
             if local && type.conforms(to: .pdf) {
                 guard let text = PDFDocument(data: bytes)?.string?.trimmed.nilIfEmpty, text.utf16.count <= 100000 else {
-                    throw ServiceError("本机仅能提取十万字以内的文字 PDF，请改用电脑 Bot 或拆分文档")
+                    throw ServiceError("PDF 过大或不含文字")
                 }
                 return try Attachment(name: url.lastPathComponent + ".txt", mime: "text/plain", data: Data(text.utf8))
             }
             let isText = type.conforms(to: .text) || type.conforms(to: .json) || type.conforms(to: .sourceCode)
-            if local && !isText { throw ServiceError("本机支持图片、文字 PDF 和文本文件，其他格式请切换电脑 Bot") }
+            if local && !isText { throw ServiceError("本机不支持此格式") }
             if isText && (String(data: bytes, encoding: .utf8)?.utf16.count ?? Int.max) > 100000 {
-                throw ServiceError("文本附件需为 UTF-8，最多十万字")
+                throw ServiceError("文本需为 UTF-8 且不超过十万字")
             }
             let mime = type.preferredMIMEType ?? inferred?.preferredMIMEType ?? "application/octet-stream"
             return try Attachment(name: url.lastPathComponent, mime: isText ? "text/plain" : mime, data: bytes)

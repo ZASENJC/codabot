@@ -52,7 +52,7 @@ final class SessionCards: ListPage {
                 let place: String
                 if bot.flag("offline") {
                     offlineRows.insert(id)
-                    place = "离线 · 可改到本机继续"
+                    place = "离线"
                 } else {
                     place = [computer, Self.kernelNames[bot.text("kernel")]].compactMap { $0 }.joined(separator: " · ")
                 }

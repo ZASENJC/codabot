@@ -44,7 +44,7 @@ final class BotContinuity {
         bindingState = bound ? .bound : .checking
         guard let next else {
             let paused = status.flag("manualDisconnect") || status.text("mode") == "remote"
-            update(primary == nil ? "未绑定主工作机" : paused ? "主工作机同步已暂停" : "等待连接主工作机 · 可在本机继续", ready: false)
+            update(primary == nil ? "未绑定主工作机" : paused ? "同步已暂停" : "等待主工作机连接", ready: false)
             return
         }
         run(next, bind: false, presenter: nil)
@@ -70,9 +70,9 @@ final class BotContinuity {
     func request(_ connection: API, from presenter: UIViewController, host: String) {
         guard !binding else { return }
         let replaced = primaryDevice != nil && connection.device != primaryDevice
-        let warning = replaced ? "将停止与原工作机自动同步，原电脑的设备授权需单独撤回。\n\n" : ""
+        let warning = replaced ? "原工作机将停止同步。" : ""
         presenter.confirm("绑定「\(host)」为主工作机？",
-            warning + "登录后会自动合并两端的单聊、群聊和附件。删除也会同步，冲突保留副本。电脑会在本机核对校验码，并决定是否允许这台设备使用电脑内核。",
+            warning + "两端的对话和附件会自动合并，需在电脑上核对校验码。",
             button: "开始绑定") { [weak self, weak presenter] in
             guard let self, let presenter, connection == api else { return }
             stop()
@@ -98,7 +98,7 @@ final class BotContinuity {
     func forget(from page: UIViewController, beforeForget: @escaping () -> Void) {
         guard let primaryDevice, !binding else { return }
         let client = API(device: primaryDevice)
-        page.confirm("解除主工作机绑定？", "停止自动同步，保留已有对话。此操作只清除当前设备的绑定。可在电脑的设备互联设置中撤销此设备授权。", button: "解除绑定", destructive: true) { [weak self, weak page] in
+        page.confirm("解除主工作机绑定？", "停止同步，已有对话保留。", button: "解除绑定", destructive: true) { [weak self, weak page] in
             guard let self, let page, self.primaryDevice == primaryDevice, !binding else { return }
             beforeForget()
             stop()
@@ -117,7 +117,7 @@ final class BotContinuity {
                 } catch {
                     guard let self, version == token else { return }
                     binding = false
-                    update("无法解除绑定，请检查账号后重试", ready: false)
+                    update("解除失败，请重试", ready: false)
                     throw error
                 }
             }
@@ -189,12 +189,12 @@ final class BotContinuity {
                     case "pending":
                         bindingState = .checking
                         guard explicit, let presenter, Date().timeIntervalSince(started) < 175 else {
-                            throw ServiceError("请重新绑定主工作机并在电脑批准")
+                            throw ServiceError("请重新绑定主工作机")
                         }
                         let code = pair.text("code")
                         update("等待电脑批准 · \(code)", ready: false)
                         if approval == nil {
-                            let alert = UIAlertController(title: "校验码  \(code)", message: "在电脑的「设置 → 设备互联 → Bot 主工作机」核对并批准。", preferredStyle: .alert)
+                            let alert = UIAlertController(title: "校验码  \(code)", message: "在电脑「设置 → 设备互联」核对并批准", preferredStyle: .alert)
                             alert.addAction(dialogAction(title: "取消", style: .cancel) { [weak self] _ in
                                 self?.stop()
                                 self?.update("绑定已取消", ready: false)
@@ -206,7 +206,7 @@ final class BotContinuity {
                     case "unbound":
                         bindingState = .unbound
                         if primaryDevice == connection.device { primaryDevice = nil }
-                        update(primaryDevice == nil ? "未绑定主工作机" : "已连接其他电脑 · 自动同步暂停", ready: false)
+                        update(primaryDevice == nil ? "未绑定主工作机" : "已连接其他电脑 · 同步暂停", ready: false)
                         task = nil
                         return
                     default:

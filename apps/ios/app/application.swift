@@ -401,7 +401,7 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
     private func remotePage() throws -> BotPage {
         guard let primary = continuity.primaryDevice else { throw ServiceError("请先绑定主工作机") }
         guard let api = remote, api.device == primary else {
-            throw ServiceError("主工作机未连接，可在本机继续或稍后再试")
+            throw ServiceError("主工作机未连接")
         }
         if let computerBot, computerBot.api == api { return computerBot }
         computerBot?.stopWatching()
@@ -414,11 +414,11 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
     func moveSession(_ key: String, to side: String, from page: BotPage) {
         guard !key.isEmpty, sessionOwner === page else { return }
         guard page.canHandoff else {
-            page.showError(ServiceError("请等当前回复或附件处理结束再切换"))
+            page.showError(ServiceError("回复或附件处理中，稍后再切换"))
             return
         }
         guard !page.hasComposerDraft else {
-            page.showError(ServiceError("请先发送或清空输入框里的内容再切换"))
+            page.showError(ServiceError("请先发送或清空草稿"))
             return
         }
         let original = page.conversationContext
@@ -621,10 +621,10 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
                 guard let module = host.modules.first(where: { $0.id == product.rawValue }), module.installed else {
                     throw ServiceError("请先在电脑上安装 \(product.title)")
                 }
-                if !module.enabled { throw ServiceError("请在电脑的「设置 → 模块」启用 \(product.title)") }
-                if product == .harness && !host.nativeRelay { throw ServiceError("电脑不支持可信接力，请更新桌面端") }
+                if !module.enabled { throw ServiceError("请在电脑上启用 \(product.title)") }
+                if product == .harness && !host.nativeRelay { throw ServiceError("请更新电脑端 Coda") }
             } catch let e as ServiceError where e.status == 404 {
-                if product == .harness { throw ServiceError("电脑尚不支持可信接力，请更新桌面端") }
+                if product == .harness { throw ServiceError("请更新电脑端 Coda") }
             }
             try api.validate()
             prepareModule(index)
@@ -684,7 +684,7 @@ final class DevicePage: ListPage {
             guard let self, let root = self.root else { return [] }
             let info = try await API().json(.connectionDevices)
             if !info.flag("signedIn") {
-                return [Section("", [Item("登录 Coda 账号", "使用和电脑相同的账号", symbol: "person.crop.circle") { [weak self] in
+                return [Section("", [Item("登录 Coda", "与电脑同一账号", symbol: "person.crop.circle") { [weak self] in
                     guard let self else { return }
                     let settings = SettingsPage(root)
                     settings.signsInOnOpen = true
@@ -695,18 +695,19 @@ final class DevicePage: ListPage {
             let devices = info.rows("devices").filter { !$0.text("deviceId").isEmpty }
             let entries = devices.map { target -> Item in
                 let available = target.flag("online") && target.flag("enabled")
-                let status = !target.flag("enabled") ? "电脑未开启接力" : target.flag("online") ? "在线" : "离线"
+                let status = !target.flag("enabled") ? "未开启接力" : target.flag("online") ? "在线" : "离线"
                 let name = target.text("name", "电脑")
                 let isBotHost = root.continuity.primaryDevice == target.text("deviceId")
-                let subtitle = isBotHost ? "Bot 主工作机 · " + status : target.flag("primary") ? "主力机 · " + status : status
+                let subtitle = isBotHost ? "主工作机 · " + status : target.flag("primary") ? "主力机 · " + status : status
                 if !available { return Item(name, subtitle, symbol: "desktopcomputer") }
                 return Item(name, subtitle, symbol: "desktopcomputer") { [weak self] in
                     self?.connect(target.text("deviceId"))
                 }
             }
-            var result = [Section("同账号设备", entries, footer: info.text("error").nilIfEmpty ?? "在电脑的「设置 → 设备互联」开启接力。连接电脑不会自动切换手机上的 Bot。")]
+            let guide = devices.contains { $0.flag("enabled") } ? nil : "在电脑「设置 → 设备互联」开启接力"
+            var result = [Section("同账号设备", entries, footer: info.text("error").nilIfEmpty ?? guide)]
             if root.remote != nil {
-                result.append(Section("", [Item("断开连接", root.computer.text("name"), symbol: "link.badge.plus") { [weak self] in self?.connect(nil) }]))
+                result.append(Section("", [Item("断开连接", root.computer.text("name"), symbol: "xmark.circle") { [weak self] in self?.connect(nil) }]))
             }
             return result
         }
@@ -721,12 +722,12 @@ final class DevicePage: ListPage {
         }
         if let bot = root.computerBot {
             guard !bot.preparingMessage else {
-                showError(ServiceError("请先完成电脑对话中的录音、附件导入或消息发送。"))
+                showError(ServiceError("录音、导入或发送进行中，请稍后"))
                 return
             }
             if bot.hasUnsentDraft && bot !== page {
                 confirm(id == nil ? "断开电脑？" : "切换电脑？",
-                        "当前电脑的对话还有未发送内容。继续将丢弃所有角色和群聊的草稿及附件。",
+                        "未发送的草稿和附件会丢弃。",
                         button: "丢弃并继续", destructive: true) { [weak self, weak bot] in
                     guard let self, let bot, self.root?.computerBot === bot else { return }
                     self.connect(id, discarding: bot)

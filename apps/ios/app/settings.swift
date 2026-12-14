@@ -47,7 +47,7 @@ final class SettingsPage: ListPage, SFSafariViewControllerDelegate {
         if status.flag("signedIn") {
             account.append(Item(user.text("displayName", user.text("username", "Coda")), status.text("tenant"), symbol: "person.circle.fill"))
             account.append(Item("退出登录", symbol: "rectangle.portrait.and.arrow.right") { [weak self] in
-                self?.confirm("退出登录？", "将断开电脑，保留手机上的会话。", button: "退出登录", destructive: true) {
+                self?.confirm("退出登录？", "手机上的会话会保留。", button: "退出登录", destructive: true) {
                     self?.performTask {
                         _ = try await api.json(.desktopAccountLogout, [:])
                         self?.changed()
@@ -58,10 +58,10 @@ final class SettingsPage: ListPage, SFSafariViewControllerDelegate {
             account.append(Item("登录 Coda", symbol: "person.crop.circle") { [weak self] in self?.login(status) })
         }
         let enabled = settings.object("memory").flag("enabled", true)
-        let memory = Item("使用与自动提取记忆", enabled ? "已开启" : "已关闭", symbol: "brain",
+        let memory = Item("自动记忆", symbol: "brain",
                           accessory: enabled ? .checkmark : UITableViewCell.AccessoryType.none) { [weak self] in
             self?.confirm(enabled ? "关闭记忆？" : "开启记忆？",
-                          enabled ? "保留已有记忆，本机新对话不再读取或提取。" : "自动提取会额外调用模型并可能产生费用。",
+                          enabled ? "已有记忆会保留。" : "会消耗模型额度。",
                           button: enabled ? "关闭" : "开启") {
                 self?.performTask {
                     var snapshot = try await api.json(.settingsGet)
@@ -81,16 +81,16 @@ final class SettingsPage: ListPage, SFSafariViewControllerDelegate {
                     guard let self, let root else { return }
                     root.selectComputer(from: self) { [weak self] in self?.reload() }
                 },
-                Item("自定义供应商", "仅在此设备使用", symbol: "square.stack.3d.up") { [weak self] in
+                Item("自定义供应商", symbol: "square.stack.3d.up") { [weak self] in
                     self?.navigationController?.pushViewController(ProvidersPage(), animated: true)
                 }
             ]),
             Section("本机 Coda", [
-                Item("个性化", "称呼、风格与偏好", symbol: "person.text.rectangle") { [weak self] in
+                Item("个性化", symbol: "person.text.rectangle") { [weak self] in
                     self?.editDocument("persona", title: "个性化")
                 }, memory,
                 Item("全局记忆", symbol: "book.closed") { [weak self] in self?.editDocument("memory", title: "全局记忆") }
-            ], footer: "自动提取会使用模型额度。本机记忆与电脑分开保存。"),
+            ]),
             Section("", [Item("本版更新", Bundle.main.object(forInfoDictionaryKey: "codaVersion") as? String ?? "",
                               symbol: "info.circle") { [weak self] in
                 self?.performTask {
@@ -155,7 +155,7 @@ final class SettingsPage: ListPage, SFSafariViewControllerDelegate {
                     switch outcome.state {
                     case "pending":
                         if outcome.completing == true {
-                            self?.navigationItem.prompt = "正在验证账号并保存本机登录状态…"
+                            self?.navigationItem.prompt = "正在登录…"
                             if self?.safari?.presentingViewController != nil { self?.safari?.dismiss(animated: true) }
                         }
                         continue

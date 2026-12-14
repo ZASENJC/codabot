@@ -41,7 +41,7 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
         var title: String {
             if model == "ask" { return "发送前选择" }
             if model.isEmpty { return "沿用当前模型" }
-            return selected?.name ?? "模型已不可用，请重选"
+            return selected?.name ?? "模型已失效"
         }
         var levels: [ClientKernelChoice] {
             guard let catalog, !model.isEmpty else { return [] }
@@ -142,7 +142,7 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
             configureAttachments()
             updateActions()
         }
-        field.accessibilityHint = "轻点输入文字，长按说话，松手转写到草稿"
+        field.accessibilityHint = "长按可语音输入"
         field.accessibilityCustomActions = [UIAccessibilityCustomAction(name: "开始语音输入") { [weak self] _ in
             guard let self, canDictate else { return false }
             dictate()
@@ -249,7 +249,7 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
                 guard let self, generation == context, kernelKey == key, !busy, !posting, !room, !importing,
                       attachmentPicker == nil, presentedViewController == nil, entry.0 != kernel else { return }
                 guard root?.continuity.signedChannel(for: api) == true else {
-                    if root?.continuity.bound == true { showError(ServiceError("正在连接主工作机，请稍后再切换内核")) }
+                    if root?.continuity.bound == true { showError(ServiceError("主工作机连接中，稍后再切换")) }
                     else { root?.bindBot(from: self) }
                     return
                 }
@@ -296,7 +296,7 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
             generation == token && key == menuKey && native && modelButton.isEnabled
                 && root?.continuity.signedChannel(for: api) == true
         }
-        guard available() else { throw ServiceError("请先连接已批准的主工作机") }
+        guard available() else { throw ServiceError("主工作机未连接") }
         var problem: String?
         if previous.catalog?.models.isEmpty != false || needsLevels || -previous.loadedAt.timeIntervalSinceNow >= 30 {
             let query = ClientKernelQuery(sessionFile: currentFile, localKernel: kernel, kernelModel: selectedModel)
@@ -333,7 +333,6 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
             }
         }
         let ask = option("发送前选择", "ask")
-        ask.subtitle = "在本轮交接前从主工作机获取模型"
         var rows: [UIMenuElement] = [
             UIMenu(options: .displayInline, children: [option("沿用当前模型", ""), ask])
         ]
@@ -380,23 +379,23 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
             output.font = UIFontMetrics(forTextStyle: .headline).scaledFont(for: .systemFont(ofSize: 16, weight: .semibold), maximumPointSize: 18)
             return output
         }
+        let signedOut = root?.signedIn == false
         config.subtitleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { input in
             var output = input
-            output.font = UIFontMetrics(forTextStyle: .caption1).scaledFont(for: .systemFont(ofSize: 12), maximumPointSize: 13)
-            output.foregroundColor = .secondaryLabel
+            output.font = UIFontMetrics(forTextStyle: .caption1).scaledFont(for: .systemFont(ofSize: 12, weight: signedOut ? .semibold : .regular), maximumPointSize: 13)
+            output.foregroundColor = signedOut ? .tintColor : .secondaryLabel
             return output
         }
-        let signedOut = root?.signedIn == false
-        if signedOut { config.subtitle = "未登录 · 轻点登录" }
+        if signedOut { config.subtitle = "登录" }
         config.titleAlignment = .center
         config.titleLineBreakMode = .byTruncatingTail
-        config.image = signedOut ? nil : icon("chevron.down")?.applyingSymbolConfiguration(.init(pointSize: 10))
+        config.image = icon(signedOut ? "chevron.right" : "chevron.down")?.applyingSymbolConfiguration(.init(pointSize: 10))
         config.imagePlacement = .trailing
         config.imagePadding = 6
         config.contentInsets = .zero
         location.configuration = config
         location.accessibilityLabel = config.title
-        location.accessibilityValue = config.subtitle
+        location.accessibilityValue = signedOut ? "未登录" : config.subtitle
         location.accessibilityHint = signedOut ? "登录 Coda 账号" : nil
         location.invalidateIntrinsicContentSize()
         // 未登录时绑定、同步和改执行端都不可用，只保留登录入口。
@@ -447,7 +446,6 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
                     guard let self else { return }
                     self.root?.bindBot(from: self)
                 }
-                if sync.primaryDevice == nil { bind.subtitle = "与电脑同步单聊、群聊和附件" }
                 rows.append(bind)
             }
         }
@@ -656,7 +654,7 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
                 }
             } catch is CancellationError {
             } catch {
-                if self?.generation == token { self?.setStatus(error.localizedDescription + " · 点顶部刷新") }
+                if self?.generation == token { self?.setStatus(error.localizedDescription) }
             }
         }
     }
@@ -833,8 +831,8 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
         case "memberStreamDelta":
             increment(["type": "text", "blockId": e.text("segmentId"), "delta": e.text("delta")])
             return
-        case "groupCascadeInterrupted": setStatus("群聊连续回复已达上限，请发送新消息后继续")
-        case "allSkipped": setStatus("本轮没有成员发言，可用 @ 指定成员")
+        case "groupCascadeInterrupted": setStatus("连续回复已达上限")
+        case "allSkipped": setStatus("无人发言 · 可 @ 成员")
         case "roomMessagesDeleted": observe(); return
         case "question", "questionSettled": increment(e); return
         default: return
@@ -903,14 +901,14 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
         let choices = bots.filter { $0["members"] == nil && !selected.contains($0.text("file")) }
             .map { Item($0.text("name"), id: $0.text("file")) }
         let creating = selected.isEmpty
-        if creating && choices.count < 2 { showError(ServiceError("请先创建至少两个角色并分别选择模型")); return }
+        if creating && choices.count < 2 { showError(ServiceError("至少需要两个角色")); return }
         guard selected.count < 12 else { showError(ServiceError("群聊成员已达上限")); return }
         guard !choices.isEmpty else { showError(ServiceError("所有角色都已在群聊中")); return }
         let file = currentFile
-        choose(creating ? "群聊成员 · 每位成员独立调用模型" : "添加群聊成员", rows: choices, multiple: true) { [weak self] added in
+        choose(creating ? "选择群聊成员" : "添加群聊成员", rows: choices, multiple: true) { [weak self] added in
             guard let self, !added.isEmpty else { return }
             let ids = selected + added
-            guard (2...12).contains(ids.count) else { showError(ServiceError("群聊需要 2 至 12 位成员")); return }
+            guard (2...12).contains(ids.count) else { showError(ServiceError("请选 2–12 位成员")); return }
             if creating { newBot(ids) }
             else {
                 performTask {
@@ -964,7 +962,7 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
                     let view = try await api.json(.botMemoryRead, query: ["file": file])
                     let archive = view.text("content")
                     guard let split = archive.range(of: "\n---\n"), archive.hasPrefix("---\n") else {
-                        throw ServiceError("记忆档案结构不兼容，请保留原档案")
+                        throw ServiceError("记忆格式不兼容，无法编辑")
                     }
                     let visible = String(archive[split.upperBound...]).trimmed
                     let metadata = String(archive[..<split.upperBound])
@@ -987,7 +985,7 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
     }
 
     private var removalNotice: String {
-        "已绑定设备会同步删除。若对端有尚未合并的更改，系统会保留冲突内容。"
+        "已绑定设备会同步删除。"
     }
 
     private func canRemove(file: String, token: UUID) -> Bool {
@@ -1007,12 +1005,12 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
             switch target {
             case .entry(let id):
                 body["entryIds"] = [id]
-                hint = "删除整条消息及其附件引用。"
+                hint = ""
             case .reply(let id):
                 body["replyTo"] = id
-                hint = "删除这条提问对应的回复，保留你的原消息。"
+                hint = "保留你的提问。"
             }
-            confirm("删除这条消息？", hint + removalNotice, button: "删除", destructive: true) { [weak self] in
+            confirm(hint.isEmpty ? "删除这条消息？" : "删除这条回复？", hint + removalNotice, button: "删除", destructive: true) { [weak self] in
                 guard let self, canRemove(file: file, token: token), lines.contains(where: { $0.removal == target }) else { return }
                 performTask { [weak self] in
                     try await self?.removeMessage(body, target: target, file: file, token: token)
@@ -1057,7 +1055,7 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
             if rows.isEmpty {
                 confirmRemoval(selected, revision: version.revision, token: token, retain: [])
             } else {
-                choose("勾选要保留到全局的记忆与技能", rows: rows, multiple: true, selected: rows.map(\.id)) { [weak self] selection in
+                choose("保留到全局的记忆与技能", rows: rows, multiple: true, selected: rows.map(\.id)) { [weak self] selection in
                     self?.confirmRemoval(selected, revision: version.revision, token: token, retain: selection)
                 }
             }
@@ -1067,11 +1065,9 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
     private func confirmRemoval(_ bot: Record, revision: String, token: UUID, retain: [String]) {
         let file = bot.text("file")
         guard canRemove(file: file, token: token), !current.flag("isDefault") else { return }
-        let location = api.device == nil ? "手机" : "电脑"
         let name = bot.text("name")
-        let retention = retain.isEmpty ? "" : "已选 \(retain.count) 项将保留到\(location)的全局记忆或技能库。"
-        let detail = room ? "会移除\(location)上的群聊记录与定时任务，群成员仍保留。" :
-            "会移除\(location)上的对话、专属目录、定时任务和未保留的私有记忆。"
+        let retention = retain.isEmpty ? "" : "已选 \(retain.count) 项保留到全局。"
+        let detail = room ? "群聊记录与定时任务会删除，成员保留。" : "对话、专属目录、定时任务与私有记忆会删除。"
         confirm("删除「\(name)」？", detail + retention + removalNotice, button: "删除", destructive: true) { [weak self] in
             guard let self, canRemove(file: file, token: token), !current.flag("isDefault") else { return }
             performTask { [weak self] in
@@ -1146,7 +1142,7 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
         let catalogKey = menuKey
         guard let signed = room || api.device == nil ? false : root?.continuity.signedChannel(for: api) else {
             root?.continuity.refresh()
-            showError(ServiceError("正在检查主工作机连接，请在连接恢复后发送"))
+            showError(ServiceError("主工作机连接中，稍后再发"))
             return
         }
         if selected != "codacli" && !signed {
@@ -1156,12 +1152,12 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
         if modelId.isEmpty && !room && (selected == "codacli" || selected == "codexCoda") { pickModel(); return }
         if selected != "codacli" {
             let mib = 1024 * 1024
-            guard files.reduce(0, { $0 + $1.data.count }) <= attachmentBudget else { showError(ServiceError("每条消息的附件合计不能超过 20 MiB")); return }
+            guard files.reduce(0, { $0 + $1.data.count }) <= attachmentBudget else { showError(ServiceError("附件合计超过 20 MiB")); return }
             for file in files {
                 let audio = file.mime.hasPrefix("audio/")
                 if file.mime.hasPrefix("video/") || (audio && (selected == "codexCoda" || menu?.selected?.audio == false))
                     || (file.mime.hasPrefix("image/") && menu?.selected?.image == false) {
-                    showError(ServiceError("当前内核通道不支持这个媒体类型，请切换内核再发送"))
+                    showError(ServiceError("当前内核不支持此类附件"))
                     return
                 }
                 let limit = audio ? (selected == "agy" ? 16 : 12) : file.mime.hasPrefix("image/") ? 16 : 10
@@ -1231,7 +1227,7 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
                 try origin.validate()
                 guard !delivery.stopped else { throw CancellationError() }
                 if !group, origin.device != nil, self?.root?.continuity.signedChannel(for: origin) != signed {
-                    throw ServiceError("主工作机或授权状态已变化，草稿已保留，请重新发送")
+                    throw ServiceError("连接已变化，草稿已保留")
                 }
                 var body: Record = ["sessionFile": file, "prompt": message, "clientRequestId": requestId]
                 if !attachments.isEmpty { body["attachments"] = attachments }
@@ -1257,7 +1253,7 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
                             } catch {
                                 // 停止失败与初次发送互相独立。继续读原流的接受回执，不能据此把已发送消息退回草稿。
                                 if self?.generation == token && !Task.isCancelled {
-                                    self?.showError(ServiceError("停止未确认，仍在读取本轮回复。请核对会话后再试。"))
+                                    self?.showError(ServiceError("停止未生效，回复仍在继续"))
                                 }
                             }
                         }
@@ -1283,7 +1279,7 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
                             self?.increment(frame, kernel: selected)
                         }
                     }
-                    if !completed && problem == nil { throw ServiceError("回复流中断，已重新读取会话，请先核对结果") }
+                    if !completed && problem == nil { throw ServiceError("回复中断，已刷新会话") }
                 }
             } catch { problem = error }
         }
@@ -1301,7 +1297,7 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
         // 已发起的回合固定使用原连接和发送通道，暂时同步失败不能降级为普通请求。
         let route = delivery?.signed ?? turnChannel[file] ?? root?.continuity.signedChannel(for: api)
         if !room && api.device != nil && route == nil {
-            showError(ServiceError("主工作机连接尚未就绪"))
+            showError(ServiceError("主工作机未连接"))
             return
         }
         let signed = route == true
@@ -1365,11 +1361,11 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
         page.accept = { [weak self] picker, clip in
             guard let self, context == generation, key == menuKey, canWrite, supportsAudio,
                   attachmentPicker === picker, !posting, !removing, !importing, dictation == nil else {
-                throw ServiceError("对话状态已变化，暂时无法加入草稿")
+                throw ServiceError("对话已变化，请重试")
             }
             guard files.count < Attachment.countLimit,
                   files.reduce(clip.data.count, { $0 + $1.data.count }) <= attachmentBudget else {
-                throw ServiceError("当前内核每次最多 \(Attachment.countLimit) 个附件，合计 \(attachmentBudget / 1024 / 1024) MiB，请减少附件或缩短录音")
+                throw ServiceError("最多 \(Attachment.countLimit) 个附件，合计 \(attachmentBudget / 1024 / 1024) MiB")
             }
             files.append(clip)
             configureAttachments()
@@ -1401,7 +1397,7 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
         attachmentPicker = nil
         guard !items.isEmpty, !importing, !posting else { return }
         guard files.count + items.count <= Attachment.countLimit else {
-            showError(ServiceError("每次最多选择 \(Attachment.countLimit) 个附件"))
+            showError(ServiceError("最多 \(Attachment.countLimit) 个附件"))
             return
         }
         importing = true
@@ -1424,7 +1420,7 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
                 bytes += file.data.count
                 guard files.count + items.count <= Attachment.countLimit,
                       files.reduce(bytes, { $0 + $1.data.count }) <= Attachment.byteLimit else {
-                    throw ServiceError("每次最多选择 \(Attachment.countLimit) 个附件，总计不超过 60 MB")
+                    throw ServiceError("最多 \(Attachment.countLimit) 个附件，合计 60 MB")
                 }
                 batch.append(file)
             }

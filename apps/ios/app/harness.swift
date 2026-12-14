@@ -99,7 +99,7 @@ final class SessionControl {
     func toggle(from page: UIViewController) {
         if active { TouchFeedback.play(.stop); release(); return }
         TouchFeedback.play(.tap)
-        page.confirm("接管当前会话？", "接管后可以在这台设备上输入、停止或处理授权。电脑可以随时收回。", button: "接管") { [weak self, weak page] in
+        page.confirm("接管当前会话？", "电脑可随时收回。", button: "接管") { [weak self, weak page] in
             page?.performTask { [weak page] in
                 guard let self, !self.acquiring, !self.active else { return }
                 try await self.take()
@@ -137,7 +137,7 @@ final class HarnessPage: ListPage {
         let name = UIDevice.current.userInterfaceIdiom == .pad ? "iPad · Coda Bot" : "iPhone · Coda Bot"
         let result: RelayPair
         do { result = try await api.typed(.harnessRelayPair, body: HarnessPairInput(name: name).fields()) }
-        catch let error as ServiceError where error.status == 404 { throw ServiceError("电脑尚不支持可信接力，请更新电脑端") }
+        catch let error as ServiceError where error.status == 404 { throw ServiceError("请更新电脑端 Coda") }
         if result.status == "pending" {
             if started == nil { started = Date() }
             guard let started, Date().timeIntervalSince(started) < 175 else {
@@ -148,8 +148,7 @@ final class HarnessPage: ListPage {
                 try? await Task.sleep(for: .seconds(3))
                 if !Task.isCancelled && self?.viewIfLoaded?.window != nil { self?.reload() }
             }
-            return [Section("请在电脑核对校验码", [Item(result.code ?? "", "设置 → 设备互联 → Harness 可信设备", symbol: "lock.shield")],
-                            footer: "批准后，此设备可以查看和接管编程会话及远程终端。只需批准一次，可随时在电脑撤销。")]
+            return [Section("在电脑上核对", [Item(result.code ?? "", "设置 → 设备互联", symbol: "lock.shield")])]
         }
         started = nil
         guard result.status == "ready", let ticket = result.ticket?.nilIfEmpty else { throw ServiceError("请重新申请可信设备授权") }
@@ -160,7 +159,7 @@ final class HarnessPage: ListPage {
             Section("电脑上的工程", projects.map { project in
                 Item(project.text("name", (project.text("directory") as NSString).lastPathComponent),
                      project.text("directory"), symbol: "folder") { [weak self] in self?.push(KernelPage(relay, project)) }
-            }, footer: projects.isEmpty ? "请在电脑的 Harness 中打开工程。" : nil)
+            }, footer: projects.isEmpty ? "在电脑的 Harness 中打开工程" : nil)
         ]
     }
 }
@@ -179,8 +178,8 @@ private final class KernelPage: ListPage {
             let entries = kernels.map { kernel -> Item in
                 let vendor = kernel.text("vendor")
                 let label = self.names[vendor] ?? vendor
-                if !kernel.flag("available") { return Item(label, "电脑未检测到可用内核", symbol: "circle.dashed") }
-                let detail = kernel.text("auth") == "authRequired" ? "请先在电脑登录" : ""
+                if !kernel.flag("available") { return Item(label, "未安装", symbol: "circle.dashed") }
+                let detail = kernel.text("auth") == "authRequired" ? "需在电脑登录" : ""
                 return Item(label, detail, symbol: "bubble.left.and.text.bubble.right") { [weak self] in self?.sessions(vendor, title: label) }
             }
             return [

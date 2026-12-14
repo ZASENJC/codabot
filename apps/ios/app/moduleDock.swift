@@ -322,7 +322,7 @@ private final class DockEditor: UIViewController, UIPopoverPresentationControlle
         let header = UIStackView(arrangedSubviews: [title, UIView(), done])
         header.alignment = .center
         let hint = UILabel()
-        hint.text = "轻点固定或收纳，也可长按拖到底栏。"
+        hint.text = "轻点固定 · 长按拖到底栏"
         hint.font = .preferredFont(forTextStyle: .footnote)
         hint.textColor = .secondaryLabel
         hint.numberOfLines = 0
@@ -375,9 +375,9 @@ private final class DockEditor: UIViewController, UIPopoverPresentationControlle
         for (id, button) in buttons {
             let pinned = dock.order.contains(id)
             button.configuration?.title = id.title
-            button.configuration?.subtitle = pinned ? "已固定" : "添加"
+            button.configuration?.image = pinned ? dock.image(for: id) : icon("plus")
             button.accessibilityValue = pinned ? "已固定" : "未固定"
-            button.accessibilityHint = pinned ? "轻点收纳" : "轻点固定，或长按拖到底栏"
+            button.accessibilityHint = pinned ? "轻点收纳" : "轻点固定"
             button.tintColor = pinned ? .systemBlue : .label
         }
     }

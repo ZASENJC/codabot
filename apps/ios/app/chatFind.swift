@@ -89,7 +89,6 @@ final class ChatFindPage: UITableViewController, UISearchResultsUpdating {
         if results.isEmpty {
             var empty = UIContentUnavailableConfiguration.search()
             empty.text = "没有匹配的消息"
-            empty.secondaryText = "换个关键词或调整消息来源"
             contentUnavailableConfiguration = empty
         } else {
             contentUnavailableConfiguration = nil
