@@ -25,7 +25,7 @@ private final class DockButton: UIButton {
     }
 }
 
-/// 按钮只表示实际打开的页面。按下或横滑时在图标下方凝结一枚透明系统玻璃作镜片，不修改标签栏的内部图层。
+/// 按钮只表示实际打开的页面。按下或横滑时在图标下方凝结一枚系统玻璃胶囊，不修改标签栏的内部图层。
 final class ModuleDock: UIView, UIGestureRecognizerDelegate, UIDragInteractionDelegate, UIDropInteractionDelegate {
     static let height: CGFloat = 62
     private let storageKey = "coda.ios.pinnedModules"
@@ -63,7 +63,7 @@ final class ModuleDock: UIView, UIGestureRecognizerDelegate, UIDragInteractionDe
         addSubview(launcher)
         addSubview(bar)
         bar.accessibilityTraits = .tabBar
-        // 镜片垫在图标下方，图标保持清晰并放大，玻璃只折射背景；不设材质时完全透明。
+        // 镜片垫在图标下方，图标保持清晰并放大。透明玻璃在纯白底上没有可折射的内容，会完全看不见，所以用常规材质；不设材质时不显示。
         lens.cornerConfiguration = .capsule()
         lens.isUserInteractionEnabled = false
         lens.accessibilityElementsHidden = true
@@ -335,7 +335,7 @@ final class ModuleDock: UIView, UIGestureRecognizerDelegate, UIDragInteractionDe
                 lens.bounds.size = UIAccessibility.isReduceMotionEnabled ? size : CGSize(width: size.width * 0.7, height: size.height * 0.7)
             }
             animateLens {
-                self.lens.effect = UIGlassEffect(style: .clear)
+                self.lens.effect = UIGlassEffect(style: .regular)
                 self.lens.bounds.size = size
             }
             return
