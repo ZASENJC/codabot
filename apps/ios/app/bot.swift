@@ -596,7 +596,8 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
                             following = false
                             continue
                         } catch let error as ServiceError where [401, 403].contains(error.status) {
-                            // 授权失效由接力状态提示，等重新连接后再订阅。
+                            // 授权失效由接力状态提示，重新显示或回到前台时再订阅。
+                            if !Task.isCancelled { self?.liveTask = nil }
                             return
                         } catch is CancellationError {
                             throw CancellationError()
@@ -605,8 +606,9 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
                         }
                         guard self?.generation == token else { return }
                         if gap {
-                            // 缺少前缀时按快照重新补齐，再从电脑当前状态续上。
-                            var latest = try await snapshot(self?.remoteMessages[file] ?? []).0
+                            // 缺少前缀或历史被改写时丢掉本地前缀，按快照重新补齐，再从电脑当前状态续上。
+                            self?.remoteMessages[file] = nil
+                            var latest = try await snapshot([]).0
                             if latest.number("offset") > 0 {
                                 latest = try await BotPage.earlier(api, file: file, session: latest)
                             }
@@ -651,7 +653,9 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
         switch event.text("type") {
         case "session":
             let offset = event.number("offset")
-            guard offset == 0 || (!event.flag("reset") && known.count >= offset) else { return false }
+            guard offset == 0 || (!event.flag("reset") && BotPage.continues(known, at: offset, anchor: event.text("anchor"))) else {
+                return false
+            }
             session["messages"] = Array(known.prefix(offset)) + rows
         case "sessionDelta":
             let preserve = event.number("preserve")
@@ -671,11 +675,17 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
     private static func remoteTail(_ api: API, file: String, known: [Record]) async throws -> Record {
         var session = try await api.json(.botRelaySnapshot, ["sessionFile": file, "tail": 40])
         let offset = session.number("offset")
-        if offset > 0 && known.count >= offset {
+        if offset > 0 && continues(known, at: offset, anchor: session.text("anchor")) {
             session["messages"] = Array(known.prefix(offset)) + session.rows("messages")
             session["offset"] = 0
         }
         return session
+    }
+
+    /// 已取到的历史够长，且 `offset` 前一条与电脑给的标识相同，才能直接接上。电脑没给标识时只比长度。
+    private static func continues(_ known: [Record], at offset: Int, anchor: String) -> Bool {
+        guard known.count >= offset else { return false }
+        return anchor.isEmpty || known[offset - 1].text("id") == anchor
     }
 
     /// 补齐 `offset` 之前的全部历史，单页上限 5000 条。
@@ -1007,7 +1017,7 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
         remoteMessages[file] = nil
         applyHistory(session)
         root?.reloadSessions()
-        if room { observe() }
+        observe()
     }
 
     private func prepareRemoval(file: String, token: UUID) {

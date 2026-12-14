@@ -291,10 +291,14 @@ impl BotFeed {
             _ => {
                 let offset = messages.len().saturating_sub(eventTail);
                 session.insert("messages".into(), json!(messages[offset..]));
-                json!({
+                let mut frame = json!({
                     "type":"session","seq":self.seq,"offset":offset,"total":messages.len(),
                     "reset":self.last.is_some(),"session":session,
-                })
+                });
+                if let Some(anchor) = anchor(messages, offset) {
+                    frame["anchor"] = anchor;
+                }
+                frame
             }
         };
         self.last = Some(next);
@@ -445,11 +449,24 @@ fn page(value: &mut Value, input: &Value, kernel: &str) -> Result<(), Fail> {
     let total = messages.len();
     let end = before.map_or(total, |b| b.min(total));
     let start = end.saturating_sub(tail);
+    let anchor = anchor(messages, start);
     let kept: Vec<Value> = messages.drain(start..end).collect();
     *messages = kept;
     value["offset"] = json!(start);
     value["total"] = json!(total);
+    if let Some(anchor) = anchor {
+        value["anchor"] = anchor;
+    }
     Ok(())
+}
+
+/// `offset` 前一条消息的标识。手机只在本地这一条与之相同时才把已有前缀接上，否则重新补齐。
+fn anchor(messages: &[Value], offset: usize) -> Option<Value> {
+    offset
+        .checked_sub(1)
+        .and_then(|i| messages.get(i))
+        .and_then(|m| m.get("id"))
+        .cloned()
 }
 
 /// 当前内核，以及完整历史里该内核最近一次回复使用的原生模型。
@@ -580,6 +597,7 @@ mod tests {
         let first = feed.frame(turn(eventTail + 5, true)).unwrap();
         assert_eq!(first["type"], "session");
         assert_eq!(first["offset"], 5);
+        assert_eq!(first["anchor"], "4");
         assert_eq!(first["reset"], false);
         assert_eq!(
             first["session"]["messages"].as_array().unwrap().len(),

@@ -337,11 +337,13 @@ impl MobileHost {
             .ok_or_else(unbound)?;
         match path {
             "/api/bot/relay/sync" => {
-                let _guard = self
-                    .companion
-                    .syncing
-                    .try_lock()
-                    .map_err(|_| TurnError::busy("正在同步对话"))?;
+                // 改执行端时的单会话同步也持有这把锁。后台同步稍等它结束，不报错打断签名通道。
+                let _guard = tokio::time::timeout(
+                    std::time::Duration::from_secs(40),
+                    self.companion.syncing.lock(),
+                )
+                .await
+                .map_err(|_| TurnError::busy("正在同步对话"))?;
                 let started = Instant::now();
                 let result = continuity::synchronize(
                     control.botHost(),

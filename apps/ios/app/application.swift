@@ -88,6 +88,8 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
     private var announcedRevision: String?
     private var listWatch: Task<Void, Never>?
     private var listWatchAPI: API?
+    private var noticeSync: Task<Void, Never>?
+    private var noticeSynced = Date.distantPast
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -305,6 +307,8 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
     private func stopRemoteList() {
         listWatch?.cancel()
         listWatch = nil
+        noticeSync?.cancel()
+        noticeSync = nil
         listWatchAPI = nil
         continuity.notified = false
     }
@@ -317,8 +321,16 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
         } else {
             Task { [weak self] in _ = try? await self?.loadSessions(refresh: true) }
         }
-        // 电脑上的会话变了，让本机副本尽快合并。
-        continuity.afterTurn()
+        // 电脑上的会话变了，让本机副本尽快合并。通知密集时 30 秒内最多同步一次，最后一次延后不丢。
+        guard noticeSync == nil else { return }
+        let wait = max(0, 30 - Date().timeIntervalSince(noticeSynced))
+        noticeSync = Task { [weak self] in
+            if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+            guard let self, !Task.isCancelled else { return }
+            noticeSync = nil
+            noticeSynced = Date()
+            continuity.afterTurn()
+        }
     }
 
     /// 只更新选中标记，不重新请求。
