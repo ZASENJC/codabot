@@ -19,7 +19,7 @@
 | [会话侧栏](./app/sessionSidebar.swift) · [会话卡片](./app/sessionCards.swift) | 模块一级页右划展开、卡片与底部操作，复用 [Bot](./app/bot.swift) 列表和宽屏分栏 |
 | `app/transport.swift`、`bridge.h`、`src/lib.rs` | 进程内调用、受限分块通道、取消、宿主生命周期与[容器变更后的会话恢复](../../docs/iosNativeDesign.md#43-覆盖安装后的会话恢复) |
 | `app/clientApi.swift`、`app/pixelFrames.json` | 跨端契约和设计资源的生成结果，不直接修改 |
-| `app/moduleDock.swift`、`app/composerLight.swift`、`app/pixelStatus.swift` | 底栏图标、横滑玻璃胶囊、模块菜单和拖放编辑、输入与录音动效、像素状态 |
+| `app/moduleDock.swift`、`app/composerLight.swift`、`app/pixelStatus.swift` | 底栏图标、按压与横滑玻璃镜片、模块菜单和拖放编辑、输入与录音动效、像素状态 |
 | `app/botPortraits.swift` | 按当前执行端和角色目录读取自定义头像，供列表、开场和群聊消息复用 |
 | `app/modelMenu.swift`、`app/providerEditor.swift` | 圆形模型菜单、[品牌图标](./app/modelIcon.swift)与[共用别名](../../packages/modelIcons/readme.md)、供应商配置与连接测试 |
 | `app/bot.swift`、`app/conversation.swift`、`app/settings.swift` | 角色、房间、模型、交互卡与回复校验、记忆与账号 |
