@@ -3,7 +3,7 @@
     v-if="options.length"
     ref="popoverRef"
     v-model:visible="open"
-    :disabled="disabled"
+    :disabled="triggerDisabled"
     trigger="click"
     :placement="placement"
     :fallbackPlacements="['top-end', 'top-start', 'bottom', 'bottom-end', 'bottom-start']"
@@ -19,14 +19,15 @@
         class="thinkingTrigger"
         :class="{
           isOpen: open,
-          isExplicit: hasExplicitValue && currentOption.value !== 'off',
-          isOff: currentOption.value === 'off',
-          isMax: isMaxLevel,
+          isExplicit: !loading && hasExplicitValue && currentOption.explicit && !isCurrentOff,
+          isOff: !loading && isCurrentOff,
+          isMax: !loading && isMaxLevel,
         }"
-        :disabled="disabled"
+        :disabled="triggerDisabled"
+        :aria-busy="loading || undefined"
         :aria-label="triggerAriaLabel"
         :title="triggerTitle">
-        <span class="triggerLabel">思考 · {{ currentOption.label }}</span>
+        <span class="triggerLabel">{{ loading ? "思考 · 读取中…" : `思考 · ${currentOption.label}` }}</span>
       </button>
     </template>
 
@@ -38,8 +39,8 @@
         isDragging: dragging,
         isSpringing: springActive,
         isChromatic: chromaticPulse,
-        isExplicit: currentOption.value !== 'off',
-        isOff: currentOption.value === 'off',
+        isExplicit: currentOption.explicit && !isCurrentOff,
+        isOff: isCurrentOff,
       }"
       :style="capsuleStyle"
       role="slider"
@@ -49,7 +50,7 @@
       :aria-valuemax="maxIndex"
       :aria-valuenow="activeIndex"
       :aria-valuetext="currentOption.label"
-      :aria-disabled="disabled || undefined"
+      :aria-disabled="triggerDisabled || undefined"
       @pointerdown="onTrackPointerDown"
       @pointermove="onTrackPointerMove"
       @pointerup="onTrackPointerUp"
@@ -59,8 +60,8 @@
       <div
         class="capsuleFill"
         :class="{
-          isExplicit: currentOption.value !== 'off',
-          isOff: currentOption.value === 'off',
+          isExplicit: currentOption.explicit && !isCurrentOff,
+          isOff: isCurrentOff,
         }"
         :style="{ width: fillWidthStyle }"
         aria-hidden="true" />
@@ -91,11 +92,22 @@
             isMaxDimmed: isMaxLevel && index !== activeIndex,
             isChromatic: index === activeIndex && chromaticPulse,
           }">
-          {{ option.label }}
+          <span class="capsuleStepLabel">{{ option.label }}</span>
         </span>
       </div>
     </div>
   </popoverPanel>
+  <button
+    v-else-if="loading || lazyLoad"
+    type="button"
+    class="thinkingTrigger"
+    :disabled="triggerDisabled"
+    :aria-busy="loading || undefined"
+    :aria-label="loading ? '正在读取思考强度' : '思考强度，点击读取并调节'"
+    :title="loading ? '正在读取思考强度…' : '点击读取并调节思考强度'"
+    @click="onLazyTriggerClick">
+    <span class="triggerLabel">{{ loading ? "思考 · 读取中…" : "思考" }}</span>
+  </button>
 </template>
 
 <script setup lang="ts">
@@ -108,20 +120,26 @@ import popoverPanel from "@/components/ui/popoverPanel.vue";
 
 const props = withDefaults(defineProps<{
   levels?: readonly ThinkingLevel[];
+  customOptions?: readonly ThinkingSliderOption[];
   allowDefault?: boolean;
   active?: boolean;
   disabled?: boolean;
+  loading?: boolean;
+  lazyLoad?: boolean;
   placement?: FloatingPlacement;
 }>(), {
   levels: undefined,
+  customOptions: undefined,
   allowDefault: false,
   active: true,
   disabled: false,
+  loading: false,
+  lazyLoad: false,
   placement: "top",
 });
 
 const modelValue = defineModel<string>({ default: "" });
-const emit = defineEmits<{ commit: [value: string] }>();
+const emit = defineEmits<{ commit: [value: string]; requestOptions: [] }>();
 
 const popoverRef = ref<InstanceType<typeof popoverPanel>>();
 const trackRef = ref<HTMLElement>();
@@ -134,7 +152,12 @@ const thumbTension = ref(0);
 const edgeSquish = ref(0);
 const chromaticPulse = ref(false);
 
-const options = computed<ThinkingSliderOption[]>(() => buildThinkingOptions(props.levels, props.allowDefault));
+const triggerDisabled = computed(() => props.disabled || props.loading);
+const options = computed<ThinkingSliderOption[]>(() =>
+  props.customOptions !== undefined
+    ? [...props.customOptions]
+    : buildThinkingOptions(props.levels, props.allowDefault),
+);
 const optionCount = computed(() => Math.max(1, options.value.length));
 const maxIndex = computed(() => Math.max(0, options.value.length - 1));
 
@@ -151,11 +174,18 @@ const currentOption = computed<ThinkingSliderOption>(() =>
   options.value[activeIndex.value] ?? { value: "medium", label: "中", explicit: true, isMax: false },
 );
 
+const isCurrentOff = computed(() => Boolean(currentOption.value.isOff || currentOption.value.value === "off"));
 const isMaxLevel = computed(() => currentOption.value.isMax);
 
 const panelWidth = computed(() => {
   const count = optionCount.value;
-  return Math.min(288, Math.max(108, count * 38 + 8));
+  const maxUnits = options.value.reduce((max, item) => {
+    let units = 0;
+    for (const ch of item.label) units += ch.charCodeAt(0) > 127 ? 2 : 1.15;
+    return Math.max(max, units);
+  }, 4);
+  const stepWidth = Math.max(38, Math.ceil(maxUnits * 6.5 + 12));
+  return Math.min(340, Math.max(108, count * stepWidth + 8));
 });
 
 const capsuleStyle = computed(() => ({
@@ -163,12 +193,25 @@ const capsuleStyle = computed(() => ({
 }));
 
 const triggerTitle = computed(() =>
-  `当前思考强度：${currentOption.value.label}（点击滑动调节）`,
+  props.loading ? "正在读取思考强度…" : `当前思考强度：${currentOption.value.label}（点击滑动调节）`,
 );
 
 const triggerAriaLabel = computed(() =>
-  `思考强度：${currentOption.value.label}，点击调节`,
+  props.loading ? "正在读取思考强度" : `思考强度：${currentOption.value.label}，点击调节`,
 );
+
+function onLazyTriggerClick() {
+  if (triggerDisabled.value) return;
+  emit("requestOptions");
+}
+
+function openPanel() {
+  if (!triggerDisabled.value && props.active && options.value.length > 0) {
+    open.value = true;
+  }
+}
+
+defineExpose({ openPanel });
 
 const snappedRatio = computed(() => (maxIndex.value > 0 ? activeIndex.value / maxIndex.value : 0));
 const visualRatio = computed(() => (dampedRatio.value !== null ? dampedRatio.value : snappedRatio.value));
@@ -390,7 +433,7 @@ function updateFromPointer(clientX: number, initialPress = false) {
 }
 
 function onTrackPointerDown(event: PointerEvent) {
-  if (props.disabled || event.button !== 0 || !trackRef.value) return;
+  if (triggerDisabled.value || event.button !== 0 || !trackRef.value) return;
   event.preventDefault();
   trackRef.value.focus({ preventScroll: true });
   activePointerId = event.pointerId;
@@ -451,7 +494,7 @@ function onTrackLostCapture(event: PointerEvent) {
 }
 
 function selectStep(index: number) {
-  if (props.disabled) return;
+  if (triggerDisabled.value) return;
   const clamped = Math.max(0, Math.min(maxIndex.value, index));
   const dir = clamped - activeIndex.value;
   const prev = modelValue.value;
@@ -468,7 +511,7 @@ function selectStep(index: number) {
 }
 
 function onTrackKeydown(event: KeyboardEvent) {
-  if (props.disabled || !options.value.length) return;
+  if (triggerDisabled.value || !options.value.length) return;
   let target: number | null = null;
   if (event.key === "ArrowRight" || event.key === "ArrowUp") target = activeIndex.value + 1;
   else if (event.key === "ArrowLeft" || event.key === "ArrowDown") target = activeIndex.value - 1;
@@ -805,7 +848,7 @@ watch(isMaxLevel, (max, prev) => {
   }
 });
 
-watch(() => !props.active || props.disabled, shouldClose => {
+watch(() => !props.active || triggerDisabled.value || !options.value.length, shouldClose => {
   if (shouldClose && open.value) open.value = false;
 });
 
@@ -1205,6 +1248,7 @@ onBeforeUnmount(() => {
       display: flex;
       align-items: center;
       justify-content: center;
+      min-width: 0;
       height: 100%;
       padding: 0 2px;
       color: var(--uiTextSecondary);
@@ -1213,6 +1257,12 @@ onBeforeUnmount(() => {
       font-weight: 500;
       white-space: nowrap;
       transition: color var(--uiDurationFast) var(--uiEaseStandard), opacity var(--uiDurationFast) var(--uiEaseStandard);
+
+      .capsuleStepLabel {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
 
       &.isActive {
         color: var(--uiTextPrimary);

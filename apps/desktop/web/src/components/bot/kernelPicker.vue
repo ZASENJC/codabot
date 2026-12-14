@@ -11,8 +11,8 @@
         :aria-label="'切换对话内核，当前为' + kernelLabels[model]"
         @keydown.down.prevent="open = true"
         @keydown.up.prevent="open = true">
-        <component :is="icons[model]" v-if="!saving" :size="16" aria-hidden="true" />
-        <span>{{ model === "codexCoda" ? "Codex · Coda" : kernelLabels[model] }}</span>
+        <kernelLogo v-if="!saving" :kernel="model" :size="16" />
+        <span class="kernelLabel">{{ model === "codexCoda" ? "Codex · Coda" : kernelLabels[model] }}</span>
         <icon-chevron-down class="caret" :size="12" aria-hidden="true" />
       </actionButton>
     </template>
@@ -32,7 +32,7 @@
           :aria-pressed="id === model"
           :disabled="locked || unavailable(id)"
           @click="choose(id)">
-          <span class="mark"><component :is="icons[id]" :size="19" aria-hidden="true" /></span>
+          <span class="mark"><kernelLogo :kernel="id" :size="18" /></span>
           <span class="choiceText">
             <strong>{{ kernelLabels[id] }}</strong>
             <span>{{ describe(id) }}</span>
@@ -60,7 +60,7 @@
           class="kernelRow"
           :disabled="locked || !remembered(item)"
           @click="forget(item)">
-          <span class="mark"><component :is="icons[item.kernel]" :size="19" aria-hidden="true" /></span>
+          <span class="mark"><kernelLogo :kernel="item.kernel" :size="18" /></span>
           <span class="choiceText">
             <strong>{{ kernelLabels[item.kernel] }}</strong>
             <span>{{ accessDetail(item) }}</span>
@@ -77,7 +77,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import {
   IconCheck, IconChevronDown, IconChevronLeft, IconChevronRight,
-  IconLayersLinked, IconPlanet, IconRefresh, IconShieldLock, IconSparkles, IconTerminal2,
+  IconRefresh, IconShieldLock,
 } from "@tabler/icons-vue";
 import type { BotKernel } from "@coda/contracts/agent/types";
 import actionButton from "@/components/ui/actionButton.vue";
@@ -86,9 +86,9 @@ import { saveSettings } from "@/stores/settings";
 import { toast } from "@/components/ui/toast";
 import { confirmDialog } from "@/components/ui/confirmDialog";
 import { errorMessage } from "./botState";
+import kernelLogo from "./kernelLogo.vue";
 import { kernelLabels, readKernelAccess, type KernelAccess } from "./kernelMenu";
 
-const icons = { codacli: IconSparkles, codex: IconTerminal2, codexCoda: IconLayersLinked, agy: IconPlanet };
 const descriptions = {
   codacli: "内置 codacli · 使用所选模型",
   codex: "通过本机 Codex 账号运行",
@@ -176,7 +176,7 @@ onBeforeUnmount(() => {
 });
 const note = computed(() => {
   if (page.value === "privacy") return "授权允许向所选服务分享必要的单聊、记忆、附件和工具结果。这里可以撤回已记住的决定。";
-  return "切换后在输入框左侧选择模型。保留聊天记录，发送时再交接必要内容。";
+  return "切换后在输入框左侧选择模型，右侧调节思考强度。保留聊天记录，发送时再交接必要内容。";
 });
 
 function focusCurrent() {
@@ -242,12 +242,12 @@ async function choose(id: BotKernel) {
   @container botComposer (max-width: 620px) {
     width: 32px;
     padding: 0;
-    span, .caret { display: none; }
+    .kernelLabel, .caret { display: none; }
   }
   @media (max-width: 760px) {
     width: 36px;
     padding: 0;
-    span, .caret { display: none; }
+    .kernelLabel, .caret { display: none; }
   }
 }
 .kernelMenu {

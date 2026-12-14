@@ -3,10 +3,11 @@ import { modelThinkingLevels, thinkingLevelLabels, thinkingLevels, type Thinking
 export const reasoningLabels = thinkingLevelLabels;
 
 export type ThinkingSliderOption = {
-  value: "" | ThinkingLevel;
+  value: string;
   label: string;
   explicit: boolean;
   isMax: boolean;
+  isOff?: boolean;
 };
 
 const thinkingOrder = new Map<ThinkingLevel, number>(
@@ -45,6 +46,85 @@ export function buildThinkingOptions(
       label: reasoningLabels[level],
       explicit: true,
       isMax: hasMax && level === highest,
+      isOff: level === "off",
+    });
+  }
+  return items;
+}
+
+const nativeEffortAliases: Record<string, ThinkingLevel> = {
+  off: "off",
+  none: "off",
+  disabled: "off",
+  false: "off",
+  关闭: "off",
+  minimal: "minimal",
+  min: "minimal",
+  最小: "minimal",
+  low: "low",
+  低: "low",
+  medium: "medium",
+  med: "medium",
+  normal: "medium",
+  中: "medium",
+  high: "high",
+  高: "high",
+  xhigh: "xhigh",
+  extra_high: "xhigh",
+  very_high: "xhigh",
+  极高: "xhigh",
+  max: "max",
+  最大: "max",
+  ultra: "ultra",
+  极致: "ultra",
+};
+
+function matchNativeThinkingLevel(name: string): ThinkingLevel | undefined {
+  const normalized = name.trim().toLowerCase().replace(/[\s-]+/g, "_");
+  return nativeEffortAliases[normalized];
+}
+
+// 将外部原生内核返回的推理档位列表规范为与 codacli 一致的滑块选项：
+// 保留原始不透明 key 作为 value，优先映射中文短标并在全部命中标准档位时按弱到强排序。
+export function buildNativeThinkingOptions(
+  choices: readonly { key: string; name: string }[],
+  allowDefault = false,
+): ThinkingSliderOption[] {
+  const seenKeys = new Set<string>();
+  const parsed: { key: string; label: string; level?: ThinkingLevel }[] = [];
+  for (const item of choices) {
+    const label = item.name.trim();
+    if (!item.key || !label || seenKeys.has(item.key)) continue;
+    seenKeys.add(item.key);
+    const level = matchNativeThinkingLevel(label);
+    parsed.push({ key: item.key, label: level ? reasoningLabels[level] : label, level });
+  }
+  if (!parsed.length) return [];
+  const uniqueLevels = new Set(parsed.map(item => item.level).filter((level): level is ThinkingLevel => Boolean(level)));
+  const ordered = uniqueLevels.size === parsed.length
+    ? [...parsed].sort((a, b) => (thinkingOrder.get(a.level!) ?? 0) - (thinkingOrder.get(b.level!) ?? 0))
+    : parsed;
+  if (ordered.length === 1 && ordered[0]!.level === "off") return [];
+  let maxIdx = -1;
+  for (let i = ordered.length - 1; i >= 0; i--) {
+    if (ordered[i]!.level !== "off") {
+      maxIdx = i;
+      break;
+    }
+  }
+  if (maxIdx < 0) return [];
+  const items: ThinkingSliderOption[] = [];
+  if (allowDefault) {
+    items.push({ value: "", label: "默认", explicit: false, isMax: false });
+  }
+  for (let index = 0; index < ordered.length; index++) {
+    const item = ordered[index]!;
+    items.push({
+      value: item.key,
+      label: item.label,
+      explicit: true,
+      isMax: index === maxIdx,
+      isOff: item.level === "off",
     });
   }
   return items;
@@ -52,9 +132,9 @@ export function buildThinkingOptions(
 
 export function fallbackThinkingIndex(options: readonly ThinkingSliderOption[]): number {
   if (!options.length) return 0;
-  const mediumIdx = options.findIndex(item => item.value === "medium");
+  const mediumIdx = options.findIndex(item => item.value === "medium" || item.label === reasoningLabels.medium);
   if (mediumIdx >= 0) return mediumIdx;
-  const firstActiveIdx = options.findIndex(item => item.value !== "" && item.value !== "off");
+  const firstActiveIdx = options.findIndex(item => item.value !== "" && !item.isOff && item.value !== "off");
   return firstActiveIdx >= 0 ? firstActiveIdx : 0;
 }
 
