@@ -17,57 +17,25 @@ private final class ModuleButton: UIButton {
     required init?(coder: NSCoder) { nil }
 }
 
-/// 按压改由底栏的玻璃镜片表现，屏蔽系统高亮，图标本身不会变暗。
-private final class DockButton: UIButton {
-    override var isHighlighted: Bool {
-        get { false }
-        set {}
-    }
-}
-
-/// iOS 26 标签栏拖动时边缘带色散的透镜只由私有类 `_UILiquidLensView` 提供，没有公开接口。
-/// 按维护者决定试用：方法名取自其公开的替代实现，运行时缺类或缺方法时退回公开玻璃，不调用未确认的接口。
-@objc private protocol LiquidLens {
-    init()
-    var restingBackgroundColor: UIColor? { get set }
-    func setWarpsContentBelow(_ warpsContentBelow: Bool)
-    func setLifted(_ lifted: Bool, animated: Bool, alongsideAnimations: (() -> Void)?, completion: ((Bool) -> Void)?)
-}
-
-private func makeLiquidLens() -> (UIView & LiquidLens)? {
-    guard let lensClass = NSClassFromString("_UILiquidLensView") as? UIView.Type else { return nil }
-    let required = ["init", "setRestingBackgroundColor:", "setWarpsContentBelow:", "setLifted:animated:alongsideAnimations:completion:"]
-    guard required.allSatisfy({ lensClass.instancesRespond(to: NSSelectorFromString($0)) }) else { return nil }
-    class_addProtocol(lensClass, LiquidLens.self)
-    return (lensClass as? LiquidLens.Type)?.init() as? UIView & LiquidLens
-}
-
-/// 按钮只表示实际打开的页面。按下或横滑时显示系统透镜，静止时不显示，不修改标签栏的内部图层。
-final class ModuleDock: UIView, UIGestureRecognizerDelegate, UIDragInteractionDelegate, UIDropInteractionDelegate {
+/// 底板、选中胶囊、按压与横滑透镜全部由系统标签栏绘制，不修改它的内部图层。
+final class ModuleDock: UIView, UITabBarDelegate, UIDragInteractionDelegate, UIDropInteractionDelegate {
     static let height: CGFloat = 62
     private let storageKey = "coda.ios.pinnedModules"
     private var pinned: [ClientProduct] = []
-    private let bar = UIView()
+    private let bar = UITabBar()
     private let launcher = UpperMenuAnchor()
-    private let more = DockButton()
     private let grid = icon("circle.grid.2x2")
-    private var items: [ClientProduct: UIButton] = [:]
-    private var buttons: [UIButton] = []
+    private lazy var more = UITabBarItem(title: nil, image: grid, selectedImage: nil)
+    private var items: [ClientProduct: UITabBarItem] = [:]
     private var images: [ClientProduct: UIImage] = [:]
-    private let lens = UIVisualEffectView()
-    private let liquid = makeLiquidLens()
-    private var lensShown = false
-    private let slide = UIPanGestureRecognizer()
-    private var hovered: Int?
-    private var pressed: UIButton?
+    private var faded: [ClientProduct: UIImage] = [:]
     private var dragOrder: [ClientProduct]?
     private weak var editor: DockEditor?
     weak var presenter: UIViewController?
     var select: ((ClientProduct) -> Void)?
     var selected: ClientProduct = .bot {
         didSet {
-            guard selected != oldValue else { return }
-            configureMenu()
+            if selected != oldValue { configureMenu() }
             syncSelection()
         }
     }
@@ -78,46 +46,23 @@ final class ModuleDock: UIView, UIGestureRecognizerDelegate, UIDragInteractionDe
             if let id = ClientProduct(rawValue: raw), !pinned.contains(id) { pinned.append(id) }
         }
         if !pinned.contains(.bot) { pinned.insert(.bot, at: 0) }
+        // 点按收纳入口时系统会先选中它，菜单关闭后选中项回到实际打开的页面。
+        launcher.onClose = { [weak self] in self?.syncSelection() }
         addSubview(launcher)
+        bar.delegate = self
+        // 只让系统对增删项目做一次布局动画，不在动画中同时改变标签栏宽度。
+        bar.itemPositioning = .centered
+        bar.itemWidth = 80
+        bar.itemSpacing = 8
+        bar.tintColor = .label
+        bar.unselectedItemTintColor = .secondaryLabel
+        let appearance = UITabBarAppearance()
+        appearance.configureWithTransparentBackground()
+        bar.standardAppearance = appearance
+        bar.scrollEdgeAppearance = appearance
         addSubview(bar)
-        bar.accessibilityTraits = .tabBar
-        // 退回公开玻璃时，镜片垫在图标下方，图标保持清晰并放大。透明玻璃在纯白底上没有可折射的内容，会完全看不见，所以用常规材质；不设材质时不显示。
-        lens.cornerConfiguration = .capsule()
-        lens.isUserInteractionEnabled = false
-        lens.accessibilityElementsHidden = true
-        if liquid == nil { bar.addSubview(lens) }
-        for id in ClientProduct.allCases {
-            let button = DockButton()
-            trackPress(button)
-            button.accessibilityLabel = id.title
-            button.addAction(touchAction(.selection) { [weak self] _ in self?.activate(id) }, for: .primaryActionTriggered)
-            items[id] = button
-            bar.addSubview(button)
-        }
-        trackPress(more)
         more.accessibilityLabel = "模块"
         more.accessibilityHint = "打开模块菜单"
-        more.tintColor = .label
-        more.setPreferredSymbolConfiguration(.init(pointSize: 22, weight: .semibold), forImageIn: .normal)
-        more.addAction(touchAction { [weak self] _ in
-            guard let self else { return }
-            if let editor { editor.dismiss(animated: true) }
-            else { launcher.performPrimaryAction() }
-        }, for: .primaryActionTriggered)
-        bar.addSubview(more)
-        if let liquid {
-            // 系统透镜盖在图标上方，抬起时由系统折射并放大下方图标。静止底色设为透明，放下后再隐藏。
-            liquid.restingBackgroundColor = .clear
-            liquid.setWarpsContentBelow(true)
-            liquid.isUserInteractionEnabled = false
-            liquid.accessibilityElementsHidden = true
-            liquid.isHidden = true
-            bar.addSubview(liquid)
-        }
-        slide.addTarget(self, action: #selector(scrub))
-        slide.maximumNumberOfTouches = 1
-        slide.delegate = self
-        bar.addGestureRecognizer(slide)
         enableDragging(bar)
         bar.addInteraction(UIDropInteraction(delegate: self))
         prepareImages()
@@ -137,51 +82,52 @@ final class ModuleDock: UIView, UIGestureRecognizerDelegate, UIDragInteractionDe
             guard let original = id.logo else { continue }
             let thumb = original.preparingThumbnail(of: CGSize(width: size, height: size)) ?? original
             let image = thumb.cgImage.map { UIImage(cgImage: $0, scale: CGFloat($0.width) / size, orientation: .up) } ?? thumb
-            images[id] = image.withRenderingMode(.alwaysOriginal)
-            items[id]?.setImage(images[id], for: .normal)
+            let full = image.withRenderingMode(.alwaysOriginal)
+            // 原色标识不受标签栏着色影响，未选中时用预先减淡的副本。
+            let dim = UIGraphicsImageRenderer(size: full.size).image { _ in
+                full.draw(at: .zero, blendMode: .normal, alpha: 0.56)
+            }.withRenderingMode(.alwaysOriginal)
+            images[id] = full
+            faded[id] = dim
+            let item = items[id] ?? UITabBarItem(title: nil, image: nil, selectedImage: nil)
+            item.image = dim
+            item.selectedImage = full
+            item.accessibilityLabel = id.title
+            items[id] = item
         }
     }
 
     private func refreshItems(animated: Bool) {
-        reset()
-        let previous = buttons
-        buttons = pinned.compactMap { items[$0] } + [more]
-        for (id, item) in items {
-            item.isUserInteractionEnabled = pinned.contains(id)
-            if !previous.contains(item) { item.alpha = 0 }
-        }
-        bar.accessibilityElements = buttons
         configureMenu()
         configureAccessibility()
-        // 新图标在终点淡入，原有按钮只移动一次，收纳菜单始终锚定末项。
-        for (index, button) in buttons.enumerated() where !previous.contains(button) {
-            place(button, at: index)
-        }
+        bar.setItems(pinned.compactMap { items[$0] } + [more], animated: animated && !UIAccessibility.isReduceMotionEnabled)
+        syncSelection()
         setNeedsLayout()
-        let update = {
-            self.layoutIfNeeded()
-            self.syncSelection()
-        }
-        if animated && !UIAccessibility.isReduceMotionEnabled {
-            UIView.animate(withDuration: 0.25, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction], animations: update)
-        } else { update() }
     }
 
     private func syncSelection() {
         // 未固定的当前模块借用收纳入口展示标识，不改动保存的排列。
         let stored = !pinned.contains(selected)
-        let current: UIButton? = stored ? more : items[selected]
-        // 按下或横滑时镜片上的图标恢复原色并放大，松手后回到当前页面的明暗。
-        let focused = hovered.flatMap { buttons.indices.contains($0) ? buttons[$0] : nil } ?? pressed
-        // 系统透镜自己放大下方内容，不再叠加缩放。
-        let magnify = UIAccessibility.isReduceMotionEnabled || liquid != nil ? CGAffineTransform.identity : CGAffineTransform(scaleX: 1.15, y: 1.15)
-        more.setImage(stored ? images[selected] ?? grid : grid, for: .normal)
+        more.image = stored ? faded[selected] ?? grid : grid
+        more.selectedImage = stored ? images[selected] : nil
         more.accessibilityValue = stored ? selected.title : nil
-        for button in Array(items.values) + [more] {
-            let active = button === current
-            button.alpha = !button.isUserInteractionEnabled ? 0 : active || button === focused ? 1 : 0.48
-            button.transform = button === focused ? magnify : .identity
-            button.accessibilityTraits = active ? [.button, .selected] : .button
+        let item = stored ? more : items[selected]
+        if bar.selectedItem !== item { bar.selectedItem = item }
+    }
+
+    func tabBar(_ tabBar: UITabBar, didSelect item: UITabBarItem) {
+        if item === more {
+            TouchFeedback.play(.tap)
+            if let editor {
+                editor.dismiss(animated: true)
+                syncSelection()
+            } else {
+                launcher.performPrimaryAction()
+            }
+        } else if let id = pinned.first(where: { items[$0] === item }) {
+            TouchFeedback.play(.selection)
+            activate(id)
+            syncSelection()
         }
     }
 
@@ -260,174 +206,18 @@ final class ModuleDock: UIView, UIGestureRecognizerDelegate, UIDragInteractionDe
         bar.frame.contains(point)
     }
 
-    private var step: CGFloat { min(88, bar.bounds.width / CGFloat(max(1, buttons.count))) }
-
-    private func buttonFrame(_ index: Int) -> CGRect {
-        let x = bar.bounds.midX + (CGFloat(index) - CGFloat(buttons.count) / 2) * step
-        return CGRect(x: x, y: 0, width: step, height: bar.bounds.height)
-    }
-
-    /// 图标横滑时会放大，按尺寸和中心摆放，避免在变换下设置 frame。
-    private func place(_ button: UIButton, at index: Int) {
-        let frame = buttonFrame(index)
-        button.bounds.size = frame.size
-        button.center = CGPoint(x: frame.midX, y: frame.midY)
-    }
-
-    private var lensSize: CGSize { CGSize(width: max(0, min(70, step - 4)), height: 40) }
-
     override func layoutSubviews() {
         super.layoutSubviews()
         let safe = bounds.inset(by: safeAreaInsets)
         let width = min(max(0, safe.width - 16), 560)
-        bar.frame = CGRect(x: safe.midX - width / 2, y: safe.maxY - 52, width: width, height: 48)
-        for (i, button) in buttons.enumerated() { place(button, at: i) }
-        launcher.frame = CGRect(x: bar.frame.minX + more.center.x - 22, y: bar.frame.minY - 42, width: 44, height: 32)
-    }
-
-    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        guard gestureRecognizer === slide else { return super.gestureRecognizerShouldBegin(gestureRecognizer) }
-        let velocity = slide.velocity(in: bar)
-        return editor == nil && abs(velocity.x) > abs(velocity.y)
-    }
-
-    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        buttons.contains { $0.frame.contains(touch.location(in: bar)) }
-    }
-
-    @objc private func scrub() {
-        let point = slide.location(in: bar)
-        switch slide.state {
-        case .began, .changed:
-            guard let first = buttons.first, let last = buttons.last else { return }
-            let index = slot(at: point)
-            if hovered != index {
-                TouchFeedback.play(.selection)
-                hovered = index
-                animateLens(syncSelection)
-            }
-            let x = min(last.center.x, max(first.center.x, point.x))
-            moveLens(to: CGPoint(x: x, y: bar.bounds.midY), velocity: slide.velocity(in: bar).x)
-        case .ended:
-            let index = slot(at: point)
-            let target = buttons[index]
-            let inside = hovered != nil && buttonFrame(index).insetBy(dx: 0, dy: -16).contains(point)
-            hideLens(settlingAt: inside ? target.center.x : nil)
-            if inside { target.performPrimaryAction() }
-        default: reset()
-        }
-    }
-
-    private func trackPress(_ button: UIButton) {
-        button.addAction(UIAction { [weak self] action in
-            guard let button = action.sender as? UIButton else { return }
-            self?.press(button, true)
-        }, for: [.touchDown, .touchDragEnter])
-        button.addAction(UIAction { [weak self] action in
-            guard let button = action.sender as? UIButton else { return }
-            self?.press(button, false)
-        }, for: [.touchDragExit, .touchUpInside, .touchUpOutside, .touchCancel])
-    }
-
-    /// 按下即在该图标处凝结镜片，轻点也至少停留一瞬。横滑识别时按钮会先收到取消，延后再判断，由横滑接着驱动，避免镜片闪一下。
-    private func press(_ button: UIButton, _ down: Bool) {
-        if down {
-            guard hovered == nil, buttons.contains(button) else { return }
-            pressed = button
-            animateLens(syncSelection)
-            moveLens(to: button.center, velocity: 0)
-        } else {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
-                guard let self, pressed === button, hovered == nil, !(button.isTracking && button.isTouchInside) else { return }
-                hideLens(settlingAt: nil)
-            }
-        }
-    }
-
-    private func animateLens(_ changes: @escaping () -> Void) {
-        if UIAccessibility.isReduceMotionEnabled {
-            UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction], animations: changes)
-        } else {
-            UIView.animate(springDuration: 0.32, bounce: 0.3, options: [.beginFromCurrentState, .allowUserInteraction], animations: changes)
-        }
-    }
-
-    /// 系统透镜首次移动时抬起，之后跟手。公开玻璃首次移动时由系统动画凝结，之后弹性跟手；快速横滑按速度拉长、略压扁，停下后回弹。
-    private func moveLens(to center: CGPoint, velocity: CGFloat) {
-        let size = lensSize
-        if let liquid {
-            // 系统透镜按自身位移计算形变，这里只让它准确跟手，不叠加拉伸和弹簧。
-            if !lensShown {
-                lensShown = true
-                liquid.layer.removeAllAnimations()
-                liquid.bounds.size = size
-                liquid.center = center
-                liquid.isHidden = false
-                liquid.setLifted(true, animated: !UIAccessibility.isReduceMotionEnabled, alongsideAnimations: nil, completion: nil)
-            } else {
-                liquid.center = center
-            }
-            return
-        }
-        guard lensShown else {
-            lensShown = true
-            lens.layer.removeAllAnimations()
-            UIView.performWithoutAnimation {
-                lens.center = center
-                lens.bounds.size = UIAccessibility.isReduceMotionEnabled ? size : CGSize(width: size.width * 0.7, height: size.height * 0.7)
-            }
-            animateLens {
-                self.lens.effect = UIGlassEffect(style: .regular)
-                self.lens.bounds.size = size
-            }
-            return
-        }
-        guard !UIAccessibility.isReduceMotionEnabled else {
-            lens.center = center
-            return
-        }
-        let stretch = min(0.3, abs(velocity) / 2400)
-        animateLens {
-            self.lens.center = center
-            self.lens.bounds.size = CGSize(width: size.width * (1 + stretch), height: size.height * (1 - stretch * 0.3))
-        }
-        // 手指停住时不再有移动事件，延后把拉伸收回原尺寸。
-        NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(relaxLens), object: nil)
-        if stretch > 0 { perform(#selector(relaxLens), with: nil, afterDelay: 0.08) }
-    }
-
-    @objc private func relaxLens() {
-        guard lensShown else { return }
-        animateLens { self.lens.bounds.size = self.lensSize }
-    }
-
-    /// 松手时镜片吸附到目标图标并由系统动画化开，取消时原地化开。
-    private func hideLens(settlingAt x: CGFloat?) {
-        dragOrder = nil
-        NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(relaxLens), object: nil)
-        guard hovered != nil || pressed != nil || lensShown else { return }
-        hovered = nil
-        pressed = nil
-        lensShown = false
-        if let liquid {
-            animateLens {
-                if let x { liquid.center.x = x }
-                self.syncSelection()
-            }
-            liquid.setLifted(false, animated: !UIAccessibility.isReduceMotionEnabled, alongsideAnimations: nil) { [weak self] _ in
-                // 放下动画结束前又被按下时保持显示。
-                guard let self, !lensShown else { return }
-                liquid.isHidden = true
-            }
-            return
-        }
-        let size = lensSize
-        animateLens {
-            if let x { self.lens.center.x = x }
-            self.lens.bounds.size = size
-            self.lens.effect = nil
-            self.syncSelection()
-        }
+        let originY = safe.maxY - Self.height + min(14, safeAreaInsets.bottom)
+        bar.frame = CGRect(x: safe.midX - width / 2, y: originY, width: width, height: Self.height)
+        bar.layoutIfNeeded()
+        let item = more.frame(in: self).flatMap { $0.isEmpty ? nil : $0 }
+        // 菜单展开前，系统读取上一次布局的来源位置。
+        let size = CGSize(width: 44, height: 32)
+        let center = item?.midX ?? bar.frame.midX
+        launcher.frame = CGRect(origin: CGPoint(x: center - size.width / 2, y: bar.frame.minY - 14 - size.height), size: size)
     }
 
     private func commit(_ next: [ClientProduct]) {
@@ -446,7 +236,14 @@ final class ModuleDock: UIView, UIGestureRecognizerDelegate, UIDragInteractionDe
     }
 
     private func slot(at point: CGPoint) -> Int {
-        buttons.indices.min { abs(buttons[$0].center.x - point.x) < abs(buttons[$1].center.x - point.x) } ?? pinned.count
+        let tabs = bar.items ?? []
+        let step = min(bar.itemWidth + bar.itemSpacing, bar.bounds.width / CGFloat(max(1, tabs.count)))
+        func center(_ index: Int) -> CGFloat {
+            if let rect = tabs[index].frame(in: bar), !rect.isEmpty { return rect.midX }
+            let offset = CGFloat(index) - CGFloat(tabs.count - 1) / 2
+            return bar.bounds.midX + offset * step
+        }
+        return tabs.indices.min { abs(center($0) - point.x) < abs(center($1) - point.x) } ?? pinned.count
     }
 
     func dragInteraction(_ interaction: UIDragInteraction, sessionIsRestrictedToDraggingApplication session: UIDragSession) -> Bool { true }
@@ -454,8 +251,7 @@ final class ModuleDock: UIView, UIGestureRecognizerDelegate, UIDragInteractionDe
         let id: ClientProduct?
         if interaction.view === bar {
             let index = slot(at: session.location(in: bar))
-            guard hovered == nil, pinned.indices.contains(index),
-                  buttons[index].frame.contains(session.location(in: bar)) else { return [] }
+            guard pinned.indices.contains(index) else { return [] }
             id = pinned[index]
         } else { id = (interaction.view as? ModuleButton)?.product }
         guard let id, id != .bot || pinned.count > 1 else { return [] }
@@ -470,7 +266,10 @@ final class ModuleDock: UIView, UIGestureRecognizerDelegate, UIDragInteractionDe
     }
 
     func dragInteraction(_ interaction: UIDragInteraction, session: UIDragSession, didEndWith operation: UIDropOperation) { reset() }
-    @objc private func reset() { hideLens(settlingAt: nil) }
+    @objc private func reset() {
+        dragOrder = nil
+        syncSelection()
+    }
 
     func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
         session.localDragSession?.localContext as? ModuleDock === self && session.items.count == 1
