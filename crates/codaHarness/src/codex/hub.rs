@@ -51,7 +51,6 @@ use uuid::Uuid;
 
 const initTimeout: Duration = Duration::from_secs(20);
 const rpcTimeout: Duration = Duration::from_secs(30);
-const probeCacheTtl: Duration = Duration::from_secs(15);
 const usageCacheTtl: Duration = Duration::from_secs(30);
 const streamChannelCapacity: usize = 4096;
 const maxFileAttachmentBytes: u64 = 512 * 1024;
@@ -71,6 +70,26 @@ struct PoolEntry {
     conn: Arc<AcpConnection>,
     ticket: Option<String>,
     lane: Lane,
+}
+
+// 初始化期间尚未入池，取消启动的 Future 也要释放进程与模型桥登记。
+struct Connecting<'a> {
+    hub: &'a CodexHub,
+    ticket: Option<&'a str>,
+    conn: Option<Arc<AcpConnection>>,
+}
+
+impl Drop for Connecting<'_> {
+    fn drop(&mut self) {
+        if let Some(conn) = self.conn.take() {
+            if let Some(ticket) = self.ticket
+                && let Some(host) = self.hub.modelHost.lock().clone()
+            {
+                host.revoke(ticket);
+            }
+            spawnShutdown(conn);
+        }
+    }
 }
 
 struct PendingApproval {
@@ -218,11 +237,12 @@ impl SessionState {
 pub struct CodexHub {
     harnessDir: PathBuf,
     clientVersion: String,
+    botLane: Option<Lane>,
     settings: Mutex<AcpSettings>,
     meta: Mutex<CodexMeta>,
     conns: Mutex<HashMap<(Lane, String), PoolEntry>>,
     connectLock: tokio::sync::Mutex<()>,
-    probeCache: tokio::sync::Mutex<Option<(Instant, CodexProbe)>>,
+    probeLock: tokio::sync::Mutex<()>,
     connEpoch: AtomicU64,
     sessions: Mutex<HashMap<String, SessionState>>,
     sessionLoadLocks: SessionLoadLocks,
@@ -239,16 +259,35 @@ pub struct CodexHub {
 
 impl CodexHub {
     pub fn new(harnessDir: PathBuf, clientVersion: impl Into<String>) -> Arc<Self> {
-        let settings = loadSettings(&harnessDir);
-        let hiddenSessions = loadHiddenSessions(&harnessDir);
+        Self::build(harnessDir, clientVersion.into(), None, None)
+    }
+
+    /// Bot 在发送前已经确定通道，单轮中枢不读取 Harness 设置或启动另一侧进程。
+    pub fn forBot(root: PathBuf, version: &str, bridge: Option<Arc<dyn CodexModelHost>>) -> Arc<Self> {
+        let lane = if bridge.is_some() { Lane::Coda } else { Lane::Native };
+        Self::build(root, version.into(), Some(lane), bridge)
+    }
+
+    fn build(
+        harnessDir: PathBuf,
+        clientVersion: String,
+        botLane: Option<Lane>,
+        bridge: Option<Arc<dyn CodexModelHost>>,
+    ) -> Arc<Self> {
+        let (settings, hiddenSessions) = if botLane.is_some() {
+            (AcpSettings::default(), HashSet::new())
+        } else {
+            (loadSettings(&harnessDir), loadHiddenSessions(&harnessDir))
+        };
         Arc::new(Self {
             harnessDir,
-            clientVersion: clientVersion.into(),
+            clientVersion,
+            botLane,
             settings: Mutex::new(settings),
             meta: Mutex::new(CodexMeta::default()),
             conns: Mutex::new(HashMap::new()),
             connectLock: tokio::sync::Mutex::new(()),
-            probeCache: tokio::sync::Mutex::new(None),
+            probeLock: tokio::sync::Mutex::new(()),
             connEpoch: AtomicU64::new(0),
             sessions: Mutex::new(HashMap::new()),
             sessionLoadLocks: SessionLoadLocks::default(),
@@ -259,7 +298,7 @@ impl CodexHub {
             streams: Mutex::new(HashMap::new()),
             usageCache: Mutex::new(None),
             injector: Mutex::new(None),
-            modelHost: Mutex::new(None),
+            modelHost: Mutex::new(bridge),
         })
     }
 
@@ -454,37 +493,25 @@ impl CodexHub {
     }
 
     async fn probeBinary(&self) -> Result<CodexProbe, AcpError> {
-        // 顶栏探测、多个工程与双通道建连共享一次成功探测。仍重新定位文件，不缓存失败。
-        let mut cache = self.probeCache.lock().await;
+        let _guard = self.probeLock.lock().await;
         let configured = self.settings.lock().path.clone();
-        let cached = cache
-            .as_ref()
-            .filter(|(at, _)| at.elapsed() < probeCacheTtl)
-            .cloned();
         let result = tokio::task::spawn_blocking(move || {
             let binary = resolveCodexBinary(&configured)?;
-            if let Some((at, probe)) = cached
-                && probe.binary == binary
-            {
-                return Ok((at, probe));
-            }
-            probeCodex(&binary).map(|probe| (Instant::now(), probe))
+            probeCodex(&binary)
         })
         .await
         .map_err(|_| AcpError::unavailable("CODEX_PROBE_FAILED", "探测 codex 任务被中断"))?;
 
         let mut meta = self.meta.lock();
         match result {
-            Ok((at, probe)) => {
+            Ok(probe) => {
                 meta.binaryPath = Some(probe.binary.clone());
                 meta.binaryVersion = Some(probe.version.clone());
                 meta.lastError = None;
                 meta.lastErrorCode = None;
-                *cache = Some((at, probe.clone()));
                 Ok(probe)
             }
             Err(err) => {
-                *cache = None;
                 meta.binaryPath = None;
                 meta.binaryVersion = None;
                 meta.lastError = Some(err.message.clone());
@@ -518,6 +545,9 @@ impl CodexHub {
         lane: Lane,
         directory: Option<&str>,
     ) -> Result<(Arc<AcpConnection>, bool), AcpError> {
+        if self.botLane.is_some_and(|expected| lane != expected) {
+            return Err(AcpError::bad("ACP_SESSION_INVALID", "此单聊不能跨 Codex 通道"));
+        }
         let key = directory.map(workspaceKey).unwrap_or_else(|| controlKey.to_owned());
 
         // 原生无目录调用优先复用已有活跃工程连接，避免多起控制进程。
@@ -579,6 +609,11 @@ impl CodexHub {
             }
         };
 
+        let mut connecting = Connecting {
+            hub: self,
+            ticket: spec.ticket.as_deref(),
+            conn: Some(conn.clone()),
+        };
         let hubRef = self.clone();
         let connRef = conn.clone();
         let ticketRef = spec.ticket.clone();
@@ -590,7 +625,7 @@ impl CodexHub {
         });
 
         // 执行 Codex `initialize` + `initialized` 握手（如实申报 clientInfo = Coda Harness）。
-        let initRes = conn
+        let initVal = conn
             .request(
                 "initialize",
                 json!({
@@ -604,30 +639,10 @@ impl CodexHub {
                 }),
                 Some(initTimeout),
             )
-            .await;
-
-        let initVal = match initRes {
-            Ok(v) => v,
-            Err(err) => {
-                if let Some(ticket) = &spec.ticket
-                    && let Some(host) = self.modelHost.lock().clone()
-                {
-                    host.revoke(ticket);
-                }
-                spawnShutdown(conn);
-                return Err(mapRpcError("CODEX_INIT_FAILED", err));
-            }
-        };
-
-        if let Err(err) = conn.notify("initialized", json!({})) {
-            if let Some(ticket) = &spec.ticket
-                && let Some(host) = self.modelHost.lock().clone()
-            {
-                host.revoke(ticket);
-            }
-            spawnShutdown(conn);
-            return Err(mapRpcError("CODEX_INIT_FAILED", err));
-        }
+            .await
+            .map_err(|err| mapRpcError("CODEX_INIT_FAILED", err))?;
+        conn.notify("initialized", json!({}))
+            .map_err(|err| mapRpcError("CODEX_INIT_FAILED", err))?;
 
         if let Some(ua) = initVal["userAgent"].as_str() {
             tracing::debug!(lane = ?lane, userAgent = %ua, "codex app-server 已握手");
@@ -635,12 +650,6 @@ impl CodexHub {
 
         // 若握手期间发生过停服或配置重置，直接丢弃该进程，防止僵尸进程入池。
         if self.connEpoch.load(Ordering::Acquire) != epoch {
-            if let Some(ticket) = &spec.ticket
-                && let Some(host) = self.modelHost.lock().clone()
-            {
-                host.revoke(ticket);
-            }
-            spawnShutdown(conn);
             return Err(AcpError::unavailable("ACP_DISCONNECTED", "连接已重置，请重试"));
         }
 
@@ -658,6 +667,7 @@ impl CodexHub {
                 lane,
             },
         );
+        connecting.conn = None;
         if let Some(ctrl) = retiredCtrl {
             spawnShutdown(ctrl.conn);
         }
@@ -698,13 +708,22 @@ impl CodexHub {
         }
     }
 
+    async fn planSupport(conn: &AcpConnection) -> Option<bool> {
+        let resp = conn.request("collaborationMode/list", json!({}), Some(rpcTimeout)).await.ok()?;
+        Some(resp["data"].as_array().is_some_and(|list| {
+            ["default", "plan"]
+                .iter()
+                .all(|mode| list.iter().any(|m| m["mode"] == *mode))
+        }))
+    }
+
     async fn refreshNativeMetadata(&self, conn: &Arc<AcpConnection>) {
         // 只读 RPC 并行。旧 CLI 不支持实验性模式查询时仍可正常对话。
         let (account, config, models, modes) = tokio::join!(
             conn.request("account/read", json!({}), Some(rpcTimeout)),
             conn.request("config/read", json!({}), Some(rpcTimeout)),
             conn.request("model/list", json!({ "limit": 100 }), Some(rpcTimeout)),
-            conn.request("collaborationMode/list", json!({}), Some(rpcTimeout)),
+            Self::planSupport(conn),
         );
         let pool = self.conns.lock();
         if conn.isClosed() || !pool.values().any(|e| Arc::ptr_eq(&e.conn, conn)) {
@@ -712,12 +731,8 @@ impl CodexHub {
         }
         let mut meta = self.meta.lock();
         drop(pool);
-        if let Ok(resp) = modes {
-            meta.supportsPlan = resp["data"].as_array().is_some_and(|list| {
-                ["default", "plan"]
-                    .iter()
-                    .all(|mode| list.iter().any(|m| m["mode"] == *mode))
-            });
+        if let Some(supported) = modes {
+            meta.supportsPlan = supported;
         }
         if let Ok(acc) = account {
             let (authed, tier, authMethod) = parseAccountInfo(&acc);
@@ -1032,6 +1047,29 @@ impl CodexHub {
         Ok(AcpListSessionsResponse { sessions, hasMore })
     }
 
+    async fn sessionSource(
+        self: &Arc<Self>,
+        directory: &str,
+    ) -> Result<(CodexCodaCatalog, Arc<AcpConnection>), AcpError> {
+        if let Some(lane) = self.botLane {
+            // 桥接进程注册时已取得目录，不再先启动原生进程、再取第二份目录。
+            let conn = self.ensureConnection(lane, Some(directory)).await?;
+            return Ok((self.meta.lock().codaCatalog.clone(), conn));
+        }
+        let (catalog, conn) = tokio::join!(
+            self.refreshCodaCatalog(directory),
+            self.ensureConnection(Lane::Native, Some(directory)),
+        );
+        Ok((catalog, conn?))
+    }
+
+    async fn sessionSkills(&self, conn: &AcpConnection, directory: &str) -> Arc<[CodexSkill]> {
+        if self.botLane.is_some() {
+            return Arc::default();
+        }
+        loadSkills(conn, directory, false).await
+    }
+
     pub async fn createSession(
         self: &Arc<Self>,
         req: AcpCreateSessionRequest,
@@ -1039,12 +1077,8 @@ impl CodexHub {
         let canonical = validateCodingDirectory(&req.directory).map_err(mapDirError)?;
         let dirStr = canonical.to_string_lossy().into_owned();
 
-        let (codaCatalog, nativeConn) = tokio::join!(
-            self.refreshCodaCatalog(&dirStr),
-            self.ensureConnection(Lane::Native, Some(&dirStr)),
-        );
-        let nativeConn = nativeConn?;
-        let skills = loadSkills(&nativeConn, &dirStr, false).await;
+        let (codaCatalog, conn) = self.sessionSource(&dirStr).await?;
+        let skills = self.sessionSkills(&conn, &dirStr).await;
 
         let meta = self.meta.lock().clone();
         let defaultModel = pickDefaultModel(
@@ -1137,13 +1171,9 @@ impl CodexHub {
             }
         };
 
-        let (codaCatalog, nativeConn) = tokio::join!(
-            self.refreshCodaCatalog(&dirStr),
-            self.ensureConnection(Lane::Native, Some(&dirStr)),
-        );
-        let nativeConn = nativeConn?;
-        // 先确认所属工程和通道，完整历史由 thread/resume 一次返回。
-        let readRes = nativeConn
+        let (codaCatalog, source) = self.sessionSource(&dirStr).await?;
+        // 先确认所属工程和通道。只有 Harness 的历史面板需要回放消息。
+        let readRes = source
             .request(
                 "thread/read",
                 json!({ "threadId": threadId, "includeTurns": false }),
@@ -1185,6 +1215,9 @@ impl CodexHub {
             "sandbox": sandbox,
             "approvalPolicy": approvalPolicy,
         });
+        if self.botLane.is_some() {
+            resumeParams["excludeTurns"] = json!(true);
+        }
         if let Some(mcpVal) = buildMcpServersConfig(&mcpServers) {
             resumeParams["config"] = json!({ "mcp_servers": mcpVal });
         }
@@ -1201,8 +1234,11 @@ impl CodexHub {
                 {
                     return Err(mapRpcError("ACP_OPEN_FAILED", err));
                 }
+                if self.botLane.is_some() {
+                    return Err(AcpError::conflict("ACP_TURN_RUNNING", "Codex 线程仍在使用中，请稍后发送"));
+                }
                 // 其他进程仍持有写锁。只取快照，不关联写连接或工具授权。
-                let snapshot = nativeConn
+                let snapshot = source
                     .request(
                         "thread/read",
                         json!({ "threadId": threadId, "includeTurns": true }),
@@ -1217,11 +1253,24 @@ impl CodexHub {
             }
         };
 
-        let skills = loadSkills(&nativeConn, &dirStr, false).await;
-
-        let messages = replayTurns(
-            resumeRes["thread"]["turns"].as_array().map(Vec::as_slice).unwrap_or(&[]),
-        );
+        let collaborationMode = (resumeRes["collaborationMode"]["mode"] == "plan").then_some("plan");
+        if self.botLane.is_some() && collaborationMode.is_some() {
+            // 桥接不启动原生账号进程，只有实际恢复出计划模式才需向本通道确认支持情况。
+            if lane == Lane::Coda {
+                let supported = Self::planSupport(&source).await.unwrap_or(false);
+                self.meta.lock().supportsPlan = supported;
+            }
+            if !self.meta.lock().supportsPlan {
+                self.revokeGrant(grantId.as_deref());
+                return Err(AcpError::conflict("ACP_CONFIG_FAILED", "当前 Codex 未提供计划模式，请检查 CLI 版本"));
+            }
+        }
+        let skills = self.sessionSkills(&source, &dirStr).await;
+        let messages = if self.botLane.is_some() {
+            Vec::new()
+        } else {
+            replayTurns(resumeRes["thread"]["turns"].as_array().map(Vec::as_slice).unwrap_or(&[]))
+        };
         let title = thread["name"]
             .as_str()
             .map(str::trim)
@@ -1303,7 +1352,7 @@ impl CodexHub {
             effortValue,
             preset: rememberedPreset,
             skills,
-            collaborationMode: (resumeRes["collaborationMode"]["mode"] == "plan").then_some("plan"),
+            collaborationMode,
             messages,
             streamedTextItems: HashSet::new(),
             streamedReasoningItems: HashSet::new(),
@@ -1783,11 +1832,17 @@ impl CodexHub {
         // 构建用户输入块与前端气泡展示附件。
         let (mut inputBlocks, displayAttachments) =
             buildCodexInputs(&dirStr, &req.text, &req.attachments)?;
-        inputBlocks.extend(skills);
 
         // 已有线程若旧进程退出或重置，先在新进程上重签工具包并 thread/resume；
         // 延迟草稿首次发送则按所选模型通道 thread/start 并注入工具包。
         let conn = self.ensureConnection(targetLane, Some(&dirStr)).await?;
+        // Bot 没有技能面板，只在实际输入以 $技能 开头时解析当前目录。
+        if self.botLane.is_some() && trimmedText.starts_with('$') {
+            let available = loadSkills(&conn, &dirStr, false).await;
+            inputBlocks.extend(skillInputs(&req.text, &available));
+        } else {
+            inputBlocks.extend(skills);
+        }
         if collaborationMode == Some("plan") && !self.meta.lock().supportsPlan {
             return Err(AcpError::unsupported(
                 "当前 Codex 未提供计划模式，请检查 CLI 版本或切回默认模式",
@@ -2394,7 +2449,7 @@ impl CodexHub {
                     let _ = waiter.send(result);
                 }
                 InboundMessage::Notification { method, .. }
-                    if method == "skills/changed" && lane == Lane::Native && key != controlKey =>
+                    if method == "skills/changed" && self.botLane.is_none() && lane == Lane::Native && key != controlKey =>
                 {
                     // 事件泵本身还要派发 skills/list 的回执，不能原地等待。
                     if let Some(previous) = skillRefresh.take() {

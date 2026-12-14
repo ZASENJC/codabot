@@ -102,6 +102,7 @@ struct RuntimeMeta {
     tier: Option<AcpTierInfo>,
     promptCapabilities: AcpPromptCapabilities,
     capabilities: AcpAgentCapabilities,
+    supportsResume: bool,
     supportsSystemPromptAppend: bool,
     launchArgs: Vec<String>,
     lastError: Option<(Option<String>, String)>,
@@ -118,6 +119,7 @@ impl Default for RuntimeMeta {
             tier: None,
             promptCapabilities: AcpPromptCapabilities::default(),
             capabilities: AcpAgentCapabilities::default(),
+            supportsResume: false,
             supportsSystemPromptAppend: false,
             launchArgs: Vec::new(),
             lastError: None,
@@ -435,6 +437,7 @@ impl SessionLoadLocks {
 
 pub struct AcpHub {
     vendor: Arc<dyn AcpVendor>,
+    bot: bool,
     /// 供应商能力声明（构造时取一次，之后不变）。
     features: VendorFeatures,
     harnessDir: PathBuf,
@@ -483,12 +486,7 @@ impl AcpHub {
 
     /// 单聊独占的进程使用宿主本轮权限，不持久化，也不读取 Harness 权限预设。
     pub fn forBot(root: PathBuf, version: &str, full: bool) -> Arc<Self> {
-        let hub = Self::new(root, version, Arc::new(super::agy::AgyVendor));
-        {
-            let mut settings = hub.settings.lock();
-            settings.fullAccess = full;
-        }
-        hub
+        Self::build(root, version.into(), Arc::new(super::agy::AgyVendor), Some(full))
     }
 
     /// 创建指定供应商的中枢；持久化文件按供应商分开（`agy` 沿用 `acp*.json`，`dsh` 用 `dsh*.json`）。
@@ -497,8 +495,20 @@ impl AcpHub {
         clientVersion: impl Into<String>,
         vendor: Arc<dyn AcpVendor>,
     ) -> Arc<Self> {
+        Self::build(harnessDir, clientVersion.into(), vendor, None)
+    }
+
+    fn build(
+        harnessDir: PathBuf,
+        clientVersion: String,
+        vendor: Arc<dyn AcpVendor>,
+        botFullAccess: Option<bool>,
+    ) -> Arc<Self> {
         let prefix = vendor.id().filePrefix();
-        let settings = loadSettings(&harnessDir, prefix);
+        let settings = match botFullAccess {
+            Some(fullAccess) => AcpSettings { fullAccess, ..Default::default() },
+            None => loadSettings(&harnessDir, prefix),
+        };
         let sessionDirs = loadSessionDirs(&harnessDir, prefix);
         let hiddenSessions = loadHiddenSessions(&harnessDir, prefix);
         let launchArgs = vendor.previewArgs(&settings);
@@ -509,8 +519,9 @@ impl AcpHub {
         let hub = Arc::new(Self {
             features: vendor.features(),
             vendor,
+            bot: botFullAccess.is_some(),
             harnessDir,
-            clientVersion: clientVersion.into(),
+            clientVersion,
             settings: Mutex::new(settings),
             meta: Mutex::new(meta),
             conns: Mutex::new(ConnPool::default()),
@@ -1104,6 +1115,7 @@ impl AcpHub {
             meta.authMethods = parsed.authMethods;
             meta.promptCapabilities = parsed.promptCapabilities;
             meta.capabilities = parsed.capabilities;
+            meta.supportsResume = parsed.supportsResume;
             meta.supportsSystemPromptAppend = parsed.supportsSystemPromptAppend;
             meta.launchArgs = spec.displayArgs;
             meta.lastError = None;
@@ -2074,6 +2086,8 @@ impl AcpHub {
             self.broadcast(turnEvent(sessionId.to_owned(), false, None, None));
         }
         let fromLog = self.features.historyLog;
+        // 单聊只使用宿主历史。旧版 ACP 未通告 resume 时仍按 load 续接。
+        let useResume = useResume || (self.bot && self.meta.lock().supportsResume);
         let method = if useResume || fromLog {
             "session/resume"
         } else {
@@ -2193,7 +2207,7 @@ impl AcpHub {
                     entry.title = history.title;
                 }
             }
-            let needAgyTimes = self.vendor.id() == AcpVendorId::Agy
+            let needAgyTimes = !self.bot && self.vendor.id() == AcpVendorId::Agy
                 && entry.messages.iter().any(|m| m.createdAt == 0);
             // 重新载入后 agy 改用新注入的条目，旧授权吊销。
             let replaced = std::mem::replace(&mut entry.toolkitGrant, grant);

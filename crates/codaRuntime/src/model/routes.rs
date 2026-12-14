@@ -8,6 +8,7 @@ impl ModelAuthority {
         &self,
         pick: &ModelSelection,
         inputs: &dyn ModelInputs,
+        fresh: bool,
     ) -> Result<ResolvedModel> {
         ensure!(
             !pick.project.projectId.is_empty()
@@ -44,12 +45,13 @@ impl ModelAuthority {
             !pick.modelId.starts_with("custom:") && !pick.modelId.is_empty(),
             ModelError::Denied
         );
-        self.online(pick, inputs).await
+        self.online(pick, inputs, fresh).await
     }
     async fn online(
         &self,
         pick: &ModelSelection,
         inputs: &dyn ModelInputs,
+        fresh: bool,
     ) -> Result<ResolvedModel> {
         let project = &pick.project;
         ensure!(
@@ -57,7 +59,14 @@ impl ModelAuthority {
             ModelError::Denied
         );
         let tenant = if project.cloud { project.siteId } else { None };
-        let current = self.account.listGatewayModels(tenant, true).await?;
+        let current = if fresh {
+            self.account.listGatewayModels(tenant, true).await?
+        } else {
+            // 辅助绑定有等待上限。取表前可能正在轮换刷新令牌，停止等待不能中断钥匙串写回。
+            // 任务只持有账号权威和租户，不携带单聊记录、工作区或回合许可。
+            let account = self.account.clone();
+            tokio::spawn(async move { account.listGatewayModels(tenant, false).await }).await??
+        };
         ensure!(
             current.stale != Some(true),
             KernelError("MODEL_GATEWAY_UNAVAILABLE")

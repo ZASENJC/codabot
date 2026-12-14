@@ -18,6 +18,7 @@ pub struct ParsedInitialize {
     pub authMethods: Vec<AcpAuthMethod>,
     pub promptCapabilities: AcpPromptCapabilities,
     pub capabilities: AcpAgentCapabilities,
+    pub supportsResume: bool,
     pub supportsSystemPromptAppend: bool,
 }
 
@@ -119,6 +120,8 @@ pub fn parseInitializeResult(result: &Value) -> ParsedInitialize {
         authMethods,
         promptCapabilities,
         capabilities,
+        supportsResume: sessionCaps.and_then(|s| s.get("resume"))
+            .is_some_and(|v| v.is_object() || v == true),
         supportsSystemPromptAppend,
     }
 }

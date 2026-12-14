@@ -16,9 +16,10 @@ use crate::acp::{
 };
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
 const probeTimeout: Duration = Duration::from_secs(8);
+const probeCacheTtl: Duration = Duration::from_secs(15);
 pub(crate) const bridgeTokenEnv: &str = "CODA_CODEX_BRIDGE_TOKEN";
 
 #[derive(Clone, Debug)]
@@ -206,6 +207,17 @@ fn parseVersionLine(stdout: &str) -> String {
 
 /// 执行 `codex --version` 与 `codex app-server --help` 验证本机 CLI 可用且支持 `app-server`。
 pub fn probeCodex(binary: &Path) -> Result<CodexProbe, AcpError> {
+    // Bot 的中枢每轮重建。与 agy 一样仅复用同一可执行文件的成功探测，不缓存账号和模型。
+    static cache: parking_lot::Mutex<Option<(Instant, SystemTime, CodexProbe)>> =
+        parking_lot::Mutex::new(None);
+    let modified = binary.metadata().and_then(|m| m.modified()).ok();
+    if let Some((at, stamp, probe)) = cache.lock().as_ref()
+        && probe.binary == binary
+        && Some(*stamp) == modified
+        && at.elapsed() < probeCacheTtl
+    {
+        return Ok(probe.clone());
+    }
     let launcher = launcherFor(binary)?;
     let env = [("PATH".to_owned(), childPath(binary.parent()))];
 
@@ -240,10 +252,12 @@ pub fn probeCodex(binary: &Path) -> Result<CodexProbe, AcpError> {
         ));
     }
 
-    Ok(CodexProbe {
+    let probe = CodexProbe {
         binary: binary.to_path_buf(),
         version,
-    })
+    };
+    *cache.lock() = modified.map(|stamp| (Instant::now(), stamp, probe.clone()));
+    Ok(probe)
 }
 
 fn tomlStringLiteral(raw: &str) -> String {

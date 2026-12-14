@@ -66,6 +66,8 @@
 
 ## 对话、身份与权限
 
+[本机内核准备](./src/desktop/execution/localKernel.rs)复用当前账号的有效目录预备辅助模型，实际调用仍由[模型权威](./src/model/mod.rs)逐次复核。适用范围和超时行为见[启动和续接](../../docs/botLocalKernelsDesign.md#启动和续接)。
+
 [交互登记](./src/interactions.rs)同时处理[主工作机工作台](../../docs/botContinuity.md#工作台操作)的本机一次性领取、回执与取消。
 
 [账号入口](./src/routes/account.rs)只在有效登录状态下认领对话，见[登录处理](../../docs/botContinuity.md#登录处理)。

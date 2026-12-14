@@ -322,6 +322,22 @@ impl DesktopHost {
         cancel: &tokio_util::sync::CancellationToken,
     ) -> Result<Arc<crate::model::BoundModel>> {
         let model = self.model.as_ref().context("模型凭据托管服务不可用")?;
+        let inputs = self.modelInputs(context, path, modelId, temporary, allowLocalCustom)?;
+        Ok(Arc::new(
+            model
+                .open(inputs, path.to_str().context("无效工作区")?, cancel)
+                .await?,
+        ))
+    }
+
+    pub(super) fn modelInputs(
+        &self,
+        context: &RequestContext,
+        path: &Path,
+        modelId: &str,
+        temporary: Option<&str>,
+        allowLocalCustom: bool,
+    ) -> Result<Arc<dyn crate::model::ModelInputs>> {
         let relay = match &context.source {
             RequestSource::Relay(raw) => {
                 let (tenant, user) = raw.split_once(':').context("接力账号作用域无效")?;
@@ -338,15 +354,7 @@ impl DesktopHost {
                 && (context.localOwner || allowLocalCustom),
             temporary: temporary.map(str::to_owned),
         };
-        Ok(Arc::new(
-            model
-                .open(
-                    Arc::new(inputs),
-                    path.to_str().context("无效工作区")?,
-                    cancel,
-                )
-                .await?,
-        ))
+        Ok(Arc::new(inputs))
     }
 
     pub(super) fn resources(
