@@ -41,6 +41,14 @@ pub(super) async fn dispatch(
         revoked: client.cancel.clone(),
     });
     match op {
+        Op::BotKernelCatalog => {
+            let permit = ctx.botPermit.as_ref().ok_or_else(denied)?;
+            let catalog = control.desktopHost.botKernelCatalog(input, Some(permit)).await?;
+            if !control.botRelay.valid(snapshot, client) {
+                return Err(denied());
+            }
+            Ok(Out::Data(catalog))
+        }
         Op::BotSnapshot => {
             let file = input["sessionFile"]
                 .as_str()

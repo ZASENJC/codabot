@@ -69,7 +69,10 @@
           </div>
           <div class="modelSlot"><modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" v-model:contextLimit="contextLimit" v-model:outputLimit="outputLimit" circle limits :active="active" :disabled="modelDisabled" :fallback="botLastModel" @picked="emit('modelPicked', $event)" /></div>
         </template>
-        <div v-else-if="compact && !nativeModel" class="modelSlot"><modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" v-model:contextLimit="contextLimit" v-model:outputLimit="outputLimit" compact limits hideEffortBadge :active="active" :disabled="modelDisabled" :fallback="botLastModel" @picked="emit('modelPicked', $event)" /></div>
+        <div v-else-if="compact" class="modelSlot">
+          <slot v-if="nativeModel" name="nativeModel" />
+          <modelPopover v-else v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" v-model:contextLimit="contextLimit" v-model:outputLimit="outputLimit" compact limits hideEffortBadge :active="active" :disabled="modelDisabled" :fallback="botLastModel" @picked="emit('modelPicked', $event)" />
+        </div>
         <div class="senderInput" @pointerdown.capture="armVoiceInput" @contextmenu="voiceActive && $event.preventDefault()" @dragstart="voiceActive && $event.preventDefault()">
           <div ref="senderElement" class="senderEditor" @keydown.capture="handleSenderKeydown" @focusin="handleEditorFocus" @click="handleEditorClick"></div>
           <div v-if="voiceActive && !mobileChat" class="voiceOverlay" :class="{ hasTranscript: !!voiceText }" role="status" aria-live="polite">

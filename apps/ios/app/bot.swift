@@ -36,14 +36,16 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
         var catalog: ClientKernelCatalog?
         var model = ""
         var effort = ""
-        var selected: ClientKernelChoice? { catalog?.models.first { $0.key == model } }
+        var loadedAt = Date.distantPast
+        var selected: ClientKernelModel? { catalog?.models.first { $0.key == model } }
         var title: String {
             if model == "ask" { return "发送前选择" }
-            return selected?.name ?? "原生模型"
+            if model.isEmpty { return "沿用当前模型" }
+            return selected?.name ?? "模型已不可用，请重选"
         }
         var levels: [ClientKernelChoice] {
-            guard let catalog, !model.isEmpty, model == catalog.model else { return [] }
-            return catalog.efforts
+            guard let catalog, !model.isEmpty else { return [] }
+            return model == catalog.model ? catalog.efforts : selected?.levels ?? []
         }
     }
 
@@ -105,10 +107,12 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
             page.updatePrompt()
             if page.welcome != nil { page.showWelcome() }
         }
-        paperclip = addTool("plus", "附件", leading: true) {}
+        tools.removeArrangedSubview(modelButton)
+        tools.insertArrangedSubview(modelButton, at: 0)
+        paperclip = addTool("plus", "附件") {}
         paperclip.enableTouchMenu()
         if api.device != nil {
-            kernelButton = addTool("cpu", "主工作机内核", leading: true) {}
+            kernelButton = addTool("cpu", "主工作机内核") {}
             kernelButton?.enableTouchMenu()
         }
         composer.insertArrangedSubview(attachmentStrip, at: 0)
@@ -252,27 +256,52 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
             showModel("", title: "群成员", symbol: "person.2.fill")
         } else if native {
             let menu = nativeMenu[menuKey] ?? NativeMenu()
-            let model = menu.model.nilIfEmpty ?? menu.catalog?.model ?? ""
-            let name = menu.catalog?.models.first(where: { $0.key == model })?.name.nilIfEmpty
-            let title = menu.model == "ask" ? menu.title : name ?? model.nilIfEmpty ?? menu.title
-            showModel(model, title: title, symbol: menu.model == "ask" ? "questionmark" : nil)
+            let level = menu.levels.first { $0.key == menu.effort }?.name
+            let title = menu.title + (level.map { " · " + $0 } ?? "")
+            showModel(menu.selected?.name ?? "", title: title, symbol: menu.model == "ask" ? "questionmark" : nil)
             modelButton.accessibilityLabel = "原生模型，" + title
         } else {
             showModel(modelId)
         }
     }
 
-    private func nativeActions() -> [UIMenuElement] {
+    private func nativeActions() async throws -> [UIMenuElement] {
         let token = generation, key = menuKey
+        let previous = nativeMenu[key] ?? NativeMenu()
+        let selectedModel = previous.model == "ask" ? nil : previous.model.nilIfEmpty
+        let needsLevels = kernel == "agy" && selectedModel != nil && selectedModel != previous.catalog?.model
+        func available() -> Bool {
+            generation == token && key == menuKey && native && modelButton.isEnabled
+                && root?.continuity.signedChannel(for: api) == true
+        }
+        guard available() else { throw ServiceError("请先连接已批准的主工作机") }
+        var problem: String?
+        if previous.catalog?.models.isEmpty != false || needsLevels || -previous.loadedAt.timeIntervalSinceNow >= 30 {
+            let query = ClientKernelQuery(sessionFile: currentFile, localKernel: kernel, kernelModel: selectedModel)
+            do {
+                let result: ClientKernelCatalog = try await api.typed(.botRelayKernelCatalog, body: query.fields())
+                guard available(), result.kernel == kernel, !Task.isCancelled,
+                      (nativeMenu[key]?.loadedAt ?? .distantPast) == previous.loadedAt else { return [] }
+                var updated = NativeMenu(catalog: result, model: previous.model, loadedAt: Date())
+                updated.effort = updated.levels.first(where: { $0.key == previous.effort })?.key ?? ""
+                nativeMenu[key] = updated
+                showModelName()
+                configureAttachmentMenu()
+            } catch {
+                guard available(), !Task.isCancelled else { return [] }
+                problem = error.localizedDescription
+            }
+        }
         let menu = nativeMenu[key] ?? NativeMenu()
         func option(_ title: String, _ id: String, effort: Bool = false) -> UIAction {
             UIAction(title: title, state: (effort ? menu.effort : menu.model) == id ? .on : .off) { [weak self] _ in
-                guard let self, generation == token, menuKey == key, native, !busy, canWrite,
-                      !posting, !importing, dictation == nil else { return }
+                guard let self, generation == token, menuKey == key, native, modelButton.isEnabled,
+                      root?.continuity.signedChannel(for: api) == true,
+                      (nativeMenu[key]?.loadedAt ?? .distantPast) == menu.loadedAt else { return }
                 TouchFeedback.play(.selection)
                 var selected = menu
                 if effort { selected.effort = id }
-                else {
+                else if selected.model != id {
                     selected.model = id
                     selected.effort = id == menu.catalog?.model ? (menu.catalog?.effort ?? "") : ""
                 }
@@ -286,6 +315,9 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
         var rows: [UIMenuElement] = [
             UIMenu(options: .displayInline, children: [option("沿用当前模型", ""), ask])
         ]
+        if let problem {
+            rows.append(UIAction(title: problem, image: icon("exclamationmark.circle"), attributes: .disabled) { _ in })
+        }
         if !menu.levels.isEmpty {
             rows.append(UIMenu(title: "推理强度", image: icon("slider.horizontal.3"), options: .singleSelection,
                                children: menu.levels.map { option($0.name, $0.key, effort: true) }))
@@ -295,6 +327,7 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
             rows.append(UIMenu(title: kernel == "agy" ? "Antigravity" : "Codex", options: .displayInline,
                                children: models.map { model in
                 let choice = option(model.name, model.key)
+                choice.image = ModelIcon.image(for: model.name)
                 switch (model.image, model.audio) {
                 case (true, true): choice.subtitle = "图片、音频和文本文件"
                 case (true, _): choice.subtitle = "图片和文本文件"
@@ -892,7 +925,7 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
 
     override var conversationContext: String { generation.uuidString }
     override func modelActions() async throws -> [UIMenuElement] {
-        if native { return nativeActions() }
+        if native { return try await nativeActions() }
         guard room else { return try await super.modelActions() }
         let members = current["members"] as? [String] ?? []
         let token = generation
@@ -1041,7 +1074,7 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
                                let data = try? JSONSerialization.data(withJSONObject: frame),
                                let catalog = try? JSONDecoder().decode(ClientKernelCatalog.self, from: data),
                                selected == catalog.kernel {
-                                nativeMenu[catalogKey] = NativeMenu(catalog: catalog, model: catalog.model ?? "", effort: catalog.effort ?? "")
+                                nativeMenu[catalogKey] = NativeMenu(catalog: catalog, model: catalog.model ?? "", effort: catalog.effort ?? "", loadedAt: Date())
                                 showModelName()
                                 configureAttachmentMenu()
                             }

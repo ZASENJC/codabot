@@ -113,7 +113,19 @@
         @submit="submitMessage"
         @stop="stopMessage('user')"
         @openKeyboard="!editingId && list?.scrollToBottom()">
-        <kernelPicker v-if="kernelKey" v-model:saving="switchingKernel" v-model:selection="nativeSelection" :model="kernel" :file="kernelKey" :disabled="locked || remoteRunning || busy || goalMode || hasActiveGoal || modelSaving" />
+        <template #nativeModel>
+          <kernelModelPicker
+            v-if="kernel === 'codex' || kernel === 'agy'"
+            :key="selectionKey"
+            v-model="nativeSelection"
+            :kernel="kernel"
+            :file="kernelKey"
+            :active="active"
+            :disabled="kernelLocked" />
+        </template>
+        <template #default>
+          <kernelPicker v-if="kernelKey" v-model:saving="switchingKernel" :model="kernel" :file="kernelKey" :disabled="kernelLocked" />
+        </template>
       </messageInput>
     </div>
     <goalStartDialog
@@ -128,6 +140,7 @@
 <script setup lang="ts">
 import { settings } from "@/stores/settings";
 import kernelPicker from "@/components/bot/kernelPicker.vue";
+import kernelModelPicker from "@/components/bot/kernelModelPicker.vue";
 import { useNativeSelection } from "@/components/bot/kernelMenu";
 import { clientApi } from "@coda/contracts/clientApi";
 import spinnerIcon from "@/components/ui/spinnerIcon.vue";
@@ -183,7 +196,7 @@ const kernel = computed<"codacli" | "codex" | "codexCoda" | "agy">(() => {
 });
 const externalKernel = computed(() => kernelKey.value && kernel.value !== "codacli" ? kernel.value : undefined);
 const nativeSession = computed(() => kernelKey.value && (props.initialSession?.historyId ?? kernelKey.value));
-const { selection: nativeSelection, input: nativeInput, receive: receiveCatalog } = useNativeSelection(nativeSession, kernel);
+const { key: selectionKey, selection: nativeSelection, input: nativeInput, receive: receiveCatalog } = useNativeSelection(nativeSession, kernel);
 const createCanvasContext = inject<(() => CanvasContext | undefined) | undefined>("canvas", undefined);
 // 正在生成的回复与排队中的追加没有稳定 ID，在页面里另行分配。
 function normalizeSessionMessage(message: AgentMessage): AgentMessage {
@@ -534,6 +547,7 @@ const sendBlocked = computed(() => switchingKernel.value || recoveryBlocked.valu
 // 保存模型只拦截发送和会话写操作，不影响草稿编辑、目标开关和开场卡。
 const contentLocked = computed(() => interactionLocked.value || sendBlocked.value);
 const locked = computed(() => contentLocked.value || modelSaving.value);
+const kernelLocked = computed(() => locked.value || remoteRunning.value || goalMode.value || hasActiveGoal.value);
 const appendable = computed(() => !externalKernel.value && scope.kind === "bot" && (busy.value || remoteRunning.value) && !asking.value && !props.disabled && !sendBlocked.value);
 
 defineExpose({
@@ -911,7 +925,7 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
       const audio = item.mimeType.startsWith("audio/");
       if (item.mimeType.startsWith("video/")) return toast.warning("外部内核不支持视频附件，请切回 Coda");
       if ((audio && choice?.audio === false) || (item.mimeType.startsWith("image/") && choice?.image === false))
-        return toast.warning("当前原生模型不支持此附件，请在内核菜单里选择其他模型");
+        return toast.warning("当前原生模型不支持此附件，请在输入框左侧选择其他模型");
       if (audio && localKernel === "codexCoda") return toast.warning("Codex 的 Coda 模型通道不支持音频，请换用支持音频的原生模型");
       const limit = audio ? (localKernel === "agy" ? 16 : 12) : item.mimeType.startsWith("image/") ? 16 : 10;
       const size = item.file?.size ?? 0;

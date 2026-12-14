@@ -64,7 +64,7 @@
 - [远控媒体与显示器升级](./remoteDesktopMediaDesign.md)（已合入 `dev`，待实机验收），覆盖动态尺寸、GPU 传递、Wayland、多编码协商、物理与虚拟显示器。
 - [Coda Bot 宿主机桌面远程控制](./remoteDesktopDesign.md)：常驻、局域网查看、虚拟指针，以及键鼠控制（RD1c）与自建 TURN 查看端中转（RD2a，已合入 `dev`，含 [`deploy/selfHostedTurn/`](../deploy/selfHostedTurn/readme.md)，待 Windows 跨网与多缩放实机验收）与规划中的官方有限中转节点（RD2c，`RD-D19`）。
 - [Coda News](./newsDesign.md)：科技 / AI 资讯伴侣模块、`apps/news` 聚合与全局伴随抽屉。
-- [Bot 单聊本地内核](./botLocalKernelsDesign.md)（已合入，实机待验）。电脑端内核选择、上下文交接、附件与模块授权。
+- [Bot 单聊本地内核](./botLocalKernelsDesign.md)（已合入，跨机待验）。电脑端内核选择、输入框左侧模型菜单、启动与续接、上下文交接、附件与模块授权。
 - [主工作机与对话同步](./botContinuity.md)。按设备绑定，追踪增量合并、附件补传、双向删除和授权恢复。
 - [Coda Bot 原生 iOS 与 Harness 可信接力](./iosNativeDesign.md)（已合入，跨机联验待完成）。手机 Bot、四模块接力、电脑端设备授权与会话控制。
 - [Coda Bot Android 重构（卡牌舞台）](./mobileCodaDesign.md)：Android 卡牌舞台 MVP。

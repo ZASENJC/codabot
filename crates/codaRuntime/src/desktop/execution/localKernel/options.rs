@@ -25,16 +25,13 @@ fn valid(choice: &AcpConfigChoice) -> bool {
         && !choice.name.chars().any(char::is_control)
 }
 
-fn choices<'a>(
-    session: &Session<'_>,
-    option: Option<&'a AcpConfigOption>,
-) -> Vec<&'a AcpConfigChoice> {
+fn choices<'a>(hub: &KernelHub, option: Option<&'a AcpConfigOption>) -> Vec<&'a AcpConfigChoice> {
     option
         .into_iter()
         .flat_map(|o| o.options.iter())
         .filter(|item| {
             valid(item)
-                && match session.hub {
+                && match hub {
                     KernelHub::Acp(_) => true,
                     KernelHub::Codex(hub) => {
                         item.group.as_deref() == Some(mapper::codexOwnRouteId)
@@ -46,8 +43,8 @@ fn choices<'a>(
         .collect()
 }
 
-fn modalities(session: &Session<'_>, choice: &AcpConfigChoice) -> Option<(bool, bool)> {
-    match session.hub {
+fn modalities(hub: &KernelHub, choice: &AcpConfigChoice) -> Option<(bool, bool)> {
+    match hub {
         KernelHub::Codex(hub) => hub.botInputCapabilities(&choice.value),
         KernelHub::Acp(hub) => {
             let caps = hub.botInputCapabilities();
@@ -56,22 +53,45 @@ fn modalities(session: &Session<'_>, choice: &AcpConfigChoice) -> Option<(bool, 
     }
 }
 
-fn menuEntry(
-    choice: &AcpConfigChoice,
-    supported: Option<(bool, bool)>,
-) -> coda_contracts::ClientKernelChoice {
+fn levelEntry(choice: &AcpConfigChoice) -> coda_contracts::ClientKernelChoice {
     coda_contracts::ClientKernelChoice {
         key: hashToken(&choice.value),
         name: choice.name.clone(),
+        image: None,
+        audio: None,
+    }
+}
+
+fn modelEntry(hub: &KernelHub, choice: &AcpConfigChoice) -> coda_contracts::ClientKernelModel {
+    let supported = modalities(hub, choice);
+    let levels = match hub {
+        KernelHub::Codex(hub) => hub
+            .botEfforts(&choice.value)
+            .iter()
+            .filter(|item| valid(item))
+            .take(12)
+            .map(levelEntry)
+            .collect(),
+        // ACP 只声明当前模型的档位，不能套给其他模型。
+        KernelHub::Acp(_) => Vec::new(),
+    };
+    coda_contracts::ClientKernelModel {
+        key: hashToken(&choice.value),
+        name: choice.name.clone(),
+        levels,
         image: supported.map(|(image, _)| image),
         audio: supported.map(|(_, audio)| audio),
     }
 }
 
-fn nativeMenu(session: &Session<'_>, kernel: &str, options: &[AcpConfigOption]) -> Value {
+fn catalog(
+    hub: &KernelHub,
+    kernel: &str,
+    options: &[AcpConfigOption],
+) -> coda_contracts::ClientKernelCatalog {
     let model = modelOption(options);
     let effort = effortOption(options);
-    let models = choices(session, model);
+    let models = choices(hub, model);
     let current = models
         .iter()
         .find(|item| model.is_some_and(|m| m.currentValue == item.value));
@@ -83,20 +103,58 @@ fn nativeMenu(session: &Session<'_>, kernel: &str, options: &[AcpConfigOption]) 
         .collect();
     let level = levels
         .iter()
-        .find(|item| effort.is_some_and(|o| o.currentValue == item.value));
-    let menu = coda_contracts::ClientKernelCatalog {
+        .find(|item| effort.is_some_and(|o| o.currentValue == item.value))
+        .copied();
+    coda_contracts::ClientKernelCatalog {
         kernel: kernel.to_owned(),
-        models: models
-            .iter()
-            .map(|item| menuEntry(item, modalities(session, item)))
-            .collect(),
-        efforts: levels.iter().map(|item| menuEntry(item, None)).collect(),
+        models: models.iter().map(|item| modelEntry(hub, item)).collect(),
+        efforts: levels.into_iter().map(levelEntry).collect(),
         model: current.map(|item| hashToken(&item.value)),
         effort: level.map(|item| hashToken(&item.value)),
-    };
-    let mut event = json!(menu);
+    }
+}
+
+fn nativeMenu(session: &Session<'_>, kernel: &str, options: &[AcpConfigOption]) -> Value {
+    let mut event = json!(catalog(session.hub, kernel, options));
     event["type"] = json!("kernelCatalog");
     event
+}
+
+pub(super) async fn preview(
+    hub: &KernelHub,
+    directory: String,
+    query: &coda_contracts::ClientKernelQuery,
+) -> Result<Value, TurnError> {
+    let unavailable = || TurnError::bad("无法读取原生模型，请检查电脑上的 CLI 和登录状态");
+    let detail = hub
+        .createSession(AcpCreateSessionRequest { directory })
+        .await
+        .map_err(|_| unavailable())?;
+    let mut options = detail.configOptions;
+    if let KernelHub::Acp(_) = hub
+        && let Some(key) = &query.kernel_model
+        && let Some(model) = modelOption(&options)
+        && let Some(item) = choices(hub, Some(model))
+            .into_iter()
+            .find(|c| hashToken(&c.value) == *key)
+        && item.value != model.currentValue
+    {
+        // 只对临时空会话应用已在本次目录中核对的模型，读取它的实际推理档位。
+        let request = AcpSetConfigRequest {
+            configId: model.id.clone(),
+            value: item.value.clone(),
+        };
+        options = hub
+            .setConfigOption(&detail.sessionId, request)
+            .await
+            .map_err(|_| unavailable())?
+            .configOptions;
+    }
+    let menu = catalog(hub, &query.local_kernel, &options);
+    if menu.models.is_empty() {
+        return Err(unavailable());
+    }
+    Ok(json!(menu))
 }
 
 impl Session<'_> {
@@ -126,7 +184,7 @@ impl LocalTurn<'_> {
         session: &Session<'_>,
         option: Option<&'a AcpConfigOption>,
     ) -> Result<Option<&'a AcpConfigChoice>> {
-        let list = choices(session, option);
+        let list = choices(session.hub, option);
         let requested = self.request.input.kernelModel.as_deref();
         if list.is_empty() {
             ensure!(
@@ -141,7 +199,7 @@ impl LocalTurn<'_> {
                     .iter()
                     .enumerate()
                     .map(|(i, c)| {
-                        let label = match modalities(session, c) {
+                        let label = match modalities(session.hub, c) {
                             Some((true, true)) => " · 图片和音频",
                             Some((true, false)) => " · 图片",
                             Some((false, true)) => " · 音频",

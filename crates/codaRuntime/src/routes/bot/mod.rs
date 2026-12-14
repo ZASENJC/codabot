@@ -2,7 +2,7 @@
 //!
 //! 覆盖角色、群聊、记忆与内核授权管理路由（另有 `POST /api/bot`、`GET /api/bot/{list,state}`、
 //! `POST /api/bot/workbenchResult` 已由 N1 `NativeDispatch` 原生接管并复用同一 `BotRegistryStore`）：
-//! - `POST /api/bot/{avatar/save,create,dock/order,folder/move,folder/save,intro,kernelAccess,members/save,model/save,persona/save,timer/save,workspace/save}`
+//! - `POST /api/bot/{avatar/save,create,dock/order,folder/move,folder/save,intro,kernelAccess,kernelCatalog,members/save,model/save,persona/save,timer/save,workspace/save}`
 //! - `DELETE /api/bot/{folder/remove,remove,timer/remove}`
 #![allow(non_snake_case, non_upper_case_globals)]
 
@@ -45,6 +45,8 @@ pub(super) enum Op {
     Intro,
     #[cfg(feature = "harness")]
     KernelAccess,
+    #[cfg(feature = "harness")]
+    KernelCatalog,
     MembersSave,
     MemoryGet,
     MemorySave,
@@ -79,6 +81,8 @@ impl Op {
             "/api/bot/intro" if post => Self::Intro,
             #[cfg(feature = "harness")]
             "/api/bot/kernelaccess" if post => Self::KernelAccess,
+            #[cfg(feature = "harness")]
+            "/api/bot/kernelcatalog" if post => Self::KernelCatalog,
             "/api/bot/members/save" if post => Self::MembersSave,
             "/api/bot/memory" if get => Self::MemoryGet,
             "/api/bot/memory" if put => Self::MemorySave,
@@ -96,7 +100,7 @@ impl Op {
 
     pub(super) fn noStore(self) -> bool {
         #[cfg(feature = "harness")]
-        if self == Self::KernelAccess {
+        if matches!(self, Self::KernelAccess | Self::KernelCatalog) {
             return true;
         }
         matches!(self, Self::MemoryGet | Self::MemorySave | Self::RemovePreview)
@@ -132,6 +136,14 @@ pub(super) async fn handle(
         Op::FolderSave => crud::folderSave(control, input).await?,
         #[cfg(feature = "harness")]
         Op::KernelAccess => kernelAccess::handle(control, caller, input).await?,
+        #[cfg(feature = "harness")]
+        Op::KernelCatalog => {
+            guard::strictLocalWith(caller, "请在电脑本机选择原生模型")?;
+            if caller.agentOperation || !control.nativeBot {
+                return Err(crate::turn::TurnError::forbidden("仅限本机 Bot 页面").into());
+            }
+            control.desktopHost.botKernelCatalog(Value::Object(input.clone()), None).await?
+        }
         Op::MembersSave => crud::membersSave(control, input).await?,
         Op::MemoryGet => memory::getSessionMemory(control, caller, input).await?,
         Op::MemorySave => memory::saveSessionMemory(control, caller, input).await?,

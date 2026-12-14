@@ -266,7 +266,8 @@ impl MobileHost {
                 .await?;
                 Ok(reply(result))
             }
-            "/api/bot/relay/turn" | "/api/bot/relay/snapshot" | "/api/bot/relay/answer" => {
+            "/api/bot/relay/turn" | "/api/bot/relay/snapshot" | "/api/bot/relay/answer"
+            | "/api/bot/relay/kernelCatalog" => {
                 connection.send(path, value).await
             }
             _ => Err(unbound()),

@@ -87,7 +87,7 @@ impl Drop for Connecting<'_> {
             {
                 host.revoke(ticket);
             }
-            spawnShutdown(conn);
+            self.hub.stopConnection(conn);
         }
     }
 }
@@ -238,6 +238,7 @@ pub struct CodexHub {
     harnessDir: PathBuf,
     clientVersion: String,
     botLane: Option<Lane>,
+    previewExit: Mutex<Option<tokio::task::JoinHandle<()>>>,
     settings: Mutex<AcpSettings>,
     meta: Mutex<CodexMeta>,
     conns: Mutex<HashMap<(Lane, String), PoolEntry>>,
@@ -283,6 +284,7 @@ impl CodexHub {
             harnessDir,
             clientVersion,
             botLane,
+            previewExit: Mutex::new(None),
             settings: Mutex::new(settings),
             meta: Mutex::new(CodexMeta::default()),
             conns: Mutex::new(HashMap::new()),
@@ -326,6 +328,12 @@ impl CodexHub {
         }
         meta.nativeModels.iter().find(|m| m.model == id && m.listed && !m.hidden)
             .map(|m| (m.vision, m.audio))
+    }
+
+    /// Codex 一次返回全部模型的档位，菜单切换模型不必为每个选项再启动进程。
+    pub fn botEfforts(&self, value: &str) -> Vec<crate::acp::api::AcpConfigChoice> {
+        let meta = self.meta.lock();
+        effortChoicesForModel(&meta.nativeModels, &meta.codaCatalog, value)
     }
 
     /// 延迟草稿在首次 prompt 后才有可恢复的原生线程 ID。
@@ -669,7 +677,7 @@ impl CodexHub {
         );
         connecting.conn = None;
         if let Some(ctrl) = retiredCtrl {
-            spawnShutdown(ctrl.conn);
+            self.stopConnection(ctrl.conn);
         }
 
         if lane == Lane::Native {
@@ -2178,6 +2186,18 @@ impl CodexHub {
     pub async fn shutdown(&self) {
         self.disconnectAll().await;
         self.streams.lock().clear();
+        let pending = self.previewExit.lock().take();
+        if let Some(exit) = pending {
+            let _ = exit.await;
+        }
+    }
+
+    fn stopConnection(&self, conn: Arc<AcpConnection>) {
+        let exit = tokio::task::spawn_blocking(move || conn.shutdown());
+        // 模型菜单独占一个无工具进程。握手中断和已入池两条路径都要在删除临时目录前等它退出。
+        if self.botLane.is_some() && self.injector.lock().is_none() {
+            *self.previewExit.lock() = Some(exit);
+        }
     }
 
     pub fn pulseSnapshot(&self) -> AcpPulseSnapshot {
@@ -2243,7 +2263,7 @@ impl CodexHub {
             {
                 h.revoke(ticket);
             }
-            spawnShutdown(entry.conn);
+            self.stopConnection(entry.conn);
         }
         let grants: Vec<String> = self
             .sessions
@@ -3051,10 +3071,6 @@ impl CodexHub {
 }
 
 // ---------- 辅助函数 ----------
-
-fn spawnShutdown(conn: Arc<AcpConnection>) {
-    tokio::task::spawn_blocking(move || conn.shutdown());
-}
 
 fn encodeEvent(event: &AcpStreamEvent) -> Option<Bytes> {
     let mut line = serde_json::to_vec(event).ok()?;

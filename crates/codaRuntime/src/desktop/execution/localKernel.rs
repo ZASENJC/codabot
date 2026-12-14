@@ -5,6 +5,7 @@ mod audio;
 mod handoff;
 mod native;
 mod options;
+mod preview;
 mod questions;
 use super::super::recall::{Injector, Recall};
 use super::*;

@@ -61,6 +61,7 @@ struct Endpoint {
     static let botGroupStop = Endpoint(method: "POST", path: "/api/bot/group/stop")
     static let botList = Endpoint(method: "GET", path: "/api/bot/list")
     static let botKernelAccess = Endpoint(method: "POST", path: "/api/bot/kernelAccess")
+    static let botKernelCatalog = Endpoint(method: "POST", path: "/api/bot/kernelCatalog")
     static let botMembersSave = Endpoint(method: "POST", path: "/api/bot/members/save")
     static let botMemoryRead = Endpoint(method: "GET", path: "/api/bot/memory")
     static let botMemoryWrite = Endpoint(method: "PUT", path: "/api/bot/memory")
@@ -73,6 +74,7 @@ struct Endpoint {
     static let botRelayTurn = Endpoint(method: "POST", path: "/api/bot/relay/turn")
     static let botRelayAnswer = Endpoint(method: "POST", path: "/api/bot/relay/answer")
     static let botRelaySnapshot = Endpoint(method: "POST", path: "/api/bot/relay/snapshot")
+    static let botRelayKernelCatalog = Endpoint(method: "POST", path: "/api/bot/relay/kernelCatalog")
     static let botRemove = Endpoint(method: "DELETE", path: "/api/bot/remove")
     static let botRemovePreview = Endpoint(method: "GET", path: "/api/bot/removePreview")
     static let botState = Endpoint(method: "GET", path: "/api/bot/state")
@@ -179,6 +181,12 @@ struct ClientKernelAccess: Codable {
     var revision: String
 }
 
+struct ClientKernelQuery: Codable {
+    var sessionFile: String
+    var localKernel: String
+    var kernelModel: String? = nil
+}
+
 struct ClientKernelChoice: Codable {
     var key: String
     var name: String
@@ -186,9 +194,17 @@ struct ClientKernelChoice: Codable {
     var audio: Bool? = nil
 }
 
+struct ClientKernelModel: Codable {
+    var key: String
+    var name: String
+    var image: Bool? = nil
+    var audio: Bool? = nil
+    var levels: [ClientKernelChoice]? = nil
+}
+
 struct ClientKernelCatalog: Codable {
     var kernel: String
-    var models: [ClientKernelChoice]
+    var models: [ClientKernelModel]
     var efforts: [ClientKernelChoice]
     var model: String? = nil
     var effort: String? = nil

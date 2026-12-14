@@ -333,7 +333,14 @@ impl SpawnGuard {
 impl Drop for SpawnGuard {
     fn drop(&mut self) {
         if let Some(conn) = self.conn.take() {
-            spawnShutdown(conn);
+            if self.hub.bot && self.hub.injector.lock().is_none()
+                && let Ok(runtime) = tokio::runtime::Handle::try_current()
+            {
+                // 菜单取消时尚在握手的进程还没有入池，随本次查询一起等待退出。
+                *self.hub.previewExit.lock() = Some(runtime.spawn_blocking(move || conn.shutdown()));
+            } else {
+                spawnShutdown(conn);
+            }
         }
         if let Some(spec) = self.spec.take() {
             self.hub.releaseSpec(&spec);
@@ -438,6 +445,7 @@ impl SessionLoadLocks {
 pub struct AcpHub {
     vendor: Arc<dyn AcpVendor>,
     bot: bool,
+    previewExit: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// 供应商能力声明（构造时取一次，之后不变）。
     features: VendorFeatures,
     harnessDir: PathBuf,
@@ -520,6 +528,7 @@ impl AcpHub {
             features: vendor.features(),
             vendor,
             bot: botFullAccess.is_some(),
+            previewExit: Mutex::new(None),
             harnessDir,
             clientVersion,
             settings: Mutex::new(settings),
@@ -3199,6 +3208,10 @@ impl AcpHub {
     pub async fn shutdown(&self) {
         self.disconnectAll().await;
         self.streams.lock().clear();
+        let pending = self.previewExit.lock().take();
+        if let Some(exit) = pending {
+            let _ = exit.await;
+        }
     }
 
     /// 这条 JSON-RPC 错误是否表示要登录：只对有认证流程的供应商成立（`dsh` 没有，`-32000` 对它只是普通失败）。
