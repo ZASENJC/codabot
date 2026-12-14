@@ -60,8 +60,9 @@
 | `POST /api/bot/relay/kernel` | 签名（trusted） | 写回某个单聊的内核选择，与电脑本机共用占用检查 |
 | `POST /api/bot/kernel` | 电脑本机（desktop） | 桌面内核选择改为按会话写入。整份设置保存不再携带内核表，避免旧快照覆盖手机写回的选择 |
 | `POST /api/bot/relay/events` | 签名（trusted，长连接） | 指定会话的回合增量（按序号），以及全部会话的变化通知。持续检查撤销与账号 |
-| `GET /api/bot/sessions` | 本机（local） | 手机合并后的会话一览，参数 `scope=all\|local\|remote`，含执行端与离线标记 |
-| `POST /api/bot/sessions/location` | 本机（local） | 改某个会话的执行端，按账号、电脑和会话标识持久化 |
+| `GET /api/bot/sessions` | 本机（local） | 手机合并后的会话一览，参数 `scope=all\|local\|remote` 与 `refresh=1`。不带 `refresh` 时立即用缓存返回，带上时向电脑校验列表修订（30 秒内校验过则不再请求）。每项带 `key`、`side`、`localFile`、`remoteFile`、`kernel`、`offline`，整份附 `remote.state`（`unbound`、`connecting`、`cached`、`online`、`offline`） |
+| `POST /api/bot/sessions/cached` | 本机（local） | 某个远端会话的缓存尾部，点开时先显示，再经签名快照校验 |
+| `POST /api/bot/sessions/location` | 本机（local） | 改某个会话的执行端。先单独对齐这一个会话，再按账号、电脑和会话标识保存。电脑连不上时只能改到本机 |
 
 接口登记在 `packages/contracts`，按[开发白皮书](./developerWhitepaper.md)生成 Rust、TypeScript 和 Swift 契约。电脑侧沿用 `routes/harnessRelay/bot.rs` 的验签和 `BotPermit`。
 
@@ -81,7 +82,7 @@
 | R0 | 本文档与索引 | 决策已确认 |
 | R1 | 接力耗时基线 | 手机宿主按阶段记录接力请求耗时与通道（内网或云端），只记时长和路径，不记正文。给出切换、打开、首包、观看的基线 |
 | R2 | 电脑侧签名接口 | `list`、快照分页、内核写回与桌面按会话保存，契约生成。验签、撤销、账号变化和越权用例通过，Clippy 无新增告警。`events` 随 R5 交付 |
-| R3 | 手机 Rust 一览 | 合并列表、执行端规则、缓存与预取、单会话同步、本机路由，Rust 测试覆盖合并、离线和切换账号 |
+| R3 | 手机 Rust 一览 | 合并列表、执行端规则、缓存与预取、单会话同步、本机路由，Rust 测试覆盖合并、离线和切换账号。归属记录与电脑列表缓存存于手机接力目录，解绑时删除 |
 | R4 | iOS 界面 | 会话栏「全部 · 本机 · 远端」筛选与卡片标识、点击直达、标题菜单改执行端、删除全局切换。Mac 上模拟器构建与点验 |
 | R5 | 增量推送 | 观看流替代 2 秒轮询，变化通知替代 45 秒轮询。断线续接与缺口补齐通过 |
 | R6 | 收尾 | 同步对话同步文档、iOS 设计、功能地图与规则，审查一轮并按结果修复 |

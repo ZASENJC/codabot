@@ -511,11 +511,13 @@ fn interleave(out: &mut Vec<Line>, mut phone: &[Line], mut desktop: &[Line], roo
     out.extend_from_slice(desktop);
 }
 
+/// `only` 给出时只对齐这一个会话（改执行端前用），其余会话留给下一次完整同步。
 pub(crate) async fn synchronize(
     host: Arc<DesktopHost>,
     account: &DesktopAccountSnapshot,
     device: &str,
     link: &dyn Link,
+    only: Option<&str>,
 ) -> Result<Value, TurnError> {
     let data = claim(host.dataDir(), account)?;
     let owner = accountKey(account);
@@ -553,7 +555,10 @@ pub(crate) async fn synchronize(
         .chain(desktop.keys())
         .chain(saved.keys())
         .collect::<BTreeSet<_>>();
-    let mut keys = all.into_iter().collect::<Vec<_>>();
+    let mut keys = all
+        .into_iter()
+        .filter(|k| only.is_none_or(|only| only == k.as_str()))
+        .collect::<Vec<_>>();
     let get = |idx: &Index, k: &str| idx.get(k).cloned().flatten();
     // 创建普通成员在前，删除时先同步房间再移除成员。
     keys.sort_by_key(|k| {
@@ -574,6 +579,7 @@ pub(crate) async fn synchronize(
     let mut pendingKeys = Vec::new();
     let mut changedKeys = Vec::new();
     let mut conflicts = 0;
+    let mut created = Vec::new();
     let mut dirty = false;
     let mut interrupted = None;
     for key in keys.into_iter().cloned().collect::<Vec<_>>() {
@@ -646,6 +652,11 @@ pub(crate) async fn synchronize(
                 if conflict {
                     conflicts += 1;
                 }
+                // 只有一端有的会话复制到另一端后，记下它最早来自哪一端，供会话一览判断执行端。
+                if version.is_some() && p.is_none() != d.is_none() {
+                    let side = if p.is_some() { home::local } else { home::remote };
+                    created.push((key.clone(), side));
+                }
                 if let Some(version) = version {
                     saved.insert(key, Some(version));
                 } else {
@@ -672,6 +683,13 @@ pub(crate) async fn synchronize(
             None,
         )
         .map_err(turnError)?;
+    }
+    if !created.is_empty() {
+        home::update(pair.host.dataDir(), &home::peer(account, device), |homes| {
+            for (key, side) in created {
+                homes.origin.entry(key).or_insert_with(|| side.into());
+            }
+        })?;
     }
     if let Some(error) = interrupted {
         return Err(error);

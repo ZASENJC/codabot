@@ -103,6 +103,9 @@ struct Endpoint {
     static let harnessRelayPair = Endpoint(method: "POST", path: "/api/harness/relay/pair")
     static let harnessRelayCommand = Endpoint(method: "POST", path: "/api/harness/relay/command")
     static let harnessRelayEvents = Endpoint(method: "POST", path: "/api/harness/relay/events")
+    static let botSessions = Endpoint(method: "GET", path: "/api/bot/sessions")
+    static let botSessionCached = Endpoint(method: "POST", path: "/api/bot/sessions/cached")
+    static let botSessionLocation = Endpoint(method: "POST", path: "/api/bot/sessions/location")
     static let newsBootstrap = Endpoint(method: "GET", path: "/api/news/bootstrap")
     static func newsEditions(_ id: String) -> Endpoint { Endpoint(method: "GET", path: "/api/news/editions/\(id)") }
     static let newsEditionsLatest = Endpoint(method: "GET", path: "/api/news/editions/latest")

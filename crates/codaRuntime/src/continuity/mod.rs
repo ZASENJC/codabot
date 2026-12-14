@@ -49,6 +49,7 @@ pub(crate) fn claim(
 }
 
 mod document;
+pub(crate) mod home;
 mod merge;
 mod store;
 pub(crate) use store::{IndexCache, recordRemoved};

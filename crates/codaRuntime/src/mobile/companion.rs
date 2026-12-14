@@ -23,7 +23,8 @@ use std::{
 pub(super) struct Companion {
     session: Mutex<Option<(DesktopAccountSnapshot, String, String)>>,
     pairing: tokio::sync::Mutex<()>,
-    syncing: tokio::sync::Mutex<()>,
+    pub(super) syncing: tokio::sync::Mutex<()>,
+    pub(super) cache: super::sessions::Cache,
 }
 impl Companion {
     pub(super) fn clear(&self) {
@@ -41,10 +42,10 @@ fn reply(value: Value) -> Response {
     Json(json!({"code":200,"data":value})).into_response()
 }
 
-struct Connection<'a> {
+pub(super) struct Connection<'a> {
     host: &'a MobileHost,
-    target: &'a str,
-    account: DesktopAccountSnapshot,
+    target: String,
+    pub(super) account: DesktopAccountSnapshot,
     ticket: String,
     trips: AtomicU32,
     received: AtomicU64,
@@ -53,7 +54,7 @@ struct Connection<'a> {
 impl Connection<'_> {
     async fn check(&self) -> Result<(), TurnError> {
         self.checkAccount().await?;
-        if self.host.remoteClient.statusPayload()["deviceId"] != self.target {
+        if self.host.remoteClient.statusPayload()["deviceId"] != self.target.as_str() {
             return Err(changed());
         }
         Ok(())
@@ -73,7 +74,11 @@ impl Connection<'_> {
             .map_err(|_| changed())
     }
 
-    async fn send(&self, path: &str, mut value: Value) -> Result<Response, TurnError> {
+    pub(super) fn device(&self) -> &str {
+        &self.target
+    }
+
+    pub(super) async fn send(&self, path: &str, mut value: Value) -> Result<Response, TurnError> {
         self.check().await?;
         let obj = value.as_object_mut().ok_or_else(changed)?;
         obj.insert("ticket".into(), json!(self.ticket));
@@ -88,10 +93,10 @@ impl Connection<'_> {
             .body(Body::from(bytes))
             .map_err(|_| changed())?;
         let client = &self.host.remoteClient;
-        let signed = self.host.signer.prepare(client, self.target, req).await?;
+        let signed = self.host.signer.prepare(client, &self.target, req).await?;
         self.check().await?;
         let response = client
-            .requestForDevice(signed, "http://127.0.0.1", Some(self.target))
+            .requestForDevice(signed, "http://127.0.0.1", Some(&self.target))
             .await;
         self.check().await?;
         if response.status().is_success() {
@@ -121,7 +126,7 @@ impl Link for Connection<'_> {
             .session
             .lock()
             .as_ref()
-            .is_none_or(|(a, d, t)| a != &self.account || d != self.target || t != &self.ticket)
+            .is_none_or(|(a, d, t)| a != &self.account || d != &self.target || t != &self.ticket)
         {
             return Err(changed());
         }
@@ -147,7 +152,67 @@ impl Link for Connection<'_> {
     }
 }
 
+/// 会话一览所见的主工作机状态。
+pub(super) enum Remote<'a> {
+    /// 未登录、未绑定或本机对话属于其他账号。
+    Unbound,
+    /// 已绑定，本次运行还没取得票据（刚启动或刚回到前台）。
+    Waiting { peer: String },
+    Ready {
+        peer: String,
+        connection: Connection<'a>,
+    },
+}
+
 impl MobileHost {
+    pub(super) async fn companionState(&self) -> Remote<'_> {
+        let Some(authority) = self.remoteClient.account.as_ref() else {
+            return Remote::Unbound;
+        };
+        let Some(account) = authority
+            .currentAccount()
+            .await
+            .ok()
+            .and_then(|a| a.snapshot)
+        else {
+            return Remote::Unbound;
+        };
+        let control = self.controlRoutes.control();
+        let Ok(store) = continuity::claim(control.dataDir(), &account) else {
+            return Remote::Unbound;
+        };
+        let Some(device) = store
+            .read("primary", 1024)
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .filter(|d| !d.is_empty())
+        else {
+            return Remote::Unbound;
+        };
+        let peer = continuity::home::peer(&account, &device);
+        let ticket = self
+            .companion
+            .session
+            .lock()
+            .as_ref()
+            .filter(|(a, d, _)| a == &account && d == &device)
+            .map(|(_, _, t)| t.clone());
+        match ticket {
+            None => Remote::Waiting { peer },
+            Some(ticket) => Remote::Ready {
+                peer,
+                connection: Connection {
+                    host: self,
+                    target: device,
+                    account,
+                    ticket,
+                    trips: AtomicU32::new(0),
+                    received: AtomicU64::new(0),
+                },
+            },
+        }
+    }
+
     pub(super) async fn companionRequest(
         &self,
         req: Request,
@@ -181,7 +246,7 @@ impl MobileHost {
         let store = continuity::claim(control.dataDir(), &account)?;
         let mut connection = Connection {
             host: self,
-            target,
+            target: target.to_owned(),
             account,
             ticket: String::new(),
             trips: AtomicU32::new(0),
@@ -216,6 +281,15 @@ impl MobileHost {
                     .remove("primary", false)
                     .map_err(crate::turnError::turnError)?;
                 self.companion.clear();
+                self.companion.cache.clear();
+                continuity::home::forget(
+                    control.dataDir(),
+                    &continuity::home::peer(&connection.account, target),
+                )?;
+                super::sessions::forgetList(
+                    control.dataDir(),
+                    &continuity::home::peer(&connection.account, target),
+                )?;
                 return Ok(reply(json!({"status":"unbound"})));
             }
             if !bound && value["bind"] != true {
@@ -274,6 +348,7 @@ impl MobileHost {
                     &connection.account,
                     target,
                     &connection,
+                    None,
                 )
                 .await;
                 // 一次同步内部的往返次数与下行字节，和接力请求耗时一起作为切换延迟的基线。
@@ -286,6 +361,15 @@ impl MobileHost {
                     "对话同步往返"
                 );
                 Ok(reply(result?))
+            }
+            // 打开会话取最新尾部时顺带存进缓存，下次点开先显示缓存再校验。
+            "/api/bot/relay/snapshot"
+                if value.get("tail").is_some() && value.get("before").is_none() =>
+            {
+                let file = value["sessionFile"].as_str().unwrap_or_default().to_owned();
+                let response = connection.send(path, value).await?;
+                let peer = continuity::home::peer(&connection.account, target);
+                self.keepTail(&peer, &file, response).await
             }
             "/api/bot/relay/turn"
             | "/api/bot/relay/snapshot"

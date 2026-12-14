@@ -8,6 +8,7 @@ mod companion;
 mod exports;
 mod gateway;
 mod native;
+mod sessions;
 mod signing;
 mod studio;
 mod update;

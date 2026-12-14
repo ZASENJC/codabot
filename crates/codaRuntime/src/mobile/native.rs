@@ -4,10 +4,10 @@ use crate::{request::RequestSource, turn::TurnError};
 use axum::{body::Body, extract::Request, response::Response};
 use coda_contracts::clientRoutes::{Channel, channel};
 use futures_util::{StreamExt, stream};
-use std::time::Instant;
+use std::{sync::Arc, time::Instant};
 
 impl MobileHost {
-    pub async fn requestNative(&self, req: Request, target: Option<&str>) -> Response {
+    pub async fn requestNative(self: &Arc<Self>, req: Request, target: Option<&str>) -> Response {
         let Some(route) = target.and_then(|_| botRoute(req.method().as_str(), req.uri().path()))
         else {
             return self.dispatchNative(req, target).await;
@@ -21,7 +21,7 @@ impl MobileHost {
         timed(response, route, transport, started)
     }
 
-    async fn dispatchNative(&self, req: Request, target: Option<&str>) -> Response {
+    async fn dispatchNative(self: &Arc<Self>, req: Request, target: Option<&str>) -> Response {
         let path = req.uri().path();
         if !self.activityHost.native
             || path.contains(['%', '\\'])
@@ -31,6 +31,10 @@ impl MobileHost {
             return TurnError::bad("无效的客户端请求").response();
         }
         let allowed = channel(req.method().as_str(), path);
+        // 会话一览在手机宿主里合并两端列表，不经接力，也不进入通用路由。
+        if target.is_none() && allowed == Some(Channel::Local) && super::sessions::handles(path) {
+            return self.sessionsRequest(req).await;
+        }
         if let Some(device) = target {
             if !matches!(
                 allowed,
@@ -43,7 +47,10 @@ impl MobileHost {
                     return TurnError::forbidden("请在前台使用可信设备接力").response();
                 }
                 if path.starts_with("/api/bot/relay/") {
-                    return self.companionRequest(req, device).await.unwrap_or_else(TurnError::response);
+                    return self
+                        .companionRequest(req, device)
+                        .await
+                        .unwrap_or_else(TurnError::response);
                 }
                 match self.signer.prepare(&self.remoteClient, device, req).await {
                     Ok(request) => request,
