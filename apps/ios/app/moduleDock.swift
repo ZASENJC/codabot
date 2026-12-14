@@ -210,7 +210,8 @@ final class ModuleDock: UIView, UITabBarDelegate, UIDragInteractionDelegate, UID
         super.layoutSubviews()
         let safe = bounds.inset(by: safeAreaInsets)
         let width = min(max(0, safe.width - 16), 560)
-        let originY = safe.maxY - Self.height + min(14, safeAreaInsets.bottom)
+        // 底栏下沉到底部安全区内，最多 24pt；无底部安全区的设备不下沉。
+        let originY = safe.maxY - Self.height + min(24, safeAreaInsets.bottom)
         bar.frame = CGRect(x: safe.midX - width / 2, y: originY, width: width, height: Self.height)
         bar.layoutIfNeeded()
         let item = more.frame(in: self).flatMap { $0.isEmpty ? nil : $0 }
