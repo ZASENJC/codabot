@@ -90,6 +90,9 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
     private var listWatchAPI: API?
     private var noticeSync: Task<Void, Never>?
     private var noticeSynced = Date.distantPast
+    /// 只决定界面是否先引导登录；nil 表示尚未读取。绑定与授权仍以宿主为准。
+    private(set) var signedIn: Bool?
+    private var accountRefresh: Task<Void, Never>?
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -137,9 +140,31 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
         // 先读宿主缓存，会话栏第一次打开时就有内容。
         Task { [weak self] in _ = try? await self?.loadSessions(refresh: false) }
         refreshConnection()
+        refreshAccount()
         NotificationCenter.default.addObserver(self, selector: #selector(pauseSync), name: UIApplication.didEnterBackgroundNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(refreshConnection),
                                                name: UIApplication.didBecomeActiveNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(refreshAccount),
+                                               name: UIApplication.didBecomeActiveNotification, object: nil)
+    }
+
+    @objc func refreshAccount() {
+        accountRefresh?.cancel()
+        accountRefresh = Task { [weak self] in
+            guard let status = try? await API().json(.desktopAccountStatus), !Task.isCancelled, let self else { return }
+            let value = status.flag("signedIn")
+            guard value != signedIn else { return }
+            signedIn = value
+            botPage.updateLocation()
+            computerBot?.updateLocation()
+        }
+    }
+
+    /// 未登录时的入口直接进入登录流程，成功后关闭设置页。
+    func signIn(from page: UIViewController) {
+        let settings = SettingsPage(self)
+        settings.signsInOnOpen = true
+        page.sheet(settings)
     }
 
     func splitViewController(_ split: UISplitViewController,
@@ -632,6 +657,7 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
     }
 
     func resetAccount() {
+        signedIn = nil
         Native.invalidate()
         sidebar.sourceChanged()
         botPage.stopWatching()
@@ -641,6 +667,7 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
         switchComputer([:])
         showBot(botPage)
         refreshConnection()
+        refreshAccount()
     }
 }
 
@@ -660,6 +687,7 @@ final class DevicePage: ListPage {
                 return [Section("", [Item("登录 Coda 账号", "使用和电脑相同的账号", symbol: "person.crop.circle") { [weak self] in
                     guard let self else { return }
                     let settings = SettingsPage(root)
+                    settings.signsInOnOpen = true
                     settings.onChange = { [weak self] in self?.reload() }
                     navigationController?.pushViewController(settings, animated: true)
                 }])]

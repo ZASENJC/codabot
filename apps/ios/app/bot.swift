@@ -107,6 +107,12 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
         location.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         navigationItem.titleView = location
         location.enableTouchMenu()
+        // 未登录时标题不弹菜单，轻点直接登录。
+        location.addAction(UIAction { [weak self] _ in
+            guard let self, let root, root.signedIn == false else { return }
+            TouchFeedback.play(.tap)
+            root.signIn(from: self)
+        }, for: .primaryActionTriggered)
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (page: BotPage, _: UITraitCollection) in
             page.updateLocation()
             page.updatePrompt()
@@ -380,16 +386,25 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
             output.foregroundColor = .secondaryLabel
             return output
         }
+        let signedOut = root?.signedIn == false
+        if signedOut { config.subtitle = "未登录 · 轻点登录" }
         config.titleAlignment = .center
         config.titleLineBreakMode = .byTruncatingTail
-        config.image = icon("chevron.down")?.applyingSymbolConfiguration(.init(pointSize: 10))
+        config.image = signedOut ? nil : icon("chevron.down")?.applyingSymbolConfiguration(.init(pointSize: 10))
         config.imagePlacement = .trailing
         config.imagePadding = 6
         config.contentInsets = .zero
         location.configuration = config
         location.accessibilityLabel = config.title
         location.accessibilityValue = config.subtitle
+        location.accessibilityHint = signedOut ? "登录 Coda 账号" : nil
         location.invalidateIntrinsicContentSize()
+        // 未登录时绑定、同步和改执行端都不可用，只保留登录入口。
+        location.showsMenuAsPrimaryAction = !signedOut
+        guard !signedOut else {
+            location.menu = nil
+            return
+        }
         var moves: [UIMenuElement] = []
         if root?.continuity.primaryDevice != nil, !handoffKey.isEmpty {
             let side = local ? "remote" : "local"
@@ -399,14 +414,11 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
                 root?.moveSession(handoffKey, to: side, from: self)
             })
         }
+        // 连接哪台电脑在设置和模块页里切换，设置入口在会话栏，这里只管主工作机与对话同步。
+        let sync = root?.continuity
         location.menu = UIMenu(children: moves + [
-            touchAction(title: "选择接力电脑", image: icon("network")) { [weak self] _ in
-                guard let self, let root else { return }
-                root.selectComputer(from: self) {}
-            },
-            UIMenu(title: root?.continuity.status ?? "对话同步", options: .displayInline, children: syncActions()),
-            touchAction(title: "刷新会话", image: icon("arrow.clockwise")) { [weak self] _ in self?.reload() },
-            touchAction(title: "设置", image: icon("gearshape")) { [weak self] _ in self?.settings() }
+            UIMenu(title: sync?.primaryDevice == nil ? "" : sync?.status ?? "", options: .displayInline, children: syncActions()),
+            touchAction(title: "刷新会话", image: icon("arrow.clockwise")) { [weak self] _ in self?.reload() }
         ])
     }
 
@@ -427,11 +439,16 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
                 })
             }
             if sync.primaryDevice == nil || root.remote != nil {
-                let title = sync.bound ? "重新申请授权" : sync.primaryDevice != nil ? "改绑当前电脑" : "绑定主工作机"
-                rows.append(touchAction(title: title, image: icon("desktopcomputer.and.arrow.down")) { [weak self] _ in
+                // 已连接电脑时直接绑定它，未连接时先选电脑再绑定，不再另设「选择接力电脑」。
+                let name = "「" + root.computer.text("name", "电脑") + "」"
+                let title = sync.bound ? "重新申请授权" : sync.primaryDevice != nil ? "改绑到" + name
+                    : root.remote != nil ? "将" + name + "设为主工作机" : "绑定主工作机"
+                let bind = touchAction(title: title, image: icon("desktopcomputer.and.arrow.down")) { [weak self] _ in
                     guard let self else { return }
                     self.root?.bindBot(from: self)
-                })
+                }
+                if sync.primaryDevice == nil { bind.subtitle = "与电脑同步单聊、群聊和附件" }
+                rows.append(bind)
             }
         }
         if sync.primaryDevice != nil {

@@ -6,6 +6,11 @@ final class SettingsPage: ListPage, SFSafariViewControllerDelegate {
     private var polling: Task<Void, Never>?
     private weak var safari: SFSafariViewController?
     var onChange: (() -> Void)?
+    /// 从未登录入口打开：读取账号状态并显示后直接开始登录。成功后单独打开的设置页连同浏览器一起关闭，从设备列表进入的返回上一页。
+    var signsInOnOpen = false
+    private var closesAfterSignIn = false
+    private var appeared = false
+    private var pendingStatus: Record?
 
     init(_ root: RootTabs) {
         self.root = root
@@ -15,10 +20,28 @@ final class SettingsPage: ListPage, SFSafariViewControllerDelegate {
     required init?(coder: NSCoder) { nil }
     deinit { polling?.cancel() }
 
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        appeared = true
+        beginSignIn()
+    }
+
+    private func beginSignIn() {
+        guard signsInOnOpen, appeared, let status = pendingStatus, presentedViewController == nil else { return }
+        signsInOnOpen = false
+        guard !status.flag("signedIn") else { return }
+        closesAfterSignIn = true
+        login(status)
+    }
+
     private func loadSettings() async throws -> [Section] {
         let api = API()
         let settings = try await api.json(.settingsGet)
         let status = (try? await api.json(.desktopAccountStatus)) ?? [:]
+        if signsInOnOpen {
+            pendingStatus = status
+            beginSignIn()
+        }
         let user = status.object("user")
         var account: [Item] = []
         if status.flag("signedIn") {
@@ -137,7 +160,7 @@ final class SettingsPage: ListPage, SFSafariViewControllerDelegate {
                         }
                         continue
                     case "authenticated":
-                        self?.safari?.dismiss(animated: true)
+                        self?.leaveAfterSignIn()
                         self?.changed()
                         return
                     default: throw ServiceError(outcome.message?.nilIfEmpty ?? "登录已过期，请重试")
@@ -150,6 +173,20 @@ final class SettingsPage: ListPage, SFSafariViewControllerDelegate {
                 } else { self?.showError(error) }
             }
         }
+    }
+
+    private func leaveAfterSignIn() {
+        let browser = safari?.presentingViewController == nil ? nil : safari
+        guard closesAfterSignIn, let navigation = navigationController else {
+            browser?.dismiss(animated: true)
+            return
+        }
+        if navigation.viewControllers.first === self {
+            navigation.presentingViewController?.dismiss(animated: true)
+            return
+        }
+        let back = { [weak navigation] in _ = navigation?.popViewController(animated: true) }
+        if let browser { browser.dismiss(animated: true, completion: back) } else { back() }
     }
 
     func safariViewControllerDidFinish(_ controller: SFSafariViewController) {
