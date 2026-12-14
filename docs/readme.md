@@ -66,6 +66,7 @@
 - [Coda News](./newsDesign.md)：科技 / AI 资讯伴侣模块、`apps/news` 聚合与全局伴随抽屉。
 - [Bot 单聊本地内核](./botLocalKernelsDesign.md)（已合入，跨机待验）。电脑端内核选择、输入框左侧模型菜单、启动与续接、上下文交接、附件与模块授权。
 - [主工作机与对话同步](./botContinuity.md)。按设备绑定，追踪增量合并、附件补传、双向删除和授权恢复。
+- [接力会话一览与远端续聊](./botRelaySessionsDesign.md)（立项，待确认）。会话栏同时列出本机与电脑会话，点电脑会话继承其内核与模型，优化打开与观看延迟。
 - [Coda Bot 原生 iOS 与 Harness 可信接力](./iosNativeDesign.md)（已合入，跨机联验待完成）。手机 Bot、四模块接力、电脑端设备授权与会话控制。
 - [Coda Bot Android 重构（卡牌舞台）](./mobileCodaDesign.md)：Android 卡牌舞台 MVP。
 - [Windows 退出后残留进程（#76）](./windowsQuitLingeringDesign.md)：退出排空限时、MCP 桥接进程随宿主退出与 Job 托管。
