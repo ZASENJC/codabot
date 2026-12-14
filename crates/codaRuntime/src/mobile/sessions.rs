@@ -46,7 +46,14 @@ pub(super) struct Cache {
 
 struct RemoteList {
     peer: String,
+    listed: Listed,
+}
+
+/// 电脑列表的一份快照：会话卡片、会话目录、修订与最近一次校验时间。
+#[derive(Clone, Default)]
+struct Listed {
     bots: Vec<Value>,
+    directory: String,
     revision: String,
     checked: Option<Instant>,
 }
@@ -89,7 +96,7 @@ impl Cache {
             .lock()
             .as_ref()
             .filter(|l| l.peer == peer)
-            .and_then(|l| l.bots.iter().find(|b| b["file"] == file))
+            .and_then(|l| l.listed.bots.iter().find(|b| b["file"] == file))
             .and_then(|b| b["modified"].as_str())
             .unwrap_or_default()
             .to_owned()
@@ -275,24 +282,26 @@ impl MobileHost {
     }
 
     /// 内存里没有时读磁盘缓存，冷启动也能立即显示远端会话。
-    fn cachedList(&self, peer: &str) -> Option<(Vec<Value>, String, Option<Instant>)> {
+    fn cachedList(&self, peer: &str) -> Option<Listed> {
         let cache = &self.companion.cache;
         if let Some(list) = cache.list.lock().as_ref().filter(|l| l.peer == peer) {
-            return Some((list.bots.clone(), list.revision.clone(), list.checked));
+            return Some(list.listed.clone());
         }
         let control = self.controlRoutes.control();
         let files = continuity::storage(control.dataDir()).ok()?;
         let saved: Value =
             serde_json::from_slice(&files.read(&listName(peer), 16 * 1024 * 1024).ok()?).ok()?;
-        let bots = saved["bots"].as_array()?.clone();
-        let revision = saved["revision"].as_str()?.to_owned();
+        let listed = Listed {
+            bots: saved["bots"].as_array()?.clone(),
+            directory: saved["directory"].as_str().unwrap_or_default().to_owned(),
+            revision: saved["revision"].as_str()?.to_owned(),
+            checked: None,
+        };
         *cache.list.lock() = Some(RemoteList {
             peer: peer.into(),
-            bots: bots.clone(),
-            revision: revision.clone(),
-            checked: None,
+            listed: listed.clone(),
         });
-        Some((bots, revision, None))
+        Some(listed)
     }
 
     /// 带上次的修订向电脑校验列表，未变化时电脑只回一个标记。
@@ -300,43 +309,46 @@ impl MobileHost {
         &self,
         peer: &str,
         connection: &Connection<'_>,
-    ) -> Result<(Vec<Value>, String), TurnError> {
-        let since = self.cachedList(peer).map(|(_, revision, _)| revision);
+    ) -> Result<Listed, TurnError> {
+        let since = self.cachedList(peer).map(|listed| listed.revision);
         let response = connection
             .send("/api/bot/relay/list", json!({"since": since}))
             .await?;
         let mut data = readData(response, 16 * 1024 * 1024).await?;
-        let revision = data["revision"]
-            .as_str()
-            .ok_or_else(|| TurnError::busy("主工作机返回的列表无法识别"))?
-            .to_owned();
+        let invalid = || TurnError::busy("主工作机返回的列表无法识别");
+        let revision = data["revision"].as_str().ok_or_else(invalid)?.to_owned();
         let cache = &self.companion.cache;
         if data["unchanged"] == true {
             let mut list = cache.list.lock();
             if let Some(list) = list.as_mut().filter(|l| l.peer == peer) {
-                list.checked = Some(Instant::now());
-                return Ok((list.bots.clone(), revision));
+                list.listed.checked = Some(Instant::now());
+                return Ok(list.listed.clone());
             }
             drop(list);
             return Err(TurnError::busy("会话列表缓存已失效，请重试"));
         }
-        let bots = match data["bots"].take() {
-            Value::Array(bots) => bots,
-            _ => return Err(TurnError::busy("主工作机返回的列表无法识别")),
+        let listed = Listed {
+            bots: match data["bots"].take() {
+                Value::Array(bots) => bots,
+                _ => return Err(invalid()),
+            },
+            directory: data["directory"].as_str().unwrap_or_default().to_owned(),
+            revision,
+            checked: Some(Instant::now()),
         };
         let control = self.controlRoutes.control();
-        let saved = serde_json::to_vec(&json!({"bots": bots, "revision": revision}))
-            .map_err(crate::turnError::turnError)?;
+        let saved = serde_json::to_vec(&json!({
+            "bots": listed.bots, "directory": listed.directory, "revision": listed.revision,
+        }))
+        .map_err(crate::turnError::turnError)?;
         continuity::storage(control.dataDir())?
             .write(&listName(peer), &saved, WriteMode::Atomic, None)
             .map_err(crate::turnError::turnError)?;
         *cache.list.lock() = Some(RemoteList {
             peer: peer.into(),
-            bots: bots.clone(),
-            revision: revision.clone(),
-            checked: Some(Instant::now()),
+            listed: listed.clone(),
         });
-        Ok((bots, revision))
+        Ok(listed)
     }
 
     /// 读出归属记录，并为还没判断过的本机会话补记来源。只读一次，之后从记录取。
@@ -376,39 +388,27 @@ impl MobileHost {
 
     async fn sessionList(self: &Arc<Self>, scope: &str, refresh: bool) -> Result<Value, TurnError> {
         let localBots = self.localBots().await?;
-        let (state, peer, remoteBots, revision) = match self.companionState().await {
-            Remote::Unbound => ("unbound", None, Vec::new(), None),
+        let (state, peer, listed) = match self.companionState().await {
+            Remote::Unbound => ("unbound", None, Listed::default()),
             Remote::Waiting { peer } => {
-                let (bots, revision, _) = self.cachedList(&peer).unwrap_or_default();
-                ("connecting", Some(peer), bots, Some(revision))
+                let listed = self.cachedList(&peer).unwrap_or_default();
+                ("connecting", Some(peer), listed)
             }
             Remote::Ready { peer, connection } => {
-                let cached = self.cachedList(&peer);
-                let fresh = cached
-                    .as_ref()
-                    .and_then(|(_, _, checked)| *checked)
-                    .is_some_and(|at| at.elapsed() < freshFor);
-                if refresh && !fresh {
-                    match self.refreshList(&peer, &connection).await {
-                        Ok((bots, revision)) => ("online", Some(peer), bots, Some(revision)),
-                        Err(e) => {
-                            let (bots, revision, _) = cached.unwrap_or_default();
-                            let state = if matches!(e.status.as_u16(), 401 | 403) {
-                                "connecting"
-                            } else {
-                                "offline"
-                            };
-                            (state, Some(peer), bots, Some(revision))
-                        }
-                    }
+                let cached = self.cachedList(&peer).unwrap_or_default();
+                let fresh = cached.checked.is_some_and(|at| at.elapsed() < freshFor);
+                if fresh {
+                    ("online", Some(peer), cached)
+                } else if !refresh {
+                    ("cached", Some(peer), cached)
                 } else {
-                    let (bots, revision, _) = cached.unwrap_or_default();
-                    (
-                        if fresh { "online" } else { "cached" },
-                        Some(peer),
-                        bots,
-                        Some(revision),
-                    )
+                    match self.refreshList(&peer, &connection).await {
+                        Ok(listed) => ("online", Some(peer), listed),
+                        Err(e) if matches!(e.status.as_u16(), 401 | 403) => {
+                            ("connecting", Some(peer), cached)
+                        }
+                        Err(_) => ("offline", Some(peer), cached),
+                    }
                 }
             }
         };
@@ -416,7 +416,7 @@ impl MobileHost {
             Some(peer) => self.homes(peer, &localBots).await?,
             None => home::Homes::default(),
         };
-        let sessions = merge(&localBots, &remoteBots, &homes, state == "offline", scope);
+        let sessions = merge(&localBots, &listed.bots, &homes, state == "offline", scope);
         if state == "online"
             && let Some(peer) = &peer
         {
@@ -424,7 +424,11 @@ impl MobileHost {
         }
         Ok(json!({
             "sessions": sessions,
-            "remote": {"state": state, "revision": revision.filter(|r| !r.is_empty())},
+            "remote": {
+                "state": state,
+                "revision": Some(listed.revision).filter(|r| !r.is_empty()),
+                "directory": Some(listed.directory).filter(|d| !d.is_empty()),
+            },
         }))
     }
 
@@ -579,7 +583,7 @@ impl MobileHost {
         })?;
         // 对齐后两端的列表都变了，下次列表请求重新校验。
         if let Some(list) = self.companion.cache.list.lock().as_mut() {
-            list.checked = None;
+            list.listed.checked = None;
         }
         Ok(json!({"key": key, "side": side, "synced": synced}))
     }

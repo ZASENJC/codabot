@@ -110,6 +110,8 @@ pub(super) async fn dispatch(
                 return Ok(Out::Data(json!({"revision":revision,"unchanged":true})));
             }
             list["revision"] = json!(revision);
+            // 与 botState 相同的会话目录，手机打开远端会话时不必再单独请求。
+            list["directory"] = json!(control.bots);
             Ok(Out::Data(list))
         }
         Op::BotKernel => {
@@ -238,7 +240,7 @@ fn page(value: &mut Value, input: &Value, kernel: &str) -> Result<(), Fail> {
     };
     let tail = tail
         .as_u64()
-        .filter(|n| (1..=200).contains(n))
+        .filter(|n| (1..=5000).contains(n))
         .ok_or_else(bad)? as usize;
     let before = match input.get("before") {
         None => None,
@@ -362,7 +364,7 @@ mod tests {
         assert_eq!(beyond["kernelModel"], "gemini-b");
         for input in [
             json!({"tail":0}),
-            json!({"tail":201}),
+            json!({"tail":5001}),
             json!({"tail":"2"}),
             json!({"tail":2,"before":-1}),
         ] {

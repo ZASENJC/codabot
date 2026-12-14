@@ -89,9 +89,9 @@ flowchart TB
 
 ```mermaid
 flowchart LR
-  page["UIKit 对话页"] -->|本机执行| local["手机 Bot"]
-  page -->|切换前对齐| prepare["prepareHandoff"]
-  prepare -->|电脑执行| host["电脑 Bot"]
+  list["会话一览 sessions.rs"] -->|按执行端打开| page["UIKit 对话页"]
+  page -->|本机会话| local["手机 Bot"]
+  page -->|远端会话透传| host["电脑 Bot"]
   local --> phoneHistory["手机历史"]
   host --> hostHistory["电脑历史"]
   phoneHistory <--> merge["签名同步与增量合并"]

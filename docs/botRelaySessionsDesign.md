@@ -56,7 +56,7 @@
 | 入口 | 通道 | 内容 |
 | --- | --- | --- |
 | `POST /api/bot/relay/list` | 签名（trusted） | 电脑角色与群聊列表（与电脑本机的列表相同），单聊另带 `kernel`，整份附 `revision`。请求带上次的 `since` 且未变化时只回 `{revision, unchanged: true}` |
-| `POST /api/bot/relay/snapshot` | 签名（trusted） | 现有快照增加 `tail`（1–200）与 `before`。带 `tail` 时只返回 `before` 之前的最后若干条消息，附 `offset`、`total`、当前 `kernel` 和该内核最近回复的 `kernelModel` |
+| `POST /api/bot/relay/snapshot` | 签名（trusted） | 现有快照增加 `tail`（1–5000）与 `before`。手机先取最后 40 条显示，再用一次 `before` 请求补齐更早的历史。带 `tail` 时只返回 `before` 之前的最后若干条消息，附 `offset`、`total`、当前 `kernel` 和该内核最近回复的 `kernelModel` |
 | `POST /api/bot/relay/kernel` | 签名（trusted） | 写回某个单聊的内核选择，与电脑本机共用占用检查 |
 | `POST /api/bot/kernel` | 电脑本机（desktop） | 桌面内核选择改为按会话写入。整份设置保存不再携带内核表，避免旧快照覆盖手机写回的选择 |
 | `POST /api/bot/relay/events` | 签名（trusted，长连接） | 指定会话的回合增量（按序号），以及全部会话的变化通知。持续检查撤销与账号 |

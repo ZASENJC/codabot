@@ -654,7 +654,11 @@ pub(crate) async fn synchronize(
                 }
                 // 只有一端有的会话复制到另一端后，记下它最早来自哪一端，供会话一览判断执行端。
                 if version.is_some() && p.is_none() != d.is_none() {
-                    let side = if p.is_some() { home::local } else { home::remote };
+                    let side = if p.is_some() {
+                        home::local
+                    } else {
+                        home::remote
+                    };
                     created.push((key.clone(), side));
                 }
                 if let Some(version) = version {

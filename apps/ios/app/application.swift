@@ -76,7 +76,14 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
     let continuity = BotContinuity()
     private var connectionRefresh: Task<Void, Never>?
     private var openingModule: Task<Void, Never>?
-    private var handoff: Task<Void, Never>?
+    /// 会话一览由 Rust 宿主合并本机与主工作机的会话，这里只保存最近一次结果用于立即显示。
+    private var sessionRows: [Record] = []
+    private var remoteState: Record = [:]
+    private weak var columnList: SessionCards?
+    private weak var floatingList: SessionCards?
+    private var columnBound: Bool?
+    private var remotePortraits: BotPortraits?
+    private var portraitsAPI: API?
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -97,7 +104,6 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
                 split.preferredPrimaryColumnWidthFraction = 0.32
                 if i == 0 {
                     split.displayModeButtonVisibility = .never
-                    split.setViewController(sessionColumn(botPage), for: .primary)
                     split.setViewController(nav, for: .secondary)
                 } else {
                     split.setViewController(nav, for: .primary)
@@ -105,6 +111,7 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
                 return split
             }
         }
+        syncSessionColumn()
         dock.frame = view.bounds
         dock.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         dock.presenter = self
@@ -117,7 +124,11 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
         continuity.changed = { [weak self] merged, all in
             self?.botPage.syncChanged(merged, refreshAll: all)
             self?.computerBot?.syncChanged(merged, refreshAll: all)
+            self?.syncSessionColumn()
+            self?.reloadSessions()
         }
+        // 先读宿主缓存，会话栏第一次打开时就有内容。
+        Task { [weak self] in _ = try? await self?.loadSessions(refresh: false) }
         refreshConnection()
         NotificationCenter.default.addObserver(self, selector: #selector(pauseSync), name: UIApplication.didEnterBackgroundNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(refreshConnection),
@@ -143,37 +154,202 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
 
     func openSessions() { sidebar.open() }
 
-    private func sessionColumn(_ page: BotPage) -> UINavigationController {
-        let panel = page.sessionPanel(column: true)
-        panel.perform = { [weak self, weak page] destination in
-            if let page { self?.routeSession(destination, from: page) }
-        }
+    private func sessionColumn() -> UINavigationController {
+        let panel = sessionPanel(column: true)
+        panel.perform = { [weak self] destination in self?.routeSession(destination) }
         let navigation = UINavigationController(rootViewController: panel)
         navigation.setNavigationBarHidden(true, animated: false)
         return navigation
     }
 
-    func routeSession(_ destination: SessionDestination, from page: BotPage) {
-        guard sessionOwner === page, presentedViewController == nil else { return }
-        if case .settings = destination { sheet(SettingsPage(self)); return }
-        chooseModule(.bot)
-        columns.first?.show(.secondary)
-        page.openSession(destination)
+    /// 绑定状态变化时重建 iPad 左栏，筛选只在绑定主工作机后出现。
+    private func syncSessionColumn() {
+        guard let split = columns.first else { return }
+        let bound = continuity.primaryDevice != nil
+        guard bound != columnBound else { return }
+        columnBound = bound
+        split.setViewController(sessionColumn(), for: .primary)
+    }
+
+    // MARK: 会话一览
+
+    private var scopeKey: String { "botSessionScope." + (continuity.primaryDevice ?? "") }
+    /// 「全部 · 本机 · 远端」按主工作机记住。未绑定时只有本机会话。
+    var sessionScope: String {
+        get { continuity.primaryDevice == nil ? "all" : UserDefaults.standard.string(forKey: scopeKey) ?? "all" }
+        set { UserDefaults.standard.set(newValue, forKey: scopeKey) }
+    }
+    private var computerName: String { computer.text("name", "电脑") }
+    private var currentSession: String {
+        guard let owner = sessionOwner, !owner.handoffKey.isEmpty else { return "" }
+        return (owner === botPage ? "local:" : "remote:") + owner.handoffKey
+    }
+    private var sessionSubtitle: String {
+        guard continuity.primaryDevice != nil else { return "本机" }
+        switch remoteState.text("state") {
+        case "offline": return computerName + "离线"
+        case "connecting", "unbound": return "正在连接" + computerName
+        default: return "本机与" + computerName
+        }
+    }
+
+    private func fetchSessions(scope: String, refresh: Bool) async throws -> Record {
+        let api = API()
+        var query = ["scope": scope]
+        if refresh { query["refresh"] = "1" }
+        let result = try await api.json(.botSessions, query: query)
+        try api.validate()
+        return result
+    }
+
+    /// 不带 refresh 时宿主立即用缓存返回；带上时向电脑校验列表修订，30 秒内校验过则不再请求。
+    @discardableResult
+    func loadSessions(refresh: Bool) async throws -> [Record] {
+        let result = try await fetchSessions(scope: sessionScope, refresh: refresh)
+        sessionRows = result.rows("sessions")
+        remoteState = result.object("remote")
+        if let api = remote, api.device == continuity.primaryDevice {
+            if portraitsAPI != api {
+                remotePortraits = BotPortraits(api: api)
+                portraitsAPI = api
+            }
+            remotePortraits?.update(directory: remoteState.text("directory"),
+                                    bots: sessionRows.filter { $0.text("side") == "remote" })
+        } else {
+            remotePortraits = nil
+            portraitsAPI = nil
+        }
+        return sessionRows
+    }
+
+    func sessionPanel(column: Bool) -> SessionPanel {
+        let bound = continuity.primaryDevice != nil
+        let panel = SessionPanel(column: column, location: sessionSubtitle, scope: bound ? sessionScope : nil)
+        let list = panel.cards
+        list.portraits = botPage.portraits
+        list.remotePortraits = remotePortraits
+        list.choose = { [weak panel] destination in panel?.perform?(destination) }
+        if column { columnList = list } else { floatingList = list }
+        list.sections = list.entries(sessionRows, current: currentSession, computer: computerName)
+        list.source = { [weak self, weak list] in
+            guard let self, let list else { return [] }
+            if sessionRows.isEmpty, (try? await loadSessions(refresh: false)) != nil, list.sections.isEmpty {
+                list.sections = list.entries(sessionRows, current: currentSession, computer: computerName)
+                list.tableView.backgroundView = nil
+            }
+            try await loadSessions(refresh: true)
+            try Task.checkCancellation()
+            list.remotePortraits = remotePortraits
+            return list.entries(sessionRows, current: currentSession, computer: computerName)
+        }
+        panel.scopeChanged = { [weak self] scope in
+            guard let self else { return }
+            sessionScope = scope
+            reloadSessions()
+        }
+        return panel
+    }
+
+    func reloadSessions() {
+        columnList?.reload()
+        floatingList?.reload()
+    }
+
+    /// 只更新选中标记，不重新请求。
+    func markCurrentSession() {
+        for list in [columnList, floatingList].compactMap({ $0 }) where list.isViewLoaded {
+            list.sections = list.entries(sessionRows, current: currentSession, computer: computerName)
+        }
+    }
+
+    func routeSession(_ destination: SessionDestination) {
+        guard presentedViewController == nil else { return }
+        switch destination {
+        case .settings:
+            sheet(SettingsPage(self))
+        case .create:
+            // 新建会话的执行端取当前筛选，「全部」时归本机。
+            let page: BotPage
+            if sessionScope == "remote" {
+                do { page = try remotePage() } catch { showError(error); return }
+            } else { page = botPage }
+            chooseModule(.bot)
+            if sessionOwner !== page { showBot(page) }
+            page.openSession(.create)
+        case .conversation(let file):
+            chooseModule(.bot)
+            if sessionOwner !== botPage { showBot(botPage) }
+            botPage.open(file: file)
+        case .remote(let file):
+            let page: BotPage
+            do { page = try remotePage() } catch {
+                showError(error)
+                if continuity.primaryDevice != nil && remote == nil { resumePrimary(from: self) }
+                return
+            }
+            chooseModule(.bot)
+            if sessionOwner !== page { showBot(page) }
+            let card = sessionRows.first { $0.text("side") == "remote" && $0.text("file") == file }
+            page.open(file: file, card: card, directory: remoteState.text("directory").nilIfEmpty)
+        }
+    }
+
+    /// 远端会话只由主工作机执行。连上主工作机后才创建对应的对话页。
+    private func remotePage() throws -> BotPage {
+        guard let primary = continuity.primaryDevice else { throw ServiceError("请先绑定主工作机") }
+        guard let api = remote, api.device == primary else {
+            throw ServiceError("主工作机未连接，可在本机继续或稍后再试")
+        }
+        if let computerBot, computerBot.api == api { return computerBot }
+        computerBot?.stopWatching()
+        let page = BotPage(root: self, api: api)
+        computerBot = page
+        return page
+    }
+
+    /// 改执行端：宿主先单独对齐这段对话，再在另一端打开。草稿不跨端，切换前需先发送或清空。
+    func moveSession(_ key: String, to side: String, from page: BotPage) {
+        guard !key.isEmpty, sessionOwner === page else { return }
+        guard page.canHandoff else {
+            page.showError(ServiceError("请等当前回复或附件处理结束再切换"))
+            return
+        }
+        guard !page.hasComposerDraft else {
+            page.showError(ServiceError("请先发送或清空输入框里的内容再切换"))
+            return
+        }
+        let original = page.conversationContext
+        page.performTask { [weak self, weak page] in
+            guard let self else { return }
+            let destination: BotPage
+            if side == "remote" { destination = try remotePage() } else { destination = botPage }
+            _ = try await API().json(.botSessionLocation, ["key": key, "side": side])
+            let rows = try await fetchSessions(scope: "all", refresh: true).rows("sessions")
+            guard let page, page.conversationContext == original, sessionOwner === page else { return }
+            guard let target = rows.first(where: { $0.text("key") == key && $0.text("side") == side }) else {
+                throw ServiceError(side == "remote" ? "电脑上还没有这段对话" : "手机上还没有这段对话")
+            }
+            TouchFeedback.play(.success, from: page)
+            showBot(destination)
+            if side == "remote" {
+                destination.open(file: target.text("file"), card: target,
+                                 directory: remoteState.text("directory").nilIfEmpty)
+            } else {
+                destination.open(file: target.text("file"))
+            }
+            reloadSessions()
+        }
     }
 
     private func showBot(_ page: BotPage) {
-        if sessionOwner !== page { sidebar.sourceChanged() }
         sessionOwner = page
         pages[0].setViewControllers([page], animated: false)
-        if let split = columns.first {
-            split.setViewController(sessionColumn(page), for: .primary)
-            split.show(.secondary)
-        }
+        columns.first?.show(.secondary)
         page.updateLocation()
+        markCurrentSession()
     }
 
     @objc private func pauseSync() {
-        handoff?.cancel()
         connectionRefresh?.cancel()
         continuity.stop()
     }
@@ -264,6 +440,7 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
             computerBot?.updateLocation()
             continuity.connect(remote, status: status)
         }
+        syncSessionColumn()
     }
 
     private func display() {
@@ -302,7 +479,6 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
     }
 
     private func chooseModule(_ product: ClientProduct) {
-        handoff?.cancel()
         openingModule?.cancel()
         guard let index = ClientProduct.allCases.firstIndex(of: product) else { return }
         if product == .bot { selectedIndex = index; return }
@@ -358,7 +534,6 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
     }
 
     func switchComputer(_ device: Record, fromRefresh: Bool = false) {
-        handoff?.cancel()
         openingModule?.cancel()
         Native.disconnect()
         computer = device.text("kind") == "relay" ? device : [:]
@@ -373,50 +548,17 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
         for nav in pages.dropFirst() { nav.setViewControllers([UIViewController()], animated: false) }
         for split in columns.dropFirst() { split.setViewController(nil, for: .secondary) }
         botPage.updateLocation()
-    }
-
-    func switchBot() {
-        handoff?.cancel()
-        guard let source = pages[0].viewControllers.first as? BotPage else { return }
-        let returning = source !== botPage
-        let destination: BotPage
-        if returning {
-            destination = botPage
-        } else {
-            guard let api = remote else {
-                selectComputer(from: self) { [weak self] in self?.switchBot() }
-                return
-            }
-            if computerBot == nil { computerBot = BotPage(root: self, api: api) }
-            guard let computerBot else { return }
-            destination = computerBot
-        }
-        let key = source.handoffKey
-        guard continuity.bound, !key.isEmpty else { showBot(destination); return }
-        let original = source.conversationContext
-        handoff = source.performTask { [weak self, weak source, weak destination] in
-            guard let self, let source, let destination else { return }
-            guard source.canHandoff else { throw ServiceError("请等当前回复或附件处理结束再切换") }
-            do {
-                try await continuity.prepareHandoff(key)
-                try Task.checkCancellation()
-            } catch BotContinuity.HandoffUnavailable.offline where returning {
-                // 只接受同账号设备目录明确标记的离线，权限、冲突和待办错误不能转为本机接续。
-                try Task.checkCancellation()
-            }
-            guard source.conversationContext == original, source.canHandoff, selectedIndex == 0,
-                  pages[0].viewControllers.first === source else { return }
-            try await destination.selectPeer(key)
-            guard !Task.isCancelled, source.conversationContext == original, source.canHandoff,
-                  selectedIndex == 0, pages[0].viewControllers.first === source else { return }
-            showBot(destination)
-        }
+        syncSessionColumn()
+        reloadSessions()
     }
 
     func resetAccount() {
         Native.invalidate()
+        sidebar.sourceChanged()
         botPage.stopWatching()
         botPage = BotPage(root: self, api: API())
+        sessionRows = []
+        remoteState = [:]
         switchComputer([:])
         showBot(botPage)
         refreshConnection()

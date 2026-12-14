@@ -52,8 +52,13 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
     private let kernels = [("codacli", "Coda", "sparkles"), ("codex", "Codex", "terminal"),
                            ("codexCoda", "Codex · Coda 模型", "point.3.connected.trianglepath.dotted"), ("agy", "Antigravity", "orbit")]
     private var kernelKey: String { "botLocalKernel." + (api.device ?? "") + "." + currentFile }
+    /// 远端单聊的内核与原生模型以电脑为准，随会话一览和快照下发，手机不另存。
+    private var remoteKernel: [String: String] = [:]
+    private var inheritedModel: [String: String] = [:]
+    /// 远端单聊已取到的完整历史，轮询时只取尾部再按序号接上。
+    private var remoteMessages: [String: [Record]] = [:]
     private var kernel: String {
-        guard api.device != nil, !room, let id = UserDefaults.standard.string(forKey: kernelKey),
+        guard api.device != nil, !room, let id = remoteKernel[currentFile],
               kernels.contains(where: { $0.0 == id }) else { return "codacli" }
         return id
     }
@@ -68,8 +73,8 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
     private var posting = false
     private var removing = false
     private var removalContext: UUID?
-    private weak var sidebarList: ListPage?
     private var room: Bool { current["members"] is [String] }
+    var hasComposerDraft: Bool { !field.text.isEmpty || !files.isEmpty }
     var currentFile: String { current.text("file") }
     override var allowAppend: Bool { room && !posting }
     override var hasInput: Bool { !removing && !posting && !importing && dictation == nil && (!field.text.trimmed.isEmpty || !files.isEmpty) }
@@ -192,23 +197,6 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
             && dictation == nil && presentedViewController == nil
     }
 
-    /// 对端文件名可能不同，只按宿主的默认角色标记或稳定工作区标识接续。
-    func selectPeer(_ key: String) async throws {
-        let state = try await api.json(.botState)
-        let list = try await api.json(.botList).rows("bots")
-        try api.validate()
-        let matching = list.filter { identity($0) == key }
-        guard !key.isEmpty, matching.count == 1, let target = matching.first,
-              !state.text("directory").isEmpty else {
-            throw ServiceError("另一端还没有这段对话，已保留当前角色和草稿")
-        }
-        loadViewIfNeeded()
-        restoring?.cancel()
-        directory = state.text("directory")
-        bots = list
-        select(target)
-    }
-
     override func textViewDidEndEditing(_ textView: UITextView) {
         super.textViewDidEndEditing(textView)
         if syncPending { syncChanged([]) }
@@ -224,7 +212,7 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
         guard syncPending, !removing, !busy, !posting, !importing, queued.isEmpty, dictation == nil,
               attachmentPicker == nil, presentedViewController == nil, !field.isFirstResponder else { return }
         syncPending = false
-        sidebarList?.reload()
+        root?.reloadSessions()
         reload(fromSync: true)
     }
 
@@ -237,14 +225,23 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
         button.accessibilityValue = selected.1
         button.menu = UIMenu(title: "主工作机内核", children: kernels.map { entry in
             UIAction(title: entry.1, image: icon(entry.2), state: selected.0 == entry.0 ? .on : .off) { [weak self] _ in
-                guard let self, generation == context, kernelKey == key, !busy, !posting, !room, !importing, attachmentPicker == nil, presentedViewController == nil else { return }
-                if entry.0 != "codacli", root?.continuity.ready != true {
-                    root?.bindBot(from: self)
+                guard let self, generation == context, kernelKey == key, !busy, !posting, !room, !importing,
+                      attachmentPicker == nil, presentedViewController == nil, entry.0 != kernel else { return }
+                guard root?.continuity.signedChannel(for: api) == true else {
+                    if root?.continuity.bound == true { showError(ServiceError("正在连接主工作机，请稍后再切换内核")) }
+                    else { root?.bindBot(from: self) }
                     return
                 }
                 TouchFeedback.play(.selection)
-                UserDefaults.standard.set(entry.0, forKey: key)
-                updateLocation()
+                // 写回电脑，两端看到同一个内核；电脑仍在回复时会拒绝切换。
+                let file = currentFile, api = api
+                performTask { [weak self] in
+                    let result = try await api.json(.botRelayKernel, ["sessionFile": file, "kernel": entry.0])
+                    guard let self, generation == context, currentFile == file else { return }
+                    remoteKernel[file] = result.text("kernel", entry.0)
+                    updateLocation()
+                    root?.reloadSessions()
+                }
             }
         })
         showModelName()
@@ -257,8 +254,12 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
         } else if native {
             let menu = nativeMenu[menuKey] ?? NativeMenu()
             let level = menu.levels.first { $0.key == menu.effort }?.name
-            let title = menu.title + (level.map { " · " + $0 } ?? "")
-            showModel(menu.selected?.name ?? "", title: title, symbol: menu.model == "ask" ? "questionmark" : nil)
+            // 未另选模型时显示电脑上这段对话最近用的原生模型。
+            let inherited = menu.model.isEmpty ? inheritedModel[currentFile].map { id in
+                menu.catalog?.models.first { $0.key == id }?.name ?? id
+            } : nil
+            let title = (inherited ?? menu.title) + (level.map { " · " + $0 } ?? "")
+            showModel(menu.selected?.name ?? inherited ?? "", title: title, symbol: menu.model == "ask" ? "questionmark" : nil)
             modelButton.accessibilityLabel = "原生模型，" + title
         } else {
             showModel(modelId)
@@ -374,8 +375,16 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
         location.accessibilityLabel = config.title
         location.accessibilityValue = config.subtitle
         location.invalidateIntrinsicContentSize()
-        location.menu = UIMenu(children: [
-            touchAction(.selection, title: local ? "切换到电脑 Bot" : "回到手机 Bot", image: icon(local ? "desktopcomputer" : "iphone")) { [weak self] _ in self?.root?.switchBot() },
+        var moves: [UIMenuElement] = []
+        if root?.continuity.primaryDevice != nil, !handoffKey.isEmpty {
+            let side = local ? "remote" : "local"
+            moves.append(touchAction(.selection, title: local ? "改到远端继续" : "改到本机继续",
+                                     image: icon(local ? "desktopcomputer" : "iphone")) { [weak self] _ in
+                guard let self else { return }
+                root?.moveSession(handoffKey, to: side, from: self)
+            })
+        }
+        location.menu = UIMenu(children: moves + [
             touchAction(title: "选择接力电脑", image: icon("network")) { [weak self] _ in
                 guard let self, let root else { return }
                 root.selectComputer(from: self) {}
@@ -446,7 +455,7 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
                 avatar = bot.text("avatar", "codaAvatar")
                 updatePrompt()
                 updateLocation()
-                sidebarList?.reload()
+                root?.reloadSessions()
                 if refreshCurrent && viewIfLoaded?.window != nil { observe() }
                 refreshCurrent = false
                 return
@@ -464,7 +473,8 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
         liveTask?.cancel()
         generation = UUID()
         current = bot
-        sidebarList?.reload()
+        remoteMessages[bot.text("file")] = nil
+        root?.markCurrentSession()
         updatePrompt()
         latestSequence = 0
         roomMembers = []
@@ -501,19 +511,37 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
         let target = ClientSession(directory: directory, sessionFile: file)
         let params = ["directory": target.directory, "sessionFile": target.sessionFile]
         let connection = root?.continuity, group = room
-        func snapshot() async throws -> (Record, Bool?) {
+        let signed = !group && connection?.signedChannel(for: api) == true
+        let empty = lines.isEmpty
+        /// `known` 是已取到的完整历史，远端会话每次只取尾部再接上。
+        func snapshot(_ known: [Record]) async throws -> (Record, Bool?) {
             let channel = group ? nil : connection?.signedChannel(for: api)
-            if channel == true { return (try await api.json(.botRelaySnapshot, ["sessionFile": file]), true) }
+            if channel == true { return (try await BotPage.remoteTail(api, file: file, known: known), true) }
             return (try await api.json(.agentGet, query: params), channel)
         }
         liveTask = Task { [weak self] in
             do {
-                let (session, channel) = try await snapshot()
+                // 远端会话先显示宿主缓存（预取或上次打开的尾部），再取最新的。
+                if signed && empty, let cached = try? await API().json(.botSessionCached, ["file": file]),
+                   var preview = cached["snapshot"] as? Record, self?.generation == token, self?.lines.isEmpty == true {
+                    preview["running"] = false
+                    self?.applyHistory(preview)
+                }
+                let first = try await snapshot(self?.remoteMessages[file] ?? [])
+                var session = first.0
+                let channel = first.1
                 guard self?.generation == token else { return }
                 if session.flag("running"), let channel, self?.turnChannel[file] == nil {
                     self?.turnChannel[file] = channel
                 }
                 self?.applyHistory(session)
+                // 第一次打开长对话时只有最后一页，再用一次请求补齐更早的历史。
+                if channel == true, session.number("offset") > 0 {
+                    session = try await BotPage.earlier(api, file: file, session: session)
+                    guard self?.generation == token else { return }
+                    self?.applyHistory(session)
+                }
+                if channel == true { self?.remoteMessages[file] = session.rows("messages") }
                 if self?.room == true {
                     while !Task.isCancelled && self != nil {
                         var query = ["sessionFile": file]
@@ -527,11 +555,18 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
                 } else {
                     while self?.busy == true && self?.queued[file] == nil {
                         try await Task.sleep(for: .seconds(2))
-                        let (latest, route) = try await snapshot()
+                        let next = try await snapshot(self?.remoteMessages[file] ?? [])
+                        var latest = next.0
+                        let route = next.1
                         guard self?.generation == token else { return }
+                        if route == true, latest.number("offset") > 0 {
+                            latest = try await BotPage.earlier(api, file: file, session: latest)
+                            guard self?.generation == token else { return }
+                        }
                         if latest.flag("running"), let route, self?.turnChannel[file] == nil {
                             self?.turnChannel[file] = route
                         }
+                        if route == true { self?.remoteMessages[file] = latest.rows("messages") }
                         self?.applyHistory(latest)
                     }
                 }
@@ -540,6 +575,35 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
                 if self?.generation == token { self?.setStatus(error.localizedDescription + " · 点顶部刷新") }
             }
         }
+    }
+
+    /// 远端单聊只取最后 40 条。已取到的完整历史够长时按序号接上，否则留给 `earlier` 补齐。
+    private static func remoteTail(_ api: API, file: String, known: [Record]) async throws -> Record {
+        var session = try await api.json(.botRelaySnapshot, ["sessionFile": file, "tail": 40])
+        let offset = session.number("offset")
+        if offset > 0 && known.count >= offset {
+            session["messages"] = Array(known.prefix(offset)) + session.rows("messages")
+            session["offset"] = 0
+        }
+        return session
+    }
+
+    /// 补齐 `offset` 之前的全部历史，单页上限 5000 条。
+    private static func earlier(_ api: API, file: String, session: Record) async throws -> Record {
+        var older: [Record] = []
+        var end = session.number("offset")
+        while end > 0 {
+            let page = try await api.json(.botRelaySnapshot, ["sessionFile": file, "tail": min(end, 5000), "before": end])
+            let start = page.number("offset")
+            let rows = page.rows("messages")
+            guard !rows.isEmpty, start < end else { break }
+            older = rows + older
+            end = start
+        }
+        var full = session
+        full["messages"] = older + session.rows("messages")
+        full["offset"] = end
+        return full
     }
 
     private func updatePrompt() {
@@ -588,6 +652,12 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
 
     private func applyHistory(_ session: Record) {
         let initial = lines.isEmpty
+        if api.device != nil, !room {
+            let kernelChanged = session.text("kernel").nilIfEmpty.map { $0 != remoteKernel[currentFile] } ?? false
+            if let id = session.text("kernel").nilIfEmpty { remoteKernel[currentFile] = id }
+            if let model = session.text("kernelModel").nilIfEmpty { inheritedModel[currentFile] = model }
+            if kernelChanged { updateLocation() }
+        }
         let history = session.rows("messages")
         lines = Line.history(history, portraits: portraits?.byMember ?? [:])
         latestSequence = history.map { $0.object("groupMessage").number("seq") }.max() ?? 0
@@ -655,33 +725,37 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
         render()
     }
 
-    func sessionPanel(column: Bool) -> SessionPanel {
-        let name = api.device == nil ? "本机" : root?.computer.text("name", "电脑") ?? "电脑"
-        let panel = SessionPanel(column: column, location: name)
-        let list = panel.cards
-        list.portraits = portraits
-        if column { sidebarList = list }
-        let choose: (String) -> Void = { [weak panel] file in panel?.perform?(.conversation(file)) }
-        list.sections = list.entries(bots, current: currentFile, choose: choose)
-        list.source = { [weak self, weak list] in
-            guard let self, let list else { return [] }
-            let latest = try await api.json(.botList).rows("bots")
-            try Task.checkCancellation()
-            try api.validate()
-            bots = latest
-            return list.entries(latest, current: currentFile, choose: choose)
-        }
-        return panel
-    }
-
     func openSession(_ destination: SessionDestination) {
         guard (try? api.validate()) != nil else { return }
         switch destination {
         case .create: create()
         case .settings: settings()
-        case .conversation(let file):
-            guard file != currentFile, let bot = bots.first(where: { $0.text("file") == file }) else { return }
+        case .conversation(let file), .remote(let file): open(file: file)
+        }
+    }
+
+    /// 会话栏点卡片直达。远端会话沿用一览带来的卡片、内核和会话目录，不等完整列表；
+    /// 选中后再在后台补齐列表，供群聊成员和头像使用。
+    func open(file: String, card: Record? = nil, directory folder: String? = nil) {
+        loadViewIfNeeded()
+        guard (try? api.validate()) != nil else { return }
+        if let card, api.device != nil {
+            if let kernel = card.text("kernel").nilIfEmpty { remoteKernel[file] = kernel }
+            if let folder, !folder.isEmpty { directory = folder }
+        }
+        if file == currentFile {
+            if card != nil { observe() }
+            return
+        }
+        if let bot = bots.first(where: { $0.text("file") == file }) {
             select(bot)
+        } else if var bot = card, !directory.isEmpty {
+            ["key", "side", "localFile", "remoteFile", "offline", "kernel"].forEach { bot.removeValue(forKey: $0) }
+            bots.append(bot)
+            select(bot)
+            reload(file: file, fromSync: true)
+        } else {
+            reload(file: file)
         }
     }
 
@@ -840,8 +914,9 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
         guard token == generation, file == currentFile else { return }
         TouchFeedback.play(.success, from: self)
         liveTask?.cancel()
+        remoteMessages[file] = nil
         applyHistory(session)
-        sidebarList?.reload()
+        root?.reloadSessions()
         if room { observe() }
     }
 
@@ -907,9 +982,10 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
         draft.removeValue(forKey: file)
         nativeMenu = nativeMenu.filter { !$0.key.hasPrefix("botLocalKernel." + (api.device ?? "") + "." + file + ".") }
         root?.continuity.afterTurn()
-        guard token == generation && file == currentFile else { sidebarList?.reload(); return }
+        remoteKernel[file] = nil
+        remoteMessages[file] = nil
+        guard token == generation && file == currentFile else { root?.reloadSessions(); return }
         TouchFeedback.play(.success, from: self)
-        UserDefaults.standard.removeObject(forKey: kernelKey)
         generation = UUID()
         current = [:]
         canWrite = false

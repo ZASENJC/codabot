@@ -157,51 +157,6 @@ final class BotContinuity {
         return try await job.value
     }
 
-    enum HandoffUnavailable: LocalizedError {
-        case offline
-        var errorDescription: String? { "主工作机离线，可继续本机对话，恢复连接后再同步" }
-    }
-
-    private func isOffline(_ connection: API) async -> Bool {
-        guard let id = connection.device, bound,
-              let status = try? await API().json(.connectionDevices), status.flag("signedIn"),
-              let host = status.rows("devices").first(where: { $0.text("deviceId") == id }),
-              host.flag("enabled"), host["online"] as? Bool == false,
-              api == connection, bound, !Task.isCancelled else { return false }
-        return true
-    }
-
-    func prepareHandoff(_ key: String) async throws {
-        guard let api, bound else { throw ServiceError("请先绑定主工作机") }
-        func checkConflict(_ result: ClientBotSync) throws {
-            if result.conflicts > 0 && result.changedKeys.contains(key) {
-                throw ServiceError("已保留冲突副本，请先在会话列表中确认要接续哪一份", status: 409)
-            }
-        }
-        let result: ClientBotSync
-        do {
-            // 在途的索引可能早于刚刚完成的发送。等它退出后至少再读一次新索引。
-            if let ongoing = merging {
-                let prior = transfer
-                let previous = try await ongoing.value
-                try api.validate()
-                try checkConflict(previous)
-                if transfer == prior { merging = nil }
-            }
-            guard ready, self.api == api else { throw ServiceError("主工作机连接尚未就绪") }
-            result = try await synchronize(api)
-        } catch let error as ServiceError {
-            if [0, 502, 503, 504].contains(error.status), await isOffline(api) { throw HandoffUnavailable.offline }
-            throw error
-        }
-        try api.validate()
-        guard self.api == api && ready else { throw CancellationError() }
-        guard !result.pendingKeys.contains(key) else {
-            throw ServiceError("此对话尚未同步，请等待两端的回复或附件处理完成")
-        }
-        try checkConflict(result)
-    }
-
     private func run(_ connection: API, bind: Bool, presenter: UIViewController?) {
         let token = UUID()
         version = token
