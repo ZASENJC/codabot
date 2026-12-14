@@ -14,6 +14,10 @@ use axum::{
 use coda_core::{desktopAccount::DesktopAccountSnapshot, storage::WriteMode};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
+use std::{
+    sync::atomic::{AtomicU32, AtomicU64, Ordering},
+    time::Instant,
+};
 
 #[derive(Default)]
 pub(super) struct Companion {
@@ -42,6 +46,8 @@ struct Connection<'a> {
     target: &'a str,
     account: DesktopAccountSnapshot,
     ticket: String,
+    trips: AtomicU32,
+    received: AtomicU64,
 }
 
 impl Connection<'_> {
@@ -134,6 +140,9 @@ impl Link for Connection<'_> {
         let bytes = to_bytes(response.into_body(), 128 * 1024 * 1024)
             .await
             .map_err(|_| changed())?;
+        self.trips.fetch_add(1, Ordering::Relaxed);
+        self.received
+            .fetch_add(bytes.len() as u64, Ordering::Relaxed);
         Ok(bytes.to_vec())
     }
 }
@@ -175,6 +184,8 @@ impl MobileHost {
             target,
             account,
             ticket: String::new(),
+            trips: AtomicU32::new(0),
+            received: AtomicU64::new(0),
         };
         let _pairGuard = if path == "/api/bot/relay/pair" {
             Some(self.companion.pairing.lock().await)
@@ -257,14 +268,24 @@ impl MobileHost {
                     .syncing
                     .try_lock()
                     .map_err(|_| TurnError::busy("正在同步对话"))?;
+                let started = Instant::now();
                 let result = continuity::synchronize(
                     control.botHost(),
                     &connection.account,
                     target,
                     &connection,
                 )
-                .await?;
-                Ok(reply(result))
+                .await;
+                // 一次同步内部的往返次数与下行字节，和接力请求耗时一起作为切换延迟的基线。
+                tracing::info!(
+                    target: "coda::relayTiming",
+                    trips = connection.trips.load(Ordering::Relaxed),
+                    bytes = connection.received.load(Ordering::Relaxed),
+                    totalMs = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                    ok = result.is_ok(),
+                    "对话同步往返"
+                );
+                Ok(reply(result?))
             }
             "/api/bot/relay/turn" | "/api/bot/relay/snapshot" | "/api/bot/relay/answer"
             | "/api/bot/relay/kernelCatalog" => {
