@@ -17,7 +17,7 @@ private final class ModuleButton: UIButton {
     required init?(coder: NSCoder) { nil }
 }
 
-/// 按钮只表示实际打开的页面。横滑时单独移动系统玻璃，不修改标签栏的内部图层。
+/// 按钮只表示实际打开的页面。横滑时在图标上方凝结一枚透明系统玻璃作镜片，不修改标签栏的内部图层。
 final class ModuleDock: UIView, UIGestureRecognizerDelegate, UIDragInteractionDelegate, UIDropInteractionDelegate {
     static let height: CGFloat = 62
     private let storageKey = "coda.ios.pinnedModules"
@@ -30,6 +30,7 @@ final class ModuleDock: UIView, UIGestureRecognizerDelegate, UIDragInteractionDe
     private var buttons: [UIButton] = []
     private var images: [ClientProduct: UIImage] = [:]
     private let lens = UIVisualEffectView()
+    private var lensShown = false
     private let slide = UIPanGestureRecognizer()
     private var hovered: Int?
     private var dragOrder: [ClientProduct]?
@@ -53,14 +54,6 @@ final class ModuleDock: UIView, UIGestureRecognizerDelegate, UIDragInteractionDe
         addSubview(launcher)
         addSubview(bar)
         bar.accessibilityTraits = .tabBar
-        let glass = UIGlassEffect(style: .regular)
-        glass.isInteractive = true
-        lens.cornerConfiguration = .capsule()
-        lens.effect = glass
-        lens.isUserInteractionEnabled = false
-        lens.accessibilityElementsHidden = true
-        lens.isHidden = true
-        bar.addSubview(lens)
         for id in ClientProduct.allCases {
             let button = UIButton(type: .custom)
             button.accessibilityLabel = id.title
@@ -78,6 +71,11 @@ final class ModuleDock: UIView, UIGestureRecognizerDelegate, UIDragInteractionDe
             else { launcher.performPrimaryAction() }
         }, for: .primaryActionTriggered)
         bar.addSubview(more)
+        // 镜片盖在图标上方，系统玻璃才能折射下方的图标；不设材质时完全透明。
+        lens.cornerConfiguration = .capsule()
+        lens.isUserInteractionEnabled = false
+        lens.accessibilityElementsHidden = true
+        bar.addSubview(lens)
         slide.addTarget(self, action: #selector(scrub))
         slide.maximumNumberOfTouches = 1
         slide.delegate = self
@@ -119,7 +117,7 @@ final class ModuleDock: UIView, UIGestureRecognizerDelegate, UIDragInteractionDe
         configureAccessibility()
         // 新图标在终点淡入，原有按钮只移动一次，收纳菜单始终锚定末项。
         for (index, button) in buttons.enumerated() where !previous.contains(button) {
-            button.frame = buttonFrame(index)
+            place(button, at: index)
         }
         setNeedsLayout()
         let update = {
@@ -135,11 +133,15 @@ final class ModuleDock: UIView, UIGestureRecognizerDelegate, UIDragInteractionDe
         // 未固定的当前模块借用收纳入口展示标识，不改动保存的排列。
         let stored = !pinned.contains(selected)
         let current = stored ? more : items[selected]
+        // 横滑时镜片下的图标恢复原色并放大，松手后回到当前页面的明暗。
+        let focused = hovered.flatMap { buttons.indices.contains($0) ? buttons[$0] : nil }
+        let magnify = UIAccessibility.isReduceMotionEnabled ? CGAffineTransform.identity : CGAffineTransform(scaleX: 1.15, y: 1.15)
         more.setImage(stored ? images[selected] ?? grid : grid, for: .normal)
         more.accessibilityValue = stored ? selected.title : nil
         for button in Array(items.values) + [more] {
             let active = button === current
-            button.alpha = !button.isUserInteractionEnabled ? 0 : active ? 1 : 0.48
+            button.alpha = !button.isUserInteractionEnabled ? 0 : active || button === focused ? 1 : 0.48
+            button.transform = button === focused ? magnify : .identity
             button.accessibilityTraits = active ? [.button, .selected] : .button
         }
     }
@@ -226,13 +228,21 @@ final class ModuleDock: UIView, UIGestureRecognizerDelegate, UIDragInteractionDe
         return CGRect(x: x, y: 0, width: step, height: bar.bounds.height)
     }
 
+    /// 图标横滑时会放大，按尺寸和中心摆放，避免在变换下设置 frame。
+    private func place(_ button: UIButton, at index: Int) {
+        let frame = buttonFrame(index)
+        button.bounds.size = frame.size
+        button.center = CGPoint(x: frame.midX, y: frame.midY)
+    }
+
+    private var lensSize: CGSize { CGSize(width: max(0, min(70, step - 4)), height: 40) }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         let safe = bounds.inset(by: safeAreaInsets)
         let width = min(max(0, safe.width - 16), 560)
         bar.frame = CGRect(x: safe.midX - width / 2, y: safe.maxY - 52, width: width, height: 48)
-        for (i, button) in buttons.enumerated() { button.frame = buttonFrame(i) }
-        lens.bounds.size = CGSize(width: max(0, min(70, step - 4)), height: 40)
+        for (i, button) in buttons.enumerated() { place(button, at: i) }
         launcher.frame = CGRect(x: bar.frame.minX + more.center.x - 22, y: bar.frame.minY - 42, width: 44, height: 32)
     }
 
@@ -252,17 +262,79 @@ final class ModuleDock: UIView, UIGestureRecognizerDelegate, UIDragInteractionDe
         case .began, .changed:
             guard let first = buttons.first, let last = buttons.last else { return }
             let index = slot(at: point)
-            if hovered != index { TouchFeedback.play(.selection) }
-            hovered = index
+            if hovered != index {
+                TouchFeedback.play(.selection)
+                hovered = index
+                animateLens(syncSelection)
+            }
             let x = min(last.center.x, max(first.center.x, point.x))
-            lens.center = CGPoint(x: x, y: bar.bounds.midY)
-            lens.isHidden = false
+            moveLens(to: CGPoint(x: x, y: bar.bounds.midY), velocity: slide.velocity(in: bar).x)
         case .ended:
-            let target = buttons[slot(at: point)]
-            let inside = hovered != nil && target.frame.insetBy(dx: 0, dy: -16).contains(point)
-            reset()
+            let index = slot(at: point)
+            let target = buttons[index]
+            let inside = hovered != nil && buttonFrame(index).insetBy(dx: 0, dy: -16).contains(point)
+            hideLens(settlingAt: inside ? target.center.x : nil)
             if inside { target.performPrimaryAction() }
         default: reset()
+        }
+    }
+
+    private func animateLens(_ changes: @escaping () -> Void) {
+        if UIAccessibility.isReduceMotionEnabled {
+            UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction], animations: changes)
+        } else {
+            UIView.animate(springDuration: 0.32, bounce: 0.3, options: [.beginFromCurrentState, .allowUserInteraction], animations: changes)
+        }
+    }
+
+    /// 首次移动时由系统动画凝结玻璃，之后弹性跟手；快速横滑按速度拉长、略压扁，停下后回弹。
+    private func moveLens(to center: CGPoint, velocity: CGFloat) {
+        let size = lensSize
+        guard lensShown else {
+            lensShown = true
+            lens.layer.removeAllAnimations()
+            UIView.performWithoutAnimation {
+                lens.center = center
+                lens.bounds.size = UIAccessibility.isReduceMotionEnabled ? size : CGSize(width: size.width * 0.7, height: size.height * 0.7)
+            }
+            animateLens {
+                self.lens.effect = UIGlassEffect(style: .clear)
+                self.lens.bounds.size = size
+            }
+            return
+        }
+        guard !UIAccessibility.isReduceMotionEnabled else {
+            lens.center = center
+            return
+        }
+        let stretch = min(0.3, abs(velocity) / 2400)
+        animateLens {
+            self.lens.center = center
+            self.lens.bounds.size = CGSize(width: size.width * (1 + stretch), height: size.height * (1 - stretch * 0.3))
+        }
+        // 手指停住时不再有移动事件，延后把拉伸收回原尺寸。
+        NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(relaxLens), object: nil)
+        if stretch > 0 { perform(#selector(relaxLens), with: nil, afterDelay: 0.08) }
+    }
+
+    @objc private func relaxLens() {
+        guard lensShown else { return }
+        animateLens { self.lens.bounds.size = self.lensSize }
+    }
+
+    /// 松手时镜片吸附到目标图标并由系统动画化开，取消时原地化开。
+    private func hideLens(settlingAt x: CGFloat?) {
+        dragOrder = nil
+        NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(relaxLens), object: nil)
+        guard hovered != nil || lensShown else { return }
+        hovered = nil
+        lensShown = false
+        let size = lensSize
+        animateLens {
+            if let x { self.lens.center.x = x }
+            self.lens.bounds.size = size
+            self.lens.effect = nil
+            self.syncSelection()
         }
     }
 
@@ -306,11 +378,7 @@ final class ModuleDock: UIView, UIGestureRecognizerDelegate, UIDragInteractionDe
     }
 
     func dragInteraction(_ interaction: UIDragInteraction, session: UIDragSession, didEndWith operation: UIDropOperation) { reset() }
-    @objc private func reset() {
-        dragOrder = nil
-        hovered = nil
-        lens.isHidden = true
-    }
+    @objc private func reset() { hideLens(settlingAt: nil) }
 
     func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
         session.localDragSession?.localContext as? ModuleDock === self && session.items.count == 1
