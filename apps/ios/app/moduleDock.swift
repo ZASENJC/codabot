@@ -25,7 +25,24 @@ private final class DockButton: UIButton {
     }
 }
 
-/// 按钮只表示实际打开的页面。按下或横滑时在图标下方凝结一枚系统玻璃胶囊，不修改标签栏的内部图层。
+/// iOS 26 标签栏拖动时边缘带色散的透镜只由私有类 `_UILiquidLensView` 提供，没有公开接口。
+/// 按维护者决定试用：方法名取自其公开的替代实现，运行时缺类或缺方法时退回公开玻璃，不调用未确认的接口。
+@objc private protocol LiquidLens {
+    init()
+    var restingBackgroundColor: UIColor? { get set }
+    func setWarpsContentBelow(_ warpsContentBelow: Bool)
+    func setLifted(_ lifted: Bool, animated: Bool, alongsideAnimations: (() -> Void)?, completion: ((Bool) -> Void)?)
+}
+
+private func makeLiquidLens() -> (UIView & LiquidLens)? {
+    guard let lensClass = NSClassFromString("_UILiquidLensView") as? UIView.Type else { return nil }
+    let required = ["init", "setRestingBackgroundColor:", "setWarpsContentBelow:", "setLifted:animated:alongsideAnimations:completion:"]
+    guard required.allSatisfy({ lensClass.instancesRespond(to: NSSelectorFromString($0)) }) else { return nil }
+    class_addProtocol(lensClass, LiquidLens.self)
+    return (lensClass as? LiquidLens.Type)?.init() as? UIView & LiquidLens
+}
+
+/// 按钮只表示实际打开的页面。按下或横滑时显示系统透镜，静止时不显示，不修改标签栏的内部图层。
 final class ModuleDock: UIView, UIGestureRecognizerDelegate, UIDragInteractionDelegate, UIDropInteractionDelegate {
     static let height: CGFloat = 62
     private let storageKey = "coda.ios.pinnedModules"
@@ -38,6 +55,7 @@ final class ModuleDock: UIView, UIGestureRecognizerDelegate, UIDragInteractionDe
     private var buttons: [UIButton] = []
     private var images: [ClientProduct: UIImage] = [:]
     private let lens = UIVisualEffectView()
+    private let liquid = makeLiquidLens()
     private var lensShown = false
     private let slide = UIPanGestureRecognizer()
     private var hovered: Int?
@@ -63,11 +81,11 @@ final class ModuleDock: UIView, UIGestureRecognizerDelegate, UIDragInteractionDe
         addSubview(launcher)
         addSubview(bar)
         bar.accessibilityTraits = .tabBar
-        // 镜片垫在图标下方，图标保持清晰并放大。透明玻璃在纯白底上没有可折射的内容，会完全看不见，所以用常规材质；不设材质时不显示。
+        // 退回公开玻璃时，镜片垫在图标下方，图标保持清晰并放大。透明玻璃在纯白底上没有可折射的内容，会完全看不见，所以用常规材质；不设材质时不显示。
         lens.cornerConfiguration = .capsule()
         lens.isUserInteractionEnabled = false
         lens.accessibilityElementsHidden = true
-        bar.addSubview(lens)
+        if liquid == nil { bar.addSubview(lens) }
         for id in ClientProduct.allCases {
             let button = DockButton()
             trackPress(button)
@@ -87,6 +105,15 @@ final class ModuleDock: UIView, UIGestureRecognizerDelegate, UIDragInteractionDe
             else { launcher.performPrimaryAction() }
         }, for: .primaryActionTriggered)
         bar.addSubview(more)
+        if let liquid {
+            // 系统透镜盖在图标上方，抬起时由系统折射并放大下方图标。静止底色设为透明，放下后再隐藏。
+            liquid.restingBackgroundColor = .clear
+            liquid.setWarpsContentBelow(true)
+            liquid.isUserInteractionEnabled = false
+            liquid.accessibilityElementsHidden = true
+            liquid.isHidden = true
+            bar.addSubview(liquid)
+        }
         slide.addTarget(self, action: #selector(scrub))
         slide.maximumNumberOfTouches = 1
         slide.delegate = self
@@ -146,7 +173,8 @@ final class ModuleDock: UIView, UIGestureRecognizerDelegate, UIDragInteractionDe
         let current: UIButton? = stored ? more : items[selected]
         // 按下或横滑时镜片上的图标恢复原色并放大，松手后回到当前页面的明暗。
         let focused = hovered.flatMap { buttons.indices.contains($0) ? buttons[$0] : nil } ?? pressed
-        let magnify = UIAccessibility.isReduceMotionEnabled ? CGAffineTransform.identity : CGAffineTransform(scaleX: 1.15, y: 1.15)
+        // 系统透镜自己放大下方内容，不再叠加缩放。
+        let magnify = UIAccessibility.isReduceMotionEnabled || liquid != nil ? CGAffineTransform.identity : CGAffineTransform(scaleX: 1.15, y: 1.15)
         more.setImage(stored ? images[selected] ?? grid : grid, for: .normal)
         more.accessibilityValue = stored ? selected.title : nil
         for button in Array(items.values) + [more] {
@@ -324,9 +352,23 @@ final class ModuleDock: UIView, UIGestureRecognizerDelegate, UIDragInteractionDe
         }
     }
 
-    /// 首次移动时由系统动画凝结玻璃，之后弹性跟手；快速横滑按速度拉长、略压扁，停下后回弹。
+    /// 系统透镜首次移动时抬起，之后跟手。公开玻璃首次移动时由系统动画凝结，之后弹性跟手；快速横滑按速度拉长、略压扁，停下后回弹。
     private func moveLens(to center: CGPoint, velocity: CGFloat) {
         let size = lensSize
+        if let liquid {
+            // 系统透镜按自身位移计算形变，这里只让它准确跟手，不叠加拉伸和弹簧。
+            if !lensShown {
+                lensShown = true
+                liquid.layer.removeAllAnimations()
+                liquid.bounds.size = size
+                liquid.center = center
+                liquid.isHidden = false
+                liquid.setLifted(true, animated: !UIAccessibility.isReduceMotionEnabled, alongsideAnimations: nil, completion: nil)
+            } else {
+                liquid.center = center
+            }
+            return
+        }
         guard lensShown else {
             lensShown = true
             lens.layer.removeAllAnimations()
@@ -367,6 +409,18 @@ final class ModuleDock: UIView, UIGestureRecognizerDelegate, UIDragInteractionDe
         hovered = nil
         pressed = nil
         lensShown = false
+        if let liquid {
+            animateLens {
+                if let x { liquid.center.x = x }
+                self.syncSelection()
+            }
+            liquid.setLifted(false, animated: !UIAccessibility.isReduceMotionEnabled, alongsideAnimations: nil) { [weak self] _ in
+                // 放下动画结束前又被按下时保持显示。
+                guard let self, !lensShown else { return }
+                liquid.isHidden = true
+            }
+            return
+        }
         let size = lensSize
         animateLens {
             if let x { self.lens.center.x = x }
