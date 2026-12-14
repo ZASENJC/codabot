@@ -41,7 +41,7 @@
 
 复用[记忆库](./memoryAndContext.md)，不另建长期存储。只读 MCP 授权随外部回合签发和撤销，只能检索当前单聊记录及主人已有权限下的跨会话记忆，排除群聊。长期记忆开关继续生效。会话上下文与记忆分别管理，主动提取仍由宿主负责。可证明来自主人单聊的个人记忆以 `solo:` 标注来源。旧个人条目、Bot 摘要及其衍生技能可能混合群聊内容，来源无法判明时不对外返回。主人和工程记忆继续沿用现有权限，不批量改写旧条目。只返回正文，不外发命中证据、写入者、原始路径等元数据。
 
-内核偏好保存在 `settings.botLocalKernels`，以 Bot 文件名为键。[设置写入](../crates/codaRuntime/src/routes/settings/mod.rs)核对本机主人、已登记单聊与当前占用。角色仍在运行时返回 409，其他空闲角色可单独切换。普通接力、配对设备和工具的设置视图不包含电脑内核偏好，保存其他设置时保留原值。对外 MCP 的设置读写由 Rust 和页面两侧核对，排除内核偏好、Bot 权限模式和 Harness 工程列表。授权、线程进度与摘要缓存在数据目录下的 `botKernels`，按会话身份隔离。选择不等于授权，拒绝或关闭授权卡时不启动 CLI。外部回合展示原生与 Coda 工具活动，回执不参与交接。
+内核偏好保存在 `settings.botLocalKernels`，以 Bot 文件名为键，按会话单独写入：电脑本机经 `POST /api/bot/kernel`，已批准的 Bot 设备经签名的 `POST /api/bot/relay/kernel`。两条路径共用[设置写入](../crates/codaRuntime/src/routes/settings/mod.rs)，核对已登记单聊与当前占用。角色仍在运行时返回 409，其他空闲角色可单独切换。整份设置保存不带内核偏好，宿主保留磁盘上的值，桌面页面回到前台时刷新这张表。普通接力、配对设备和工具的设置视图不包含电脑内核偏好。对外 MCP 的设置读写由 Rust 和页面两侧核对，排除内核偏好、Bot 权限模式和 Harness 工程列表。授权、线程进度与摘要缓存在数据目录下的 `botKernels`，按会话身份隔离。选择不等于授权，拒绝或关闭授权卡时不启动 CLI。外部回合展示原生与 Coda 工具活动，回执不参与交接。
 
 ### 查看和撤回分享授权
 
@@ -67,7 +67,7 @@
 
 ## 实现入口与限制
 
-- [内核选择](../apps/desktop/web/src/components/bot/kernelPicker.vue)经原有设置接口保存。发送时附 `localKernel`（`codex`、`codexCoda` 或 `agy`）及适用的模型选择，未指定内核时保持内置内核。CLI 需预装并登录，外部回合支持文字、图片、音频和文件，可只发附件。提及、视频、插话、自动续跑与复杂表单仍交给 Coda。
+- [内核选择](../apps/desktop/web/src/components/bot/kernelPicker.vue)经 `POST /api/bot/kernel` 按会话保存。发送时附 `localKernel`（`codex`、`codexCoda` 或 `agy`）及适用的模型选择，未指定内核时保持内置内核。CLI 需预装并登录，外部回合支持文字、图片、音频和文件，可只发附件。提及、视频、插话、自动续跑与复杂表单仍交给 Coda。
 - [宿主](../crates/codaRuntime/src/desktop/execution/localKernel.rs)按回合创建中枢，结束即停服。可恢复的线程按 Bot、名称与人设、目录、内核、完全访问状态、记忆可用性、接力设备及桥接模型隔离。[交接](../crates/codaRuntime/src/desktop/execution/localKernel/handoff.rs)按文本估算预算，超长对话的按需摘要最多取近期约 32 KB，回忆工具可翻查更早记录。当前选择的 Coda 模型可用且符合来源限制时才用于摘要。
 - [只读工具](../crates/codaRuntime/src/desktop/recall.rs)提供 `readConversation` 和 `recallMemory`。前者支持关键词与倒序分页。仅在可绑定提取模型并满足原旁路条件时登记提取，有原生工具活动的回合按污点跳过。
 - 完全访问的原生 CLI 可以在自身权限范围内直接读取本机文件。回忆工具的来源限制只约束宿主主动提供的内容，不能替代操作系统沙盒。

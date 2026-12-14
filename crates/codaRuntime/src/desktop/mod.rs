@@ -781,6 +781,10 @@ impl DesktopHost {
     ) -> Result<Option<Value>, TurnError> {
         reads::readBotSummary(self, home, file, registry)
     }
+    /// 与 `GET /api/bot/list` 相同的列表，按调用方身份过滤。
+    pub(crate) fn botListSync(&self, ctx: &RequestContext) -> Result<Value, TurnError> {
+        reads::botList(self, ctx)
+    }
     pub(crate) fn listBotSummariesSync(
         &self,
         home: &Path,

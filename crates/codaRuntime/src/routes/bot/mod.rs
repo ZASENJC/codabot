@@ -47,6 +47,8 @@ pub(super) enum Op {
     KernelAccess,
     #[cfg(feature = "harness")]
     KernelCatalog,
+    #[cfg(feature = "harness")]
+    KernelSave,
     MembersSave,
     MemoryGet,
     MemorySave,
@@ -83,6 +85,8 @@ impl Op {
             "/api/bot/kernelaccess" if post => Self::KernelAccess,
             #[cfg(feature = "harness")]
             "/api/bot/kernelcatalog" if post => Self::KernelCatalog,
+            #[cfg(feature = "harness")]
+            "/api/bot/kernel" if post => Self::KernelSave,
             "/api/bot/members/save" if post => Self::MembersSave,
             "/api/bot/memory" if get => Self::MemoryGet,
             "/api/bot/memory" if put => Self::MemorySave,
@@ -100,7 +104,7 @@ impl Op {
 
     pub(super) fn noStore(self) -> bool {
         #[cfg(feature = "harness")]
-        if matches!(self, Self::KernelAccess | Self::KernelCatalog) {
+        if matches!(self, Self::KernelAccess | Self::KernelCatalog | Self::KernelSave) {
             return true;
         }
         matches!(self, Self::MemoryGet | Self::MemorySave | Self::RemovePreview)
@@ -143,6 +147,16 @@ pub(super) async fn handle(
                 return Err(crate::turn::TurnError::forbidden("仅限本机 Bot 页面").into());
             }
             control.desktopHost.botKernelCatalog(Value::Object(input.clone()), None).await?
+        }
+        #[cfg(feature = "harness")]
+        Op::KernelSave => {
+            guard::strictLocalWith(caller, "仅限桌面本机切换内核")?;
+            if caller.agentOperation {
+                return Err(crate::turn::TurnError::forbidden("仅限桌面本机切换内核").into());
+            }
+            let text = |key: &str| input.get(key).and_then(Value::as_str).unwrap_or_default();
+            let kernels = super::settings::saveBotKernel(control, text("file"), text("kernel")).await?;
+            serde_json::json!({ "botLocalKernels": kernels })
         }
         Op::MembersSave => crud::membersSave(control, input).await?,
         Op::MemoryGet => memory::getSessionMemory(control, caller, input).await?,

@@ -34,6 +34,8 @@ impl Signer {
             "/api/bot/relay/kernelCatalog" => "botKernelCatalog",
             "/api/bot/relay/answer" => "botAnswer",
             "/api/bot/relay/sync" => "botSync",
+            "/api/bot/relay/list" => "botList",
+            "/api/bot/relay/kernel" => "botKernel",
             "/api/harness/relay/pair" => "pair",
             "/api/harness/relay/command" => "command",
             "/api/harness/relay/events" => "events",

@@ -82,12 +82,12 @@ import {
 import type { BotKernel } from "@coda/contracts/agent/types";
 import actionButton from "@/components/ui/actionButton.vue";
 import popoverPanel from "@/components/ui/popoverPanel.vue";
-import { saveSettings } from "@/stores/settings";
+import { patchLocalSettings } from "@/stores/settings";
 import { toast } from "@/components/ui/toast";
 import { confirmDialog } from "@/components/ui/confirmDialog";
 import { errorMessage } from "./botState";
 import kernelLogo from "./kernelLogo.vue";
-import { kernelLabels, readKernelAccess, type KernelAccess } from "./kernelMenu";
+import { kernelLabels, readKernelAccess, saveKernelChoice, type KernelAccess } from "./kernelMenu";
 
 const descriptions = {
   codacli: "内置 codacli · 使用所选模型",
@@ -217,12 +217,7 @@ async function choose(id: BotKernel) {
   const file = props.file;
   saving.value = true;
   try {
-    await saveSettings(current => {
-      const next = { ...(current.botLocalKernels as Record<string, string> | undefined) };
-      if (id === "codacli") delete next[file];
-      else next[file] = id;
-      return { botLocalKernels: next };
-    });
+    patchLocalSettings({ botLocalKernels: await saveKernelChoice(file, id) });
   } catch (error) {
     toast.error(errorMessage(error, "无法保存内核选择，请稍后再试"));
   } finally {

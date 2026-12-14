@@ -388,7 +388,7 @@ pub(crate) fn readBotSummary(
     Ok(Some(card))
 }
 
-pub(super) fn list(host: &DesktopHost, ctx: &RequestContext) -> Result<Value, TurnError> {
+pub(crate) fn list(host: &DesktopHost, ctx: &RequestContext) -> Result<Value, TurnError> {
     let home = host.ensureBotHome()?;
     let reg = ensureRegistry(host)?;
     let paired = matches!(ctx.source, RequestSource::Paired(_));

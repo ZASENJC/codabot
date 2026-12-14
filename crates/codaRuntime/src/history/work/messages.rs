@@ -187,6 +187,11 @@ impl<'a> Relations<'a> {
             if message["api"]=="botLocalKernel"
                 && matches!(message["provider"].as_str(),Some("codex"|"codexCoda"|"agy")) {
                 item["kernel"]=message["provider"].clone();
+                // 原生模型只来自电脑本机回复；同步写入的行记为 "sync"，Coda 模型另由会话保存。
+                if let Some(model)=message["model"].as_str().filter(|m| *m!=message["provider"]&&*m!="sync")
+                    && message["provider"]!="codexCoda" {
+                    item["kernelModel"]=json!(model);
+                }
             }
             let cancelled = message["stopReason"] == "aborted";
             item["cancelled"] = json!(cancelled);

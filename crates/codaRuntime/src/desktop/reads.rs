@@ -23,7 +23,7 @@ use uuid::Uuid;
 mod bots;
 mod models;
 mod settings;
-pub(crate) use bots::{candidateFiles, listBotSummaries, readBotSummary};
+pub(crate) use bots::{candidateFiles, list as botList, listBotSummaries, readBotSummary};
 pub(crate) use crate::botIdentity::storeId;
 pub(super) use bots::summary;
 

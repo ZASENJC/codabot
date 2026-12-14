@@ -287,10 +287,12 @@ impl MobileHost {
                 );
                 Ok(reply(result?))
             }
-            "/api/bot/relay/turn" | "/api/bot/relay/snapshot" | "/api/bot/relay/answer"
-            | "/api/bot/relay/kernelCatalog" => {
-                connection.send(path, value).await
-            }
+            "/api/bot/relay/turn"
+            | "/api/bot/relay/snapshot"
+            | "/api/bot/relay/answer"
+            | "/api/bot/relay/kernelCatalog"
+            | "/api/bot/relay/list"
+            | "/api/bot/relay/kernel" => connection.send(path, value).await,
             _ => Err(unbound()),
         }
     }

@@ -29,6 +29,18 @@ async function kernelRequest<T>(
   return result.data;
 }
 
+// 内核按会话单独写入，宿主返回最新的整张选择表。手机已批准设备写回的选择也一并刷新到本页。
+export async function saveKernelChoice(file: string, kernel: BotKernel) {
+  const response = await fetch(clientApi.botKernelSave.path, {
+    method: clientApi.botKernelSave.method,
+    headers: { "Content-Type": "application/json", "x-coda-workspace": "1", "x-coda-desktop": "1" },
+    body: JSON.stringify({ file, kernel }),
+  });
+  const result = await response.json() as { data?: { botLocalKernels?: Record<string, string> }; message?: string };
+  if (!response.ok || !result.data?.botLocalKernels) throw new Error(result.message || "无法保存内核选择，请稍后再试");
+  return result.data.botLocalKernels;
+}
+
 export async function readKernelAccess(file: string, forget?: KernelAccess, signal?: AbortSignal) {
   const data = await kernelRequest<ClientKernelAccess[]>(clientApi.botKernelAccess, {
     file, forget: forget?.kernel, revision: forget?.revision,

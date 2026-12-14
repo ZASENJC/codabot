@@ -38,6 +38,8 @@ pub(super) enum Op {
     BotSnapshot,
     BotKernelCatalog,
     BotSync,
+    BotList,
+    BotKernel,
 }
 impl Op {
     pub(super) fn lookup(method: &Method, path: &str) -> Option<Self> {
@@ -50,6 +52,8 @@ impl Op {
             ("POST", "/api/bot/relay/kernelcatalog") => Some(Self::BotKernelCatalog),
             ("POST", "/api/bot/relay/answer") => Some(Self::BotAnswer),
             ("POST", "/api/bot/relay/sync") => Some(Self::BotSync),
+            ("POST", "/api/bot/relay/list") => Some(Self::BotList),
+            ("POST", "/api/bot/relay/kernel") => Some(Self::BotKernel),
             ("GET", "/api/harness/relay/manage") => Some(Self::State),
             ("POST", "/api/harness/relay/manage") => Some(Self::Manage),
             ("POST", "/api/harness/relay/pair") => Some(Self::Pair),
@@ -134,7 +138,7 @@ pub(super) async fn handle(
     body: Body,
 ) -> Result<Out, Fail> {
     guard::appRequest(caller)?;
-    let bot = matches!(op, Op::BotState | Op::BotManage | Op::BotPair | Op::BotTurn | Op::BotAnswer | Op::BotSnapshot | Op::BotKernelCatalog | Op::BotSync);
+    let bot = matches!(op, Op::BotState | Op::BotManage | Op::BotPair | Op::BotTurn | Op::BotAnswer | Op::BotSnapshot | Op::BotKernelCatalog | Op::BotSync | Op::BotList | Op::BotKernel);
     if bot && (!routes.control.nativeBot || caller.agentOperation) {
         return Err(denied());
     }
@@ -210,6 +214,8 @@ pub(super) async fn handle(
         Op::BotSnapshot => "botSnapshot",
         Op::BotKernelCatalog => "botKernelCatalog",
         Op::BotSync => "botSync",
+        Op::BotList => "botList",
+        Op::BotKernel => "botKernel",
         Op::Pair => "pair",
         Op::Command => "command",
         Op::Events => "events",
