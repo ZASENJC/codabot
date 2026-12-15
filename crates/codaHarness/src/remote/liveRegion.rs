@@ -1500,6 +1500,7 @@ pub(crate) async fn run(hub: &Arc<RemoteHub>, terminalId: &str) {
         }
         sent = true;
         last = live.clone();
+        hub.convTails.rememberLive(terminalId, live.clone());
         let event = Event::TermLive { terminalId: terminalId.to_owned(), seq: seq.fetch_add(1, Ordering::Relaxed) + 1, live: live.map(Box::new) };
         hub.streams.sendConversation(terminalId, &event);
     }

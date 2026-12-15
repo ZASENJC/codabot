@@ -27,25 +27,42 @@ struct HarnessRelay {
     }
 }
 
-/// 工程会话的内核（HD-D4）。远程 TUI 内核随 HD2 加入。
+/// 工程会话的内核（HD-D4）：本机四个内核，以及在远程主机终端里运行的 TUI（HD2）。
 enum HarnessKernel: String, CaseIterable {
-    case coda, agy, dsh, codex
+    case coda, agy, dsh, codex, claudeCode, tuiCodex, tuiAgy
+
+    static let local: [HarnessKernel] = [.coda, .agy, .dsh, .codex]
+    static let remote: [HarnessKernel] = [.claudeCode, .tuiCodex, .tuiAgy]
+    var isRemote: Bool { Self.remote.contains(self) }
+    /// 接力请求里的 `vendor`：远程 TUI 统一为 `tui`。
+    var vendor: String { isRemote ? "tui" : rawValue }
+    /// 远程 TUI 的 CLI 适配器名。
+    var adapter: String {
+        switch self {
+        case .claudeCode: "claudeCode"
+        case .tuiCodex: "codex"
+        case .tuiAgy: "agy"
+        default: rawValue
+        }
+    }
 
     var name: String {
         switch self {
         case .coda: "Coda"
-        case .agy: "Antigravity"
+        case .agy, .tuiAgy: "Antigravity"
         case .dsh: "DeepSeek Harness"
-        case .codex: "Codex"
+        case .codex, .tuiCodex: "Codex"
+        case .claudeCode: "Claude Code"
         }
     }
 
     var logoName: String {
         switch self {
         case .coda: "moduleBot"
-        case .agy: "modelAntigravity"
+        case .agy, .tuiAgy: "modelAntigravity"
         case .dsh: "modelDeepseek"
-        case .codex: "kernelCodex"
+        case .codex, .tuiCodex: "kernelCodex"
+        case .claudeCode: "kernelClaudeCode"
         }
     }
 
@@ -59,6 +76,47 @@ func fittedImage(_ image: UIImage?, _ side: CGFloat) -> UIImage? {
     let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
     return UIGraphicsImageRenderer(size: size).image { _ in image.draw(in: CGRect(origin: .zero, size: size)) }
         .withRenderingMode(image.renderingMode)
+}
+
+/// 对话页标题：会话名在上，「内核 · 模型 · 强度」在下，点按弹出会话设置。
+@MainActor
+func applyHeading(_ button: UIButton, title: String, subtitle: String) {
+    var config = UIButton.Configuration.plain()
+    config.title = title
+    config.subtitle = subtitle
+    config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { input in
+        var output = input
+        output.font = UIFontMetrics(forTextStyle: .headline).scaledFont(for: .systemFont(ofSize: 16, weight: .semibold), maximumPointSize: 18)
+        return output
+    }
+    config.subtitleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { input in
+        var output = input
+        output.font = UIFontMetrics(forTextStyle: .caption1).scaledFont(for: .systemFont(ofSize: 12), maximumPointSize: 13)
+        output.foregroundColor = .secondaryLabel
+        return output
+    }
+    config.baseForegroundColor = .label
+    config.titleAlignment = .center
+    config.titleLineBreakMode = .byTruncatingTail
+    config.subtitleLineBreakMode = .byTruncatingTail
+    config.contentInsets = .zero
+    button.configuration = config
+    button.accessibilityLabel = title
+    button.accessibilityValue = subtitle
+    button.accessibilityHint = "模型、思考强度与权限"
+    button.invalidateIntrinsicContentSize()
+}
+
+/// 标题按钮的宽度与菜单：菜单内容在点开时按当前状态生成。
+@MainActor
+func prepareHeading(_ button: UIButton, in page: UIViewController, load: @escaping @MainActor () async throws -> [UIMenuElement]) {
+    let width = button.widthAnchor.constraint(equalToConstant: page.traitCollection.horizontalSizeClass == .regular ? 280 : 190)
+    width.priority = .defaultHigh
+    width.isActive = true
+    button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    button.enableTouchMenu()
+    button.menu = UIMenu(children: [ModelMenu.deferred(load)])
+    page.navigationItem.titleView = button
 }
 
 /// 外部内核的权限相关设置：模式、内核另给的选项，以及 agy 的终端沙盒与完全访问（HD-D11）。
@@ -247,6 +305,14 @@ enum HarnessMemory {
     }
     static func save(_ values: [String: String], _ kernel: HarnessKernel, _ api: API, _ directory: String) {
         UserDefaults.standard.set(values, forKey: key(api, directory, kernel.rawValue))
+    }
+    /// 远程位置：上次用的主机与远端目录。
+    static func place(_ api: API, _ directory: String) -> (host: String, cwd: String) {
+        let saved = UserDefaults.standard.dictionary(forKey: key(api, directory, "place")) as? [String: String] ?? [:]
+        return (saved["host"] ?? "", saved["cwd"] ?? "")
+    }
+    static func setPlace(host: String, cwd: String, _ api: API, _ directory: String) {
+        UserDefaults.standard.set(["host": host, "cwd": cwd], forKey: key(api, directory, "place"))
     }
 }
 
@@ -508,7 +574,9 @@ private final class ProjectPage: ListPage {
     private func build() -> [Section] {
         let items = rows.compactMap { row -> Item? in
             guard let kernel = HarnessKernel(rawValue: row.text("kernel")) else { return nil }
-            return Item(row.text("title", "新对话"), Self.when(row.text("modified")), symbol: kernel.logoName,
+            let when = Self.when(row.text("modified"))
+            let detail = kernel.isRemote ? ["远程", when].filter { !$0.isEmpty }.joined(separator: " · ") : when
+            return Item(row.text("title", "新对话"), detail, symbol: kernel.logoName,
                         id: row.text("sessionId")) { [weak self] in self?.open(row, kernel) }
         }
         return items.isEmpty ? [] : [Section("", items)]
@@ -547,8 +615,12 @@ private final class ProjectPage: ListPage {
     }
 
     private func open(_ row: Record, _ kernel: HarnessKernel) {
-        let target = RelayScope(vendor: kernel.rawValue, directory: directory, sessionId: row.text("sessionId"))
-        push(CodingPage(relay, target, title: row.text("title", "新对话"), kernel: kernel))
+        let target = RelayScope(vendor: kernel.vendor, directory: directory, sessionId: row.text("sessionId"))
+        if kernel.isRemote {
+            push(TuiPage(relay, target, title: row.text("title", "新对话"), kernel: kernel))
+        } else {
+            push(CodingPage(relay, target, title: row.text("title", "新对话"), kernel: kernel))
+        }
     }
 
     private func create() {
@@ -582,12 +654,13 @@ private final class ProjectPage: ListPage {
     }
 }
 
-/// 新建窗口（HD-D4、HD-D5）：选内核、模型、思考强度和权限，点「开始」进入对话。
-/// 外部内核的模型目录来自会话，选中时由电脑预建会话并由本机控制，取消或换内核即关闭。
-private final class NewSessionPage: UIViewController {
+/// 新建窗口（HD-D4、HD-D5）：选位置、内核、模型、思考强度和权限，点「开始」进入对话。
+/// 本机外部内核的模型目录来自会话，选中时由电脑预建会话并由本机控制，取消或换内核即关闭。
+/// 远程 TUI 在所选主机与目录开终端，模型和强度作为启动参数。
+private final class NewSessionPage: UIViewController, UITextFieldDelegate {
     private let relay: HarnessRelay
     private let directory: String
-    private let started: (CodingPage) -> Void
+    private let started: (UIViewController) -> Void
     private var kernel: HarnessKernel
     private var available: [String: Record] = [:]
     private var control: SessionControl?
@@ -597,21 +670,32 @@ private final class NewSessionPage: UIViewController {
     private var models: [ClientModel] = []
     private var codaModel = ""
     private var codaEffort = ""
+    private var hosts: [Record] = []
+    private var hostId = ""
+    private var tuiModel = ""
+    private var tuiEffort = ""
     private var launched = false
     private var generation = UUID()
     private var loading = 0 { didSet { refresh() } }
 
     private let stack = UIStackView()
+    private let place = UISegmentedControl(items: ["本机", "远程"])
+    private let kernelRow = UIStackView()
     private var tiles: [KernelTile] = []
+    private let hostButton = UIButton(type: .system)
+    private let cwdField = UITextField()
     private let modelButton = UIButton(type: .system)
     private let effortButton = UIButton(type: .system)
     private let permissionButton = UIButton(type: .system)
+    private var hostRow: UIView!
+    private var cwdRow: UIView!
+    private var modelRow: UIView!
     private var effortRow: UIView!
     private var permissionRow: UIView!
     private let startButton = UIButton(configuration: .filled())
     private let spinner = UIActivityIndicatorView(style: .medium)
 
-    init(_ relay: HarnessRelay, directory: String, started: @escaping (CodingPage) -> Void) {
+    init(_ relay: HarnessRelay, directory: String, started: @escaping (UIViewController) -> Void) {
         self.relay = relay
         self.directory = directory
         self.started = started
@@ -626,6 +710,7 @@ private final class NewSessionPage: UIViewController {
         view.backgroundColor = .systemBackground
         let scroll = UIScrollView()
         scroll.alwaysBounceVertical = true
+        scroll.keyboardDismissMode = .interactive
         scroll.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(scroll)
         stack.axis = .vertical
@@ -634,7 +719,7 @@ private final class NewSessionPage: UIViewController {
         scroll.addSubview(stack)
         NSLayoutConstraint.activate([
             scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            scroll.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            scroll.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
             scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 8),
@@ -642,19 +727,30 @@ private final class NewSessionPage: UIViewController {
             stack.leadingAnchor.constraint(equalTo: scroll.frameLayoutGuide.leadingAnchor, constant: 20),
             stack.trailingAnchor.constraint(equalTo: scroll.frameLayoutGuide.trailingAnchor, constant: -20)
         ])
-        let kernelRow = UIStackView()
+        place.selectedSegmentIndex = kernel.isRemote ? 1 : 0
+        place.addAction(UIAction { [weak self] _ in self?.switchPlace() }, for: .valueChanged)
+        stack.addArrangedSubview(place)
         kernelRow.axis = .horizontal
         kernelRow.distribution = .fillEqually
         kernelRow.spacing = 8
-        for item in HarnessKernel.allCases {
-            let tile = KernelTile(item)
-            tile.addAction(UIAction { [weak self] _ in self?.select(item) }, for: .touchUpInside)
-            tiles.append(tile)
-            kernelRow.addArrangedSubview(tile)
-        }
         stack.addArrangedSubview(kernelRow)
         stack.setCustomSpacing(20, after: kernelRow)
-        stack.addArrangedSubview(row("模型", modelButton))
+        hostRow = row("主机", hostButton)
+        stack.addArrangedSubview(hostRow)
+        cwdField.placeholder = "远端目录的绝对路径"
+        cwdField.font = .monospacedSystemFont(ofSize: 15, weight: .regular)
+        cwdField.autocapitalizationType = .none
+        cwdField.autocorrectionType = .no
+        cwdField.spellCheckingType = .no
+        cwdField.clearButtonMode = .whileEditing
+        cwdField.returnKeyType = .done
+        cwdField.textAlignment = .right
+        cwdField.delegate = self
+        cwdField.addAction(UIAction { [weak self] _ in self?.refresh() }, for: .editingChanged)
+        cwdRow = row("目录", cwdField)
+        stack.addArrangedSubview(cwdRow)
+        modelRow = row("模型", modelButton)
+        stack.addArrangedSubview(modelRow)
         effortRow = row("思考强度", effortButton)
         stack.addArrangedSubview(effortRow)
         permissionRow = row("权限", permissionButton)
@@ -673,6 +769,7 @@ private final class NewSessionPage: UIViewController {
         stack.setCustomSpacing(24, after: permissionRow)
         stack.addArrangedSubview(startButton)
         navigationItem.rightBarButtonItem = UIBarButtonItem(customView: spinner)
+        buildTiles()
         loadKernels()
         select(kernel, initial: true)
     }
@@ -682,7 +779,12 @@ private final class NewSessionPage: UIViewController {
         if !launched && (navigationController?.isBeingDismissed ?? isBeingDismissed) { discard() }
     }
 
-    private func row(_ label: String, _ button: UIButton) -> UIView {
+    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+        textField.resignFirstResponder()
+        return true
+    }
+
+    private func row(_ label: String, _ control: UIView) -> UIView {
         let name = UILabel()
         name.text = label
         name.font = .preferredFont(forTextStyle: .body)
@@ -690,23 +792,47 @@ private final class NewSessionPage: UIViewController {
         name.textColor = .secondaryLabel
         name.setContentHuggingPriority(.required, for: .horizontal)
         name.setContentCompressionResistancePriority(.required, for: .horizontal)
-        var config = UIButton.Configuration.gray()
-        config.cornerStyle = .capsule
-        config.imagePadding = 6
-        config.titleLineBreakMode = .byTruncatingTail
-        button.configuration = config
-        button.showsMenuAsPrimaryAction = true
-        button.preferredMenuElementOrder = .fixed
-        button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        button.addAction(UIAction { _ in TouchFeedback.play(.tap) }, for: .menuActionTriggered)
-        let line = UIStackView(arrangedSubviews: [name, UIView(), button])
+        if let button = control as? UIButton {
+            var config = UIButton.Configuration.gray()
+            config.cornerStyle = .capsule
+            config.imagePadding = 6
+            config.titleLineBreakMode = .byTruncatingTail
+            button.configuration = config
+            button.showsMenuAsPrimaryAction = true
+            button.preferredMenuElementOrder = .fixed
+            button.addAction(UIAction { _ in TouchFeedback.play(.tap) }, for: .menuActionTriggered)
+        }
+        control.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let spacer = UIView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let line = UIStackView(arrangedSubviews: control is UITextField ? [name, control] : [name, spacer, control])
         line.alignment = .center
         line.spacing = 12
         line.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         return line
     }
 
-    /// 上次用的内核已不可用时退回 Coda。
+    private var remote: Bool { place.selectedSegmentIndex == 1 }
+
+    private func buildTiles() {
+        for tile in tiles { tile.removeFromSuperview() }
+        tiles = (remote ? HarnessKernel.remote : HarnessKernel.local).map { item in
+            let tile = KernelTile(item)
+            tile.addAction(UIAction { [weak self] _ in self?.select(item) }, for: .touchUpInside)
+            kernelRow.addArrangedSubview(tile)
+            return tile
+        }
+    }
+
+    private func switchPlace() {
+        TouchFeedback.play(.selection)
+        buildTiles()
+        let list = remote ? HarnessKernel.remote : HarnessKernel.local
+        let saved = HarnessMemory.kernel(relay.api, directory)
+        let next = saved.flatMap { list.contains($0) ? $0 : nil } ?? list[0]
+        select(problem(next) == nil ? next : list[0], initial: true)
+    }
+
     private func loadKernels() {
         Task { [weak self, relay] in
             guard let list = try? await relay.call(.global, .kernels).rows("kernels"), let self else { return }
@@ -715,9 +841,9 @@ private final class NewSessionPage: UIViewController {
         }
     }
 
-    /// 内核不可用时说明原因；Coda 始终可用。
+    /// 本机内核不可用时说明原因；Coda 和远程 TUI 始终可选（远端 CLI 是否装好在开始时才知道）。
     private func problem(_ item: HarnessKernel) -> String? {
-        guard item != .coda, let info = available[item.rawValue] else { return nil }
+        guard item != .coda, !item.isRemote, let info = available[item.rawValue] else { return nil }
         if !info.flag("available") { return "未安装" }
         return info.text("auth") == "authRequired" ? "需登录" : nil
     }
@@ -726,6 +852,10 @@ private final class NewSessionPage: UIViewController {
         guard initial || item != kernel, problem(item) == nil, !launched else { return }
         if !initial { TouchFeedback.play(.selection) }
         discard()
+        if item.isRemote != remote {
+            place.selectedSegmentIndex = item.isRemote ? 1 : 0
+            buildTiles()
+        }
         kernel = item
         generation = UUID()
         options = []
@@ -737,7 +867,9 @@ private final class NewSessionPage: UIViewController {
         performTask { [weak self] in
             guard let self else { return }
             defer { loading -= 1 }
-            if item == .coda { try await prepareCoda(token) } else { try await prepareDraft(item, token) }
+            if item == .coda { try await prepareCoda(token) }
+            else if item.isRemote { try await prepareRemote(token) }
+            else { try await prepareDraft(item, token) }
             refresh()
         }
     }
@@ -753,6 +885,28 @@ private final class NewSessionPage: UIViewController {
         let levels = HarnessEffort.levels(list.first { $0.modelId == codaModel }?.reasoningLevels)
         codaEffort = levels.contains(saved["effort"] ?? "") ? saved["effort"] ?? "" : ""
         if list.isEmpty { throw ServiceError("电脑账号没有可用模型") }
+    }
+
+    /// 远程位置：主机列表与本工程在各主机上的默认目录；上次用过的主机和目录优先。
+    private func prepareRemote(_ token: UUID) async throws {
+        if hosts.isEmpty {
+            let scope = RelayScope(vendor: "tui", directory: directory, sessionId: "")
+            let list = try await relay.call(scope, .hosts).rows("hosts")
+            guard token == generation else { return }
+            hosts = list
+            let last = HarnessMemory.place(relay.api, directory)
+            let saved = list.first { $0.text("hostId") == last.host }
+            let chosen = saved ?? list.first { $0.text("status") == "connected" } ?? list.first
+            hostId = chosen?.text("hostId") ?? ""
+            cwdField.text = (saved != nil ? last.cwd.nilIfEmpty : nil) ?? chosen?.text("cwd") ?? ""
+            if list.isEmpty { throw ServiceError("请先在电脑 Harness 中添加远程主机") }
+        }
+        guard token == generation else { return }
+        let saved = HarnessMemory.choices(kernel, relay.api, directory)
+        let choices = TuiModels.choices(relay.api, hostId: hostId, kernel: kernel)
+        tuiModel = choices.first { $0.value == saved["model"] }?.value ?? ""
+        let levels = TuiModels.efforts(tuiModel, kernel: kernel)
+        tuiEffort = levels.contains(saved["effort"] ?? "") ? saved["effort"] ?? "" : ""
     }
 
     /// 预建会话后，按本工程上次的选择依次套用模型、强度和模式（换模型可能重置强度，所以按顺序来）。
@@ -803,6 +957,8 @@ private final class NewSessionPage: UIViewController {
         Task { [relay] in _ = try? await relay.call(control.scope, .discard) }
     }
 
+    private var cwd: String { cwdField.text?.trimmed ?? "" }
+
     private func refresh() {
         guard isViewLoaded else { return }
         for tile in tiles {
@@ -810,12 +966,24 @@ private final class NewSessionPage: UIViewController {
         }
         let busy = loading > 0
         busy ? spinner.startAnimating() : spinner.stopAnimating()
-        startButton.isEnabled = !busy && !launched && (kernel == .coda ? !codaModel.isEmpty : control != nil)
-        if kernel == .coda { refreshCoda(busy) } else { refreshDraft(busy) }
+        place.isEnabled = !launched
+        hostRow.isHidden = !kernel.isRemote
+        cwdRow.isHidden = !kernel.isRemote
+        let ready: Bool
+        switch kernel {
+        case .coda: ready = !codaModel.isEmpty
+        case _ where kernel.isRemote: ready = !hostId.isEmpty && cwd.hasPrefix("/")
+        default: ready = control != nil
+        }
+        startButton.isEnabled = !busy && !launched && ready
+        if kernel == .coda { refreshCoda(busy) }
+        else if kernel.isRemote { refreshRemote(busy) }
+        else { refreshDraft(busy) }
     }
 
     private func refreshCoda(_ busy: Bool) {
         let model = models.first { $0.modelId == codaModel }
+        modelRow.isHidden = false
         setChoice(modelButton, model?.label ?? (busy ? "…" : "选择模型"), image: ModelIcon.image(for: codaModel))
         modelButton.menu = UIMenu(children: ModelMenu.choices(models, selected: codaModel) { [weak self] id in
             guard let self else { return }
@@ -827,19 +995,65 @@ private final class NewSessionPage: UIViewController {
         let levels = HarnessEffort.levels(model?.reasoningLevels)
         effortRow.isHidden = levels.isEmpty
         setChoice(effortButton, HarnessEffort.label(codaEffort))
-        effortButton.menu = UIMenu(options: .singleSelection, children: ([""] + levels).map { level in
-            touchAction(.selection, title: HarnessEffort.label(level), state: level == codaEffort ? .on : .off) { [weak self] _ in
-                self?.codaEffort = level
+        effortButton.menu = effortMenu(levels, current: codaEffort) { [weak self] level in self?.codaEffort = level }
+        effortButton.isEnabled = true
+        permissionRow.isHidden = true
+    }
+
+    private func refreshRemote(_ busy: Bool) {
+        let host = hosts.first { $0.text("hostId") == hostId }
+        setChoice(hostButton, host?.text("alias") ?? (busy ? "…" : "选择主机"), image: icon("server.rack"))
+        hostButton.menu = UIMenu(options: .singleSelection, children: hosts.map { item in
+            let id = item.text("hostId")
+            let action = touchAction(.selection, title: item.text("alias", id), state: id == hostId ? .on : .off) { [weak self] _ in
+                guard let self, id != hostId else { return }
+                hostId = id
+                cwdField.text = item.text("cwd")
+                let choices = TuiModels.choices(relay.api, hostId: id, kernel: kernel)
+                if !choices.contains(where: { $0.value == tuiModel }) { tuiModel = "" }
+                refresh()
+            }
+            action.subtitle = item.text("status") == "connected" ? "已连接" : "未连接"
+            return action
+        })
+        hostButton.isEnabled = !hosts.isEmpty && !busy
+        let choices = TuiModels.choices(relay.api, hostId: hostId, kernel: kernel)
+        modelRow.isHidden = choices.isEmpty
+        let label = choices.first { $0.value == tuiModel }?.label ?? "默认"
+        setChoice(modelButton, label, image: ModelIcon.image(for: tuiModel))
+        modelButton.menu = UIMenu(options: .singleSelection, children: choices.map { choice in
+            let action = touchAction(.selection, title: choice.label, image: ModelIcon.image(for: choice.value),
+                                     state: (TuiModels.isDefault(choice.value) ? "" : choice.value) == tuiModel ? .on : .off) { [weak self] _ in
+                guard let self else { return }
+                tuiModel = TuiModels.isDefault(choice.value) ? "" : choice.value
+                if !TuiModels.efforts(tuiModel, kernel: kernel).contains(tuiEffort) { tuiEffort = "" }
+                refresh()
+            }
+            action.subtitle = choice.detail.nilIfEmpty
+            return action
+        })
+        modelButton.isEnabled = !busy
+        let levels = TuiModels.efforts(tuiModel, kernel: kernel)
+        effortRow.isHidden = levels.isEmpty
+        setChoice(effortButton, HarnessEffort.label(tuiEffort))
+        effortButton.menu = effortMenu(levels, current: tuiEffort) { [weak self] level in self?.tuiEffort = level }
+        effortButton.isEnabled = !busy
+        permissionRow.isHidden = true
+    }
+
+    private func effortMenu(_ levels: [String], current: String, choose: @escaping (String) -> Void) -> UIMenu {
+        UIMenu(options: .singleSelection, children: ([""] + levels).map { level in
+            touchAction(.selection, title: HarnessEffort.label(level), state: level == current ? .on : .off) { [weak self] _ in
+                choose(level)
                 self?.refresh()
             }
         })
-        effortButton.isEnabled = true
-        permissionRow.isHidden = true
     }
 
     private func refreshDraft(_ busy: Bool) {
         let choose: (String, String) -> Void = { [weak self] id, value in self?.configure(["configId": id, "value": value]) }
         let model = options.first(where: \.isModel)
+        modelRow.isHidden = false
         setChoice(modelButton, model?.currentName.nilIfEmpty ?? (busy ? "…" : "默认"),
                   image: ModelIcon.image(for: AcpOption.modelId(model?.current ?? "")))
         modelButton.menu = model.map { UIMenu(children: $0.menu(icons: true, choose: choose)) }
@@ -886,6 +1100,10 @@ private final class NewSessionPage: UIViewController {
             }
             return
         }
+        if kernel.isRemote {
+            startRemote()
+            return
+        }
         guard let control else { return }
         var saved: [String: String] = [:]
         for option in options {
@@ -898,7 +1116,28 @@ private final class NewSessionPage: UIViewController {
                           control: control, snapshot: snapshot))
     }
 
-    private func launch(_ page: CodingPage) {
+    private func startRemote() {
+        let item = kernel, host = hostId, path = cwd, model = tuiModel, effort = tuiEffort
+        guard !host.isEmpty, path.hasPrefix("/") else { return }
+        cwdField.resignFirstResponder()
+        loading += 1
+        performTask { [weak self] in
+            guard let self else { return }
+            defer { loading -= 1 }
+            var input: Record = ["hostId": host, "cwd": path, "adapter": item.adapter]
+            input["model"] = TuiModels.launchModel(model, kernel: item)
+            input["effort"] = effort.nilIfEmpty
+            let view = try await relay.call(RelayScope(vendor: "tui", directory: directory, sessionId: ""), .create, input)
+            guard let id = view.text("sessionId").nilIfEmpty else { throw ServiceError("电脑未创建会话") }
+            HarnessMemory.save(["model": model, "effort": effort], item, relay.api, directory)
+            HarnessMemory.setPlace(host: host, cwd: path, relay.api, directory)
+            guard !launched, kernel == item else { return }
+            let scope = RelayScope(vendor: "tui", directory: directory, sessionId: id)
+            launch(TuiPage(relay, scope, title: view.text("title", "新对话"), kernel: item, snapshot: view))
+        }
+    }
+
+    private func launch(_ page: UIViewController) {
         launched = true
         control = nil
         HarnessMemory.setKernel(kernel, relay.api, directory)
@@ -943,16 +1182,10 @@ private final class CodingPage: ConversationPage {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        let width = heading.widthAnchor.constraint(equalToConstant: traitCollection.horizontalSizeClass == .regular ? 280 : 190)
-        width.priority = .defaultHigh
-        width.isActive = true
-        heading.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        heading.enableTouchMenu()
-        heading.menu = UIMenu(children: [ModelMenu.deferred { [weak self] in
+        prepareHeading(heading, in: self) { [weak self] in
             guard let self, canWrite, !busy else { return [] }
             return try await modelActions()
-        }])
-        navigationItem.titleView = heading
+        }
         handBack = UIBarButtonItem(title: "交还", primaryAction: touchAction(.stop) { [weak self] _ in self?.control.release() })
         canWrite = false
         control.changed = { [weak self] active, reason in
@@ -1075,30 +1308,7 @@ private final class CodingPage: ConversationPage {
             model = options.first(where: \.isModel)?.currentName ?? ""
             level = options.first(where: \.isEffort)?.currentName ?? ""
         }
-        var config = UIButton.Configuration.plain()
-        config.title = title ?? "编程会话"
-        config.subtitle = [kernel.name, model, level].filter { !$0.isEmpty }.joined(separator: " · ")
-        config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { input in
-            var output = input
-            output.font = UIFontMetrics(forTextStyle: .headline).scaledFont(for: .systemFont(ofSize: 16, weight: .semibold), maximumPointSize: 18)
-            return output
-        }
-        config.subtitleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { input in
-            var output = input
-            output.font = UIFontMetrics(forTextStyle: .caption1).scaledFont(for: .systemFont(ofSize: 12), maximumPointSize: 13)
-            output.foregroundColor = .secondaryLabel
-            return output
-        }
-        config.baseForegroundColor = .label
-        config.titleAlignment = .center
-        config.titleLineBreakMode = .byTruncatingTail
-        config.subtitleLineBreakMode = .byTruncatingTail
-        config.contentInsets = .zero
-        heading.configuration = config
-        heading.accessibilityLabel = config.title
-        heading.accessibilityValue = config.subtitle
-        heading.accessibilityHint = "模型、思考强度与权限"
-        heading.invalidateIntrinsicContentSize()
+        applyHeading(heading, title: title ?? "编程会话", subtitle: [kernel.name, model, level].filter { !$0.isEmpty }.joined(separator: " · "))
     }
 
     private func apply(_ view: Record) {

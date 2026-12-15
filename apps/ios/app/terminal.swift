@@ -108,9 +108,9 @@ private final class Screen: TerminalView, HorizontalInput {
     }
 }
 
-private final class TerminalPage: UIViewController, TerminalViewDelegate {
+final class TerminalPage: UIViewController, TerminalViewDelegate {
     let control: SessionControl
-    let screen = Screen(frame: CGRect(x: 0, y: 0, width: 360, height: 520), font: .monospacedSystemFont(ofSize: 12, weight: .regular))
+    fileprivate let screen = Screen(frame: CGRect(x: 0, y: 0, width: 360, height: 520), font: .monospacedSystemFont(ofSize: 12, weight: .regular))
     private var viewTask: Task<Void, Never>?
     private var writing: Task<Void, Never>?
     private var resizing: Task<Void, Never>?

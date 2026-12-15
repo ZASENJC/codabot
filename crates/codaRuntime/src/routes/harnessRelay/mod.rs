@@ -4,6 +4,7 @@ mod bot;
 mod coda;
 mod kernels;
 mod terminal;
+mod tui;
 pub(super) use coda::checkDesktopInput;
 pub(super) use kernels::key as kernelKey;
 pub(super) use terminal::key as terminalKey;
@@ -347,14 +348,15 @@ async fn sessions(routes: &ControlRoutes, caller: &Caller, req: &Command) -> Res
     use std::hash::{Hash, Hasher};
     let control = &routes.control;
     let dir = req.directory.as_str();
-    let (coda, agy, dsh, codex) = tokio::join!(
+    let (coda, agy, dsh, codex, remote) = tokio::join!(
         coda::sessions(routes, caller, dir),
         kernels::sessions(control, AcpVendorId::Agy, dir),
         kernels::sessions(control, AcpVendorId::Dsh, dir),
         kernels::sessions(control, AcpVendorId::Codex, dir),
+        tui::sessions(control, dir),
     );
     let mut all = coda?;
-    all.extend(agy.into_iter().chain(dsh).chain(codex));
+    all.extend(agy.into_iter().chain(dsh).chain(codex).chain(remote));
     let stamp = |row: &Value| {
         row["modified"]
             .as_str()
@@ -385,6 +387,14 @@ async fn dispatch(
     if req.action == "kernels" {
         return kernels::available(control).await;
     }
+    if req.action == "hosts" && req.vendor == "tui" {
+        let dir = coda_harness::validateCodingDirectory(&req.directory).map_err(|_| bad())?;
+        let dir = dir.to_str().ok_or_else(bad)?.to_owned();
+        let known = projects(control)?
+            .iter()
+            .any(|p| p["directory"].as_str().is_some_and(|d| Path::new(d) == Path::new(&dir)));
+        return Ok(Out::Data(json!({"hosts":tui::hosts(control, known.then_some(dir.as_str())).await})));
+    }
     if req.vendor != "terminal" {
         let dir = coda_harness::validateCodingDirectory(&req.directory).map_err(|_| bad())?;
         if !projects(control)?
@@ -400,18 +410,27 @@ async fn dispatch(
     }
     let authority = coda_contracts::clientRoutes::authority(&req.action).ok_or_else(bad)?;
     let write = authority == coda_contracts::clientRoutes::Authority::Holder;
+    // 远程 TUI 会话与它的原始终端共用控制资源。
+    let resource = || {
+        if req.vendor == "tui" {
+            tui::resource(control, &req)
+        } else {
+            req.resource()
+        }
+    };
     if matches!(req.action.as_str(), "release" | "heartbeat") {
-        manager.owner(client, &req.resource()?, req.epoch, req.action == "release")?;
+        manager.owner(client, &resource()?, req.epoch, req.action == "release")?;
         return Ok(Out::Data(json!({"ok":true})));
     }
     let permit = if write {
-        Some(manager.owner(client, &req.resource()?, req.epoch, false)?)
+        Some(manager.owner(client, &resource()?, req.epoch, false)?)
     } else {
         None
     };
     let run = async {
         match req.vendor.as_str() {
             "terminal" => terminal::handle(routes, client, &req).await,
+            "tui" => tui::handle(routes, client, &req).await,
             "coda" => coda::handle(routes, caller, client, &req).await,
             vendor => {
                 kernels::handle(

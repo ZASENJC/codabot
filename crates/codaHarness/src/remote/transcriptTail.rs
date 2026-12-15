@@ -117,6 +117,8 @@ struct CacheState {
 pub(crate) struct ConvTails {
     active: Mutex<HashSet<String>>,
     state: Mutex<CacheState>,
+    /// 各终端最近一次推送的实时层：跟读任务已在跑时，后来的订阅者（手机接力）据此先拿到当前画面。
+    live: Mutex<HashMap<String, Option<super::convApi::LiveView>>>,
 }
 
 fn mergeNewerMeta(base: &ConvMeta, newer: &ConvMeta) -> ConvMeta {
@@ -168,6 +170,16 @@ impl ConvTails {
         let mut st = self.state.lock();
         st.follows.remove(terminalId);
         st.cache.remove(terminalId);
+        self.live.lock().remove(terminalId);
+    }
+
+    pub(crate) fn rememberLive(&self, terminalId: &str, live: Option<super::convApi::LiveView>) {
+        self.live.lock().insert(terminalId.to_owned(), live);
+    }
+
+    /// 最近一次推送的实时层；跟读任务没在跑（还没人订阅过）时为 `None`。
+    pub(crate) fn lastLive(&self, terminalId: &str) -> Option<super::convApi::LiveView> {
+        self.live.lock().get(terminalId).cloned().flatten()
     }
 
     /// 若 `tail -F` 正紧跟该终端的同一文件且缓存覆盖 `limit`（或已到文件开头），直接从内存返回末页（0 次 SSH）。

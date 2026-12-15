@@ -1,0 +1,502 @@
+import UIKit
+
+/// 远程 TUI 的模型目录与思考强度（HD2），规则与桌面 `packages/harness/src/cc/ccSession.ts` 相同：
+/// 没在这台主机上见过 `/model` 选择器时用缺省列表，切换后记下选择器列出的选项。
+enum TuiModels {
+    struct Choice {
+        let value: String
+        let label: String
+        let detail: String
+    }
+
+    static let allEfforts = ["low", "medium", "high", "xhigh", "max"]
+
+    private static let claude = [
+        Choice(value: "Default", label: "默认", detail: "按 Claude Code 自己的默认模型"),
+        Choice(value: "Opus", label: "Opus", detail: "复杂工作与日常任务"),
+        Choice(value: "Fable", label: "Fable", detail: "最难的问题"),
+        Choice(value: "Sonnet", label: "Sonnet", detail: "简单任务更省"),
+        Choice(value: "Haiku", label: "Haiku", detail: "最快的简短回答")
+    ]
+    private static let agy = [
+        Choice(value: "Default", label: "默认", detail: "按 Antigravity 自己的默认模型"),
+        Choice(value: "Gemini 4 Neon", label: "Gemini 4 Neon", detail: "均衡且强劲的默认主力"),
+        Choice(value: "Gemini 4 Carbon", label: "Gemini 4 Carbon", detail: "轻量快速"),
+        Choice(value: "Gemini 4 Hydrogen", label: "Gemini 4 Hydrogen", detail: "高性价比快速响应"),
+        Choice(value: "Orchestrator", label: "Orchestrator", detail: "多步规划编排"),
+        Choice(value: "Claude Opus 5.5", label: "Claude Opus 5.5", detail: "复杂任务与深度推理"),
+        Choice(value: "Claude Sonnet 5.5", label: "Claude Sonnet 5.5", detail: "日常编码均衡高效")
+    ]
+    private static let modeLabels = ["default": "逐项确认", "acceptEdits": "自动接受编辑", "plan": "计划模式",
+                                     "bypassPermissions": "跳过确认", "auto": "自动模式"]
+
+    private static func key(_ api: API, _ hostId: String, _ kernel: HarnessKernel) -> String {
+        "coda.harness.tuiModels." + (api.device ?? "") + "." + hostId + "." + kernel.adapter
+    }
+
+    private static func matches(_ text: String, _ pattern: String) -> Bool {
+        text.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    static func isDefault(_ value: String) -> Bool {
+        value.trimmed.isEmpty || matches(value.trimmed, #"^(default|默认)\b"#)
+    }
+
+    static func modeLabel(_ mode: String) -> String { modeLabels[mode] ?? mode }
+
+    /// 选择器选项行 → 名称与说明（两个以上空格分隔，去掉当前项的 `✔` 或 `(current)`）。
+    static func parse(_ line: String) -> Choice {
+        var name = line, detail = ""
+        if let gap = line.range(of: #"\s{2,}"#, options: .regularExpression) {
+            name = String(line[..<gap.lowerBound])
+            detail = String(line[gap.upperBound...]).replacingOccurrences(of: #"\s{2,}"#, with: "  ", options: .regularExpression).trimmed
+        }
+        let value = name.replacingOccurrences(of: #"\s*✔$"#, with: "", options: .regularExpression).trimmed
+        if matches(detail, #"^\(current\)$"#) { detail = "" }
+        return Choice(value: value, label: matches(value, #"^default\b"#) ? "默认" : value, detail: detail)
+    }
+
+    static func choices(_ api: API, hostId: String, kernel: HarnessKernel) -> [Choice] {
+        if kernel == .tuiCodex { return [] }
+        let fallback = kernel == .tuiAgy ? agy : claude
+        guard !hostId.isEmpty, let lines = UserDefaults.standard.stringArray(forKey: key(api, hostId, kernel)),
+              !lines.isEmpty else { return fallback }
+        return lines.map(parse)
+    }
+
+    static func remember(_ lines: [String], api: API, hostId: String, kernel: HarnessKernel) {
+        guard !lines.isEmpty, !hostId.isEmpty else { return }
+        UserDefaults.standard.set(lines, forKey: key(api, hostId, kernel))
+    }
+
+    /// 比较用的模型键：去掉日期、强度后缀与 `claude-` 前缀，只留字母数字。
+    static func modelKey(_ value: String, kernel: HarnessKernel) -> String {
+        if isDefault(value) { return "default" }
+        var cleaned = value.trimmed.lowercased()
+            .replacingOccurrences(of: #"-\d{8}$"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"-(?:low|medium|high|xhigh|max)$"#, with: "", options: .regularExpression)
+        if cleaned.contains("orchestrator") { return "orchestrator" }
+        if kernel != .tuiAgy, cleaned.hasPrefix("claude-") { cleaned.removeFirst(7) }
+        let key = cleaned.replacingOccurrences(of: "[^a-z0-9]", with: "", options: .regularExpression)
+        return key.isEmpty ? "default" : key
+    }
+
+    /// 选择器名称、别名与模型全名是否指同一个模型：键相同，或一方是另一方的开头。
+    static func same(_ a: String, _ b: String, kernel: HarnessKernel) -> Bool {
+        let x = modelKey(a, kernel: kernel), y = modelKey(b, kernel: kernel)
+        return x == y || (x != "default" && y != "default" && (x.hasPrefix(y) || y.hasPrefix(x)))
+    }
+
+    /// 模型支持的思考强度（空表示不能调节）。
+    static func efforts(_ model: String, kernel: HarnessKernel) -> [String] {
+        let key = modelKey(model, kernel: kernel)
+        switch kernel {
+        case .tuiCodex:
+            return []
+        case .tuiAgy:
+            if key == "orchestrator" || key.contains("haiku") { return [] }
+            if key.contains("carbon") || key.contains("opus") || key.contains("sonnet") { return ["low", "medium", "high"] }
+            return ["low", "medium", "high", "xhigh"]
+        default:
+            return key.contains("haiku") ? [] : allEfforts
+        }
+    }
+
+    /// 启动参数 `--model`：Claude Code 取别名（`Opus 5.5` → `opus`，1M 上下文加 `[1m]`），Antigravity 转成 slug。
+    static func launchModel(_ value: String, kernel: HarnessKernel) -> String? {
+        let text = value.trimmed
+        let word = text.split(whereSeparator: \.isWhitespace).first.map { $0.lowercased() } ?? ""
+        if word.isEmpty || word == "default" || word == "默认" { return nil }
+        if kernel == .tuiAgy {
+            let lower = text.lowercased()
+            if lower == "orchestrator" || lower.hasPrefix("orchestrator ") { return "gemini-pro-orchestrator" }
+            if matches(text, #"^[a-z0-9._-]+$"#) {
+                return lower.replacingOccurrences(of: #"-(?:low|medium|high|xhigh|max)$"#, with: "", options: .regularExpression)
+            }
+            let slug = lower.replacingOccurrences(of: #"[.\s]+"#, with: "-", options: .regularExpression)
+                .replacingOccurrences(of: "[^a-z0-9-]", with: "", options: .regularExpression)
+                .replacingOccurrences(of: "-+", with: "-", options: .regularExpression)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+            return slug.nilIfEmpty
+        }
+        if matches(text, #"^[a-z0-9.\-_]+(\[1m\])?$"#) { return text.lowercased() }
+        guard word.range(of: #"^[a-z0-9.\-_]+$"#, options: .regularExpression) != nil else { return nil }
+        return matches(text, #"\b1m\b"#) ? word + "[1m]" : word
+    }
+
+    /// 状态条上的模型名：`claude-opus-5-5` → `Opus 5.5`（agy 保留 `Claude` 前缀）、`gemini-4-neon-high` → `Gemini 4 Neon`。
+    static func label(_ model: String, kernel: HarnessKernel) -> String {
+        guard !model.isEmpty else { return "" }
+        if matches(model, #"^default\b"#) { return "默认" }
+        if matches(model, #"^gemini-pro-orchestrator\b"#) { return "Orchestrator" }
+        if matches(model, "^gemini-") {
+            let stripped = model.replacingOccurrences(of: #"-(?:low|medium|high|xhigh|max)$"#, with: "", options: [.regularExpression, .caseInsensitive])
+            return stripped.split(separator: "-").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
+        }
+        guard model.hasPrefix("claude-") else { return model }
+        let cleaned = String(model.dropFirst(7))
+            .replacingOccurrences(of: #"-\d{8}$"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"-(?:low|medium|high|xhigh|max)$"#, with: "", options: [.regularExpression, .caseInsensitive])
+        let parts = cleaned.split(separator: "-").map(String.init)
+        guard let family = parts.first else { return model }
+        let version = parts.dropFirst().joined(separator: ".")
+        let short = family.prefix(1).uppercased() + family.dropFirst() + (version.isEmpty ? "" : " " + version)
+        return kernel == .tuiAgy ? "Claude " + short : short
+    }
+}
+
+/// 远程 TUI 会话（HD2）：会话记录与实时层由电脑整理成消息，发送、作答与切换都按真人输入写进远端终端。
+/// 控制权与这个终端的原始终端页共用，电脑在中栏发送或敲键时随时收回。
+final class TuiPage: ConversationPage {
+    let relay: HarnessRelay
+    let kernel: HarnessKernel
+    private(set) var control: SessionControl
+    private var connected = false
+    private var waiting = false
+    private var configuring = false
+    private var resuming = false
+    private var ended = false
+    private var dialogOpen = false
+    private var agentState = ""
+    private var terminalId = ""
+    private var hostId = ""
+    private var model = ""
+    private var effort = ""
+    private var mode = ""
+    private var pendingText: String?
+    private var connection = 0
+    private var notice = ""
+    private var pendingView: Record?
+    private let heading = UIButton(type: .system)
+    private var handBack: UIBarButtonItem!
+    private var terminalItem: UIBarButtonItem!
+    override var allowAppend: Bool { !waiting && !ended && !dialogOpen }
+    override var hasInput: Bool { super.hasInput && !waiting }
+
+    init(_ relay: HarnessRelay, _ scope: RelayScope, title: String, kernel: HarnessKernel, snapshot: Record? = nil) {
+        self.relay = relay
+        self.kernel = kernel
+        control = SessionControl(relay, scope)
+        pendingView = snapshot
+        super.init(relay.api)
+        self.title = title
+    }
+    required init?(coder: NSCoder) { nil }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        prepareHeading(heading, in: self) { [weak self] in
+            guard let self, canWrite, !busy, !ended else { return [] }
+            return try await modelActions()
+        }
+        handBack = UIBarButtonItem(title: "交还", primaryAction: touchAction(.stop) { [weak self] _ in self?.control.release() })
+        terminalItem = buttonItem("terminal", "打开终端") { [weak self] in self?.openTerminal() }
+        canWrite = false
+        bind()
+        showControl()
+        if let pendingView { apply(pendingView) }
+        refreshHeading()
+        NotificationCenter.default.addObserver(self, selector: #selector(pause),
+                                               name: UIApplication.didEnterBackgroundNotification, object: nil)
+    }
+
+    private func bind() {
+        control.changed = { [weak self] active, reason in
+            guard let self else { return }
+            notice = active ? "" : reason
+            showControl()
+        }
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        if liveTask == nil { beginWatch() }
+    }
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        stopWatching()
+    }
+    @objc private func pause() { stopWatching() }
+
+    override func stopWatching() {
+        connected = false
+        connection += 1
+        control.release()
+        super.stopWatching()
+    }
+    override func resume() { if viewIfLoaded?.window != nil { beginWatch() } }
+
+    private func beginWatch() {
+        liveTask?.cancel()
+        connection += 1
+        let relay = relay
+        let scope = control.scope
+        liveTask = Task { [weak self] in
+            do {
+                let state = try await relay.call(scope, .open)
+                self?.apply(state)
+                while self != nil && !Task.isCancelled {
+                    var seq = 0
+                    var messages: [Record] = []
+                    do {
+                        try await relay.watch(scope) { [weak self] e in
+                            guard let self else { throw CancellationError() }
+                            var view = e.object("session")
+                            guard view.text("sessionId") == scope.sessionId else { throw ServiceError("会话已变化", status: 409) }
+                            switch e.text("type") {
+                            case "snapshot": messages = view.rows("messages")
+                            case "sessionDelta":
+                                let count = e.number("preserve")
+                                guard e.number("seq") == seq + 1, count > 0, count <= messages.count else {
+                                    throw ServiceError("正在重新同步会话")
+                                }
+                                messages = Array(messages.prefix(count)) + view.rows("messages")
+                                view["messages"] = messages
+                            default: return
+                            }
+                            seq = e.number("seq")
+                            self.apply(view)
+                        }
+                    } catch let error as ServiceError where ![401, 403, 404, 409].contains(error.status) {
+                        self?.setStatus(error.localizedDescription)
+                    }
+                    self?.disconnected("正在恢复跟看…")
+                    try await Task.sleep(for: .seconds(2))
+                }
+            } catch is CancellationError {
+            } catch { self?.disconnected(error.localizedDescription) }
+        }
+    }
+
+    private func disconnected(_ reason: String) {
+        connected = false
+        connection += 1
+        control.release(reason)
+        notice = "连接中断"
+        canWrite = false
+        busy = false
+        showControl()
+        setStatus(reason)
+    }
+
+    private func showControl() {
+        guard isViewLoaded else { return }
+        var items: [UIBarButtonItem] = []
+        if !terminalId.isEmpty { items.append(terminalItem) }
+        if control.active { items.append(handBack) }
+        navigationItem.rightBarButtonItems = items
+        if navigationItem.prompt != notice.nilIfEmpty { navigationItem.prompt = notice.nilIfEmpty }
+    }
+
+    private func refreshHeading() {
+        guard isViewLoaded else { return }
+        let parts = [kernel.name, TuiModels.label(model, kernel: kernel), effort.isEmpty ? "" : HarnessEffort.label(effort)]
+        applyHeading(heading, title: title ?? "远程会话", subtitle: parts.filter { !$0.isEmpty }.joined(separator: " · "))
+    }
+
+    /// 终端上的对话框 → 卡片。信任目录、登录与引导类只在终端里处理。
+    private func card(_ dialog: Record) -> Record {
+        let kind = dialog.text("kind")
+        var q: Record = [
+            "callId": dialog.text("fingerprint"),
+            "title": kind == "permission" ? "需要授权" : "需要选择",
+            "question": dialog.text("title"),
+            "options": (dialog["options"] as? [String]) ?? [],
+            "permission": kind == "permission"
+        ]
+        q["actions"] = dialog["actions"]
+        q["picker"] = dialog["picker"]
+        if ["trust", "signIn", "onboarding"].contains(kind) { q["terminalOnly"] = true }
+        return q
+    }
+
+    private func apply(_ view: Record) {
+        guard view.text("sessionId") == control.scope.sessionId else { return }
+        pendingView = nil
+        let initial = !connected
+        connected = true
+        ended = view.flag("ended")
+        terminalId = view.text("terminalId")
+        hostId = view.text("hostId")
+        agentState = view.text("state")
+        model = view.text("model")
+        effort = view.text("effort").lowercased()
+        mode = view.text("mode")
+        if ended { control.release() }
+        title = view.text("title", title ?? "远程会话")
+        let dialog = view.object("dialog")
+        dialogOpen = !dialog.isEmpty
+        busy = view.flag("running") || dialogOpen
+        canWrite = true
+        lines = Line.history(view.rows("messages"))
+        if dialogOpen {
+            let q = card(dialog)
+            lines.append(.prompt(q))
+            setStatus(q.flag("terminalOnly") ? "请在终端里处理" : "等你处理…", .asking)
+        } else if ended {
+            setStatus(pendingText == nil ? "会话已结束，发送即可继续" : "正在继续会话…")
+        } else if agentState == "starting" {
+            setStatus("正在启动…", .running)
+        } else if let spinner = view.text("spinner").nilIfEmpty {
+            setStatus(spinner, .writing)
+        } else {
+            setStatus(busy ? "正在执行…" : "", .running)
+        }
+        modelButton.isHidden = kernel == .tuiCodex
+        showModel(model, title: TuiModels.label(model, kernel: kernel).nilIfEmpty ?? "默认模型")
+        showControl()
+        refreshHeading()
+        render(initial)
+        if let text = pendingText, !ended, agentState == "idle" {
+            pendingText = nil
+            deliver(text)
+        }
+    }
+
+    override var conversationContext: String { "\(connection)" }
+
+    override func updateActions() {
+        super.updateActions()
+        if configuring || ended { modelButton.isEnabled = false }
+    }
+
+    override func questionRestriction(_ card: Record) -> String? {
+        card.flag("terminalOnly") ? "请在终端里处理" : super.questionRestriction(card)
+    }
+
+    /// 模型按钮与标题菜单：思考强度、权限模式（Claude Code）与模型，都只改本会话。
+    override func modelActions() async throws -> [UIMenuElement] {
+        guard canWrite, !busy, !ended else { return [] }
+        let context = conversationContext
+        var settings: [UIMenuElement] = []
+        let levels = TuiModels.efforts(model, kernel: kernel)
+        if !levels.isEmpty {
+            let current = effort
+            settings.append(UIMenu(title: "思考强度", subtitle: HarnessEffort.label(current), image: icon("brain"), options: .singleSelection,
+                                   children: levels.map { level in
+                                       touchAction(.selection, title: HarnessEffort.label(level), state: level == current ? .on : .off) { [weak self] _ in
+                                           guard let self, context == conversationContext, level != current else { return }
+                                           configure(["effort": level])
+                                       }
+                                   }))
+        }
+        if kernel == .claudeCode, !mode.isEmpty {
+            var modes = ["default", "acceptEdits", "plan", "auto"]
+            if !modes.contains(mode) { modes.append(mode) }
+            let current = mode
+            settings.append(UIMenu(title: "权限模式", subtitle: TuiModels.modeLabel(current), image: icon("checkmark.shield"),
+                                   options: .singleSelection, children: modes.map { item in
+                                       touchAction(.selection, title: TuiModels.modeLabel(item), state: item == current ? .on : .off) { [weak self] _ in
+                                           guard let self, context == conversationContext, item != current else { return }
+                                           configure(["mode": item])
+                                       }
+                                   }))
+        }
+        var menu: [UIMenuElement] = settings.isEmpty ? [] : [UIMenu(options: .displayInline, children: settings)]
+        var choices = TuiModels.choices(api, hostId: hostId, kernel: kernel)
+        if kernel == .tuiAgy { choices.removeAll { TuiModels.isDefault($0.value) } }
+        if !choices.isEmpty {
+            let current = model
+            menu.append(UIMenu(options: [.displayInline, .singleSelection], children: choices.map { choice in
+                let selected = !current.isEmpty && TuiModels.same(choice.value, current, kernel: kernel)
+                let action = touchAction(.selection, title: choice.label, image: ModelIcon.image(for: choice.value),
+                                         state: selected ? .on : .off) { [weak self] _ in
+                    guard let self, context == conversationContext, !selected else { return }
+                    configure(["model": choice.value])
+                }
+                action.subtitle = choice.detail.nilIfEmpty
+                return action
+            }))
+        }
+        return menu
+    }
+
+    private func configure(_ input: Record) {
+        let context = conversationContext
+        guard canWrite, !busy, !ended, !configuring else { return }
+        configuring = true
+        updateActions()
+        performTask { [weak self] in
+            guard let self else { return }
+            defer { configuring = false; updateActions() }
+            let view = try await control.send(.config, input)
+            if let lines = view.object("outcome")["models"] as? [String] {
+                TuiModels.remember(lines, api: api, hostId: hostId, kernel: kernel)
+            }
+            if context == conversationContext { apply(view) }
+        }
+    }
+
+    override func submit() {
+        guard canWrite, !waiting, !resuming, !field.text.trimmed.isEmpty else { return }
+        TouchFeedback.play(.press)
+        let text = field.text ?? ""
+        if ended { resume(with: text) } else { deliver(text) }
+    }
+
+    /// 工作中发送按 CLI 原生排队处理。
+    private func deliver(_ text: String) {
+        waiting = true
+        updateActions()
+        let queue = busy
+        performTask { [self] in
+            defer { waiting = false; updateActions() }
+            let view = try await control.send(.prompt, ["text": text, "queue": queue])
+            if field.text == text { field.text = ""; textViewDidChange(field) }
+            apply(view)
+        }
+    }
+
+    /// 已结束的会话先在远端续接，等 CLI 空闲后再发这条消息。续接可能换了会话编号，随之换成新的控制与订阅。
+    private func resume(with text: String) {
+        resuming = true
+        waiting = true
+        updateActions()
+        setStatus("正在继续会话…", .running)
+        performTask { [self] in
+            defer { resuming = false; waiting = false; updateActions() }
+            let view = try await relay.call(control.scope, .open, ["resume": true])
+            let id = view.text("sessionId")
+            if !id.isEmpty, id != control.scope.sessionId {
+                stopWatching()
+                var scope = control.scope
+                scope.sessionId = id
+                control = SessionControl(relay, scope)
+                bind()
+            }
+            pendingText = text
+            apply(view)
+            beginWatch()
+        }
+    }
+
+    override func stopTurn() {
+        performTask { [control] in try await control.send(.cancel) }
+    }
+
+    private func openTerminal() {
+        guard !terminalId.isEmpty else { return }
+        TouchFeedback.play(.tap)
+        push(TerminalPage(relay, RelayScope(vendor: "terminal", directory: "", sessionId: terminalId), title: title ?? kernel.name))
+    }
+
+    override func askQuestion(_ q: Record, reply: @escaping (Record) -> Void) {
+        let alert = UIAlertController(title: q.text("title"), message: q.text("question"), preferredStyle: .alert)
+        for (index, name) in ((q["options"] as? [String]) ?? []).enumerated() {
+            let reject = q.flag("permission") && (name.lowercased().hasPrefix("no") || name.hasPrefix("拒绝"))
+            alert.addAction(dialogAction(title: name, style: reject ? .destructive : .default) { _ in reply(["option": index]) })
+        }
+        for action in q.rows("actions") {
+            let key = action.text("key")
+            alert.addAction(dialogAction(title: action.text("label", key), style: .default) { _ in reply(["key": key]) })
+        }
+        alert.addAction(dialogAction(title: "稍后", style: .cancel))
+        present(alert, animated: true)
+    }
+
+    override func answer(_ q: Record, _ input: Record) async throws {
+        var response = input
+        response["fingerprint"] = q.text("callId")
+        apply(try await control.send(.answer, response))
+    }
+}
