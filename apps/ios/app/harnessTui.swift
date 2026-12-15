@@ -164,7 +164,7 @@ final class TuiPage: ConversationPage {
     private var effort = ""
     private var mode = ""
     /// 续接已结束的会话后、CLI 空闲时再发的消息。
-    private var pendingSend: (text: String, files: [Attachment])?
+    private var pendingSend: (id: UUID, text: String, files: [Attachment])?
     private var tasks: [Record] = []
     private var background: [String] = []
     private var input: HarnessInput!
@@ -333,6 +333,8 @@ final class TuiPage: ConversationPage {
         pendingView = nil
         let initial = !connected
         connected = true
+        // 重连后的首个快照：断线提示作废。
+        if initial, notice == "连接中断" { notice = "" }
         ended = view.flag("ended")
         terminalId = view.text("terminalId")
         hostId = view.text("hostId")
@@ -370,7 +372,8 @@ final class TuiPage: ConversationPage {
         showControl()
         refreshHeading()
         render(initial)
-        if let next = pendingSend, !ended, !resuming, agentState == "idle" {
+        // 工作中发送也会进 CLI 原生队列；只等启动和对话框。
+        if let next = pendingSend, !ended, !resuming, !dialogOpen, agentState == "idle" || agentState == "working" {
             pendingSend = nil
             deliver(next.text, next.files)
         }
@@ -494,9 +497,22 @@ final class TuiPage: ConversationPage {
                 control = SessionControl(relay, scope)
                 bind()
             }
-            pendingSend = (text, files)
+            let token = UUID()
+            pendingSend = (token, text, files)
             apply(view)
             beginWatch()
+            expirePending(token)
+        }
+    }
+
+    /// 续接后 CLI 迟迟没就绪（停在登录或无法识别的画面）：不再等，草稿留在输入框，可以再发或去终端处理。
+    private func expirePending(_ id: UUID) {
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(45))
+            guard let self, pendingSend?.id == id else { return }
+            pendingSend = nil
+            setStatus(ended ? "会话已结束，发送即可继续" : "会话还没就绪，消息未发出")
+            updateActions()
         }
     }
 

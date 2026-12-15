@@ -177,6 +177,11 @@ impl ConvTails {
         self.live.lock().insert(terminalId.to_owned(), live);
     }
 
+    /// 实时层推送任务退出（宽限期内无人订阅）后画面不再跟着刷新，丢掉缓存，免得接力快照拿到过期的对话框。
+    pub(crate) fn forgetLive(&self, terminalId: &str) {
+        self.live.lock().remove(terminalId);
+    }
+
     /// 最近一次推送的实时层；跟读任务没在跑（还没人订阅过）时为 `None`。
     pub(crate) fn lastLive(&self, terminalId: &str) -> Option<super::convApi::LiveView> {
         self.live.lock().get(terminalId).cloned().flatten()

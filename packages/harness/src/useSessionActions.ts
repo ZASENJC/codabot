@@ -9,6 +9,10 @@ const pinnedSessionsStorageKey = "coda.harness.pinnedSessions";
 const archivedSessionsStorageKey = "coda.harness.archivedSessions";
 // 外部会话（ACP、远程 TUI）的归档表存在电脑设置里，与已批准的手机共用；旧版存在页面本地存储，首次读取时迁移。
 const archivedSessionsPath = "/api/settings/harnessArchived";
+// 电脑上那张表的本地副本：只用来在读到电脑的表之前先按上次的结果显示，免得已归档的会话闪一下。
+const archivedSessionsCacheKey = "coda.harness.archivedSessionsCache";
+// 电脑每次最多接受的会话键数。
+const archiveBatch = 200;
 const settingsHeaders = { "x-coda-workspace": "1" };
 
 function cleanStringMap(value: unknown): Record<string, string[]> {
@@ -20,6 +24,12 @@ function cleanStringMap(value: unknown): Record<string, string[]> {
     if (files.length) clean[dir] = files;
   }
   return clean;
+}
+
+function mergeStringMaps(a: Record<string, string[]>, b: Record<string, string[]>): Record<string, string[]> {
+  const merged = { ...a };
+  for (const [dir, files] of Object.entries(b)) merged[dir] = [...new Set([...(merged[dir] ?? []), ...files])];
+  return merged;
 }
 
 function loadSavedStringMap(key: string): Record<string, string[]> {
@@ -42,7 +52,9 @@ function saveStringMap(key: string, map: Record<string, string[]>) {
 export function useSessionPreferences() {
   const { toast } = useHost();
   const pinnedSessions = ref<Record<string, string[]>>(loadSavedStringMap(pinnedSessionsStorageKey));
-  const archivedExternalSessions = ref<Record<string, string[]>>(loadSavedStringMap(archivedSessionsStorageKey));
+  const archivedExternalSessions = ref<Record<string, string[]>>(mergeStringMaps(
+    loadSavedStringMap(archivedSessionsCacheKey), loadSavedStringMap(archivedSessionsStorageKey),
+  ));
 
   function prunePinnedSession(directory: string, file: string) {
     const list = pinnedSessions.value[directory];
@@ -58,12 +70,23 @@ export function useSessionPreferences() {
   // 电脑不支持这张表（旧版本）时退回页面本地存储。
   let archiveShared = true;
 
+  function showShared(shared: Record<string, string[]>) {
+    archivedExternalSessions.value = shared;
+    saveStringMap(archivedSessionsCacheKey, shared);
+  }
+
   async function postArchived(directory: string, files: string[], archived: boolean) {
-    const { data } = await axios.post<{ code: number; data?: unknown; message?: string }>(
-      archivedSessionsPath, { directory, files, archived }, { headers: settingsHeaders },
-    );
-    if (data.code !== 200) throw new Error(data.message || "保存归档状态失败");
-    return cleanStringMap(data.data);
+    let shared: Record<string, string[]> | undefined;
+    for (let start = 0; start < files.length; start += archiveBatch) {
+      const { data } = await axios.post<{ code: number; data?: unknown; message?: string }>(
+        archivedSessionsPath,
+        { directory, files: files.slice(start, start + archiveBatch), archived },
+        { headers: settingsHeaders },
+      );
+      if (data.code !== 200) throw new Error(data.message || "保存归档状态失败");
+      shared = cleanStringMap(data.data);
+    }
+    return shared ?? { ...archivedExternalSessions.value };
   }
 
   /** 从电脑取归档表；本地存储里还有旧条目时一并迁移过去再清掉。 */
@@ -81,7 +104,7 @@ export function useSessionPreferences() {
       if (Object.keys(legacy).length && typeof localStorage !== "undefined") {
         try { localStorage.removeItem(archivedSessionsStorageKey); } catch { /* 忽略存储异常 */ }
       }
-      archivedExternalSessions.value = shared;
+      showShared(shared);
     } catch (error) {
       if (axios.isAxiosError(error) && [403, 404].includes(error.response?.status ?? 0)) archiveShared = false;
     }
@@ -102,7 +125,7 @@ export function useSessionPreferences() {
       return;
     }
     postArchived(directory, [file], archived)
-      .then(shared => { archivedExternalSessions.value = shared; })
+      .then(showShared)
       .catch(error => {
         if (archivedExternalSessions.value === nextMap) archivedExternalSessions.value = before;
         toast.error(error instanceof Error && error.message ? error.message : "保存归档状态失败");
@@ -144,7 +167,7 @@ export function useSessionPreferences() {
       delete nextMap[directory];
       archivedExternalSessions.value = nextMap;
       if (!archiveShared) saveStringMap(archivedSessionsStorageKey, nextMap);
-      else void postArchived(directory, archived, false).catch(() => undefined);
+      else void postArchived(directory, archived, false).then(showShared, () => undefined);
     }
   }
 

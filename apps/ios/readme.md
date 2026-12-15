@@ -25,6 +25,7 @@
 | `app/bot.swift`、`app/conversation.swift`、`app/settings.swift` | 角色、房间、模型、交互卡与回复校验、记忆与账号 |
 | `app/attachments.swift`、`app/attachmentStrip.swift`、`app/voiceClip.swift` | 系统照片与文件选择、草稿附件预览与移除、长按空输入区转写和电脑单聊的[原声录制](../../docs/iosNativeDesign.md#录制原声) |
 | `app/work.swift`、`app/harness.swift`、`app/terminal.swift`、`app/science.swift`、`app/news.swift` | 电脑接力界面，程序与项目在电脑执行 |
+| `app/harnessTui.swift`、`app/harnessInput.swift` | Harness 远程 TUI 会话页，与对话页共用的附件、命令、计划与任务输入栏 |
 | `buildRust.sh`、`src/bin/iosRelease.rs` | Xcode 构建阶段、iOS 本地构建与签名导出 |
 
 [应用图标](./app/appIcon.icon/icon.json)使用 Icon Composer，图层来自[品牌矢量标识](../../brand/logo/mark/logoMark.svg)。外观见[原生界面](../../docs/designSystem.md#133-原生-ios-与-ipados)。

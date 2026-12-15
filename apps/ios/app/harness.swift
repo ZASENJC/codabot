@@ -404,9 +404,8 @@ final class SessionControl {
             id = try await ensure()
         }
         do {
-            let result = try await relay.call(scope, action, input, epoch: id)
-            guard id == epoch else { throw CancellationError() }
-            return result
+            // 电脑已按这一代控制权执行：途中交还（如切到后台）也照常返回，免得已送达的消息被当成没发出而重发。
+            return try await relay.call(scope, action, input, epoch: id)
         } catch let err as ServiceError {
             if epoch == id && [401, 403, 409, 502, 503, 504].contains(err.status) { release(err.localizedDescription) }
             throw err
@@ -682,7 +681,7 @@ private final class ProjectPage: ListPage {
             message = "是否移除会话？"
         default:
             title = "删除 \(kernel.name) 会话"
-            message = row.flag("running")
+            message = row.flag("open")
                 ? "删除后列表不再显示这个会话，远端终端里的 \(kernel.name) 会一并结束。远端的会话记录保留。"
                 : "删除后列表不再显示这个会话。远端的会话记录保留。"
         }
@@ -793,6 +792,10 @@ private final class NewSessionPage: UIViewController, UITextFieldDelegate {
     private var tuiModel = ""
     private var tuiEffort = ""
     private var launched = false
+    /// 窗口已关闭（没开始）：还在途中的预建、套用和开始都作废。
+    private var closed = false
+    /// 上次准备失败：允许再点同一个内核重试。
+    private var prepareFailed = false
     private var generation = UUID()
     private var loading = 0 { didSet { refresh() } }
 
@@ -894,7 +897,11 @@ private final class NewSessionPage: UIViewController, UITextFieldDelegate {
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
-        if !launched && (navigationController?.isBeingDismissed ?? isBeingDismissed) { discard() }
+        if !launched && (navigationController?.isBeingDismissed ?? isBeingDismissed) {
+            closed = true
+            generation = UUID()
+            discard()
+        }
     }
 
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
@@ -1037,8 +1044,9 @@ private final class NewSessionPage: UIViewController, UITextFieldDelegate {
     }
 
     private func select(_ item: HarnessKernel, initial: Bool = false) {
-        guard initial || item != kernel, problem(item) == nil, !launched else { return }
+        guard initial || item != kernel || prepareFailed, problem(item) == nil, !launched, !closed else { return }
         if !initial { TouchFeedback.play(.selection) }
+        prepareFailed = false
         discard()
         if item.isRemote != remote {
             place.selectedSegmentIndex = item.isRemote ? 1 : 0
@@ -1055,9 +1063,17 @@ private final class NewSessionPage: UIViewController, UITextFieldDelegate {
         performTask { [weak self] in
             guard let self else { return }
             defer { loading -= 1 }
-            if item == .coda { try await prepareCoda(token) }
-            else if item.isRemote { try await prepareRemote(token) }
-            else { try await prepareDraft(item, token) }
+            do {
+                if item == .coda { try await prepareCoda(token) }
+                else if item.isRemote { try await prepareRemote(token) }
+                else { try await prepareDraft(item, token) }
+            } catch {
+                if token == generation {
+                    prepareFailed = true
+                    refresh()
+                }
+                throw error
+            }
             refresh()
         }
     }
@@ -1115,7 +1131,12 @@ private final class NewSessionPage: UIViewController, UITextFieldDelegate {
                   let value = saved[key], value != option.current,
                   option.choices.contains(where: { $0.value == value }) else { continue }
             let view = try await session.send(.config, ["configId": option.id, "value": value])
-            if token == generation { apply(view) }
+            // 套用途中关窗或换了内核：预建会话已丢弃，这次发送重新拿到的控制权随即交还。
+            guard token == generation else {
+                session.release()
+                return
+            }
+            apply(view)
         }
     }
 
@@ -1151,7 +1172,8 @@ private final class NewSessionPage: UIViewController, UITextFieldDelegate {
         guard isViewLoaded else { return }
         for tile in tiles {
             let issue = problem(tile.kernel)
-            tile.show(selected: tile.kernel == kernel, problem: issue, enabled: (issue == nil || issue == "需登录") && !launched)
+            tile.show(selected: tile.kernel == kernel, problem: issue,
+                      enabled: (issue == nil || issue == "需登录") && !launched && !closed)
         }
         let busy = loading > 0
         busy ? spinner.startAnimating() : spinner.stopAnimating()
@@ -1282,7 +1304,7 @@ private final class NewSessionPage: UIViewController, UITextFieldDelegate {
                 defer { loading -= 1 }
                 let made = try await relay.call(RelayScope(vendor: "coda", directory: directory, sessionId: ""), .create)
                 guard let id = made.text("sessionId").nilIfEmpty else { throw ServiceError("电脑未创建会话") }
-                guard !launched, kernel == .coda else { return }
+                guard !launched, !closed, kernel == .coda else { return }
                 HarnessMemory.save(["model": model, "effort": effort], .coda, relay.api, directory)
                 let scope = RelayScope(vendor: "coda", directory: directory, sessionId: id)
                 launch(CodingPage(relay, scope, title: made.text("title", "新对话"), kernel: .coda, model: model, effort: effort))
@@ -1320,8 +1342,13 @@ private final class NewSessionPage: UIViewController, UITextFieldDelegate {
             guard let id = view.text("sessionId").nilIfEmpty else { throw ServiceError("电脑未创建会话") }
             HarnessMemory.save(["model": model, "effort": effort], item, relay.api, directory)
             HarnessMemory.setPlace(host: host, cwd: path, relay.api, directory)
-            guard !launched, kernel == item else { return }
             let scope = RelayScope(vendor: "tui", directory: directory, sessionId: id)
+            // 开终端途中关了窗口：结束刚开的终端并删掉这个空会话，与没开始一样。
+            guard !closed else {
+                Task { [relay] in _ = try? await relay.call(scope, .remove) }
+                return
+            }
+            guard !launched, kernel == item else { return }
             launch(TuiPage(relay, scope, title: view.text("title", "新对话"), kernel: item, snapshot: view))
         }
     }
@@ -1396,7 +1423,7 @@ private final class CodingPage: ConversationPage {
         input.changed = { [weak self] in self?.updateActions() }
         input.commands = { [weak self] in try await self?.commandList() ?? [] }
         input.panels = { [weak self] in
-            [touchAction(title: "Git 变更", image: icon("arrow.triangle.branch")) { _ in
+            [touchAction(title: "Git 变更", image: icon("arrow.triangle.branch")) { [weak self] _ in
                 guard let self else { return }
                 push(gitChangesPage(control.relay, directory: control.scope.directory))
             }]
@@ -1532,6 +1559,8 @@ private final class CodingPage: ConversationPage {
         pendingView = nil
         let initial = !connected
         connected = true
+        // 重连后的首个快照：断线提示作废。
+        if initial, notice == "连接中断" { notice = "" }
         limited = view.flag("readOnly")
         writerBusy = view.flag("writerBusy")
         if limited { control.release() }

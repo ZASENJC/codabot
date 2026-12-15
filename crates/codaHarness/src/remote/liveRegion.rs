@@ -1479,6 +1479,7 @@ pub(crate) async fn run(hub: &Arc<RemoteHub>, terminalId: &str) {
             }
         } else {
             if unwantedSince.get_or_insert_with(Instant::now).elapsed() >= super::transcriptTail::unwantedGrace {
+                hub.convTails.forgetLive(terminalId);
                 return;
             }
             // 宽限期无人订阅时跳过屏幕解析与推送，避免空耗 CPU

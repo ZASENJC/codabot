@@ -106,6 +106,8 @@ pub(super) async fn sessions(control: &Control, directory: &str) -> Vec<Value> {
                 "kernel":name,"sessionId":s.sessionId,"title":s.title,"modified":stamp(s.updatedAt),
                 "running":matches!(state, Some(AgentState::Working | AgentState::Starting)),
                 "attention":state == Some(AgentState::AwaitingHuman),
+                // 终端还开着：删除时会一并结束远端 CLI，手机据此给出与桌面相同的确认文案。
+                "open":state.is_some(),
             }))
         })
         .collect()
@@ -134,7 +136,12 @@ pub(super) async fn hosts(control: &Control, directory: Option<&str>) -> Vec<Val
                                 .strip_prefix(&b.binding.localDirectory)
                                 .ok()?;
                             let base = b.binding.remotePath.trim_end_matches('/');
-                            let rest = rest.to_str()?;
+                            // 远端是 POSIX 路径：Windows 电脑上的子目录也用正斜线拼接。
+                            let rest = rest
+                                .components()
+                                .map(|c| c.as_os_str().to_str())
+                                .collect::<Option<Vec<_>>>()?
+                                .join("/");
                             Some((
                                 b.binding.localDirectory.len(),
                                 if rest.is_empty() {

@@ -654,7 +654,10 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
                     throw ServiceError("请先在电脑上安装 \(product.title)")
                 }
                 if !module.enabled { throw ServiceError("请在电脑上启用 \(product.title)") }
-                if product == .harness && !host.nativeRelay { throw ServiceError("请更新电脑端 Coda") }
+                // 接力直达（工程页合并会话、新建窗口）需要电脑端接力协议 2。
+                if product == .harness && (!host.nativeRelay || (host.harnessRelay ?? 0) < 2) {
+                    throw ServiceError("请更新电脑端 Coda")
+                }
             } catch let e as ServiceError where e.status == 404 {
                 if product == .harness { throw ServiceError("请更新电脑端 Coda") }
             }

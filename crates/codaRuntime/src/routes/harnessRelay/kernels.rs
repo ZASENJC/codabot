@@ -172,6 +172,7 @@ async fn manage(control: &Control, hub: &KernelHub, vendor: AcpVendorId, req: &C
         "archive" => {
             req.resource()?;
             let archived = req.input["archived"].as_bool().ok_or_else(bad)?;
+            owned(hub, &req.directory, id).await?;
             if archived && running() {
                 return Err(TurnError::busy("对话正在进行中，请等待结束后再归档").into());
             }
