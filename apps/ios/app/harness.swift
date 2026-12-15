@@ -1343,12 +1343,11 @@ private final class NewSessionPage: UIViewController, UITextFieldDelegate {
             HarnessMemory.save(["model": model, "effort": effort], item, relay.api, directory)
             HarnessMemory.setPlace(host: host, cwd: path, relay.api, directory)
             let scope = RelayScope(vendor: "tui", directory: directory, sessionId: id)
-            // 开终端途中关了窗口：结束刚开的终端并删掉这个空会话，与没开始一样。
-            guard !closed else {
+            // 开终端途中关了窗口或换了内核：结束刚开的终端并删掉这个空会话，与没开始一样。
+            guard !closed, !launched, kernel == item else {
                 Task { [relay] in _ = try? await relay.call(scope, .remove) }
                 return
             }
-            guard !launched, kernel == item else { return }
             launch(TuiPage(relay, scope, title: view.text("title", "新对话"), kernel: item, snapshot: view))
         }
     }
