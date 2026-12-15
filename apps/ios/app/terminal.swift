@@ -159,7 +159,7 @@ private final class TerminalPage: UIViewController, TerminalViewDelegate {
             writing = nil
             resizing?.cancel()
             inputSeq = 0
-            navigationItem.prompt = reason
+            navigationItem.prompt = reason.nilIfEmpty ?? (active ? "此设备控制中" : "跟看中")
             button.title = active ? "交还" : "接管"
             if active {
                 _ = screen.becomeFirstResponder()

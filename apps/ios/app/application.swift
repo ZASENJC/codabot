@@ -587,10 +587,42 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
         guard let index = ClientProduct.allCases.firstIndex(of: product) else { return }
         if product == .bot { selectedIndex = index; return }
         guard remote != nil else {
-            selectComputer(from: self) { [weak self] in self?.openModule(index) }
+            if product == .harness, let primary = continuity.primaryDevice {
+                openPrimary(primary, index)
+            } else {
+                selectComputer(from: self) { [weak self] in self?.openModule(index) }
+            }
             return
         }
         openModule(index)
+    }
+
+    /// Harness 默认接力主工作机（HD-D1）：直接连上再打开，连不上才让用户选电脑。
+    /// 任务放在 connectionRefresh：切换电脑会取消 openingModule。
+    private func openPrimary(_ primary: String, _ index: Int) {
+        pauseReconnect()
+        connectionRefresh = performTask(feedbackOnError: false) { [weak self] in
+            guard let self else { return }
+            do {
+                let api = API()
+                let current = try await api.json(.connectionConnection)
+                if current.text("botPrimaryDevice") == primary, current.text("mode") == "local" {
+                    try await connectPrimary(primary, using: api)
+                } else {
+                    applyConnection(current)
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                if Task.isCancelled { return }
+                refreshConnection()
+            }
+            if remote != nil {
+                openModule(index)
+            } else {
+                selectComputer(from: self) { [weak self] in self?.openModule(index) }
+            }
+        }
     }
 
     private func prepareModule(_ index: Int) {

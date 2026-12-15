@@ -229,10 +229,11 @@ struct API: Equatable {
         return try JSONDecoder().decode(T.self, from: JSONSerialization.data(withJSONObject: response))
     }
 
-    func models() async throws -> [ClientModel] {
+    /// 电脑 Bot 不下放电脑的自定义供应商；Harness 接管会话与电脑本机同权，可以带上。
+    func models(includeCustom: Bool = false) async throws -> [ClientModel] {
         let items = try await json(.aiModels).rows("items")
         let models = try JSONDecoder().decode([ClientModel].self, from: JSONSerialization.data(withJSONObject: items))
-        return models.filter { device == nil || ($0.customProviderId == nil && !$0.modelId.hasPrefix("custom:")) }
+        return models.filter { includeCustom || device == nil || ($0.customProviderId == nil && !$0.modelId.hasPrefix("custom:")) }
     }
 
     func stream(_ endpoint: Endpoint, _ body: Record? = nil, query: [String: String] = [:],

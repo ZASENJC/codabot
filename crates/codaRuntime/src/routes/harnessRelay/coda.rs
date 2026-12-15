@@ -35,28 +35,16 @@ async fn state(
         json!({"directory":dir,"sessionFile":file}),
     )
     .await?;
-    let limited = detail.get("parentFile").is_some()
-        || detail["modelId"]
-            .as_str()
-            .is_some_and(|m| m.starts_with("custom:"))
-        || detail["providerId"]
-            .as_str()
-            .is_some_and(|p| p.starts_with("custom:"));
+    // 子代理会话由父会话驱动，只读。自定义供应商模型与电脑本机同权（HD-D11）。
+    let limited = detail.get("parentFile").is_some();
     detail["sessionId"] = json!(file);
     detail["title"] = detail["name"].clone();
     detail["readOnly"] = json!(limited);
+    // 授权卡原样下发，含长期授权选项（HD-D11）；只有没有提问编号的卡无法答复。
     let projectCard = |card: &mut Value| {
-        if card["permission"] != true {
-            return;
-        }
-        if card["callId"]
-            .as_str()
-            .is_none_or(|id| control.desktopHost.interactions().desktopOnly(id))
-        {
-            *card = json!({"callId":card["callId"],"title":"仅限电脑审批","permission":true,
-                "desktopOnly":true,"question":"请交还控制权，在电脑上核对并处理此请求。"});
-        } else if let Some(list) = card["options"].as_array_mut() {
-            list.retain(|item| matches!(item.as_str(), Some("允许" | "拒绝")));
+        if card["permission"] == true && card["callId"].as_str().is_none() {
+            *card = json!({"title":"仅限电脑审批","permission":true,"desktopOnly":true,
+                "question":"请在电脑上核对并处理此请求。"});
         }
     };
     if let Some(messages) = detail["messages"].as_array_mut() {
@@ -165,6 +153,46 @@ async fn git(control: &Control, caller: &Caller, req: &Command) -> Result<Out, F
     harnessGit::handle(op, control, caller, &parts, body).await
 }
 
+/// 工程会话一览（HD-D3），沿用桌面左栏规则：隐藏已归档与没有消息且未运行的会话。
+pub(super) async fn sessions(
+    routes: &ControlRoutes,
+    caller: &Caller,
+    dir: &str,
+) -> Result<Vec<Value>, Fail> {
+    let control = &routes.control;
+    let ctx = context(routes, caller);
+    let data = management::handle(
+        control.desktopHost.clone(),
+        WorkAction::List,
+        &ctx,
+        json!({"directory":dir}),
+    )
+    .await?;
+    let running: Vec<String> = control
+        .desktopHost
+        .activeRunsSnapshot()
+        .into_iter()
+        .filter(|run| !run.isBot && run.workspace == Path::new(dir))
+        .map(|run| run.file)
+        .collect();
+    Ok(data
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            let file = item["file"].as_str()?;
+            let live = running
+                .iter()
+                .any(|f| f == file || f.ends_with(&format!("/{file}")));
+            if item["archived"] == true || (item["messageCount"].as_u64().unwrap_or(0) == 0 && !live) {
+                return None;
+            }
+            Some(json!({"kernel":"coda","sessionId":file,"title":item["name"],
+                "modified":item["modified"],"running":live,"attention":false}))
+        })
+        .collect())
+}
+
 pub(super) async fn handle(
     routes: &ControlRoutes,
     caller: &Caller,
@@ -238,7 +266,7 @@ pub(super) async fn handle(
     }
     let model = req.input["modelId"]
         .as_str()
-        .filter(|s| !s.is_empty() && !s.starts_with("custom:"))
+        .filter(|s| !s.is_empty())
         .ok_or_else(bad)?;
     let text = req.input["text"]
         .as_str()
@@ -246,15 +274,14 @@ pub(super) async fn handle(
         .ok_or_else(bad)?;
     // 账号仍由原接力上下文约束。运行中另带宿主核验的控制代次，普通接力不能接续此回合。
     ctx.harnessEpoch = Some(req.epoch.ok_or_else(expired)?);
-    let response = turns
-        .handle(
-            Entry::Work,
-            ctx,
-            json!({
-                "directory":dir,"sessionFile":file,"harness":true,"modelId":model,"prompt":text
-            }),
-        )
-        .await;
+    let mut body = json!({
+        "directory":dir,"sessionFile":file,"harness":true,"modelId":model,"prompt":text
+    });
+    // 档位由回合入口统一校验。
+    if let Some(level) = req.input["thinkingLevel"].as_str().filter(|s| !s.is_empty()) {
+        body["thinkingLevel"] = json!(level);
+    }
+    let response = turns.handle(Entry::Work, ctx, body).await;
     if !response.status().is_success() {
         return Ok(Out::Raw(response));
     }

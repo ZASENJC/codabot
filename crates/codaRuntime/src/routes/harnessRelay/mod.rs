@@ -342,6 +342,35 @@ async fn stillValid(control: &Control, client: &Client) -> bool {
         .is_some_and(|snapshot| control.harnessRelay.valid(&snapshot, client))
 }
 
+/// 工程会话一览（HD-D3）：各内核并行读取，按最近活动排序。外部内核读不到时只是暂不列出，与桌面左栏一致。
+async fn sessions(routes: &ControlRoutes, caller: &Caller, req: &Command) -> Result<Out, Fail> {
+    use std::hash::{Hash, Hasher};
+    let control = &routes.control;
+    let dir = req.directory.as_str();
+    let (coda, agy, dsh, codex) = tokio::join!(
+        coda::sessions(routes, caller, dir),
+        kernels::sessions(control, AcpVendorId::Agy, dir),
+        kernels::sessions(control, AcpVendorId::Dsh, dir),
+        kernels::sessions(control, AcpVendorId::Codex, dir),
+    );
+    let mut all = coda?;
+    all.extend(agy.into_iter().chain(dsh).chain(codex));
+    let stamp = |row: &Value| {
+        row["modified"]
+            .as_str()
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            .map_or(0, |t| t.timestamp_millis())
+    };
+    all.sort_by_key(|row| std::cmp::Reverse(stamp(row)));
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    serde_json::to_string(&all).unwrap_or_default().hash(&mut hasher);
+    let revision = format!("{:016x}", hasher.finish());
+    if req.input["since"].as_str() == Some(revision.as_str()) {
+        return Ok(Out::Data(json!({"revision":revision,"unchanged":true})));
+    }
+    Ok(Out::Data(json!({"sessions":all,"revision":revision})))
+}
+
 async fn dispatch(
     routes: &ControlRoutes,
     caller: &Caller,
@@ -365,6 +394,9 @@ async fn dispatch(
             return Err(TurnError::forbidden("请先在电脑上打开这个工程").into());
         }
         req.directory = dir.to_str().ok_or_else(bad)?.to_owned();
+        if req.action == "sessions" {
+            return sessions(routes, caller, &req).await;
+        }
     }
     let authority = coda_contracts::clientRoutes::authority(&req.action).ok_or_else(bad)?;
     let write = authority == coda_contracts::clientRoutes::Authority::Holder;

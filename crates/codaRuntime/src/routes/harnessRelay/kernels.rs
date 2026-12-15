@@ -3,9 +3,9 @@ use crate::routes::harnessAcp::acpFail;
 use coda_harness::acp::{
     KernelHub,
     api::{
-        AcpConfigChoice, AcpConfigOption, AcpCreateSessionRequest, AcpElicitReplyRequest,
+        AcpCloseSessionRequest, AcpConfigOption, AcpCreateSessionRequest, AcpElicitReplyRequest,
         AcpListSessionsRequest, AcpOpenSessionRequest, AcpPermissionReplyRequest, AcpPromptRequest,
-        AcpSessionDetail, AcpSetConfigRequest,
+        AcpSessionDetail, AcpSetConfigRequest, AcpSettingsUpdateRequest,
     },
 };
 
@@ -41,35 +41,27 @@ fn model(option: &AcpConfigOption) -> bool {
     option.category.as_deref() == Some("model") || option.id == "model"
 }
 
-fn permitted(choice: &AcpConfigChoice) -> bool {
-    !choice.value.contains("coda-custom")
-        && !choice.value.contains("custom:")
-        && choice.group.as_deref() != Some("coda-custom")
-}
-
-fn readOnly(detail: &AcpSessionDetail, restricted: bool) -> bool {
-    restricted
-        || detail.codexWriterBusy == Some(true)
-        || detail.configOptions.iter().any(|option| {
-            let current = &option.currentValue;
-            current == "danger-full-access"
-                || current.contains("coda-custom")
-                || current.contains("custom:")
-                || model(option)
-                    && option
-                        .options
-                        .iter()
-                        .any(|c| &c.value == current && !permitted(c))
-        })
+/// 手机与电脑本机同权（HD-D11）：完全访问、自定义模型都可接力，只有 Codex 另一进程正在写入时只读。
+fn readOnly(detail: &AcpSessionDetail) -> bool {
+    detail.codexWriterBusy == Some(true)
 }
 
 fn snapshot(hub: &KernelHub, directory: &str, id: &str) -> Result<(AcpSessionDetail, bool), Fail> {
-    let (detail, restricted) = hub.relayView(id).map_err(acpFail)?;
+    let (detail, _) = hub.relayView(id).map_err(acpFail)?;
     if detail.directory != directory || detail.sessionId != id {
         return Err(denied());
     }
-    let limited = readOnly(&detail, restricted);
+    let limited = readOnly(&detail);
     Ok((detail, limited))
+}
+
+/// 终端沙盒与完全访问是 agy 的进程启动参数，其他内核的权限走会话配置项。
+async fn settings(hub: &KernelHub, vendor: AcpVendorId) -> Value {
+    if vendor != AcpVendorId::Agy {
+        return Value::Null;
+    }
+    let status = hub.status(false).await;
+    json!({"sandbox":status.sandbox,"fullAccess":status.fullAccess})
 }
 
 fn view(mut detail: AcpSessionDetail, limited: bool) -> Value {
@@ -78,23 +70,18 @@ fn view(mut detail: AcpSessionDetail, limited: bool) -> Value {
         .iter()
         .filter(|o| model(o))
         .flat_map(|o| {
-            o.options.iter().filter(|c| permitted(c)).map(|c| {
+            o.options.iter().map(|c| {
                 json!({
                     "id":c.value, "name":c.name, "selected":c.value == o.currentValue,
                 })
             })
         })
         .collect();
-    for permission in &mut detail.pendingPermissions {
-        permission
-            .options
-            .retain(|o| matches!(o.kind.as_str(), "allow_once" | "reject_once"));
-    }
     let permissions:Vec<_> = detail.pendingPermissions.iter().map(|p| json!({
         "requestId":p.requestId,"title":p.title,"toolName":p.toolName,"kind":p.kind,
         "options":p.options,"tainted":p.tainted,"diffs":p.diffs,"args":crate::approval::redactSecrets(&p.args)
     })).collect();
-    let mut messages:Vec<_> = detail.messages.into_iter().map(|message| {
+    let mut messages:Vec<_> = std::mem::take(&mut detail.messages).into_iter().map(|message| {
         let tools:Vec<_> = message.parts.iter().filter_map(|p| match p {
             coda_harness::acp::api::AcpMessagePart::Tool {tool} =>
                 Some(json!({"type":"tool","tool":{"title":tool.title,"name":tool.name,"status":tool.status}})),
@@ -119,7 +106,43 @@ fn view(mut detail: AcpSessionDetail, limited: bool) -> Value {
     }
     json!({"sessionId":detail.sessionId,"title":detail.title,"running":detail.running,
         "readOnly":limited,"messages":messages,"models":models,"permissions":permissions,
+        "configOptions":detail.configOptions,"commands":detail.commands,
         "questions":detail.pendingElicitations,"plan":detail.plan,"writerBusy":detail.codexWriterBusy})
+}
+
+/// 工程会话一览（HD-D3）。规则同桌面左栏：已打开、未运行且没有消息的会话（含刚预建的草稿）不列出。
+pub(super) async fn sessions(control: &Control, vendor: AcpVendorId, directory: &str) -> Vec<Value> {
+    let hub = selected(control, vendor);
+    if !hub.status(false).await.available {
+        return vec![];
+    }
+    let Ok(list) = hub
+        .listSessions(AcpListSessionsRequest {
+            directory: directory.to_owned(),
+            limit: Some(60),
+        })
+        .await
+    else {
+        return vec![];
+    };
+    list.sessions
+        .into_iter()
+        .filter_map(|item| {
+            let open = hub.relayView(&item.sessionId).ok().map(|(detail, _)| detail);
+            if open.as_ref().is_some_and(|d| {
+                d.messages.is_empty() && !d.running && !d.background && !item.running && !item.background
+            }) {
+                return None;
+            }
+            let attention = open.as_ref().is_some_and(|d| {
+                !d.pendingPermissions.is_empty() || !d.pendingElicitations.is_empty()
+            });
+            Some(json!({
+                "kernel":vendor.asStr(),"sessionId":item.sessionId,"title":item.title,
+                "modified":item.updatedAt,"running":item.running || item.background,"attention":attention
+            }))
+        })
+        .collect()
 }
 
 pub(super) async fn handle(
@@ -144,23 +167,37 @@ pub(super) async fn handle(
             return Ok(Out::Data(json!(response)));
         }
         "create" => {
-            if hub.status(false).await.fullAccess {
-                return Err(denied());
-            }
             let detail = hub
                 .createSession(AcpCreateSessionRequest { directory })
                 .await
                 .map_err(acpFail)?;
-            return Ok(Out::Data(
-                json!({"sessionId":detail.sessionId,"title":detail.title}),
-            ));
+            control
+                .harnessRelay
+                .rememberDraft(client, key(vendor, &detail.sessionId));
+            let limited = readOnly(&detail);
+            let mut data = view(detail, limited);
+            data["settings"] = settings(hub, vendor).await;
+            return Ok(Out::Data(data));
+        }
+        "discard" => {
+            let resource = req.resource()?;
+            let (detail, _) = snapshot(hub, &directory, id)?;
+            if detail.running || !detail.messages.is_empty() {
+                return Err(TurnError::busy("会话已有内容").into());
+            }
+            if !control.harnessRelay.takeDraft(client, &resource) {
+                return Err(denied());
+            }
+            hub.closeSession(AcpCloseSessionRequest {
+                sessionId: id.clone(),
+            })
+            .await
+            .map_err(acpFail)?;
+            return Ok(Out::Data(json!({"ok":true})));
         }
         "open" => {
             req.resource()?;
             if hub.relayView(id).is_err() {
-                if hub.status(false).await.fullAccess {
-                    return Err(denied());
-                }
                 hub.openSession(AcpOpenSessionRequest {
                     directory: directory.clone(),
                     sessionId: id.clone(),
@@ -174,13 +211,15 @@ pub(super) async fn handle(
     }
     let (detail, limited) = snapshot(hub, &directory, id)?;
     if matches!(req.action.as_str(), "open" | "snapshot") {
-        return Ok(Out::Data(view(detail, limited)));
+        let mut data = view(detail, limited);
+        data["settings"] = settings(hub, vendor).await;
+        return Ok(Out::Data(data));
     }
     if req.action == "events" {
         return subscribe(routes, client, hub.clone(), directory, id.to_owned());
     }
     if limited {
-        return Err(TurnError::forbidden("完全访问或自定义模型会话只可在电脑操作").into());
+        return Err(TurnError::busy("Codex 另一进程正在写入此会话，请稍后再试").into());
     }
     let string = |key: &str| {
         req.input[key]
@@ -195,8 +234,12 @@ pub(super) async fn handle(
             .take(client, req.resource()?, detail.title, None)?,
         "prompt" => {
             let text = string("text")?;
-            if text.trim_start().starts_with('/') {
-                return Err(TurnError::forbidden("请在电脑上使用内核命令").into());
+            // 只转发内核通告过的命令，其余以 `/` 开头的输入仍需在电脑上用面板动作完成（HD3 补齐）。
+            if let Some(command) = text.trim_start().strip_prefix('/') {
+                let name = command.split_whitespace().next().unwrap_or_default();
+                if !detail.commands.iter().any(|c| c.name.trim_start_matches('/') == name) {
+                    return Err(TurnError::forbidden("此内核没有这个命令").into());
+                }
             }
             let prompt = AcpPromptRequest {
                 text,
@@ -205,23 +248,33 @@ pub(super) async fn handle(
             };
             json!(hub.promptSession(id, prompt).await.map_err(acpFail)?)
         }
-        "model" => {
-            let value = string("modelId")?;
-            let option = detail
+        "model" | "config" => {
+            if req.action == "config" && !req.input["settings"].is_null() {
+                return configure(hub, vendor, &directory, id, &req.input["settings"]).await;
+            }
+            let (configId, value) = if req.action == "model" {
+                let value = string("modelId")?;
+                let option = detail
+                    .configOptions
+                    .iter()
+                    .find(|o| model(o) && o.options.iter().any(|c| c.value == value))
+                    .ok_or_else(denied)?;
+                (option.id.clone(), value)
+            } else {
+                (string("configId")?, string("value")?)
+            };
+            if !detail
                 .configOptions
                 .iter()
-                .find(|o| model(o) && o.options.iter().any(|c| permitted(c) && c.value == value))
-                .ok_or_else(denied)?;
-            hub.setConfigOption(
-                id,
-                AcpSetConfigRequest {
-                    configId: option.id.clone(),
-                    value,
-                },
-            )
-            .await
-            .map_err(acpFail)?;
-            json!({"ok":true})
+                .any(|o| o.id == configId && o.options.iter().any(|c| c.value == value))
+            {
+                return Err(denied());
+            }
+            hub.setConfigOption(id, AcpSetConfigRequest { configId, value })
+                .await
+                .map_err(acpFail)?;
+            let (detail, limited) = snapshot(hub, &directory, id)?;
+            view(detail, limited)
         }
         "cancel" => {
             hub.cancelSession(id).await.map_err(acpFail)?;
@@ -236,9 +289,7 @@ pub(super) async fn handle(
                 .find(|p| p.requestId == reply.requestId)
                 .ok_or_else(expired)?;
             let allowed = match &reply.optionId {
-                Some(option) => card.options.iter().any(|o| {
-                    &o.optionId == option && matches!(o.kind.as_str(), "allow_once" | "reject_once")
-                }),
+                Some(option) => card.options.iter().any(|o| &o.optionId == option),
                 None => reply.cancelled == Some(true),
             };
             if !allowed {
@@ -263,6 +314,44 @@ pub(super) async fn handle(
         }
         _ => return Err(bad()),
     };
+    Ok(Out::Data(data))
+}
+
+/// 改 agy 的终端沙盒或完全访问会重启进程，随后把这个会话接回新进程再回快照。
+async fn configure(
+    hub: &KernelHub,
+    vendor: AcpVendorId,
+    directory: &str,
+    id: &str,
+    patch: &Value,
+) -> Result<Out, Fail> {
+    let sandbox = patch["sandbox"].as_bool();
+    let fullAccess = patch["fullAccess"].as_bool();
+    let known = patch
+        .as_object()
+        .is_some_and(|o| o.keys().all(|k| matches!(k.as_str(), "sandbox" | "fullAccess")));
+    if vendor != AcpVendorId::Agy || !known || (sandbox.is_none() && fullAccess.is_none()) {
+        return Err(bad());
+    }
+    hub.updateSettings(AcpSettingsUpdateRequest {
+        sandbox,
+        fullAccess,
+        ..Default::default()
+    })
+    .await
+    .map_err(acpFail)?;
+    if hub.relayView(id).is_err() {
+        hub.openSession(AcpOpenSessionRequest {
+            directory: directory.to_owned(),
+            sessionId: id.to_owned(),
+            mode: None,
+        })
+        .await
+        .map_err(acpFail)?;
+    }
+    let (detail, limited) = snapshot(hub, directory, id)?;
+    let mut data = view(detail, limited);
+    data["settings"] = settings(hub, vendor).await;
     Ok(Out::Data(data))
 }
 

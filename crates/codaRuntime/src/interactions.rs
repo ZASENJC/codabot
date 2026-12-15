@@ -341,19 +341,6 @@ impl Interactions {
         Arc::default()
     }
 
-    #[cfg(feature = "harness")]
-    pub(crate) fn desktopOnly(&self, callId: &str) -> bool {
-        self.pending.lock().get(callId).is_some_and(|entry| {
-            matches!(
-                entry.slot,
-                Slot::Question {
-                    desktopOnly: true,
-                    ..
-                }
-            )
-        })
-    }
-
     pub(crate) fn projectBotCard(&self, context:&crate::request::RequestContext,card:&mut Value){
         let Some(id)=card["callId"].as_str() else{return};
         let pending=self.pending.lock();
@@ -673,22 +660,14 @@ impl Interactions {
             if entry.owner.directory != directory || entry.ended().is_some() {
                 return Err(missing());
             }
+            // 接管会话的可信设备与电脑本机同权，可处理长期授权与仅限本机的卡（HD-D11）。
             if let Some(owner) = takeover {
-                if *desktopOnly {
-                    return Err(TurnError::forbidden("此项授权只能在电脑本机处理"));
-                }
                 if &entry.owner != owner
                     || !matches!(origin, Origin::Relay(_))
                     || !(matches!(entry.origin, Origin::Local)
                         || harnessEpoch.is_some() && entry.origin == *origin)
                 {
                     return Err(missing());
-                }
-                if isTrue(card.get("permission"))
-                    && !input.cancelled
-                    && !matches!(input.answer.as_deref(), Some("允许" | "拒绝"))
-                {
-                    return Err(TurnError::forbidden("手机只能对本次操作作出决定"));
                 }
             } else if matches!(&entry.origin,Origin::Relay(scope) if scope.starts_with("botDevice:")) {
                 if *desktopOnly {

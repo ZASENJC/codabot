@@ -609,6 +609,7 @@ impl Control {
                 ClientModule {id:id.to_owned(), installed, enabled:installed && active}
             }).collect(),
             native_relay: cfg!(feature = "harness") && self.mobileLink.is_some(),
+            harness_relay: (cfg!(feature = "harness") && self.mobileLink.is_some()).then_some(2),
         }))
     }
 

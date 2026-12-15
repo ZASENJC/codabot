@@ -492,6 +492,11 @@ pub struct ClientBotSync {
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct ClientCapabilities {
+    #[serde(
+        rename = "harnessRelay",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub harness_relay: ::std::option::Option<i64>,
     pub modules: ::std::vec::Vec<ClientModule>,
     #[serde(rename = "nativeRelay")]
     pub native_relay: bool,
@@ -843,6 +848,12 @@ pub struct ClientModel {
     pub model_id: ::std::string::String,
     #[serde(rename = "providerLabel")]
     pub provider_label: ::std::string::String,
+    #[serde(
+        rename = "reasoningLevels",
+        default,
+        skip_serializing_if = "::std::vec::Vec::is_empty"
+    )]
+    pub reasoning_levels: ::std::vec::Vec<::std::string::String>,
 }
 #[doc = "`ClientModule`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]

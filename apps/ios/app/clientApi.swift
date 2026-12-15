@@ -22,6 +22,7 @@ enum RelayAction: String {
     case projects
     case kernels
     case list
+    case sessions
     case snapshot
     case events
     case gitStatus
@@ -31,6 +32,7 @@ enum RelayAction: String {
     case history
     case conversation
     case create
+    case discard
     case connect
     case open
     case take
@@ -39,6 +41,7 @@ enum RelayAction: String {
     case prompt
     case cancel
     case model
+    case config
     case answer
     case elicit
     case input
@@ -307,6 +310,7 @@ struct NewsCompanion: Codable {
 struct ClientCapabilities: Codable {
     var modules: [ClientModule]
     var nativeRelay: Bool
+    var harnessRelay: Int? = nil
 }
 
 struct ClientModule: Codable {
@@ -355,4 +359,5 @@ struct ClientModel: Codable {
     var label: String
     var providerLabel: String
     var customProviderId: String? = nil
+    var reasoningLevels: [String]? = nil
 }
