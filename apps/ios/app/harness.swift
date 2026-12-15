@@ -498,6 +498,7 @@ private final class ProjectPage: ListPage {
     private var rows: [Record] = []
     private var polling: Task<Void, Never>?
     private var appeared = false
+    private var showArchived = false
     private static let stamp: ISO8601DateFormatter = {
         let format = ISO8601DateFormatter()
         format.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -571,15 +572,126 @@ private final class ProjectPage: ListPage {
         }
     }
 
+    /// 不同内核的会话编号可能相同，行以「内核:编号」区分。
+    private func key(_ row: Record) -> String { row.text("kernel") + ":" + row.text("sessionId") }
+
+    /// 与桌面左栏相同：已归档的会话收在最后一组，点开才列出。
     private func build() -> [Section] {
-        let items = rows.compactMap { row -> Item? in
+        let item = { (row: Record) -> Item? in
             guard let kernel = HarnessKernel(rawValue: row.text("kernel")) else { return nil }
             let when = Self.when(row.text("modified"))
             let detail = kernel.isRemote ? ["远程", when].filter { !$0.isEmpty }.joined(separator: " · ") : when
             return Item(row.text("title", "新对话"), detail, symbol: kernel.logoName,
-                        id: row.text("sessionId")) { [weak self] in self?.open(row, kernel) }
+                        id: self.key(row)) { [weak self] in self?.open(row, kernel) }
         }
-        return items.isEmpty ? [] : [Section("", items)]
+        let active = rows.filter { !$0.flag("archived") }.compactMap(item)
+        let archived = rows.filter { $0.flag("archived") }.compactMap(item)
+        var result = active.isEmpty ? [] : [Section("", active)]
+        if !archived.isEmpty {
+            let toggle = Item("已归档 \(archived.count)", "", symbol: showArchived ? "chevron.down" : "chevron.right",
+                              accessory: UITableViewCell.AccessoryType.none) { [weak self] in
+                guard let self else { return }
+                showArchived.toggle()
+                sections = build()
+            }
+            result.append(Section("", [toggle] + (showArchived ? archived : [])))
+        }
+        return result
+    }
+
+    private func row(at indexPath: IndexPath) -> Record? {
+        guard sections.indices.contains(indexPath.section),
+              sections[indexPath.section].items.indices.contains(indexPath.row) else { return nil }
+        let id = sections[indexPath.section].items[indexPath.row].id
+        return id.isEmpty ? nil : rows.first { key($0) == id }
+    }
+
+    override func tableView(_ tableView: UITableView,
+                            trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
+        guard let row = row(at: indexPath), let kernel = HarnessKernel(rawValue: row.text("kernel")) else { return nil }
+        let archived = row.flag("archived")
+        let archive = UIContextualAction(style: .normal, title: archived ? "恢复" : "归档") { [weak self] _, _, done in
+            TouchFeedback.play(.selection)
+            self?.manage(row, kernel, .archive, ["archived": !archived])
+            done(true)
+        }
+        archive.image = icon(archived ? "tray.and.arrow.up" : "archivebox")
+        let remove = UIContextualAction(style: .destructive, title: "删除") { [weak self] _, _, done in
+            self?.confirmRemove(row, kernel)
+            done(false)
+        }
+        remove.image = icon("trash")
+        return UISwipeActionsConfiguration(actions: [remove, archive])
+    }
+
+    override func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath,
+                            point: CGPoint) -> UIContextMenuConfiguration? {
+        guard let row = row(at: indexPath), let kernel = HarnessKernel(rawValue: row.text("kernel")) else { return nil }
+        let archived = row.flag("archived")
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+            var items: [UIMenuElement] = []
+            if kernel == .coda || kernel == .codex {
+                items.append(touchAction(title: "重命名", image: icon("pencil")) { _ in self?.rename(row, kernel) })
+            }
+            items.append(touchAction(.selection, title: archived ? "恢复" : "归档",
+                                     image: icon(archived ? "tray.and.arrow.up" : "archivebox")) { _ in
+                self?.manage(row, kernel, .archive, ["archived": !archived])
+            })
+            items.append(touchAction(title: "删除", image: icon("trash"), attributes: .destructive) { _ in
+                self?.confirmRemove(row, kernel)
+            })
+            return UIMenu(children: items)
+        }
+    }
+
+    /// 管理操作与桌面左栏共用电脑上的同一份数据，做完立即重新取列表。
+    private func manage(_ row: Record, _ kernel: HarnessKernel, _ action: RelayAction, _ input: Record = [:]) {
+        let target = RelayScope(vendor: kernel.vendor, directory: directory, sessionId: row.text("sessionId"))
+        performTask { [weak self] in
+            guard let self else { return }
+            _ = try await relay.call(target, action, input)
+            revision = ""
+            await refresh()
+        }
+    }
+
+    private func rename(_ row: Record, _ kernel: HarnessKernel) {
+        let alert = UIAlertController(title: "重命名", message: nil, preferredStyle: .alert)
+        alert.addTextField { field in
+            field.text = row.text("title")
+            field.clearButtonMode = .whileEditing
+        }
+        alert.addAction(dialogAction(title: "取消", style: .cancel))
+        alert.addAction(dialogAction(title: "保存", style: .default) { [weak self, weak alert] _ in
+            guard let name = alert?.textFields?.first?.text?.trimmed, !name.isEmpty else { return }
+            self?.manage(row, kernel, .rename, ["name": String(name.prefix(80))])
+        })
+        present(alert, animated: true)
+    }
+
+    /// 确认文案与桌面一致：远程会话说明终端会一并结束、远端记录保留。
+    private func confirmRemove(_ row: Record, _ kernel: HarnessKernel) {
+        let title: String
+        let message: String
+        switch kernel {
+        case .coda:
+            title = "移除历史对话"
+            message = "确定要移除历史对话「\(row.text("title", "未命名对话"))」吗？此操作不可撤销。"
+        case .agy, .dsh, .codex:
+            title = "移除会话"
+            message = "是否移除会话？"
+        default:
+            title = "删除 \(kernel.name) 会话"
+            message = row.flag("running")
+                ? "删除后列表不再显示这个会话，远端终端里的 \(kernel.name) 会一并结束。远端的会话记录保留。"
+                : "删除后列表不再显示这个会话。远端的会话记录保留。"
+        }
+        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        alert.addAction(dialogAction(title: "取消", style: .cancel))
+        alert.addAction(dialogAction(title: "删除", style: .destructive) { [weak self] _ in
+            self?.manage(row, kernel, .remove)
+        })
+        present(alert, animated: true)
     }
 
     private static func when(_ value: String) -> String {
@@ -598,7 +710,7 @@ private final class ProjectPage: ListPage {
         config.imageProperties.cornerRadius = 0
         config.imageProperties.tintColor = .label
         cell.contentConfiguration = config
-        guard let row = rows.first(where: { $0.text("sessionId") == id }) else { return cell }
+        guard let row = rows.first(where: { key($0) == id }) else { return cell }
         if row.flag("attention") {
             let dot = UIView(frame: CGRect(x: 0, y: 0, width: 10, height: 10))
             dot.backgroundColor = .tintColor
@@ -824,7 +936,7 @@ private final class NewSessionPage: UIViewController, UITextFieldDelegate {
         for tile in tiles { tile.removeFromSuperview() }
         tiles = (remote ? HarnessKernel.remote : HarnessKernel.local).map { item in
             let tile = KernelTile(item)
-            tile.addAction(UIAction { [weak self] _ in self?.select(item) }, for: .touchUpInside)
+            tile.addAction(UIAction { [weak self] _ in self?.tap(item) }, for: .touchUpInside)
             kernelRow.addArrangedSubview(tile)
             return tile
         }
@@ -852,6 +964,76 @@ private final class NewSessionPage: UIViewController, UITextFieldDelegate {
         guard item != .coda, !item.isRemote, let info = available[item.rawValue] else { return nil }
         if !info.flag("available") { return "未安装" }
         return info.text("auth") == "authRequired" ? "需登录" : nil
+    }
+
+    private func tap(_ item: HarnessKernel) {
+        if problem(item) == "需登录" { login(item) } else { select(item) }
+    }
+
+    /// 内核登录（HD-D11）：需要浏览器的步骤在电脑上打开；设备码流程把验证码和网址交给手机。
+    private func login(_ item: HarnessKernel) {
+        guard !launched else { return }
+        let methods = available[item.rawValue]?.rows("authMethods") ?? []
+        guard !methods.isEmpty else {
+            showError(ServiceError("请在电脑上登录 \(item.name)"))
+            return
+        }
+        TouchFeedback.play(.tap)
+        let sheet = UIAlertController(title: "登录 \(item.name)", message: "需要浏览器的步骤会在电脑上打开。", preferredStyle: .actionSheet)
+        for method in methods {
+            sheet.addAction(dialogAction(title: method.text("name", method.text("id")), style: .default) { [weak self] _ in
+                self?.authenticate(item, method.text("id"))
+            })
+        }
+        sheet.addAction(dialogAction(title: "取消", style: .cancel))
+        sheet.popoverPresentationController?.sourceView = tiles.first { $0.kernel == item }
+        present(sheet, animated: true)
+    }
+
+    private func authenticate(_ item: HarnessKernel, _ method: String) {
+        loading += 1
+        performTask { [weak self] in
+            guard let self else { return }
+            defer { loading -= 1 }
+            let scope = RelayScope(vendor: item.rawValue, directory: directory, sessionId: "")
+            let result = try await relay.call(scope, .login, ["methodId": method])
+            let code = result.text("userCode")
+            let link = URL(string: result.text("verificationUrl")).flatMap { $0.scheme == "https" ? $0 : nil }
+            let message = !code.isEmpty
+                ? "在验证页面输入 \(code)。"
+                : result.flag("opened") ? "已在电脑上打开登录页，请在电脑上完成登录。" : ""
+            if !message.isEmpty {
+                let alert = UIAlertController(title: "登录 \(item.name)", message: message, preferredStyle: .alert)
+                if let link, !code.isEmpty {
+                    alert.addAction(dialogAction(title: "拷贝验证码并打开", style: .default) { _ in
+                        UIPasteboard.general.string = code
+                        UIApplication.shared.open(link)
+                    })
+                }
+                alert.addAction(dialogAction(title: "好", style: .cancel))
+                present(alert, animated: true)
+            }
+            watchLogin(item)
+        }
+    }
+
+    /// 登录在电脑或网页上完成后，内核状态随之变化：每隔几秒复查，最多三分钟。
+    private func watchLogin(_ item: HarnessKernel) {
+        Task { [weak self] in
+            for _ in 0..<60 {
+                guard let self, viewIfLoaded?.window != nil, !launched else { return }
+                if let list = try? await relay.call(.global, .kernels).rows("kernels") {
+                    available = Dictionary(list.map { ($0.text("vendor"), $0) }, uniquingKeysWith: { a, _ in a })
+                    refresh()
+                    if problem(item) == nil {
+                        TouchFeedback.play(.success)
+                        if !kernel.isRemote { select(item) }
+                        return
+                    }
+                }
+                try? await Task.sleep(for: .seconds(3))
+            }
+        }
     }
 
     private func select(_ item: HarnessKernel, initial: Bool = false) {
@@ -968,7 +1150,8 @@ private final class NewSessionPage: UIViewController, UITextFieldDelegate {
     private func refresh() {
         guard isViewLoaded else { return }
         for tile in tiles {
-            tile.show(selected: tile.kernel == kernel, problem: problem(tile.kernel), enabled: problem(tile.kernel) == nil && !launched)
+            let issue = problem(tile.kernel)
+            tile.show(selected: tile.kernel == kernel, problem: issue, enabled: (issue == nil || issue == "需登录") && !launched)
         }
         let busy = loading > 0
         busy ? spinner.startAnimating() : spinner.stopAnimating()
@@ -1170,6 +1353,7 @@ private final class CodingPage: ConversationPage {
     private var pendingView: Record?
     private let heading = UIButton(type: .system)
     private var handBack: UIBarButtonItem!
+    private var moreItem: UIBarButtonItem!
     private var input: HarnessInput!
     private var commands: [Record] = []
     private var plan: [Record] = []
@@ -1205,6 +1389,9 @@ private final class CodingPage: ConversationPage {
             return try await modelActions()
         }
         handBack = UIBarButtonItem(title: "交还", primaryAction: touchAction(.stop) { [weak self] _ in self?.control.release() })
+        moreItem = UIBarButtonItem(image: icon("ellipsis.circle"),
+                                   menu: UIMenu(children: [ModelMenu.deferred { [weak self] in try await self?.moreActions() ?? [] }]))
+        moreItem.accessibilityLabel = "更多"
         input = HarnessInput(page: self, directory: control.scope.directory)
         input.changed = { [weak self] in self?.updateActions() }
         input.commands = { [weak self] in try await self?.commandList() ?? [] }
@@ -1311,7 +1498,8 @@ private final class CodingPage: ConversationPage {
     /// 只读和断线写在标题上方；控制中只在右上角留「交还」。
     private func showControl() {
         guard isViewLoaded else { return }
-        navigationItem.rightBarButtonItem = control.active ? handBack : nil
+        let items: [UIBarButtonItem] = control.active ? [moreItem, handBack] : [moreItem]
+        navigationItem.rightBarButtonItems = items
         let text = limited ? (writerBusy ? "其他进程正在写入 · 只读" : "只读") : notice
         if navigationItem.prompt != text.nilIfEmpty { navigationItem.prompt = text.nilIfEmpty }
     }
@@ -1395,6 +1583,112 @@ private final class CodingPage: ConversationPage {
         refreshHeading()
         render(initial)
         drain()
+    }
+
+    /// 「⋯」（HD-D10）：重命名（Coda、Codex）、分叉（内核声明支持时），以及 Codex 的审查、压缩与会话目标。
+    private func moreActions() async throws -> [UIMenuElement] {
+        let none: [UIMenuElement] = [UIAction(title: limited ? "只读会话" : "没有可用操作", attributes: .disabled) { _ in }]
+        guard canWrite else { return none }
+        var items: [UIMenuElement] = []
+        if kernel == .coda || kernel == .codex {
+            items.append(touchAction(title: "重命名", image: icon("pencil")) { [weak self] _ in self?.rename() })
+        }
+        if kernel != .coda {
+            let kernels = (try? await control.relay.call(.global, .kernels).rows("kernels")) ?? []
+            if kernels.first(where: { $0.text("vendor") == kernel.rawValue })?.flag("fork") == true {
+                items.append(touchAction(title: "分叉会话", image: icon("arrow.triangle.branch")) { [weak self] _ in self?.fork() })
+            }
+        }
+        guard kernel == .codex, !busy else { return items.isEmpty ? none : items }
+        items.append(UIMenu(title: "代码审查", image: icon("checklist"), children: [
+            touchAction(title: "未提交的变更") { [weak self] _ in
+                self?.codex(["action": "review", "target": ["type": "uncommittedChanges"]])
+            },
+            touchAction(title: "与分支对比…") { [weak self] _ in
+                self?.ask("与分支对比", placeholder: "分支名，如 main") { ["action": "review", "target": ["type": "baseBranch", "branch": $0]] }
+            },
+            touchAction(title: "指定提交…") { [weak self] _ in
+                self?.ask("审查提交", placeholder: "提交 SHA") { ["action": "review", "target": ["type": "commit", "sha": $0]] }
+            },
+            touchAction(title: "自定义说明…") { [weak self] _ in
+                self?.ask("自定义审查", placeholder: "审查要求") { ["action": "review", "target": ["type": "custom", "instructions": $0]] }
+            }
+        ]))
+        items.append(touchAction(title: "压缩上下文", image: icon("arrow.down.right.and.arrow.up.left")) { [weak self] _ in
+            self?.codex(["action": "compact"])
+        })
+        items.append(UIMenu(title: "会话目标", image: icon("target"), children: [
+            touchAction(title: "查看目标") { [weak self] _ in self?.codex(["action": "goal"]) },
+            touchAction(title: "设定目标…") { [weak self] _ in
+                self?.ask("设定目标", placeholder: "目标说明") { ["action": "setGoal", "objective": $0] }
+            },
+            touchAction(title: "暂停") { [weak self] _ in self?.codex(["action": "changeGoal", "status": "paused"]) },
+            touchAction(title: "继续") { [weak self] _ in self?.codex(["action": "changeGoal", "status": "active"]) },
+            touchAction(title: "标为完成") { [weak self] _ in self?.codex(["action": "changeGoal", "status": "complete"]) },
+            touchAction(title: "清除目标", attributes: .destructive) { [weak self] _ in self?.codex(["action": "clearGoal"]) }
+        ]))
+        return items
+    }
+
+    private func ask(_ title: String, placeholder: String, body: @escaping (String) -> Record) {
+        let alert = UIAlertController(title: title, message: nil, preferredStyle: .alert)
+        alert.addTextField { $0.placeholder = placeholder }
+        alert.addAction(dialogAction(title: "取消", style: .cancel))
+        alert.addAction(dialogAction(title: "确定", style: .default) { [weak self, weak alert] _ in
+            guard let value = alert?.textFields?.first?.text?.trimmed, !value.isEmpty else { return }
+            self?.codex(body(value))
+        })
+        present(alert, animated: true)
+    }
+
+    /// Codex 原生操作按真人在桌面上的操作处理，需要接管控制。审查与压缩会开一轮，进度随事件流显示；目标操作弹出当前目标。
+    private func codex(_ body: Record) {
+        let context = conversationContext
+        let action = body.text("action")
+        performTask { [weak self] in
+            guard let self else { return }
+            let result = try await control.send(.codex, body)
+            guard context == conversationContext, action.lowercased().contains("goal") else { return }
+            let goal = result.object("goal")
+            let status = ["active": "进行中", "paused": "已暂停", "blocked": "受阻", "complete": "已完成",
+                          "usageLimited": "达到用量上限", "budgetLimited": "达到目标预算"][goal.text("status")] ?? goal.text("status")
+            let message = goal.isEmpty ? "当前没有会话目标" : [goal.text("objective"), status].filter { !$0.isEmpty }.joined(separator: "\n\n")
+            let alert = UIAlertController(title: "会话目标", message: message, preferredStyle: .alert)
+            alert.addAction(dialogAction(title: "好", style: .cancel))
+            present(alert, animated: true)
+        }
+    }
+
+    private func rename() {
+        let alert = UIAlertController(title: "重命名", message: nil, preferredStyle: .alert)
+        alert.addTextField { [weak self] field in
+            field.text = self?.title
+            field.clearButtonMode = .whileEditing
+        }
+        alert.addAction(dialogAction(title: "取消", style: .cancel))
+        alert.addAction(dialogAction(title: "保存", style: .default) { [weak self, weak alert] _ in
+            guard let self, let name = alert?.textFields?.first?.text?.trimmed, !name.isEmpty else { return }
+            let value = String(name.prefix(80))
+            performTask { [weak self] in
+                guard let self else { return }
+                _ = try await control.relay.call(control.scope, .rename, ["name": value])
+                title = value
+                refreshHeading()
+            }
+        })
+        present(alert, animated: true)
+    }
+
+    /// 分叉出的新会话在同一工程、同一内核里打开。
+    private func fork() {
+        performTask { [weak self] in
+            guard let self else { return }
+            let made = try await control.relay.call(control.scope, .fork)
+            guard let id = made.text("sessionId").nilIfEmpty else { throw ServiceError("电脑未创建会话") }
+            var scope = control.scope
+            scope.sessionId = id
+            push(CodingPage(control.relay, scope, title: made.text("title", "分叉会话"), kernel: kernel))
+        }
     }
 
     /// 命令与技能：Coda 列工作区与全局技能（`/skill:名称`），ACP 列内核通告的命令（Codex 技能用 `$名称`）。

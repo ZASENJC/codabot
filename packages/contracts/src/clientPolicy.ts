@@ -5,8 +5,9 @@ export const relayActions = {
   projects: "observe", kernels: "observe", list: "observe", sessions: "observe", snapshot: "observe", events: "observe",
   gitStatus: "observe", gitDiff: "observe", commands: "observe", hosts: "observe", terminals: "observe", history: "observe", conversation: "observe",
   create: "device", discard: "device", connect: "device", open: "device", take: "device",
+  rename: "device", archive: "device", remove: "device", fork: "device", login: "device",
   heartbeat: "holder", release: "holder", prompt: "holder", cancel: "holder", model: "holder", config: "holder",
-  answer: "holder", elicit: "holder", input: "holder", resize: "holder",
+  answer: "holder", elicit: "holder", input: "holder", resize: "holder", codex: "holder",
 } as const;
 export type HarnessRelayAction = keyof typeof relayActions;
 

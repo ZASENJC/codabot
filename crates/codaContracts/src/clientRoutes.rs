@@ -155,6 +155,11 @@ pub fn authority(action: &str) -> Option<Authority> {
         "connect" => Some(Authority::Device),
         "open" => Some(Authority::Device),
         "take" => Some(Authority::Device),
+        "rename" => Some(Authority::Device),
+        "archive" => Some(Authority::Device),
+        "remove" => Some(Authority::Device),
+        "fork" => Some(Authority::Device),
+        "login" => Some(Authority::Device),
         "heartbeat" => Some(Authority::Holder),
         "release" => Some(Authority::Holder),
         "prompt" => Some(Authority::Holder),
@@ -165,6 +170,7 @@ pub fn authority(action: &str) -> Option<Authority> {
         "elicit" => Some(Authority::Holder),
         "input" => Some(Authority::Holder),
         "resize" => Some(Authority::Holder),
+        "codex" => Some(Authority::Holder),
         _ => None,
     }
 }

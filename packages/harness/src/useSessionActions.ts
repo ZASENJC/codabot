@@ -1,5 +1,5 @@
 import axios from "axios";
-import { onBeforeUnmount, ref, type Ref } from "vue";
+import { onBeforeUnmount, onMounted, ref, type Ref } from "vue";
 import { useHost, type AgentHandle } from "./host";
 import { isAcpFileKey } from "./acp/acpSession";
 import { parseTuiFileKey, sessionAdapter, type CcStore } from "./cc/ccSession";
@@ -7,22 +7,26 @@ import type { useSessionProjection } from "./useSessionProjection";
 
 const pinnedSessionsStorageKey = "coda.harness.pinnedSessions";
 const archivedSessionsStorageKey = "coda.harness.archivedSessions";
+// 外部会话（ACP、远程 TUI）的归档表存在电脑设置里，与已批准的手机共用；旧版存在页面本地存储，首次读取时迁移。
+const archivedSessionsPath = "/api/settings/harnessArchived";
+const settingsHeaders = { "x-coda-workspace": "1" };
+
+function cleanStringMap(value: unknown): Record<string, string[]> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const clean: Record<string, string[]> = {};
+  for (const [dir, list] of Object.entries(value)) {
+    if (!Array.isArray(list)) continue;
+    const files = list.filter((item): item is string => typeof item === "string" && item.length > 0);
+    if (files.length) clean[dir] = files;
+  }
+  return clean;
+}
 
 function loadSavedStringMap(key: string): Record<string, string[]> {
   if (typeof localStorage === "undefined") return {};
   try {
     const raw = localStorage.getItem(key);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-    const clean: Record<string, string[]> = {};
-    for (const [dir, list] of Object.entries(parsed)) {
-      if (typeof dir === "string" && Array.isArray(list)) {
-        const files = list.filter((item): item is string => typeof item === "string" && item.length > 0);
-        if (files.length) clean[dir] = files;
-      }
-    }
-    return clean;
+    return raw ? cleanStringMap(JSON.parse(raw)) : {};
   } catch {
     return {};
   }
@@ -36,6 +40,7 @@ function saveStringMap(key: string, map: Record<string, string[]>) {
 }
 
 export function useSessionPreferences() {
+  const { toast } = useHost();
   const pinnedSessions = ref<Record<string, string[]>>(loadSavedStringMap(pinnedSessionsStorageKey));
   const archivedExternalSessions = ref<Record<string, string[]>>(loadSavedStringMap(archivedSessionsStorageKey));
 
@@ -50,17 +55,67 @@ export function useSessionPreferences() {
     saveStringMap(pinnedSessionsStorageKey, nextMap);
   }
 
+  // 电脑不支持这张表（旧版本）时退回页面本地存储。
+  let archiveShared = true;
+
+  async function postArchived(directory: string, files: string[], archived: boolean) {
+    const { data } = await axios.post<{ code: number; data?: unknown; message?: string }>(
+      archivedSessionsPath, { directory, files, archived }, { headers: settingsHeaders },
+    );
+    if (data.code !== 200) throw new Error(data.message || "保存归档状态失败");
+    return cleanStringMap(data.data);
+  }
+
+  /** 从电脑取归档表；本地存储里还有旧条目时一并迁移过去再清掉。 */
+  async function syncArchived() {
+    if (!archiveShared) return;
+    try {
+      const { data } = await axios.get<{ code: number; data?: unknown }>(archivedSessionsPath, { headers: settingsHeaders });
+      if (data.code !== 200) throw new Error("读取归档状态失败");
+      let shared = cleanStringMap(data.data);
+      const legacy = loadSavedStringMap(archivedSessionsStorageKey);
+      for (const [dir, files] of Object.entries(legacy)) {
+        const missing = files.filter(file => !(shared[dir] ?? []).includes(file));
+        if (missing.length) shared = await postArchived(dir, missing, true);
+      }
+      if (Object.keys(legacy).length && typeof localStorage !== "undefined") {
+        try { localStorage.removeItem(archivedSessionsStorageKey); } catch { /* 忽略存储异常 */ }
+      }
+      archivedExternalSessions.value = shared;
+    } catch (error) {
+      if (axios.isAxiosError(error) && [403, 404].includes(error.response?.status ?? 0)) archiveShared = false;
+    }
+  }
+
   function setArchivedExternalSession(directory: string, file: string, archived: boolean) {
     const current = archivedExternalSessions.value[directory] ?? [];
     const exists = current.includes(file);
     if (exists === archived) return;
+    const before = archivedExternalSessions.value;
     const nextList = archived ? [file, ...current] : current.filter(item => item !== file);
     const nextMap = { ...archivedExternalSessions.value };
     if (nextList.length) nextMap[directory] = nextList;
     else delete nextMap[directory];
     archivedExternalSessions.value = nextMap;
-    saveStringMap(archivedSessionsStorageKey, nextMap);
+    if (!archiveShared) {
+      saveStringMap(archivedSessionsStorageKey, nextMap);
+      return;
+    }
+    postArchived(directory, [file], archived)
+      .then(shared => { archivedExternalSessions.value = shared; })
+      .catch(error => {
+        if (archivedExternalSessions.value === nextMap) archivedExternalSessions.value = before;
+        toast.error(error instanceof Error && error.message ? error.message : "保存归档状态失败");
+      });
   }
+
+  // 手机上的归档、恢复在页面回到前台时同步过来。
+  const onFocus = () => void syncArchived();
+  onMounted(() => {
+    void syncArchived();
+    window.addEventListener("focus", onFocus);
+  });
+  onBeforeUnmount(() => window.removeEventListener("focus", onFocus));
 
   function onTogglePinSession(directory: string, file: string) {
     if (!directory || !file) return;
@@ -83,11 +138,13 @@ export function useSessionPreferences() {
       pinnedSessions.value = nextMap;
       saveStringMap(pinnedSessionsStorageKey, nextMap);
     }
-    if (directory in archivedExternalSessions.value) {
+    const archived = archivedExternalSessions.value[directory];
+    if (archived) {
       const nextMap = { ...archivedExternalSessions.value };
       delete nextMap[directory];
       archivedExternalSessions.value = nextMap;
-      saveStringMap(archivedSessionsStorageKey, nextMap);
+      if (!archiveShared) saveStringMap(archivedSessionsStorageKey, nextMap);
+      else void postArchived(directory, archived, false).catch(() => undefined);
     }
   }
 

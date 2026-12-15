@@ -6,6 +6,7 @@
 //! - `GET /api/settings/personalization/get`、`PUT /api/settings/personalization/save`
 //! - `POST /api/settings/personalization/clearMemories`、`GET /api/settings/personalization/embeddingModels`
 //! - `POST /api/audioTranscription/config`
+pub(crate) mod harnessArchive;
 mod memory;
 mod personalization;
 mod restricted;
@@ -53,6 +54,8 @@ pub(super) enum Op {
     MemoryEntries,
     MemoryPromote,
     AudioTranscriptionConfig,
+    HarnessArchivedGet,
+    HarnessArchivedSave,
 }
 
 impl Op {
@@ -73,6 +76,8 @@ impl Op {
                 | Self::MemoryConsolidate
                 | Self::MemoryEntries
                 | Self::MemoryPromote
+                | Self::HarnessArchivedGet
+                | Self::HarnessArchivedSave
         )
     }
 }
@@ -111,6 +116,8 @@ pub(super) async fn handle(
     match op {
         Op::Get => getSettings(control, caller).await,
         Op::Save => saveSettings(control, caller, lease, locale, input).await,
+        Op::HarnessArchivedGet => harnessArchive::handle(false, control, caller, input).await,
+        Op::HarnessArchivedSave => harnessArchive::handle(true, control, caller, input).await,
         Op::KernelStatus => kernelStatus(caller),
         Op::SystemPrompt => systemPrompt(caller),
         Op::PersonalizationGet => personalization::get(control, caller, locale, input).await,
@@ -173,6 +180,9 @@ async fn getSettings(control: &Control, caller: &Caller) -> Reply {
     if let Some(obj) = view.as_object_mut() {
         if caller.agentOperation || !matches!(caller.source, RequestSource::Local) {
             obj.remove("botLocalKernels");
+        }
+        if caller.agentOperation || !caller.allowLocalCustom() {
+            obj.remove(crate::settings::harnessArchivedKey);
         }
         if !caller.allowLocalCustom()
             && let Some(stores) = obj.get_mut("stores").and_then(Value::as_object_mut)
@@ -364,6 +374,11 @@ async fn saveSettings(
                 }
             };
             checkKernelChange(&host, &currentStored, &mut next, canPickKernel, registry.as_ref())?;
+            // 外部会话归档只经专门入口写入：完整保存一律保留磁盘上的表，避免旧快照覆盖手机或另一窗口的改动。
+            next.remove(crate::settings::harnessArchivedKey);
+            if let Some(saved) = currentStored.get(crate::settings::harnessArchivedKey) {
+                next.insert(crate::settings::harnessArchivedKey.into(), saved.clone());
+            }
             restricted::sanitizePersistedBotLastModel(&mut next, &currentStored);
             store::stripLegacyKeys(&mut next);
             restricted::cleanNodeMenu(&mut next, store.dataDir())?;

@@ -358,6 +358,21 @@ async fn sessions(routes: &ControlRoutes, caller: &Caller, req: &Command) -> Res
     );
     let mut all = coda?;
     all.extend(agy.into_iter().chain(dsh).chain(codex).chain(remote));
+    // 外部会话的归档表与桌面共用（HD-D10）；Coda 会话自带归档标记。
+    let table = super::settings::harnessArchive::read(control)?;
+    let archived = super::settings::harnessArchive::listed(&table, dir);
+    for row in &mut all {
+        let id = row["sessionId"].as_str().unwrap_or_default();
+        let key = match row["kernel"].as_str().unwrap_or_default() {
+            "coda" => continue,
+            kernel @ ("agy" | "dsh" | "codex") => format!("acp:{kernel}:{id}"),
+            "claudeCode" => format!("tui:claudeCode:{id}"),
+            "tuiCodex" => format!("tui:codex:{id}"),
+            "tuiAgy" => format!("tui:agy:{id}"),
+            _ => continue,
+        };
+        row["archived"] = json!(archived.contains(&key));
+    }
     let stamp = |row: &Value| {
         row["modified"]
             .as_str()

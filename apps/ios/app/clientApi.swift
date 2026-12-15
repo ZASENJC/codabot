@@ -37,6 +37,11 @@ enum RelayAction: String {
     case connect
     case open
     case take
+    case rename
+    case archive
+    case remove
+    case fork
+    case login
     case heartbeat
     case release
     case prompt
@@ -47,6 +52,7 @@ enum RelayAction: String {
     case elicit
     case input
     case resize
+    case codex
 }
 
 struct Endpoint {

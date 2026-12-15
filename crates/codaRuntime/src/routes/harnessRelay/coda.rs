@@ -184,13 +184,49 @@ pub(super) async fn sessions(
             let live = running
                 .iter()
                 .any(|f| f == file || f.ends_with(&format!("/{file}")));
-            if item["archived"] == true || (item["messageCount"].as_u64().unwrap_or(0) == 0 && !live) {
+            if item["messageCount"].as_u64().unwrap_or(0) == 0 && !live {
                 return None;
             }
             Some(json!({"kernel":"coda","sessionId":file,"title":item["name"],
-                "modified":item["modified"],"running":live,"attention":false}))
+                "modified":item["modified"],"running":live,"attention":false,
+                "archived":item["archived"] == true}))
         })
         .collect())
+}
+
+/// 会话管理（HD-D10），与桌面左栏相同：重命名、归档 / 恢复，以及删除会话文件。进行中的对话不能归档或删除。
+async fn manage(control: &Control, ctx: &RequestContext, req: &Command) -> Result<Out, Fail> {
+    let (dir, file) = (&req.directory, &req.sessionId);
+    req.resource()?;
+    let detail = state(control, ctx, dir, file).await?;
+    let running = detail["running"] == true;
+    let host = control.desktopHost.clone();
+    match req.action.as_str() {
+        "rename" => {
+            let name = req.input["name"].as_str().ok_or_else(bad)?;
+            management::handle(host, WorkAction::Rename, ctx,
+                json!({"directory":dir,"sessionFile":file,"name":name})).await?;
+        }
+        "archive" => {
+            let archived = req.input["archived"].as_bool().ok_or_else(bad)?;
+            if archived && running {
+                return Err(TurnError::busy("对话正在进行中，请等待结束后再归档").into());
+            }
+            management::handle(host, WorkAction::Archive, ctx,
+                json!({"directory":dir,"sessionFile":file,"archived":archived})).await?;
+        }
+        _ => {
+            if running {
+                return Err(TurnError::busy("对话正在进行中，请等待结束后再删除").into());
+            }
+            let root = coda_core::path::canonicalizePath(Path::new(dir)).map_err(|_| bad())?;
+            let path = root.join(".agent/sessions").join(file);
+            let _guard = super::super::files::fsPath::writeLock(&[&path])?;
+            super::super::files::fsPath::assertLease(&root, None)?;
+            std::fs::remove_file(&path).map_err(|_| TurnError::bad("移除历史对话失败"))?;
+        }
+    }
+    Ok(Out::Data(json!({"ok":true})))
 }
 
 pub(super) async fn handle(
@@ -226,6 +262,9 @@ pub(super) async fn handle(
         } else {
             json!({"sessionId":data["file"],"title":data["name"]})
         }));
+    }
+    if matches!(action, "rename" | "archive" | "remove") {
+        return manage(control, &ctx, req).await;
     }
     if action == "commands" {
         // 与桌面技能菜单相同：工作区技能在前，再列未停用的全局技能，选中后以 `/skill:<名称>` 写入正文。

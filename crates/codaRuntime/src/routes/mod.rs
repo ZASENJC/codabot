@@ -916,6 +916,8 @@ impl Route {
             "/api/settings/memory/consolidate" if post => Self::Settings(S::MemoryConsolidate),
             "/api/settings/memory/entries" if get => Self::Settings(S::MemoryEntries),
             "/api/settings/memory/promote" if post => Self::Settings(S::MemoryPromote),
+            "/api/settings/harnessarchived" if get => Self::Settings(S::HarnessArchivedGet),
+            "/api/settings/harnessarchived" if post => Self::Settings(S::HarnessArchivedSave),
             "/api/audiotranscription/config" if post => {
                 Self::Settings(S::AudioTranscriptionConfig)
             }

@@ -5,7 +5,9 @@ use super::*;
 use crate::routes::harnessRemote::remoteFail;
 use coda_harness::remote::{
     RemoteHub,
-    api::{Adapter, AgentState, ConnectRequest, ConnectResult, Subscribe, TerminalStatus},
+    api::{
+        Adapter, AgentState, CloseMode, ConnectRequest, ConnectResult, Subscribe, TerminalStatus,
+    },
     convApi::{CcCreate, CcSession, ComposeRequest, ConvBody, ConvEntry, ConvMeta, ModelSwitch},
 };
 use std::sync::Arc;
@@ -364,6 +366,9 @@ pub(super) async fn handle(
         return create(&hub, req).await;
     }
     let session = owned(&hub, &req.directory, &req.sessionId)?;
+    if matches!(req.action.as_str(), "archive" | "remove") {
+        return manage(control, &hub, req, session).await;
+    }
     if req.action == "open" && req.input["resume"].as_bool() == Some(true) {
         return resume(&hub, &req.directory, session).await;
     }
@@ -467,6 +472,47 @@ pub(super) async fn handle(
 }
 
 /// 新建（HD-D5）：在所选主机与目录开受管终端，模型和强度作为启动参数；第一条消息在对话页里发。
+/// 桌面左栏的会话键（`tui:<adapter>:<id>`），与归档表一致。
+pub(super) fn archiveKey(session: &CcSession) -> Option<String> {
+    let adapter = match session.adapter {
+        Adapter::ClaudeCode => "claudeCode",
+        Adapter::Codex => "codex",
+        Adapter::Agy => "agy",
+        Adapter::Generic => return None,
+    };
+    Some(format!("tui:{adapter}:{}", session.sessionId))
+}
+
+/// 归档与删除（HD-D10），与桌面左栏一致：删除时终端还开着就一并结束远端会话，远端的会话记录保留。
+async fn manage(
+    control: &Control,
+    hub: &Arc<RemoteHub>,
+    req: &Command,
+    session: CcSession,
+) -> Result<Out, Fail> {
+    let key = archiveKey(&session).ok_or_else(bad)?;
+    let open = terminal(hub, &session).await;
+    if req.action == "archive" {
+        let archived = req.input["archived"].as_bool().ok_or_else(bad)?;
+        let working = open
+            .as_ref()
+            .is_some_and(|(_, state)| matches!(state, AgentState::Working | AgentState::Starting));
+        if archived && working {
+            return Err(TurnError::busy("对话正在进行中，请等待结束后再归档").into());
+        }
+        super::super::settings::harnessArchive::set(control, &req.directory, vec![key], archived)
+            .await?;
+    } else {
+        let mode = open.is_some().then_some(CloseMode::Kill);
+        hub.ccDelete(&session.sessionId, mode)
+            .await
+            .map_err(remoteFail)?;
+        super::super::settings::harnessArchive::set(control, &req.directory, vec![key], false)
+            .await?;
+    }
+    Ok(Out::Data(json!({"ok":true})))
+}
+
 async fn create(hub: &Arc<RemoteHub>, req: &Command) -> Result<Out, Fail> {
     let input = &req.input;
     let hostId = input["hostId"].as_str().ok_or_else(bad)?;

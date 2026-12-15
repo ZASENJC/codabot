@@ -3,7 +3,7 @@ use crate::routes::harnessAcp::acpFail;
 use coda_harness::acp::{
     KernelHub,
     api::{
-        AcpCloseSessionRequest, AcpConfigOption, AcpCreateSessionRequest, AcpElicitReplyRequest,
+        AcpAuthRequest, AcpCloseSessionRequest, AcpConfigOption, AcpCreateSessionRequest, AcpElicitReplyRequest,
         AcpListSessionsRequest, AcpOpenSessionRequest, AcpPermissionReplyRequest,
         AcpPromptAttachment, AcpPromptRequest,
         AcpSessionDetail, AcpSetConfigRequest, AcpSettingsUpdateRequest,
@@ -26,7 +26,8 @@ fn selected(control: &Control, vendor: AcpVendorId) -> &KernelHub {
 pub(super) async fn available(control: &Control) -> Result<Out, Fail> {
     let probe = |vendor: AcpVendorId| async move {
         let status = selected(control, vendor).status(false).await;
-        json!({"vendor":vendor.asStr(),"available":status.available,"auth":status.authState})
+        json!({"vendor":vendor.asStr(),"available":status.available,"auth":status.authState,
+            "authMethods":status.authMethods,"fork":status.vendorFeatures.fork})
     };
     let (agy, dsh, codex) = tokio::join!(
         probe(AcpVendorId::Agy),
@@ -146,6 +147,112 @@ pub(super) async fn sessions(control: &Control, vendor: AcpVendorId, directory: 
         .collect()
 }
 
+/// 会话管理与内核登录（HD-D10、HD-D11），与桌面一致：
+/// 归档写进电脑设置里两端共用的表；移除即关闭会话；重命名只有 Codex 支持；分叉要内核声明支持。
+/// 登录在电脑上打开浏览器，设备码流程把验证码和网址交给手机。
+async fn manage(control: &Control, hub: &KernelHub, vendor: AcpVendorId, req: &Command) -> Result<Out, Fail> {
+    let id = &req.sessionId;
+    let running = || hub.relayView(id).is_ok_and(|(detail, _)| detail.running);
+    match req.action.as_str() {
+        "login" => {
+            let methodId = req.input["methodId"].as_str().filter(|s| !s.is_empty()).ok_or_else(bad)?;
+            let response = hub
+                .authenticate(AcpAuthRequest { methodId: methodId.to_owned() })
+                .await
+                .map_err(acpFail)?;
+            let opened = response
+                .authUrl
+                .as_deref()
+                .is_some_and(|url| super::super::files::openUrl(url).is_ok());
+            return Ok(Out::Data(json!({
+                "ok":response.ok,"auth":response.status.authState,"opened":opened,
+                "userCode":response.userCode,"verificationUrl":response.verificationUrl
+            })));
+        }
+        "archive" => {
+            req.resource()?;
+            let archived = req.input["archived"].as_bool().ok_or_else(bad)?;
+            if archived && running() {
+                return Err(TurnError::busy("对话正在进行中，请等待结束后再归档").into());
+            }
+            let key = format!("acp:{}:{id}", vendor.asStr());
+            super::super::settings::harnessArchive::set(control, &req.directory, vec![key], archived).await?;
+        }
+        "remove" => {
+            req.resource()?;
+            owned(hub, &req.directory, id).await?;
+            if running() {
+                return Err(TurnError::busy("对话正在进行中，请先停止").into());
+            }
+            hub.closeSession(AcpCloseSessionRequest { sessionId: id.clone() })
+                .await
+                .map_err(acpFail)?;
+            let key = format!("acp:{}:{id}", vendor.asStr());
+            super::super::settings::harnessArchive::set(control, &req.directory, vec![key], false).await?;
+        }
+        "rename" => {
+            req.resource()?;
+            let KernelHub::Codex(codex) = hub else {
+                return Err(TurnError::forbidden("此内核不支持重命名").into());
+            };
+            let name = req.input["name"].as_str().map(str::trim).filter(|s| !s.is_empty()).ok_or_else(bad)?;
+            ensureOpen(hub, &req.directory, id).await?;
+            let action = serde_json::from_value(json!({"action":"rename","name":name})).map_err(|_| bad())?;
+            codex.action(id, action).await.map_err(acpFail)?;
+        }
+        _ => {
+            req.resource()?;
+            if !hub.status(false).await.vendorFeatures.fork {
+                return Err(TurnError::forbidden("此内核不支持分叉").into());
+            }
+            ensureOpen(hub, &req.directory, id).await?;
+            let detail = hub.forkSession(id).await.map_err(acpFail)?;
+            return Ok(Out::Data(json!({"sessionId":detail.sessionId,"title":detail.title})));
+        }
+    }
+    Ok(Out::Data(json!({"ok":true})))
+}
+
+/// 会话须属于这个工程：已打开的看会话目录，未打开的看本工程的会话列表。
+async fn owned(hub: &KernelHub, directory: &str, id: &str) -> Result<(), Fail> {
+    if let Ok((detail, _)) = hub.relayView(id) {
+        return if detail.directory == directory { Ok(()) } else { Err(denied()) };
+    }
+    let list = hub
+        .listSessions(AcpListSessionsRequest { directory: directory.to_owned(), limit: None })
+        .await
+        .map_err(acpFail)?;
+    if list.sessions.iter().any(|s| s.sessionId == id) { Ok(()) } else { Err(denied()) }
+}
+
+/// 列表里的会话可能还没在电脑上打开：先按工程打开，再做需要会话连接的操作。
+async fn ensureOpen(hub: &KernelHub, directory: &str, id: &str) -> Result<(), Fail> {
+    owned(hub, directory, id).await?;
+    if hub.relayView(id).is_err() {
+        hub.openSession(AcpOpenSessionRequest {
+            directory: directory.to_owned(),
+            sessionId: id.to_owned(),
+            mode: None,
+        })
+        .await
+        .map_err(acpFail)?;
+    }
+    let (detail, _) = hub.relayView(id).map_err(acpFail)?;
+    if detail.directory != directory {
+        return Err(denied());
+    }
+    Ok(())
+}
+
+/// Codex 原生操作（HD-D10「⋯」菜单）：审查、压缩与会话目标，与桌面面板同一白名单。
+fn codexAction(input: &Value) -> Result<coda_harness::codex::hub::CodexAction, Fail> {
+    let allowed = ["review", "compact", "goal", "setGoal", "changeGoal", "clearGoal"];
+    if !input["action"].as_str().is_some_and(|a| allowed.contains(&a)) {
+        return Err(bad());
+    }
+    serde_json::from_value(input.clone()).map_err(|_| bad())
+}
+
 /// 图片与音频按桌面粘贴的方式内联（不超过 16 MiB），其余文件以工程内路径引用，由内核按工作区规则读取。
 fn promptAttachments(list: Vec<super::attach::Attached>) -> Result<Vec<AcpPromptAttachment>, Fail> {
     use base64::Engine;
@@ -202,6 +309,9 @@ pub(super) async fn handle(
             let mut data = view(detail, limited);
             data["settings"] = settings(hub, vendor).await;
             return Ok(Out::Data(data));
+        }
+        "archive" | "remove" | "rename" | "fork" | "login" => {
+            return manage(control, hub, vendor, req).await;
         }
         "discard" => {
             let resource = req.resource()?;
@@ -272,6 +382,12 @@ pub(super) async fn handle(
                 attachments,
             };
             json!(hub.promptSession(id, prompt).await.map_err(acpFail)?)
+        }
+        "codex" => {
+            let KernelHub::Codex(codex) = hub else {
+                return Err(TurnError::forbidden("此操作只适用于本机 Codex").into());
+            };
+            codex.action(id, codexAction(&req.input)?).await.map_err(acpFail)?
         }
         "model" | "config" => {
             if req.action == "config" && !req.input["settings"].is_null() {
