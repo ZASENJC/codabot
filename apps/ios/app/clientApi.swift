@@ -27,6 +27,7 @@ enum RelayAction: String {
     case events
     case gitStatus
     case gitDiff
+    case commands
     case hosts
     case terminals
     case history

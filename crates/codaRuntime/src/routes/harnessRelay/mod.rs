@@ -1,5 +1,6 @@
 //! 受信原生客户端单独使用的 Harness 接力。普通 ACP、VPS 与设备管理接口仍然只给电脑本机。
 mod access;
+mod attach;
 mod bot;
 mod coda;
 mod kernels;

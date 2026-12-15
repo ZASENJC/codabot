@@ -14,6 +14,18 @@ use std::sync::Arc;
 const pageSize: usize = 150;
 const keepMax: usize = 300;
 
+/// 与桌面 `slashCommand` 相同：单行、`/` 后跟字母开头的名称。
+fn slashCommand(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    let name = trimmed.strip_prefix('/')?;
+    let head = name.split(char::is_whitespace).next().unwrap_or_default();
+    let valid = head.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+        && head
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':' | '-'));
+    (valid && !trimmed.contains('\n')).then(|| trimmed.to_owned())
+}
+
 fn kernel(adapter: Adapter) -> Option<&'static str> {
     match adapter {
         Adapter::ClaudeCode => Some("claudeCode"),
@@ -302,7 +314,7 @@ impl Conv {
             "kernel":kernel(s.adapter),"hostId":s.hostId,"cwd":s.cwd,
             "terminalId":self.terminal.as_ref().map(|(id, _)| id),"ended":self.terminal.is_none(),
             "state":state,"running":matches!(state, Some(AgentState::Working | AgentState::Starting)),
-            "spinner":spinner,"dialog":live["dialog"],"tasks":live["tasks"],
+            "spinner":spinner,"dialog":live["dialog"],"tasks":live["tasks"],"background":live["background"],
             "model":text("model").or_else(|| self.meta.model.clone()).or_else(|| s.model.clone()),
             "effort":text("effort").or_else(|| self.meta.effort.clone()).or_else(|| s.effort.clone()),
             "mode":text("mode").or_else(|| self.meta.permissionMode.clone()),
@@ -383,12 +395,23 @@ pub(super) async fn handle(
             )?));
         }
         "prompt" => {
-            let text = req.input["text"]
-                .as_str()
-                .filter(|t| !t.trim().is_empty())
-                .ok_or_else(bad)?;
-            compose.message = Some(text.to_owned());
-            compose.queue = req.input["queue"].as_bool().unwrap_or(false);
+            // 附件由 hub 经 SFTP 传到远端并把路径写进输入框；单行 `/命令` 按桌面规则作为命令原样发送。
+            let files: Vec<String> = super::attach::parse(&req.directory, &req.input)?
+                .into_iter()
+                .map(|item| item.path.to_string_lossy().into_owned())
+                .collect();
+            let text = req.input["text"].as_str().unwrap_or_default();
+            if text.trim().is_empty() && files.is_empty() {
+                return Err(bad());
+            }
+            match slashCommand(text) {
+                Some(command) if files.is_empty() => compose.command = Some(command),
+                _ => {
+                    compose.message = Some(text.to_owned());
+                    compose.files = files;
+                    compose.queue = req.input["queue"].as_bool().unwrap_or(false);
+                }
+            }
         }
         "cancel" => compose.key = Some("Escape".into()),
         "answer" => {

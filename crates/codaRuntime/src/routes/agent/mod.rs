@@ -4,7 +4,7 @@
 #![allow(non_snake_case, non_upper_case_globals)]
 mod convertHistories;
 mod mentionSource;
-mod skills;
+pub(super) mod skills;
 
 use super::{Caller, Control, Fail, Out, files::fsPath, guard, workspace};
 use crate::{dispatch::RequestSource, turn::TurnError};

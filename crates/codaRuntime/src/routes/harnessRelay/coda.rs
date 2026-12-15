@@ -227,6 +227,12 @@ pub(super) async fn handle(
             json!({"sessionId":data["file"],"title":data["name"]})
         }));
     }
+    if action == "commands" {
+        // 与桌面技能菜单相同：工作区技能在前，再列未停用的全局技能，选中后以 `/skill:<名称>` 写入正文。
+        let cwd = coda_core::path::canonicalizePath(Path::new(dir)).map_err(|_| bad())?;
+        let skills = super::super::agent::skills::visible(control, cwd, true).await?;
+        return Ok(Out::Data(json!({"skills":skills})));
+    }
     let resource = req.resource()?;
     let detail = state(control, &ctx, dir, file).await?;
     if matches!(action, "snapshot" | "open") {
@@ -251,6 +257,10 @@ pub(super) async fn handle(
         return Err(bad());
     }
     let turns = routes.dispatch.turns();
+    let attached = req.input["attachments"].as_array().is_some_and(|a| !a.is_empty());
+    if action == "prompt" && detail["running"] == true && attached {
+        return Err(TurnError::busy("回复进行中只能追加文字，附件请等这轮结束后再发").into());
+    }
     if action != "prompt" || detail["running"] == true {
         turns
             .controlHarness(
@@ -268,15 +278,19 @@ pub(super) async fn handle(
         .as_str()
         .filter(|s| !s.is_empty())
         .ok_or_else(bad)?;
+    let attachments = super::attach::parse(dir, &req.input)?;
     let text = req.input["text"]
         .as_str()
-        .filter(|s| !s.trim().is_empty() && s.len() <= 128000)
+        .filter(|s| (!attachments.is_empty() || !s.trim().is_empty()) && s.len() <= 128000)
         .ok_or_else(bad)?;
     // 账号仍由原接力上下文约束。运行中另带宿主核验的控制代次，普通接力不能接续此回合。
     ctx.harnessEpoch = Some(req.epoch.ok_or_else(expired)?);
     let mut body = json!({
         "directory":dir,"sessionFile":file,"harness":true,"modelId":model,"prompt":text
     });
+    if !attachments.is_empty() {
+        body["attachments"] = attachments.iter().map(super::attach::Attached::work).collect();
+    }
     // 档位由回合入口统一校验。
     if let Some(level) = req.input["thinkingLevel"].as_str().filter(|s| !s.is_empty()) {
         body["thinkingLevel"] = json!(level);

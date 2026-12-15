@@ -631,27 +631,33 @@ private final class ProjectPage: ListPage {
     }
 
     private func changes() {
-        let scope = RelayScope(vendor: "coda", directory: directory, sessionId: "")
-        let page = ListPage("Git 变更", empty: "当前没有变更")
-        page.source = { [weak page, relay] in
-            let git = try await relay.call(scope, .gitStatus)
-            if !git.flag("isRepo") { throw ServiceError("此目录未打开 Git 仓库") }
-            return [Section(git.text("branch"), git.rows("entries").map { item in
-                let title = item.text("path")
-                let summary = item.flag("binary") ? "二进制文件" : "+\(item.number("added"))   −\(item.number("removed"))"
-                return Item(title, summary, symbol: "doc") { [weak page] in
-                    page?.performTask {
-                        var query: Record = ["path": title]
-                        query["oldPath"] = item.text("oldPath").nilIfEmpty
-                        let response = try await relay.call(scope, .gitDiff, query)
-                        let text = response.flag("binary") ? "二进制文件" : response.text("diff")
-                        page?.push(TextPage(title, text: text + (response.flag("truncated") ? "\n差异已截断" : ""), code: true))
-                    }
-                }
-            })]
-        }
-        push(page)
+        push(gitChangesPage(relay, directory: directory))
     }
+}
+
+/// 工程的 Git 变更与逐文件差异（对应桌面右栏「变更」页与 `/diff`）。
+@MainActor
+func gitChangesPage(_ relay: HarnessRelay, directory: String) -> UIViewController {
+    let scope = RelayScope(vendor: "coda", directory: directory, sessionId: "")
+    let page = ListPage("Git 变更", empty: "当前没有变更")
+    page.source = { [weak page, relay] in
+        let git = try await relay.call(scope, .gitStatus)
+        if !git.flag("isRepo") { throw ServiceError("此目录未打开 Git 仓库") }
+        return [Section(git.text("branch"), git.rows("entries").map { item in
+            let title = item.text("path")
+            let summary = item.flag("binary") ? "二进制文件" : "+\(item.number("added"))   −\(item.number("removed"))"
+            return Item(title, summary, symbol: "doc") { [weak page] in
+                page?.performTask {
+                    var query: Record = ["path": title]
+                    query["oldPath"] = item.text("oldPath").nilIfEmpty
+                    let response = try await relay.call(scope, .gitDiff, query)
+                    let text = response.flag("binary") ? "二进制文件" : response.text("diff")
+                    page?.push(TextPage(title, text: text + (response.flag("truncated") ? "\n差异已截断" : ""), code: true))
+                }
+            }
+        })]
+    }
+    return page
 }
 
 /// 新建窗口（HD-D4、HD-D5）：选位置、内核、模型、思考强度和权限，点「开始」进入对话。
@@ -1164,8 +1170,20 @@ private final class CodingPage: ConversationPage {
     private var pendingView: Record?
     private let heading = UIButton(type: .system)
     private var handBack: UIBarButtonItem!
+    private var input: HarnessInput!
+    private var commands: [Record] = []
+    private var plan: [Record] = []
+    /// dsh 回合中发送的消息：与桌面队列相同，回合结束后按顺序发出；发送失败或手动停止时暂停。
+    private var queue: [Queued] = []
+    private var queuePaused = false
     override var allowAppend: Bool { !waiting }
-    override var hasInput: Bool { super.hasInput && !waiting }
+    override var hasInput: Bool { (super.hasInput || !(input?.isEmpty ?? true)) && !waiting }
+
+    private struct Queued {
+        let id = UUID()
+        let text: String
+        let files: [Attachment]
+    }
 
     init(_ relay: HarnessRelay, _ scope: RelayScope, title: String, kernel: HarnessKernel,
          model: String = "", effort: String = "", control: SessionControl? = nil, snapshot: Record? = nil) {
@@ -1187,6 +1205,16 @@ private final class CodingPage: ConversationPage {
             return try await modelActions()
         }
         handBack = UIBarButtonItem(title: "交还", primaryAction: touchAction(.stop) { [weak self] _ in self?.control.release() })
+        input = HarnessInput(page: self, directory: control.scope.directory)
+        input.changed = { [weak self] in self?.updateActions() }
+        input.commands = { [weak self] in try await self?.commandList() ?? [] }
+        input.panels = { [weak self] in
+            [touchAction(title: "Git 变更", image: icon("arrow.triangle.branch")) { _ in
+                guard let self else { return }
+                push(gitChangesPage(control.relay, directory: control.scope.directory))
+            }]
+        }
+        input.install()
         canWrite = false
         control.changed = { [weak self] active, reason in
             guard let self else { return }
@@ -1360,8 +1388,56 @@ private final class CodingPage: ConversationPage {
             q["callId"] = item["requestId"]
             lines.append(.prompt(q))
         }
+        commands = view.rows("commands")
+        plan = view.rows("plan")
+        input.attachable = !(kernel == .coda && busy)
+        showDock()
         refreshHeading()
         render(initial)
+        drain()
+    }
+
+    /// 命令与技能：Coda 列工作区与全局技能（`/skill:名称`），ACP 列内核通告的命令（Codex 技能用 `$名称`）。
+    private func commandList() async throws -> [HarnessInput.Command] {
+        if kernel == .coda {
+            let skills = try await control.relay.call(control.scope, .commands).rows("skills")
+            return skills.map { .init(insert: "/skill:\($0.text("name")) ", title: $0.text("name"), detail: $0.text("description")) }
+        }
+        let prefix = kernel == .codex ? "$" : "/"
+        return commands.map { item in
+            let name = item.text("name").trimmingCharacters(in: CharacterSet(charactersIn: "/$"))
+            return .init(insert: prefix + name + " ", title: prefix + name, detail: item.text("description"))
+        }
+    }
+
+    private func showDock() {
+        var rows = [HarnessInput.planRow(plan)].compactMap { $0 }
+        if !queue.isEmpty {
+            var items = queue.map { item -> UIMenuElement in
+                let title = item.text.trimmed.nilIfEmpty ?? "\(item.files.count) 个附件"
+                return UIMenu(title: title, children: [
+                    touchAction(.stop, title: "移出排队", image: icon("trash"), attributes: .destructive) { [weak self] _ in
+                        self?.queue.removeAll { $0.id == item.id }
+                        self?.showDock()
+                    }
+                ])
+            }
+            if queuePaused {
+                items.insert(touchAction(title: "继续发送", image: icon("play")) { [weak self] _ in
+                    self?.queuePaused = false
+                    self?.showDock()
+                    self?.drain()
+                }, at: 0)
+            }
+            rows.append(.init(symbol: queuePaused ? "pause.circle" : "clock",
+                              title: "排队 \(queue.count) 条" + (queuePaused ? " · 已暂停" : " · 回合结束后发送"), menu: items))
+        }
+        input.showDock(rows)
+    }
+
+    private func drain() {
+        guard kernel == .dsh, !busy, !waiting, canWrite, !queuePaused, !queue.isEmpty else { return }
+        deliver(queue.removeFirst())
     }
 
     override var conversationContext: String { "\(connection)" }
@@ -1369,6 +1445,7 @@ private final class CodingPage: ConversationPage {
     override func updateActions() {
         super.updateActions()
         if configuring { modelButton.isEnabled = false }
+        input?.setEnabled(canWrite && !waiting)
     }
 
     /// 模型按钮与标题菜单共用：Coda 每轮带模型与强度，外部内核改的是会话配置。
@@ -1435,27 +1512,62 @@ private final class CodingPage: ConversationPage {
     }
 
     override func submit() {
-        guard canWrite, !waiting, !field.text.trimmed.isEmpty else { return }
+        guard canWrite, !waiting, hasInput, !input.importing else { return }
         if kernel == .coda && !busy && modelId.isEmpty { pickModel(); return }
         TouchFeedback.play(.press)
-        let text = field.text ?? ""
+        let item = Queued(text: field.text ?? "", files: input.files)
+        if kernel == .dsh && (busy || !queue.isEmpty) {
+            // dsh 不支持回合中追加输入：与桌面一样先排队。
+            queue.append(item)
+            field.text = ""
+            textViewDidChange(field)
+            input.clear(item.files)
+            showDock()
+            drain()
+            return
+        }
+        deliver(item, draft: true)
+    }
+
+    /// 发送一条消息：附件先写进工程，再交给内核。`draft` 表示来自输入框，成功后清空对应的草稿；
+    /// 来自排队的发送失败时放回队首并暂停。
+    private func deliver(_ item: Queued, draft: Bool = false) {
         waiting = true
         updateActions()
+        showDock()
         performTask { [self] in
             defer { waiting = false; updateActions() }
-            var input: Record = ["text": text]
-            if kernel == .coda {
-                input["modelId"] = modelId
-                fitEffort()
-                if !effort.isEmpty { input["thinkingLevel"] = effort }
+            do {
+                var body: Record = ["text": item.text]
+                let attachments = try await input.upload(item.files)
+                if !attachments.isEmpty { body["attachments"] = attachments }
+                if kernel == .coda {
+                    body["modelId"] = modelId
+                    fitEffort()
+                    if !effort.isEmpty { body["thinkingLevel"] = effort }
+                }
+                try await control.send(.prompt, body)
+            } catch {
+                if !draft {
+                    queue.insert(item, at: 0)
+                    queuePaused = true
+                    showDock()
+                }
+                throw error
             }
-            try await control.send(.prompt, input)
-            if field.text == text { field.text = ""; textViewDidChange(field) }
+            if draft {
+                if field.text == item.text { field.text = ""; textViewDidChange(field) }
+                input.clear(item.files)
+            }
             apply(try await control.relay.call(control.scope, .snapshot))
         }
     }
 
     override func stopTurn() {
+        if !queue.isEmpty {
+            queuePaused = true
+            showDock()
+        }
         performTask { [control] in try await control.send(.cancel) }
     }
 

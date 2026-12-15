@@ -145,6 +145,7 @@ pub fn authority(action: &str) -> Option<Authority> {
         "events" => Some(Authority::Observe),
         "gitStatus" => Some(Authority::Observe),
         "gitDiff" => Some(Authority::Observe),
+        "commands" => Some(Authority::Observe),
         "hosts" => Some(Authority::Observe),
         "terminals" => Some(Authority::Observe),
         "history" => Some(Authority::Observe),

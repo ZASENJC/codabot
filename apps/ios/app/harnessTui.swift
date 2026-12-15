@@ -163,7 +163,11 @@ final class TuiPage: ConversationPage {
     private var model = ""
     private var effort = ""
     private var mode = ""
-    private var pendingText: String?
+    /// 续接已结束的会话后、CLI 空闲时再发的消息。
+    private var pendingSend: (text: String, files: [Attachment])?
+    private var tasks: [Record] = []
+    private var background: [String] = []
+    private var input: HarnessInput!
     private var connection = 0
     private var notice = ""
     private var pendingView: Record?
@@ -171,7 +175,7 @@ final class TuiPage: ConversationPage {
     private var handBack: UIBarButtonItem!
     private var terminalItem: UIBarButtonItem!
     override var allowAppend: Bool { !waiting && !ended && !dialogOpen }
-    override var hasInput: Bool { super.hasInput && !waiting }
+    override var hasInput: Bool { (super.hasInput || !(input?.isEmpty ?? true)) && !waiting && pendingSend == nil }
 
     init(_ relay: HarnessRelay, _ scope: RelayScope, title: String, kernel: HarnessKernel, snapshot: Record? = nil) {
         self.relay = relay
@@ -191,6 +195,20 @@ final class TuiPage: ConversationPage {
         }
         handBack = UIBarButtonItem(title: "交还", primaryAction: touchAction(.stop) { [weak self] _ in self?.control.release() })
         terminalItem = buttonItem("terminal", "打开终端") { [weak self] in self?.openTerminal() }
+        input = HarnessInput(page: self, directory: control.scope.directory)
+        input.changed = { [weak self] in self?.updateActions() }
+        input.panels = { [weak self] in
+            guard let self else { return [] }
+            var items = [touchAction(title: "Git 变更", image: icon("arrow.triangle.branch")) { [weak self] _ in
+                guard let self else { return }
+                push(gitChangesPage(relay, directory: control.scope.directory))
+            }]
+            if !terminalId.isEmpty {
+                items.append(touchAction(title: "打开终端", image: icon("terminal")) { [weak self] _ in self?.openTerminal() })
+            }
+            return items
+        }
+        input.install()
         canWrite = false
         bind()
         showControl()
@@ -334,7 +352,7 @@ final class TuiPage: ConversationPage {
             lines.append(.prompt(q))
             setStatus(q.flag("terminalOnly") ? "请在终端里处理" : "等你处理…", .asking)
         } else if ended {
-            setStatus(pendingText == nil ? "会话已结束，发送即可继续" : "正在继续会话…")
+            setStatus(pendingSend == nil ? "会话已结束，发送即可继续" : "正在继续会话…")
         } else if agentState == "starting" {
             setStatus("正在启动…", .running)
         } else if let spinner = view.text("spinner").nilIfEmpty {
@@ -344,12 +362,17 @@ final class TuiPage: ConversationPage {
         }
         modelButton.isHidden = kernel == .tuiCodex
         showModel(model, title: TuiModels.label(model, kernel: kernel).nilIfEmpty ?? "默认模型")
+        tasks = view.rows("tasks")
+        background = (view["background"] as? [String]) ?? []
+        let terminal: (() -> Void)? = terminalId.isEmpty ? nil : { [weak self] in self?.openTerminal() }
+        input.showDock([HarnessInput.taskRow(tasks, background: background, openTerminal: terminal)].compactMap { $0 })
+        input.attachable = !ended
         showControl()
         refreshHeading()
         render(initial)
-        if let text = pendingText, !ended, agentState == "idle" {
-            pendingText = nil
-            deliver(text)
+        if let next = pendingSend, !ended, !resuming, agentState == "idle" {
+            pendingSend = nil
+            deliver(next.text, next.files)
         }
     }
 
@@ -358,6 +381,7 @@ final class TuiPage: ConversationPage {
     override func updateActions() {
         super.updateActions()
         if configuring || ended { modelButton.isEnabled = false }
+        input?.setEnabled(canWrite && !waiting && !resuming)
     }
 
     override func questionRestriction(_ card: Record) -> String? {
@@ -428,27 +452,33 @@ final class TuiPage: ConversationPage {
     }
 
     override func submit() {
-        guard canWrite, !waiting, !resuming, !field.text.trimmed.isEmpty else { return }
+        guard canWrite, !waiting, !resuming, hasInput, !input.importing else { return }
         TouchFeedback.play(.press)
         let text = field.text ?? ""
-        if ended { resume(with: text) } else { deliver(text) }
+        let files = input.files
+        if ended { resume(with: text, files) } else { deliver(text, files) }
     }
 
-    /// 工作中发送按 CLI 原生排队处理。
-    private func deliver(_ text: String) {
+    /// 工作中发送按 CLI 原生排队处理。附件先写进电脑工程，再由电脑传到远端并把路径写进输入框。
+    /// 草稿留在输入框里，送达后才清空。
+    private func deliver(_ text: String, _ files: [Attachment]) {
         waiting = true
         updateActions()
         let queue = busy
         performTask { [self] in
             defer { waiting = false; updateActions() }
-            let view = try await control.send(.prompt, ["text": text, "queue": queue])
+            var body: Record = ["text": text, "queue": queue]
+            let attachments = try await input.upload(files)
+            if !attachments.isEmpty { body["attachments"] = attachments }
+            let view = try await control.send(.prompt, body)
             if field.text == text { field.text = ""; textViewDidChange(field) }
+            input.clear(files)
             apply(view)
         }
     }
 
     /// 已结束的会话先在远端续接，等 CLI 空闲后再发这条消息。续接可能换了会话编号，随之换成新的控制与订阅。
-    private func resume(with text: String) {
+    private func resume(with text: String, _ files: [Attachment]) {
         resuming = true
         waiting = true
         updateActions()
@@ -464,7 +494,7 @@ final class TuiPage: ConversationPage {
                 control = SessionControl(relay, scope)
                 bind()
             }
-            pendingText = text
+            pendingSend = (text, files)
             apply(view)
             beginWatch()
         }

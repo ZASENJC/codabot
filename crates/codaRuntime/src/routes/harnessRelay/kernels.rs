@@ -4,7 +4,8 @@ use coda_harness::acp::{
     KernelHub,
     api::{
         AcpCloseSessionRequest, AcpConfigOption, AcpCreateSessionRequest, AcpElicitReplyRequest,
-        AcpListSessionsRequest, AcpOpenSessionRequest, AcpPermissionReplyRequest, AcpPromptRequest,
+        AcpListSessionsRequest, AcpOpenSessionRequest, AcpPermissionReplyRequest,
+        AcpPromptAttachment, AcpPromptRequest,
         AcpSessionDetail, AcpSetConfigRequest, AcpSettingsUpdateRequest,
     },
 };
@@ -145,6 +146,29 @@ pub(super) async fn sessions(control: &Control, vendor: AcpVendorId, directory: 
         .collect()
 }
 
+/// 图片与音频按桌面粘贴的方式内联（不超过 16 MiB），其余文件以工程内路径引用，由内核按工作区规则读取。
+fn promptAttachments(list: Vec<super::attach::Attached>) -> Result<Vec<AcpPromptAttachment>, Fail> {
+    use base64::Engine;
+    const inline: u64 = 16 * 1024 * 1024;
+    list.into_iter()
+        .map(|item| {
+            let image = item.mime.starts_with("image/");
+            let audio = item.mime.starts_with("audio/");
+            if !(image || audio) || item.size > inline {
+                return Ok(AcpPromptAttachment::File { path: item.rel });
+            }
+            let bytes = std::fs::read(&item.path).map_err(|_| bad())?;
+            let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+            let (mimeType, name) = (item.mime, Some(item.name));
+            Ok(if image {
+                AcpPromptAttachment::Image { data, mimeType, name }
+            } else {
+                AcpPromptAttachment::Audio { data, mimeType, name }
+            })
+        })
+        .collect()
+}
+
 pub(super) async fn handle(
     routes: &ControlRoutes,
     client: &Client,
@@ -233,18 +257,19 @@ pub(super) async fn handle(
             .harnessRelay
             .take(client, req.resource()?, detail.title, None)?,
         "prompt" => {
-            let text = string("text")?;
-            // 只转发内核通告过的命令，其余以 `/` 开头的输入仍需在电脑上用面板动作完成（HD3 补齐）。
-            if let Some(command) = text.trim_start().strip_prefix('/') {
-                let name = command.split_whitespace().next().unwrap_or_default();
-                if !detail.commands.iter().any(|c| c.name.trim_start_matches('/') == name) {
-                    return Err(TurnError::forbidden("此内核没有这个命令").into());
-                }
+            // 与桌面相同，命令与技能（`/名称`、Codex 的 `$名称`）按正文原样交给内核。
+            let attached = super::attach::parse(&directory, &req.input)?;
+            let text = req.input["text"].as_str().unwrap_or_default().to_owned();
+            if text.trim().is_empty() && attached.is_empty() {
+                return Err(bad());
             }
+            let attachments = tokio::task::spawn_blocking(move || promptAttachments(attached))
+                .await
+                .map_err(|_| unavailable())??;
             let prompt = AcpPromptRequest {
                 text,
                 promptId: Some(Uuid::new_v4().to_string()),
-                attachments: vec![],
+                attachments,
             };
             json!(hub.promptSession(id, prompt).await.map_err(acpFail)?)
         }

@@ -10,7 +10,7 @@ use crate::{
 use axum::http::request::Parts;
 use coda_core::storage::ScopedFiles;
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::{collections::HashSet, path::PathBuf};
 
 pub(super) async fn handle(
     control: &Control,
@@ -21,11 +21,16 @@ pub(super) async fn handle(
     let directory = text(&query, "directory", 1, 4096)?.to_owned();
     let cwd = resolveAgentWorkspace(control, caller, &directory)?;
     let paired = matches!(caller.source, RequestSource::Paired(_));
+    Ok(Out::Data(Value::Array(visible(control, cwd, !paired).await?)))
+}
+
+/// 工作区可见技能：工作区自定义技能在前；`global` 时再列出未停用的全局技能（共享连接不列）。
+pub(crate) async fn visible(control: &Control, cwd: PathBuf, global: bool) -> Result<Vec<Value>, Fail> {
     let data = control.data.clone();
     let bundle = control.bundleTools().map(std::path::Path::to_path_buf);
     let settings = control.settings.clone();
 
-    let items = tokio::task::spawn_blocking(move || -> Result<Vec<Value>, Fail> {
+    tokio::task::spawn_blocking(move || -> Result<Vec<Value>, Fail> {
         let service = SkillService::new(data.clone(), bundle.as_deref());
         let mut seen = HashSet::new();
         let mut out = Vec::new();
@@ -43,7 +48,7 @@ pub(super) async fn handle(
                 }
             }
         }
-        if !paired {
+        if global {
             let disabled: HashSet<String> = settings
                 .read()
                 .ok()
@@ -63,7 +68,5 @@ pub(super) async fn handle(
         Ok(out)
     })
     .await
-    .map_err(|_| unavailable())??;
-
-    Ok(Out::Data(Value::Array(items)))
+    .map_err(|_| unavailable())?
 }
