@@ -1,13 +1,14 @@
 <template>
-  <div class="articleReader" :class="{ compact }">
+  <div class="articleReader" :class="{ compact, fullPage }">
     <div ref="scrollAreaRef" class="readerScroll" @scroll="scheduleSelectionPlace">
-      <header class="articleHeader">
+      <div class="readerColumn">
+        <header class="articleHeader">
         <div class="metaLine">
           <span class="sourceBadge">{{ item.sourceName }}</span>
           <span v-if="item.author">{{ item.author }}</span>
           <span class="timeText">{{ formatEditionTime(item.publishedAt || item.fetchedAt) }}</span>
         </div>
-        <h1 ref="titleRef" v-ascii-reveal="compact && 260" class="articleTitle"><span>{{ displayTitle }}</span></h1>
+        <h1 v-ascii-reveal="compact && 260" class="articleTitle"><span>{{ displayTitle }}</span></h1>
         <p v-if="showOriginalSub" v-ascii-reveal="compact && 340" class="articleOriginalTitle"><span>{{ item.originalTitle }}</span></p>
 
         <div v-if="clusterLinks.length > 0" class="clusterBox">
@@ -153,9 +154,12 @@
           </div>
         </template>
       </div>
+      </div>
     </div>
 
-    <handoffMenu :item="item" :compact="compact" />
+    <div class="readerFooter">
+      <handoffMenu :item="item" :compact="compact" />
+    </div>
 
     <teleport to="body">
       <transition name="newsToolbar">
@@ -210,8 +214,10 @@ import handoffMenu from "./handoffMenu.vue";
 const props = withDefaults(defineProps<{
   item: NewsItem;
   compact?: boolean;
+  fullPage?: boolean;
 }>(), {
   compact: false,
+  fullPage: false,
 });
 
 const host = useNewsHost();
@@ -220,9 +226,6 @@ const actionButton = host.components.actionButton;
 const messageMarkdown = host.components.messageMarkdown;
 const spinnerIcon = host.components.spinnerIcon;
 const thinkingOrb = host.components.thinkingOrb;
-
-const titleRef = ref<HTMLElement>();
-defineExpose({ titleRef });
 
 const clusterOpen = ref(false);
 const scrollAreaRef = ref<HTMLElement>();
@@ -472,12 +475,53 @@ onBeforeUnmount(() => {
   .readerScroll {
     display: flex;
     flex-direction: column;
-    gap: var(--uiSpace16);
     flex: 1;
     min-height: 0;
     overflow-x: hidden;
     overflow-y: auto;
     padding: var(--uiSpace4) var(--uiSpace4) var(--uiSpace20);
+  }
+
+  .readerColumn {
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace16);
+    width: 100%;
+    min-width: 0;
+  }
+
+  .readerFooter {
+    display: contents;
+  }
+
+  &.fullPage {
+    .readerScroll {
+      padding: var(--uiSpace12) var(--uiSpace24) var(--uiSpace32);
+    }
+
+    .readerColumn {
+      max-width: 780px;
+      margin: 0 auto;
+    }
+
+    .articleContentZone {
+      max-width: 100%;
+    }
+
+    .readerFooter {
+      display: block;
+      flex-shrink: 0;
+      padding: var(--uiSpace10) var(--uiSpace24) var(--uiSpace12);
+      border-top: 1px solid var(--uiBorderSubtle);
+
+      :deep(.handoffMenu) {
+        width: 100%;
+        max-width: 780px;
+        margin: 0 auto;
+        padding-top: 0;
+        border-top: 0;
+      }
+    }
   }
 
   .articleHeader {
@@ -498,8 +542,8 @@ onBeforeUnmount(() => {
   .sourceBadge {
     padding: 2px var(--uiSpace8);
     border-radius: var(--uiRadiusFull);
-    background: var(--uiFillDefault);
-    color: var(--uiTextSecondary);
+    background: color-mix(in srgb, var(--uiBrand) 15%, transparent);
+    color: var(--uiBrandText);
     font-weight: 500;
   }
 
@@ -522,13 +566,6 @@ onBeforeUnmount(() => {
 
     > span {
       display: block;
-    }
-  }
-
-  // 跨栏期间保留标题的排版位置，移动结束后在同一帧交接。
-  @media (prefers-reduced-motion: no-preference) {
-    &.titleInFlight .articleTitle {
-      opacity: 0;
     }
   }
 
@@ -666,7 +703,7 @@ onBeforeUnmount(() => {
     left: 0;
     height: 3px;
     border-radius: var(--uiRadiusFull);
-    background: var(--uiAccent);
+    background: var(--uiBrand);
   }
 
   .untrustedNotice {
@@ -702,6 +739,67 @@ onBeforeUnmount(() => {
     :deep(pre),
     :deep(table) {
       max-width: 100%;
+    }
+
+    // 单纯的蓝色荧光笔风格：用统一的 --uiBrand 为大节标题、分类小标题、重点词与引用做层次标注，克制不花哨。
+    :deep(h2) {
+      width: fit-content;
+      max-width: 100%;
+      padding: 0.1em 0.48em;
+      border-radius: var(--uiRadiusSm);
+      background: color-mix(in srgb, var(--uiBrand) 20%, transparent);
+    }
+
+    :deep(h3) {
+      width: fit-content;
+      max-width: 100%;
+      padding: 0.14em 0.52em;
+      border-radius: var(--uiRadiusSm);
+      background: color-mix(in srgb, var(--uiBrand) 13%, transparent);
+      color: var(--uiBrandText);
+    }
+
+    :deep(strong),
+    :deep(mark) {
+      padding: 0.04em 0.28em;
+      border-radius: 4px;
+      background: color-mix(in srgb, var(--uiBrand) 20%, transparent);
+      color: var(--uiTextPrimary);
+      -webkit-box-decoration-break: clone;
+      box-decoration-break: clone;
+    }
+
+    :deep(:is(h1, h2, h3, h4, h5, h6) strong) {
+      padding: 0;
+      background: transparent;
+      color: inherit;
+    }
+
+    :deep([data-stream-markdown="inline-code"]) {
+      background: color-mix(in srgb, var(--uiBrand) 13%, transparent);
+      color: var(--uiBrandText);
+    }
+
+    :deep(blockquote),
+    :deep([data-stream-markdown="blockquote"]) {
+      padding: var(--uiSpace12) var(--uiSpace16);
+      border-left-color: color-mix(in srgb, var(--uiBrand) 55%, transparent);
+      border-radius: 0 var(--uiRadiusSm) var(--uiRadiusSm) 0;
+      background: color-mix(in srgb, var(--uiBrand) 7%, transparent);
+      color: var(--uiTextPrimary);
+      font-style: normal;
+
+      > :first-child {
+        margin-top: 0;
+      }
+
+      > :last-child {
+        margin-bottom: 0;
+      }
+    }
+
+    :deep(ul > li::marker) {
+      color: color-mix(in srgb, var(--uiBrand) 75%, transparent);
     }
   }
 
