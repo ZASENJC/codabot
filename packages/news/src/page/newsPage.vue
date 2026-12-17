@@ -1,13 +1,14 @@
 <template>
-  <main ref="pageRef" class="newsPage" :class="{ standalone: host.isStandaloneApp, narrow: isNarrow, maximized: rightMaximized }">
+  <main class="newsPage" :class="{ standalone: host.isStandaloneApp, narrow: isNarrow }">
     <div v-if="host.hasInsetTitlebar" class="windowDragRegion newsDragRegion electrobun-webkit-app-region-drag" aria-hidden="true" />
 
     <div class="newsShell">
-      <!-- 桌面端左栏（频道与自选订阅） -->
+      <!-- 桌面端左栏（频道与自选订阅，默认收起） -->
       <aside
         v-if="!isNarrow"
         class="leftDockWrap"
-        :class="{ isCollapsed: leftCollapsed || rightMaximized }"
+        :class="{ isCollapsed: leftCollapsed }"
+        :inert="leftCollapsed"
         :style="{ '--dockWidth': `${leftWidth}px` }"
         aria-label="频道与订阅源">
         <div class="dockInner leftRail">
@@ -131,18 +132,19 @@
       <div
         v-if="!isNarrow"
         class="columnResizer left"
-        :class="{ active: draggingSide === 'left', isCollapsed: leftCollapsed || rightMaximized }"
+        :class="{ active: draggingLeft, isCollapsed: leftCollapsed }"
+        :inert="leftCollapsed"
         role="separator"
         aria-orientation="vertical"
         aria-label="调整左侧栏宽度"
-        tabindex="0"
-        @pointerdown="startResize('left', $event)"
-        @keydown="resizeByKey('left', $event)" />
+        :tabindex="leftCollapsed ? -1 : 0"
+        @pointerdown="startResize($event)"
+        @keydown="resizeByKey($event)" />
 
-      <!-- 中栏与右栏共用一张底板（对齐 Harness / Science 的 D71 三栏）：中栏直接铺在底板上，右栏自带圆角分割底板 -->
+      <!-- 单栏全屏工作区：列表浏览与正文阅读各自占满整张底板 -->
       <div class="workspacePlate">
-        <!-- 中栏：主舞台（脉搏条 + 早晚报 / 实时快讯 / 收藏） -->
-        <section class="centerDockWrap" aria-label="资讯主舞台">
+        <!-- 全屏资讯列表（保留 DOM 以在返回时维持滚动位置） -->
+        <section v-show="!showReader" class="listStage" aria-label="资讯主舞台">
           <div class="centerHeader">
             <div class="headerLeft">
               <component
@@ -258,119 +260,101 @@
             </div>
           </div>
 
-          <div class="pulseContainer">
-            <agentPulseBar />
-          </div>
-
-          <div class="centerScroll">
-            <div v-if="store.state.bootstrapError && !store.state.bootstrapped" class="centerNotice" role="alert">
-              <span>{{ store.state.bootstrapError }}</span>
-              <component :is="actionButton" variant="secondary" size="small" @click="store.bootstrap(true)">重试</component>
-            </div>
-
-            <editionView
-              v-if="store.state.activeView === 'edition'"
-              :edition="store.state.activeEdition"
-              :selectedItemId="store.state.selectedItemId"
-              :loading="store.state.loadingBootstrap || store.state.editionLoading"
-              :offlineFallback="store.state.offlineFallback"
-              @select="selectArticle"
-              @toggleBookmark="toggleBookmark"
-              @toggleReadLater="toggleReadLater"
-              @dismiss="dismissItem"
-              @openExternal="openExternal"
-              @goFeed="selectAllFeed" />
-
-            <div v-else class="feedContainer">
-              <div v-if="store.state.feedLoading" class="centerNotice">
-                <component :is="spinnerIcon" :size="18" />
-                <span>正在加载资讯列表…</span>
+          <div ref="listScrollRef" class="centerScroll">
+            <div class="stageInner">
+              <div class="pulseContainer">
+                <agentPulseBar />
               </div>
 
-              <div v-else-if="store.state.feedError" class="centerNotice" role="alert">
-                <span>{{ store.state.feedError }}</span>
-                <component :is="actionButton" variant="secondary" size="small" @click="store.loadFeed()">重试</component>
+              <div v-if="store.state.bootstrapError && !store.state.bootstrapped" class="centerNotice" role="alert">
+                <span>{{ store.state.bootstrapError }}</span>
+                <component :is="actionButton" variant="secondary" size="small" @click="store.bootstrap(true)">重试</component>
               </div>
 
-              <div v-else-if="store.state.feedItems.length === 0" class="centerNotice">
-                <icon-news :size="36" stroke-width="1.3" aria-hidden="true" />
-                <span>当前筛选下暂无资讯</span>
-              </div>
+              <editionView
+                v-if="store.state.activeView === 'edition'"
+                :edition="store.state.activeEdition"
+                :selectedItemId="store.state.selectedItemId"
+                :loading="store.state.loadingBootstrap || store.state.editionLoading"
+                :offlineFallback="store.state.offlineFallback"
+                @select="selectArticle"
+                @toggleBookmark="toggleBookmark"
+                @toggleReadLater="toggleReadLater"
+                @dismiss="dismissItem"
+                @openExternal="openExternal"
+                @goFeed="selectAllFeed" />
 
-              <div v-else class="feedList">
-                <feedCard
-                  v-for="item in store.state.feedItems"
-                  :key="item.id"
-                  :item="item"
-                  :selected="item.id === store.state.selectedItemId"
-                  @select="selectArticle"
-                  @toggleBookmark="toggleBookmark"
-                  @toggleReadLater="toggleReadLater"
-                  @dismiss="dismissItem"
-                  @openExternal="openExternal" />
-                <div v-if="store.state.feedNextCursor" class="loadMoreBox">
-                  <component
-                    :is="actionButton"
-                    variant="secondary"
-                    size="small"
-                    :loading="store.state.feedLoadingMore"
-                    @click="store.loadFeed({ append: true })">
-                    加载更多（已显示 {{ store.state.feedItems.length }} / {{ store.state.feedTotal }}）
-                  </component>
+              <div v-else class="feedContainer">
+                <div v-if="store.state.feedLoading" class="centerNotice">
+                  <component :is="spinnerIcon" :size="18" />
+                  <span>正在加载资讯列表…</span>
+                </div>
+
+                <div v-else-if="store.state.feedError" class="centerNotice" role="alert">
+                  <span>{{ store.state.feedError }}</span>
+                  <component :is="actionButton" variant="secondary" size="small" @click="store.loadFeed()">重试</component>
+                </div>
+
+                <div v-else-if="store.state.feedItems.length === 0" class="centerNotice">
+                  <icon-news :size="36" stroke-width="1.3" aria-hidden="true" />
+                  <span>当前筛选下暂无资讯</span>
+                </div>
+
+                <div v-else class="feedList">
+                  <feedCard
+                    v-for="item in store.state.feedItems"
+                    :key="item.id"
+                    :item="item"
+                    :selected="item.id === store.state.selectedItemId"
+                    @select="selectArticle"
+                    @toggleBookmark="toggleBookmark"
+                    @toggleReadLater="toggleReadLater"
+                    @dismiss="dismissItem"
+                    @openExternal="openExternal" />
+                  <div v-if="store.state.feedNextCursor" class="loadMoreBox">
+                    <component
+                      :is="actionButton"
+                      variant="secondary"
+                      size="small"
+                      :loading="store.state.feedLoadingMore"
+                      @click="store.loadFeed({ append: true })">
+                      加载更多（已显示 {{ store.state.feedItems.length }} / {{ store.state.feedTotal }}）
+                    </component>
+                  </div>
                 </div>
               </div>
             </div>
           </div>
         </section>
 
-        <div
-          v-if="!isNarrow && !rightMaximized"
-          class="columnResizer right"
-          :class="{ active: draggingSide === 'right' }"
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="调整右栏阅读区宽度"
-          tabindex="0"
-          @pointerdown="startResize('right', $event)"
-          @keydown="resizeByKey('right', $event)" />
-
-        <!-- 桌面端右栏（阅读、AI 锐评与伴读） -->
-        <aside
-          v-if="!isNarrow"
-          class="rightDockWrap"
-          :class="{ maximized: rightMaximized }"
-          :style="rightMaximized ? undefined : { '--dockWidth': `${rightWidth}px` }"
-          aria-label="正文阅读与 AI 伴读">
-          <div class="dockInner rightPane rightSplitPlate">
-            <div class="readerTopbar">
-              <span class="readerTopTitle">{{ selectedItem ? "深度伴读" : "阅读与锐评" }}</span>
+        <!-- 全屏正文阅读与 AI 伴读 -->
+        <section v-if="showReader && selectedItem" class="readerStage" aria-label="正文阅读与 AI 伴读">
+          <div class="readerTopbar">
+            <div class="readerTopLeft">
               <component
                 :is="actionButton"
+                v-if="isNarrow || leftCollapsed"
                 variant="ghost"
                 size="compact"
                 iconOnly
-                :aria-label="rightMaximized ? '恢复三栏视图' : '放大阅读区'"
-                :title="`${rightMaximized ? '恢复三栏视图' : '放大阅读区'}${maximizeHint ? ` (${maximizeHint})` : ''}`"
-                @click="rightMaximized = !rightMaximized">
-                <icon-minimize v-if="rightMaximized" :size="15" aria-hidden="true" />
-                <icon-maximize v-else :size="15" aria-hidden="true" />
+                aria-label="打开频道与订阅"
+                title="打开频道与订阅"
+                @click="isNarrow ? (narrowNavOpen = true) : (leftCollapsed = false)">
+                <icon-layout-sidebar-left-expand :size="16" aria-hidden="true" />
               </component>
+              <button type="button" class="backBtn" @click="backToList">
+                <icon-arrow-left :size="15" aria-hidden="true" />
+                <span>返回列表</span>
+              </button>
             </div>
-
-            <articleReader
-              v-if="selectedItem"
-              :key="selectedItem.id"
-              ref="readerRef"
-              :class="{ titleInFlight: titleFlight?.id === selectedItem.id }"
-              :item="selectedItem" />
-
-            <div v-else class="readerEmpty">
-              <icon-news :size="44" stroke-width="1.25" aria-hidden="true" />
-              <strong>选择任意一条资讯开始伴读</strong>
-              <p>支持原文清洗、双语对照、三口吻流式锐评，以及一键预填到 Coda 或 Harness。</p>
-            </div>
+            <span class="readerTopTitle">{{ viewHeading }}</span>
           </div>
-        </aside>
+
+          <articleReader
+            :key="selectedItem.id"
+            :item="selectedItem"
+            fullPage />
+        </section>
       </div>
     </div>
 
@@ -479,36 +463,6 @@
       </div>
     </transition>
 
-    <!-- 窄屏右栏阅读抽屉 -->
-    <transition name="newsDrawerRight">
-      <div v-if="isNarrow && narrowReaderOpen && selectedItem" class="drawerBackdrop right" @click.self="narrowReaderOpen = false">
-        <aside class="drawerSheet rightDrawerSheet" aria-label="正文阅读">
-          <div class="readerTopbar">
-            <span class="readerTopTitle">深度伴读</span>
-            <component
-              :is="actionButton"
-              variant="ghost"
-              size="compact"
-              iconOnly
-              aria-label="关闭阅读"
-              @click="narrowReaderOpen = false">
-              <icon-x :size="16" aria-hidden="true" />
-            </component>
-          </div>
-          <articleReader :item="selectedItem" />
-        </aside>
-      </div>
-    </transition>
-
-    <span
-      v-if="titleFlight && !isNarrow && titleFlight.id === selectedItem?.id"
-      :key="titleFlight.id"
-      class="titleFlight"
-      :style="titleFlight.style"
-      aria-hidden="true"
-      @animationend.self="titleFlight = undefined">
-      {{ titleFlight.text }}
-    </span>
     <sourceManagerDialog v-model="sourceManagerOpen" />
   </main>
 </template>
@@ -516,12 +470,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
+  IconArrowLeft,
   IconBookmark,
   IconFlame,
   IconLayoutSidebarLeftCollapse,
   IconLayoutSidebarLeftExpand,
-  IconMaximize,
-  IconMinimize,
   IconNews,
   IconRefresh,
   IconRss,
@@ -550,11 +503,8 @@ const textInput = host.components.textInput;
 const toggleSwitch = host.components.toggleSwitch;
 
 const leftWidthKey = "coda.news.leftWidth";
-const rightWidthKey = "coda.news.rightWidth";
 const leftMin = 192;
 const leftMax = 320;
-const rightMin = 340;
-const rightMax = 760;
 
 function readSavedWidth(key: string, fallback: number, min: number, max: number): number {
   try {
@@ -565,18 +515,17 @@ function readSavedWidth(key: string, fallback: number, min: number, max: number)
 }
 
 const leftWidth = ref(readSavedWidth(leftWidthKey, 224, leftMin, leftMax));
-const rightWidth = ref(readSavedWidth(rightWidthKey, 440, rightMin, rightMax));
-const leftCollapsed = ref(false);
-const rightMaximized = ref(false);
-const draggingSide = ref<"left" | "right" | null>(null);
+const leftCollapsed = ref(true);
+const draggingLeft = ref(false);
 const viewportWidth = ref(typeof window !== "undefined" ? window.innerWidth : 1280);
 const narrowNavOpen = ref(false);
-const narrowReaderOpen = ref(false);
 const sourceManagerOpen = ref(false);
-
-// 三栏收为抽屉的断点按分区宽度判断（分屏时视口宽度是整个窗口）；宿主不提供分区上下文时沿用视口宽度。
-const isNarrow = computed(() => host.narrowScreen.value || (host.pane?.size().width ?? viewportWidth.value) <= 1100);
 const selectedItem = computed(() => store.selectedItem.value);
+const readerOpen = ref(store.state.drawerView === "detail" && Boolean(selectedItem.value));
+const showReader = computed(() => readerOpen.value && Boolean(selectedItem.value));
+
+// 单栏下左栏收为抽屉的断点按分区宽度判断（分屏时视口宽度是整个窗口）；宿主不提供分区上下文时沿用视口宽度。
+const isNarrow = computed(() => host.narrowScreen.value || (host.pane?.size().width ?? viewportWidth.value) <= 760);
 
 const viewHeading = computed(() => {
   if (store.state.activeView === "edition") return "今日 AI 早晚报";
@@ -625,29 +574,39 @@ watch(searchQuery, () => {
   }, 260);
 });
 
+function closeReader() {
+  readerOpen.value = false;
+  store.state.drawerView = "list";
+}
+
 function selectMainView(view: NewsMainView) {
+  closeReader();
   void store.setMainView(view);
 }
 
 function selectAllFeed() {
+  closeReader();
   store.state.selectedChannel = undefined;
   store.state.selectedSourceId = undefined;
   void store.setMainView("feed");
 }
 
 function selectChannel(channelId: string) {
+  closeReader();
   store.state.selectedChannel = channelId;
   store.state.selectedSourceId = undefined;
   void store.setMainView("feed");
 }
 
 function selectLocalChannel() {
+  closeReader();
   store.state.selectedChannel = "local";
   store.state.selectedSourceId = undefined;
   void store.setMainView("feed");
 }
 
 function selectSource(sourceId: string) {
+  closeReader();
   store.state.selectedChannel = undefined;
   store.state.selectedSourceId = sourceId;
   void store.setMainView("feed");
@@ -669,38 +628,44 @@ function setSavedFilter(filter: NewsSavedFilter) {
   void store.loadFeed();
 }
 
-const pageRef = ref<HTMLElement>();
-const readerRef = ref<InstanceType<typeof articleReader>>();
-const titleFlight = ref<{ id: string; text: string; style: Record<string, string> }>();
+const listScrollRef = ref<HTMLElement>();
+let savedScrollTop = 0;
+let lastTriggerCard: HTMLElement | undefined;
 
-async function selectArticle(item: NewsItem, event: Event) {
-  const title = (event.currentTarget as HTMLElement).querySelector<HTMLElement>(".cardTitle");
-  const move = !isNarrow.value && selectedItem.value?.id !== item.id && !matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const from = move && title?.getBoundingClientRect();
-  const fontSize = from && title ? parseFloat(getComputedStyle(title).fontSize) : 0;
-  titleFlight.value = undefined;
-  void store.selectItem(item);
-  if (isNarrow.value) narrowReaderOpen.value = true;
-  if (!from || !title || !from.width) return;
-
-  await nextTick();
-  const target = readerRef.value?.titleRef;
-  if (!target || !pageRef.value || selectedItem.value?.id !== item.id) return;
-  const page = pageRef.value.getBoundingClientRect();
-  const to = target.getBoundingClientRect();
-  if (!to.width || to.left <= from.left) return;
-  const scale = fontSize / parseFloat(getComputedStyle(target).fontSize);
-  titleFlight.value = {
-    id: item.id,
-    text: title.textContent ?? "",
-    style: {
-      left: `${to.left - page.left}px`,
-      top: `${to.top - page.top}px`,
-      width: `${to.width}px`,
-      "--titleFrom": `translate(${from.left - to.left}px, ${from.top - to.top}px) scale(${scale})`,
-    },
-  };
+function openReader() {
+  if (!readerOpen.value && listScrollRef.value) {
+    savedScrollTop = listScrollRef.value.scrollTop;
+  }
+  readerOpen.value = true;
 }
+
+function selectArticle(item: NewsItem, event: Event) {
+  lastTriggerCard = event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined;
+  openReader();
+  void store.selectItem(item);
+}
+
+function backToList() {
+  closeReader();
+  void nextTick(() => {
+    if (listScrollRef.value) {
+      listScrollRef.value.scrollTop = savedScrollTop;
+    }
+    if (lastTriggerCard?.isConnected) {
+      lastTriggerCard.focus({ preventScroll: true });
+    }
+  });
+}
+
+// 从侧边抽屉的阅读详情点击「展开全页」进入 /news 时，直接承接打开对应文章的全屏阅读。
+watch(
+  () => host.appMode.value,
+  mode => {
+    if (mode === "news" && store.state.drawerView === "detail" && selectedItem.value) {
+      openReader();
+    }
+  },
+);
 
 function toggleBookmark(item: NewsItem) {
   void store.setReadState(item.id, { bookmarked: !item.bookmarkedAt });
@@ -722,51 +687,39 @@ let dragStartX = 0;
 let dragStartWidth = 0;
 
 function onPointerMove(event: PointerEvent) {
-  if (!draggingSide.value) return;
-  if (draggingSide.value === "left") {
-    leftWidth.value = Math.min(leftMax, Math.max(leftMin, Math.round(dragStartWidth + (event.clientX - dragStartX))));
-  } else {
-    rightWidth.value = Math.min(rightMax, Math.max(rightMin, Math.round(dragStartWidth + (dragStartX - event.clientX))));
-  }
+  if (!draggingLeft.value) return;
+  leftWidth.value = Math.min(leftMax, Math.max(leftMin, Math.round(dragStartWidth + (event.clientX - dragStartX))));
 }
 
 function stopResize() {
-  if (!draggingSide.value) return;
-  const side = draggingSide.value;
-  draggingSide.value = null;
+  if (!draggingLeft.value) return;
+  draggingLeft.value = false;
   document.body.style.userSelect = "";
   window.removeEventListener("pointermove", onPointerMove);
   window.removeEventListener("pointerup", stopResize);
   window.removeEventListener("pointercancel", stopResize);
   try {
-    if (side === "left") localStorage.setItem(leftWidthKey, String(leftWidth.value));
-    else localStorage.setItem(rightWidthKey, String(rightWidth.value));
+    localStorage.setItem(leftWidthKey, String(leftWidth.value));
   } catch { /* 忽略持久化异常 */ }
 }
 
-function startResize(side: "left" | "right", event: PointerEvent) {
-  draggingSide.value = side;
+function startResize(event: PointerEvent) {
+  draggingLeft.value = true;
   dragStartX = event.clientX;
-  dragStartWidth = side === "left" ? leftWidth.value : rightWidth.value;
+  dragStartWidth = leftWidth.value;
   document.body.style.userSelect = "none";
   window.addEventListener("pointermove", onPointerMove);
   window.addEventListener("pointerup", stopResize);
   window.addEventListener("pointercancel", stopResize);
 }
 
-function resizeByKey(side: "left" | "right", event: KeyboardEvent) {
+function resizeByKey(event: KeyboardEvent) {
   const step = event.shiftKey ? 40 : 16;
   if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
   event.preventDefault();
-  if (side === "left") {
-    const delta = event.key === "ArrowRight" ? step : -step;
-    leftWidth.value = Math.min(leftMax, Math.max(leftMin, leftWidth.value + delta));
-    try { localStorage.setItem(leftWidthKey, String(leftWidth.value)); } catch { /* 忽略 */ }
-  } else {
-    const delta = event.key === "ArrowLeft" ? step : -step;
-    rightWidth.value = Math.min(rightMax, Math.max(rightMin, rightWidth.value + delta));
-    try { localStorage.setItem(rightWidthKey, String(rightWidth.value)); } catch { /* 忽略 */ }
-  }
+  const delta = event.key === "ArrowRight" ? step : -step;
+  leftWidth.value = Math.min(leftMax, Math.max(leftMin, leftWidth.value + delta));
+  try { localStorage.setItem(leftWidthKey, String(leftWidth.value)); } catch { /* 忽略 */ }
 }
 
 function syncViewport() {
@@ -776,11 +729,11 @@ function syncViewport() {
 function onGlobalKeydown(event: KeyboardEvent) {
   if (host.appMode.value !== "news") return;
   if (event.defaultPrevented || event.isComposing || event.altKey) return;
-  if (event.key === "Escape" && isNarrow.value) {
-    if (narrowReaderOpen.value) {
-      narrowReaderOpen.value = false;
-    } else if (narrowNavOpen.value) {
+  if (event.key === "Escape") {
+    if (isNarrow.value && narrowNavOpen.value) {
       narrowNavOpen.value = false;
+    } else if (showReader.value) {
+      backToList();
     }
   }
 }
@@ -792,10 +745,14 @@ host.useMenuCommand?.("toggleSidebar", () => {
   else leftCollapsed.value = !leftCollapsed.value;
 });
 
-// 默认 ⇧⌘M：放大阅读区 / 还原三栏（键位可在「设置 → 通用 → 快捷键」改）；窄屏无三栏，不响应。
-const maximizeHint = computed(() => host.appShortcutHint?.("news.toggleMaximize") ?? "");
+// 默认 ⇧⌘M：在全屏阅读与全屏列表间切换（仅已有选中文章时可重新打开阅读）。
 host.useMenuCommand?.("news.toggleMaximize", () => {
-  if (host.appMode.value === "news" && !isNarrow.value) rightMaximized.value = !rightMaximized.value;
+  if (host.appMode.value !== "news") return;
+  if (showReader.value) {
+    backToList();
+  } else if (selectedItem.value) {
+    openReader();
+  }
 });
 
 onMounted(() => {
@@ -816,9 +773,6 @@ onBeforeUnmount(() => {
 @use "../motion.scss";
 
 .newsPage {
-  --newsRightPlateBg: var(--uiBgSplitPlate);
-  --newsRightPlateInset: var(--uiSpace6);
-
   position: relative;
   box-sizing: border-box;
   width: 100%;
@@ -830,29 +784,6 @@ onBeforeUnmount(() => {
 
   &.standalone {
     padding-left: var(--uiSpace12);
-  }
-
-  .titleFlight {
-    position: absolute;
-    z-index: 3;
-    pointer-events: none;
-    user-select: none;
-    transform-origin: top left;
-    font-size: var(--uiFontTitle);
-    line-height: var(--uiLineTitle);
-    font-weight: 600;
-    overflow-wrap: anywhere;
-    font-variation-settings: "ROND" var(--uiRondTitle);
-    animation: newsTitleMove var(--uiDurationSpringGentle) var(--uiSpringGentle) both;
-  }
-
-  @keyframes newsTitleMove {
-    from { transform: var(--titleFrom); }
-    to { transform: none; }
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .titleFlight { display: none; }
   }
 
   .newsDragRegion {
@@ -1176,7 +1107,6 @@ onBeforeUnmount(() => {
     transition: width var(--uiDurationFold) var(--uiEaseOutExpo), opacity var(--uiDurationBase) var(--uiEaseOutExpo);
 
     &.left { order: 2; }
-    &.right { order: 2; }
 
     &.isCollapsed {
       width: 0;
@@ -1219,10 +1149,11 @@ onBeforeUnmount(() => {
     }
   }
 
-  // 中栏与右栏共用一张 16px 圆角底板；中栏直接铺于底板上，右栏在底板内自成圆角分割底板。
+  // 单栏全屏工作区底板：列表浏览与正文阅读各自占满整张 16px 圆角底板。
   .workspacePlate {
     order: 3;
     display: flex;
+    flex-direction: column;
     flex: 1 1 0%;
     min-width: 0;
     height: 100%;
@@ -1234,12 +1165,11 @@ onBeforeUnmount(() => {
     overflow: hidden;
   }
 
-  .centerDockWrap {
+  .listStage {
     // 卡片铺在 bgSurface 底板上，改用填充色区分层级（侧抽屉等其他位置仍用默认底色）。
     --newsCardBg: var(--uiFillSubtle);
     --newsCardActiveBg: var(--uiFillDefault);
 
-    order: 1;
     display: flex;
     flex-direction: column;
     flex: 1;
@@ -1247,13 +1177,9 @@ onBeforeUnmount(() => {
     min-width: 0;
     height: 100%;
     min-height: 0;
-    padding: var(--uiSpace6) 0 0 var(--uiSpace12);
-    gap: var(--uiSpace12);
+    padding-top: var(--uiSpace6);
+    gap: var(--uiSpace8);
     contain: layout style;
-  }
-
-  &.maximized .centerDockWrap {
-    display: none;
   }
 
   .centerHeader {
@@ -1263,7 +1189,7 @@ onBeforeUnmount(() => {
     flex-wrap: wrap;
     gap: var(--uiSpace10);
     min-height: 44px;
-    padding: 0 var(--uiSpace12) 0 var(--uiSpace4);
+    padding: 0 var(--uiSpace16);
     flex-shrink: 0;
   }
 
@@ -1359,7 +1285,7 @@ onBeforeUnmount(() => {
 
   .pulseContainer {
     flex-shrink: 0;
-    padding-right: var(--uiSpace12);
+    margin-bottom: var(--uiSpace12);
 
     &:empty {
       display: none;
@@ -1370,7 +1296,14 @@ onBeforeUnmount(() => {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding-right: var(--uiSpace8);
+  }
+
+  .stageInner {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 880px;
+    margin: 0 auto;
+    padding: var(--uiSpace4) var(--uiSpace24) var(--uiSpace24);
   }
 
   .centerNotice {
@@ -1403,79 +1336,69 @@ onBeforeUnmount(() => {
     padding-top: var(--uiSpace8);
   }
 
-  // 右栏在共用底板内留 6px 边距，自成 12px 圆角分割底板（--uiBgSplitPlate，含 10-bit / macGlass 适配）。
-  .rightDockWrap {
-    order: 3;
+  .readerStage {
     display: flex;
-    flex: 0 0 auto;
-    box-sizing: border-box;
-    width: var(--dockWidth);
+    flex-direction: column;
+    flex: 1;
+    min-width: 0;
     height: 100%;
     min-height: 0;
-    padding: var(--newsRightPlateInset) var(--newsRightPlateInset) var(--newsRightPlateInset) 0;
-    contain: layout style;
+    padding-top: var(--uiSpace6);
+    box-sizing: border-box;
     overflow: hidden;
-
-    &.maximized {
-      flex: 1;
-      width: auto;
-      padding: var(--newsRightPlateInset);
-    }
-
-    > .dockInner {
-      display: flex;
-      flex-direction: column;
-      flex: 1 1 auto;
-      min-width: 0;
-      height: 100%;
-      min-height: 0;
-      padding: var(--uiSpace6) var(--uiSpace12) var(--uiSpace10);
-      border-radius: var(--uiRadiusControl);
-      background: var(--newsRightPlateBg);
-      box-shadow: none;
-      box-sizing: border-box;
-      overflow: hidden;
-    }
   }
 
   .readerTopbar {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    height: 36px;
-    margin-bottom: var(--uiSpace8);
+    gap: var(--uiSpace10);
+    height: 44px;
+    padding: 0 var(--uiSpace16);
     flex-shrink: 0;
+  }
+
+  .readerTopLeft {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--uiSpace8);
+    min-width: 0;
+  }
+
+  .backBtn {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--uiSpace6);
+    height: var(--uiControlDense);
+    padding: 0 var(--uiSpace10);
+    border: 0;
+    border-radius: var(--uiRadiusFull);
+    background: var(--uiFillSubtle);
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontCaption);
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+
+    &:hover {
+      background: var(--uiFillDefault);
+      color: var(--uiTextPrimary);
+    }
+
+    &:focus-visible {
+      outline: none;
+      background: var(--uiFocusPlate);
+      color: var(--uiTextPrimary);
+    }
   }
 
   .readerTopTitle {
     color: var(--uiTextTertiary);
     font-size: var(--uiFontCaption);
     font-weight: 600;
-  }
-
-  .readerEmpty {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: var(--uiSpace10);
-    flex: 1;
-    padding: var(--uiSpace24);
-    color: var(--uiTextSecondary);
-    text-align: center;
-
-    strong {
-      color: var(--uiTextPrimary);
-      font-size: var(--uiFontBody);
-    }
-
-    p {
-      margin: 0;
-      max-width: 280px;
-      color: var(--uiTextTertiary);
-      font-size: var(--uiFontBodySm);
-      line-height: var(--uiLineBodySm);
-    }
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .drawerBackdrop {
@@ -1484,10 +1407,6 @@ onBeforeUnmount(() => {
     z-index: var(--uiZModeOverlay);
     display: flex;
     background: var(--uiScrim);
-
-    &.right {
-      justify-content: flex-end;
-    }
   }
 
   .drawerSheet {
@@ -1500,14 +1419,6 @@ onBeforeUnmount(() => {
 
   .leftDrawerSheet {
     width: min(280px, calc(100cqw - var(--uiSpace32)));
-  }
-
-  .rightDrawerSheet {
-    display: flex;
-    flex-direction: column;
-    width: min(520px, calc(100cqw - var(--uiSpace32)));
-    padding: var(--uiSpace12) var(--uiSpace16);
-    box-sizing: border-box;
   }
 }
 
@@ -1522,8 +1433,8 @@ onBeforeUnmount(() => {
 
 :global(html.macLiveResizing) .newsPage {
   .leftDockWrap,
-  .rightDockWrap,
-  .centerDockWrap,
+  .listStage,
+  .readerStage,
   .columnResizer {
     transition: none !important;
   }
@@ -1535,7 +1446,8 @@ onBeforeUnmount(() => {
     .columnResizer,
     .columnResizer::after,
     .navItem,
-    .channelRow {
+    .channelRow,
+    .backBtn {
       transition: none;
     }
   }
