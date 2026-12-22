@@ -346,13 +346,18 @@ impl DesktopHost {
             }
             _ => None,
         };
+        let workspace = ScopedFiles::openUnleased(path)?;
+        // Harness 打开的普通文件夹没有工程清单：按不在工程内处理，与模型桥一致。清单存在但无效时照常报错。
+        let detached = matches!(workspace.stat(".coda.json"), Err(e) if e.code() == "ENOENT");
         let inputs = super::model::Inputs {
             relay,
-            workspace: ScopedFiles::openUnleased(path)?,
+            workspace,
             modelId: modelId.into(),
             localOwner: matches!(context.source, RequestSource::Local)
                 && (context.localOwner || allowLocalCustom),
-            temporary: temporary.map(str::to_owned),
+            temporary: temporary
+                .map(str::to_owned)
+                .or_else(|| detached.then(|| uuid::Uuid::nil().to_string())),
         };
         Ok(Arc::new(inputs))
     }
