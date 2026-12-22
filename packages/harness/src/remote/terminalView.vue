@@ -100,7 +100,7 @@ import { requestFileReveal } from "./files/fileReveal";
 import { cancelRemoteTransfer, statRemoteFiles } from "./files/filesApi";
 import { errorMessage, resizeTerminal, terminalHistory } from "./remoteApi";
 import { dismissedOpenedBars, useRemoteSession, type PortHint, type TerminalFeedEvent, type UploadItem } from "./remoteSession";
-import { decodeOsc52, isOnScreen } from "./terminalClipboard";
+import { cleanPaste, decodeOsc52, isOnScreen } from "./terminalClipboard";
 import terminalFind from "./terminalFind.vue";
 import { isCopyKey, isFindKey, isMac, isPasteKey } from "./terminalKeys";
 import { installReplyGuards } from "./terminalGuards";
@@ -205,9 +205,12 @@ async function pasteFromMenu() {
     toast.info(`剪贴板里没有文字，图片请按 ${key} 粘贴`);
     return;
   }
-  if (disposed) return;
+  if (!disposed) pasteText(text);
+}
+
+function pasteText(text: string) {
   pasting = true;
-  term?.paste(text);
+  term?.paste(cleanPaste(text));
   pasting = false;
 }
 
@@ -238,6 +241,22 @@ function handleFindKey(event: KeyboardEvent) {
 function closeSelectionMenu() {
   selectionMenuState.value = null;
 }
+
+// 右键菜单开着时焦点仍在终端：Esc 只关菜单，不发往远端；按其他键先收起菜单再照常处理。
+function onMenuKey(event: KeyboardEvent) {
+  if (event.key !== "Escape") {
+    if (!(event.target instanceof Element && event.target.closest(".selectionMenu"))) closeSelectionMenu();
+    return;
+  }
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  closeSelectionMenu();
+}
+watch(selectionMenuState, (open, before) => {
+  if (Boolean(open) === Boolean(before)) return;
+  if (open) window.addEventListener("keydown", onMenuKey, true);
+  else window.removeEventListener("keydown", onMenuKey, true);
+}, { flush: "sync" });
 
 function dismissOpenedBar() {
   dismissedOpenedBars.add(props.terminal.terminalId);
@@ -353,6 +372,7 @@ function applyTheme() {
   lastThemeKey = key;
   term.options.theme = theme;
   term.options.minimumContrastRatio = minimumContrastRatio;
+  findRef.value?.syncTheme();
 }
 
 // 输出缺口（丢包或背压）时放弃增量，等服务端重发快照。
@@ -372,7 +392,6 @@ function onFeed(event: TerminalFeedEvent) {
 function applyOutput(event: Extract<TerminalFeedEvent, { type: "term.output" }>) {
   if (!term || awaitingSnapshot) return;
   const bytes = decode(event.data);
-  findRef.value?.syncTheme();
   const start = event.seq - bytes.length;
   if (event.seq <= lastSeq) return;
   if (start > lastSeq) { requestResync(); return; }
@@ -604,6 +623,8 @@ function createTerminal(element: HTMLElement) {
   });
   // 注册在链接拦截之后：被拦下的 Ctrl / ⌘ 点击已 preventDefault，不算作放行远端打开请求与剪贴板写入的手势
   element.addEventListener("mousedown", event => {
+    // 右键用来开菜单，不再同时上报给接管鼠标的远端程序。
+    if (event.button === 2) event.stopPropagation();
     if (event.button !== 0 || event.defaultPrevented) return;
     lastGesture = Date.now();
     notePress(created, event);
@@ -651,26 +672,18 @@ function bindInput(created: Terminal) {
   created.element?.addEventListener("paste", onPaste, true);
 }
 
-// 粘贴内容含图片时先经收回闸门收回控制权，再上传到远端并插入路径；纯文本粘贴保持原样交给 xterm。
+// 粘贴内容含图片时先经收回闸门收回控制权，再上传到远端并插入路径；文字清掉控制字符后由 xterm 按粘贴送出。
 // Windows / Linux 上从表格等复制会同时带文字与截图，有文字就按文字粘贴。
 function onPaste(event: ClipboardEvent) {
+  event.preventDefault();
+  event.stopPropagation();
   const text = event.clipboardData?.getData("text/plain");
   const images = Array.from(event.clipboardData?.files ?? []).filter(file => file.type.startsWith("image/"));
-  if (images.length && (isMac || !text) && !inputBlocked()) {
-    event.preventDefault();
-    event.stopPropagation();
-    void pasteImages(images);
-    return;
-  }
-  // 没有可粘贴的内容：不交给 xterm，否则会向远端发出一对空的粘贴标记。
-  if (!text && !images.length) {
-    event.preventDefault();
-    event.stopPropagation();
-    toast.info("剪贴板里没有可粘贴的文字或图片");
-    return;
-  }
-  pasting = true;
-  setTimeout(() => { pasting = false; });
+  if (images.length && (isMac || !text)) {
+    if (!inputBlocked()) void pasteImages(images);
+  } else if (text) pasteText(text);
+  // 没有可粘贴的内容时不向远端发出一对空的粘贴标记。
+  else toast.info("剪贴板里没有可粘贴的文字或图片");
 }
 
 async function pasteImages(images: File[]) {
@@ -716,6 +729,7 @@ async function forwardHint(hint: PortHint) {
   }
 }
 
+// 右栏收起或停在别的面时终端还没显示，聚焦不会生效：登记留着，等显示出来（尺寸变化）再取用。
 function focusIfRequested() {
   if (term && screenRef.value?.clientWidth && session.takeFocus(props.terminal.terminalId)) term.focus();
 }
@@ -733,7 +747,6 @@ onMounted(async () => {
     scheduleResize();
     focusIfRequested();
   });
-// 右栏收起或停在别的面时终端还没显示，聚焦不会生效：登记留着，等显示出来（尺寸变化）再取用。
   observer.observe(element);
   themeObserver = new MutationObserver(applyTheme);
   themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "style"] });
@@ -760,6 +773,7 @@ watch(() => props.terminal.status, status => {
 
 onBeforeUnmount(() => {
   disposed = true;
+  closeSelectionMenu();
   document.removeEventListener("pointerdown", closeSelectionMenu);
   window.removeEventListener("mouseup", onPointerRelease, true);
   if (resizeTimer) clearTimeout(resizeTimer);
@@ -806,6 +820,8 @@ defineExpose({ focus: () => term?.focus() });
     min-width: 0;
     min-height: 0;
     overflow: hidden;
+    // xterm 内部各层自带 z-index：不自成一层就会盖在查找条与历史上面，点击、滚轮落到看不见的原终端。
+    isolation: isolate;
 
     :deep(.xterm) {
       height: 100%;
@@ -820,8 +836,6 @@ defineExpose({ focus: () => term?.focus() });
       display: none !important;
     }
 
-    // xterm 内部各层自带 z-index：不自成一层就会盖在查找条与历史上面，点击、滚轮落到看不见的原终端。
-    isolation: isolate;
     :deep(.xterm-scrollable-element > .scrollbar.vertical) {
       opacity: 0 !important;
       pointer-events: none !important;
