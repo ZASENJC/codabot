@@ -246,7 +246,9 @@ impl RemoteHub {
             return self.closeTerminal(&terminalId, Some(CloseMode::Kill)).await;
         }
         let options = ExecOptions { timeout: Duration::from_secs(10), ..ExecOptions::default() };
-        self.connections.exec(hostId, &killSessionCommand(name), options).await.map(|_| ())
+        self.connections.exec(hostId, &killSessionCommand(name), options).await?;
+        self.ccTmuxGone(hostId, name);
+        Ok(())
     }
 
     /// 先结束远端会话再移除终端；连接不通时保留终端并报错（会话已不在的 `ended` 终端除外，可直接移除）。
@@ -254,6 +256,9 @@ impl RemoteHub {
         term.setClosing(true);
         let options = ExecOptions { timeout: Duration::from_secs(10), ..ExecOptions::default() };
         let killed = self.connections.exec(term.hostId(), &killSessionCommand(name), options).await;
+        if killed.is_ok() {
+            self.ccTmuxGone(term.hostId(), name);
+        }
         if let Err(e) = killed
             && term.status() != TerminalStatus::Ended
         {

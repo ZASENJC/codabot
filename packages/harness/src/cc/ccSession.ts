@@ -748,6 +748,11 @@ export function createCcStore(remote: RemoteSession) {
     return Boolean(terminal && (terminal.status === "running" || terminal.status === "reconnecting"));
   }
 
+  /** 没有终端却还记着 tmux 会话名：连接断开（手动断开、掉线放弃）而非 CLI 退出，远端会话可能仍在运行（确认退出时后端清掉会话名）。 */
+  function isDetached(session: HarnessCcSession): boolean {
+    return Boolean(session.tmuxSession && !session.terminalId && !isOpen(session));
+  }
+
   /** 远程会话是否在线已连接：所属主机已连接，且该会话的远端终端处于运行态。 */
   function isConnected(session: HarnessCcSession): boolean {
     if (remote.hostStates.value[session.hostId]?.status !== "connected") return false;
@@ -863,6 +868,27 @@ export function createCcStore(remote: RemoteSession) {
     return reattachSeen.has(sessionId) || reattachInFlight.has(sessionId) || reattachTimers.has(sessionId) || reattachExhausted.has(sessionId);
   }
 
+  /** 接回会话所在的受管 tmux 会话（后端对同一会话只开一个终端）；远端会话已不在时记为已结束。成功后不再自动接回。 */
+  async function attachManaged(session: HarnessCcSession, tmuxSession: string): Promise<HarnessRemoteTerminal> {
+    try {
+      const terminal = await api.openTerminal({ hostId: session.hostId, launch: sessionAdapter(session), persistence: "tmux", cols: 120, rows: 36, attachSession: tmuxSession });
+      if (!disposed) {
+        reattachSeen.add(session.sessionId);
+        clearReattachRetry(session.sessionId);
+        remote.upsertTerminal(terminal);
+      }
+      return terminal;
+    } catch (error) {
+      if (!disposed && api.errorCode(error) === "SESSION_NOT_FOUND") {
+        reattachSeen.add(session.sessionId);
+        clearReattachRetry(session.sessionId);
+        session.tmuxSession = undefined;
+        void api.patchCcSession(session.sessionId, { ended: true }).catch(() => undefined);
+      }
+      throw error;
+    }
+  }
+
   function attemptReattach(sessionId: string) {
     if (disposed || !remote.loaded.value) return;
     const current = sessions.value.find(item => item.sessionId === sessionId);
@@ -879,26 +905,14 @@ export function createCcStore(remote: RemoteSession) {
     if (remote.terminals.value.some(t => t.hostId === current.hostId && t.sessionName === current.tmuxSession)) return;
     if (sessions.value.some(other => isReattachClaimed(other.sessionId) && other.hostId === current.hostId && other.tmuxSession === current.tmuxSession)) return;
     reattachInFlight.add(sessionId);
-    void api
-      .openTerminal({ hostId: current.hostId, launch: sessionAdapter(current), persistence: "tmux", cols: 120, rows: 36, attachSession: current.tmuxSession })
-      .then(terminal => {
+    void attachManaged(current, current.tmuxSession)
+      .then(() => {
         reattachInFlight.delete(sessionId);
-        if (disposed) return;
-        reattachSeen.add(sessionId);
-        clearReattachRetry(sessionId);
-        remote.upsertTerminal(terminal);
-        void load();
+        if (!disposed) void load();
       })
       .catch(error => {
         reattachInFlight.delete(sessionId);
-        if (disposed) return;
-        if (api.errorCode(error) === "SESSION_NOT_FOUND") {
-          reattachSeen.add(sessionId);
-          clearReattachRetry(sessionId);
-          current.tmuxSession = undefined;
-          void api.patchCcSession(sessionId, { ended: true }).catch(() => undefined);
-          return;
-        }
+        if (disposed || api.errorCode(error) === "SESSION_NOT_FOUND") return;
         const latest = sessions.value.find(item => item.sessionId === sessionId);
         if (!latest || !latest.tmuxSession || latest.terminalId || terminalOf(latest)) {
           clearReattachRetry(sessionId);
@@ -1866,7 +1880,10 @@ export function createCcStore(remote: RemoteSession) {
 
   // —— 新建 ——
 
-  function waitForStart(sessionId: string): Promise<"idle" | "gone" | "timeout" | "removed"> {
+  type StartResult = "idle" | "gone" | "timeout" | "removed" | "asking";
+
+  /** 等 CLI 就绪。`reattached`（接回仍在运行的会话）：工作中也算就绪（照常排队发出），正等人作答则不等，交回给用户先处理。 */
+  function waitForStart(sessionId: string, reattached: boolean): Promise<StartResult> {
     return new Promise(resolve => {
       const deadline = setTimeout(() => finish("timeout"), startWaitMs);
       const stopWatch = watch(
@@ -1881,13 +1898,16 @@ export function createCcStore(remote: RemoteSession) {
           }
           if (!terminal) return;
           if (terminal.status === "ended" || terminal.agent.state === "ended") finish("gone");
-          else if (terminal.agent.state === "idle") finish("idle");
-          else if (terminal.agent.state === "awaitingHuman") setStartPhase(sessionId, "blocked");
+          else if (terminal.agent.state === "idle" || (reattached && terminal.agent.state === "working")) finish("idle");
+          else if (terminal.agent.state === "awaitingHuman") {
+            if (reattached) finish("asking");
+            else setStartPhase(sessionId, "blocked");
+          }
           else if (startPhases[sessionId] === "blocked") setStartPhase(sessionId, "waiting");
         },
         { immediate: true },
       );
-      function finish(result: "idle" | "gone" | "timeout" | "removed") {
+      function finish(result: StartResult) {
         clearTimeout(deadline);
         queueMicrotask(() => stopWatch());
         resolve(result);
@@ -1895,8 +1915,24 @@ export function createCcStore(remote: RemoteSession) {
     });
   }
 
+  /** 续接被拒（`CC_SESSION_ALIVE`）时接回索引里这个会话的受管终端；索引里找不到它的 tmux 会话名时返回 `undefined`。 */
+  async function reattachAlive(hostId: string, resume: string | undefined): Promise<{ session: HarnessCcSession } | { failure: unknown } | undefined> {
+    const target = sessions.value.find(item => item.hostId === hostId && item.tmuxSession && (item.sessionId === resume || item.lastSessionId === resume));
+    if (!target?.tmuxSession) return undefined;
+    try {
+      const terminal = await attachManaged(target, target.tmuxSession);
+      // 等待期间索引可能已重读：以现在的条目为准，并先记下终端号（后端随下次重读认领）
+      const session = sessionById(target.sessionId) ?? target;
+      session.terminalId = terminal.terminalId;
+      return { session };
+    } catch (failure) {
+      return { failure };
+    }
+  }
+
   /**
    * 在所选主机与远端目录新开受管 tmux 终端运行 CC 或 agy，等它空闲后经 compose 发出第一条消息（§6.2）。
+   * 续接的会话其实还在远端运行（`CC_SESSION_ALIVE`，断开后没接回）时改为接回它的终端，就绪后再发。
    * 主机须已连接（连接流程与指纹确认由调用方处理）。返回新会话 id；失败时经顶部提醒提示原因。
    */
   async function create(input: {
@@ -1922,6 +1958,7 @@ export function createCcStore(remote: RemoteSession) {
     const openingKey = input.replaces ?? activeSessionId.value;
     setStartPhase(openingKey, "opening");
     let session: HarnessCcSession;
+    let reattached = false;
     try {
       session = await api.createCcSession({
         hostId: input.hostId,
@@ -1933,9 +1970,19 @@ export function createCcStore(remote: RemoteSession) {
         effort: adapter === "codex" ? undefined : input.launch?.effort,
       });
     } catch (error) {
-      setStartPhase(openingKey, "");
-      warnStartFailure(api.errorMessage(error, `在远端启动 ${cliName} 失败`), api.errorCode(error));
-      return undefined;
+      const alive = api.errorCode(error) === "CC_SESSION_ALIVE" ? await reattachAlive(input.hostId, input.resume) : undefined;
+      if (!alive) {
+        setStartPhase(openingKey, "");
+        warnStartFailure(api.errorMessage(error, `在远端启动 ${cliName} 失败`), api.errorCode(error));
+        return undefined;
+      }
+      if ("failure" in alive) {
+        setStartPhase(openingKey, "");
+        warnStartFailure(`接回远端会话失败：${api.errorMessage(alive.failure, "请稍后再试")}`, api.errorCode(alive.failure));
+        return undefined;
+      }
+      session = alive.session;
+      reattached = true;
     }
     setStartPhase(openingKey, "");
     if (input.resume) {
@@ -1963,7 +2010,7 @@ export function createCcStore(remote: RemoteSession) {
     pendingFirst.set(key, input.text);
     setStartPhase(key, "waiting");
     try {
-      const started = await waitForStart(key);
+      const started = await waitForStart(key, reattached);
       if (started === "removed") {
         if (replacements.has(key)) input.onUnsent?.(key);
         return key;
@@ -1980,7 +2027,11 @@ export function createCcStore(remote: RemoteSession) {
       };
       if (started === "idle") await syncFirstThread();
       if (started !== "idle" || !terminalId || !validTarget(key, terminalId)) {
-        warnStartFailure(started === "timeout" ? `等待 ${cliName} 启动超时，请在终端里查看` : "原终端已关闭或会话已变化，消息未发送");
+        warnStartFailure(
+          started === "timeout" ? `等待 ${cliName} 启动超时，请在终端里查看`
+            : started === "asking" ? `${cliName} 正在等待作答，请先处理后再发送`
+            : "原终端已关闭或会话已变化，消息未发送",
+        );
         input.onUnsent?.(key);
         return key;
       }
@@ -2104,7 +2155,7 @@ export function createCcStore(remote: RemoteSession) {
     load, syncBoundHistories, expandProjectHistory, hasMoreForProject, dispose,
     select, clearActive, cancelPendingSelect, remove, create, resume, openInTerminal, send, stop, answer, setMode, openModelPicker, pickModel, switchModel, switchingModel, markCheckingUsage, isCheckingUsage, loadOlder,
     agentIds, subagentOf, loadSubagent, loadConversationItem, attachableTerminals, attachTerminal, history, liveTerminalId, activeHostConnected, liveTps,
-    terminalOf, sessionById, isIndexed, isOpen, isConnected, title, sessionsForProject, historyItemsForProject,
+    terminalOf, sessionById, isIndexed, isOpen, isDetached, isConnected, title, sessionsForProject, historyItemsForProject,
   };
 }
 

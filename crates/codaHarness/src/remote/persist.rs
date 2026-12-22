@@ -122,7 +122,10 @@ async fn attempt(hub: &Arc<RemoteHub>, term: &Arc<Terminal>) -> Step {
     let Some(binding) = term.tmux() else { return Step::Ended };
     match sessionExists(hub, term.hostId(), &binding.sessionName).await {
         Ok(true) => {}
-        Ok(false) => return Step::Ended,
+        Ok(false) => {
+            hub.ccTmuxGone(term.hostId(), &binding.sessionName);
+            return Step::Ended;
+        }
         Err(_) => return Step::Retry,
     }
     if term.rebindStorm() {
