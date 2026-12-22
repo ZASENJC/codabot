@@ -191,7 +191,7 @@
           <div v-else-if="!displayItems.length" class="diffNotice">
             <span>{{ emptyDiffNotice }}</span>
           </div>
-          <div v-else class="diffScroll" tabindex="0" :aria-label="`${selectedEntry.path} 代码变更`">
+          <div v-else ref="diffScrollRef" class="diffScroll" tabindex="0" :aria-label="`${selectedEntry.path} 代码变更`">
             <template v-for="item in displayItems" :key="item.key">
               <div v-if="item.kind === 'gap'" class="diffGapRow">
                 <div class="diffGapGroup">
@@ -290,7 +290,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import {
   IconAlertCircle,
   IconChecks,
@@ -419,6 +419,8 @@ const filePickerOpen = ref(false);
 
 const maxContextReadBytes = 512 * 1024;
 type GapExpansion = { fromTop: number; fromBottom: number };
+// 两处改动之间省略的未改动行。start / end 是新文件行号，加 offset 得到旧文件行号。
+type DiffGap = { id: string; start: number; end: number; offset: number; position: "top" | "between" | "bottom" };
 type DisplayDiffItem =
   | { kind: "gap"; key: string; id: string; count: number; position: "top" | "between" | "bottom"; expandable: boolean }
   | { kind: "code"; key: string; row: DiffCodeRow };
@@ -428,6 +430,7 @@ const sourceLines = ref<string[] | null>(null);
 const gapExpansions = ref<Record<string, GapExpansion>>({});
 const loadingDiff = ref(false);
 const diffError = ref("");
+const diffScrollRef = ref<HTMLElement>();
 
 let statusAbort: AbortController | undefined;
 let diffAbort: AbortController | undefined;
@@ -479,7 +482,7 @@ function expandGapAll(id: string, remaining: number) {
   };
 }
 
-function pushContextSlice(out: DisplayDiffItem[], lines: readonly string[], startLine: number, endLine: number, keyPrefix: string) {
+function pushContextSlice(out: DisplayDiffItem[], lines: readonly string[], startLine: number, endLine: number, offset: number, keyPrefix: string) {
   const safeStart = Math.max(1, startLine);
   const safeEnd = Math.min(lines.length, endLine);
   for (let lineNo = safeStart; lineNo <= safeEnd; lineNo++) {
@@ -489,22 +492,43 @@ function pushContextSlice(out: DisplayDiffItem[], lines: readonly string[], star
       row: {
         kind: "context",
         newLine: lineNo,
-        oldLine: lineNo,
+        oldLine: lineNo + offset,
         segments: [{ text: lines[lineNo - 1] ?? "" }],
       },
     });
   }
 }
 
-const displayItems = computed<DisplayDiffItem[]>(() => {
+const diffGaps = computed(() => {
+  const gaps = new Map<string, DiffGap>();
+  const add = (gap: DiffGap) => {
+    if (gap.end >= gap.start) gaps.set(gap.id, gap);
+  };
   const hunks = parsedHunks.value;
-  if (!hunks.length) return [];
+  let prevNewEnd = 0;
+  let offset = 0;
+  hunks.forEach((hunk, index) => {
+    const firstNew = hunk.newCount > 0 ? hunk.newStart : (hunk.newStart > 0 ? hunk.newStart + 1 : 0);
+    const firstOld = hunk.oldCount > 0 ? hunk.oldStart : hunk.oldStart + 1;
+    add({ id: index ? `between-${index}` : "top", start: prevNewEnd + 1, end: firstNew - 1, offset: firstOld - firstNew, position: index ? "between" : "top" });
+    const lastNew = hunk.newCount > 0 ? hunk.newStart + hunk.newCount - 1 : hunk.newStart;
+    const lastOld = hunk.oldCount > 0 ? hunk.oldStart + hunk.oldCount - 1 : hunk.oldStart;
+    if (lastNew > prevNewEnd) prevNewEnd = lastNew;
+    offset = lastOld - lastNew;
+  });
+  if (canExpandContext.value && sourceLines.value && !diffPayload.value?.truncated && prevNewEnd > 0) {
+    add({ id: "bottom", start: prevNewEnd + 1, end: sourceLines.value.length, offset, position: "bottom" });
+  }
+  return gaps;
+});
 
+const displayItems = computed<DisplayDiffItem[]>(() => {
   const lines = canExpandContext.value ? sourceLines.value : null;
   const items: DisplayDiffItem[] = [];
 
-  const pushGap = (id: string, start: number, end: number, position: "top" | "between" | "bottom") => {
-    if (end < start) return;
+  const pushGap = (gap: DiffGap | undefined) => {
+    if (!gap) return;
+    const { id, start, end, offset, position } = gap;
     if (!lines) {
       items.push({ kind: "gap", key: `gap-${id}`, id, count: end - start + 1, position, expandable: false });
       return;
@@ -512,7 +536,7 @@ const displayItems = computed<DisplayDiffItem[]>(() => {
     const exp = gapExpansions.value[id] ?? { fromTop: 0, fromBottom: 0 };
     const topEnd = Math.min(end, start + exp.fromTop - 1);
     if (exp.fromTop > 0) {
-      pushContextSlice(items, lines, start, topEnd, `exp-${id}-top`);
+      pushContextSlice(items, lines, start, topEnd, offset, `exp-${id}-top`);
     }
     const remStart = start + exp.fromTop;
     const remEnd = end - exp.fromBottom;
@@ -529,41 +553,69 @@ const displayItems = computed<DisplayDiffItem[]>(() => {
     if (exp.fromBottom > 0) {
       const botStart = Math.max(remStart, remEnd + 1);
       if (botStart <= end) {
-        pushContextSlice(items, lines, botStart, end, `exp-${id}-bot`);
+        pushContextSlice(items, lines, botStart, end, offset, `exp-${id}-bot`);
       }
     }
   };
 
-  let prevNewEnd = 0;
-  for (let hIdx = 0; hIdx < hunks.length; hIdx++) {
-    const hunk = hunks[hIdx]!;
-    const hunkFirstNew = hunk.newCount > 0 ? hunk.newStart : (hunk.newStart > 0 ? hunk.newStart + 1 : 0);
-    if (hIdx === 0) {
-      if (hunkFirstNew > 1) {
-        pushGap("top", 1, hunkFirstNew - 1, "top");
-      }
-    } else if (hunkFirstNew > prevNewEnd + 1) {
-      pushGap(`between-${hIdx}`, prevNewEnd + 1, hunkFirstNew - 1, "between");
-    }
-
-    for (let rIdx = 0; rIdx < hunk.rows.length; rIdx++) {
-      items.push({
-        kind: "code",
-        key: `h${hIdx}-r${rIdx}`,
-        row: hunk.rows[rIdx]!,
-      });
-    }
-
-    const hunkLastNew = hunk.newCount > 0 ? hunk.newStart + hunk.newCount - 1 : hunk.newStart;
-    if (hunkLastNew > prevNewEnd) prevNewEnd = hunkLastNew;
-  }
-
-  if (lines && !diffPayload.value?.truncated && prevNewEnd > 0 && prevNewEnd < lines.length) {
-    pushGap("bottom", prevNewEnd + 1, lines.length, "bottom");
-  }
-
+  parsedHunks.value.forEach((hunk, hIdx) => {
+    pushGap(diffGaps.value.get(hIdx ? `between-${hIdx}` : "top"));
+    hunk.rows.forEach((row, rIdx) => items.push({ kind: "code", key: `h${hIdx}-r${rIdx}`, row }));
+  });
+  pushGap(diffGaps.value.get("bottom"));
   return items;
 });
+
+const rowText = (row: DiffCodeRow) => row.segments.map(seg => seg.text).join("");
+
+// 当前可见的第一行未改动或删除的代码。它们的旧文件行号在改动继续时不变，用来对回阅读位置。
+function readingAnchor() {
+  const box = diffScrollRef.value;
+  if (!box?.scrollTop) return;
+  const boxTop = box.getBoundingClientRect().top;
+  for (const [index, item] of displayItems.value.entries()) {
+    if (item.kind !== "code" || item.row.oldLine === undefined) continue;
+    const top = (box.children[index]?.getBoundingClientRect().top ?? 0) - boxTop;
+    if (top >= 0) return { line: item.row.oldLine, text: rowText(item.row), top };
+  }
+}
+
+async function restoreReading(anchor: ReturnType<typeof readingAnchor>) {
+  if (!anchor) return;
+  await nextTick();
+  const box = diffScrollRef.value;
+  const index = displayItems.value.findIndex(item => item.kind === "code" && item.row.oldLine === anchor.line && rowText(item.row) === anchor.text);
+  const row = index < 0 ? undefined : box?.children[index];
+  if (box && row) box.scrollTop += row.getBoundingClientRect().top - box.getBoundingClientRect().top - anchor.top;
+}
+
+// 同一文件重读后有变化：已展开且仍未改动的行按旧文件行号与内容对到新的空隙里。
+function replaceDiff(data: GitDiffPayload, lines: string[] | null) {
+  const anchor = readingAnchor();
+  const shown = new Map<number, string>();
+  for (const gap of diffGaps.value.values()) {
+    const exp = gapExpansions.value[gap.id];
+    if (!exp || !sourceLines.value) continue;
+    for (let line = gap.start; line <= gap.end; line++) {
+      if (line < gap.start + exp.fromTop || line > gap.end - exp.fromBottom) shown.set(line + gap.offset, sourceLines.value[line - 1] ?? "");
+    }
+  }
+  diffPayload.value = data;
+  sourceLines.value = lines;
+  const next: Record<string, GapExpansion> = {};
+  if (shown.size && lines) {
+    for (const { id, start, end, offset } of diffGaps.value.values()) {
+      const kept = (line: number) => shown.has(line + offset) && shown.get(line + offset) === lines[line - 1];
+      let fromTop = 0;
+      while (start + fromTop <= end && kept(start + fromTop)) fromTop++;
+      let fromBottom = 0;
+      while (end - fromBottom >= start + fromTop && kept(end - fromBottom)) fromBottom++;
+      if (fromTop || fromBottom) next[id] = { fromTop, fromBottom };
+    }
+  }
+  gapExpansions.value = next;
+  void restoreReading(anchor);
+}
 
 const branchTooltip = computed(() => {
   if (!status.value?.isRepo) return "";
@@ -614,7 +666,10 @@ async function loadSourceLines(dir: string, path: string, signal: AbortSignal): 
 async function loadDiffFor(path: string | null) {
   diffAbort?.abort();
   diffError.value = "";
-  gapExpansions.value = {};
+  // 正在看的文件重读时不显示加载占位，内容没变就不动，变了保留阅读位置与仍有效的展开。
+  const shown = diffPayload.value;
+  const quiet = Boolean(shown && shown.path === path && shown.scope === scope.value);
+  if (!quiet) gapExpansions.value = {};
   if (!path || !props.directory) {
     diffPayload.value = null;
     sourceLines.value = null;
@@ -643,15 +698,20 @@ async function loadDiffFor(path: string | null) {
   const controller = new AbortController();
   diffAbort = controller;
   const seq = ++diffSeq;
-  loadingDiff.value = true;
+  loadingDiff.value = !quiet;
   try {
     const [data, fileLines] = await Promise.all([
       fetchGitDiff(dir, path, currentScope, controller.signal, oldPath),
       loadSourceLines(dir, path, controller.signal),
     ]);
     if (seq !== diffSeq || dir !== props.directory || path !== selectedPath.value) return;
-    diffPayload.value = data;
-    sourceLines.value = data.binary ? null : fileLines;
+    const lines = data.binary ? null : fileLines;
+    if (!quiet) {
+      diffPayload.value = data;
+      sourceLines.value = lines;
+    } else if (JSON.stringify(data) !== JSON.stringify(diffPayload.value) || lines?.join("\n") !== sourceLines.value?.join("\n")) {
+      replaceDiff(data, lines);
+    }
   } catch (error) {
     if (isAbortError(error) || seq !== diffSeq || dir !== props.directory) return;
     diffError.value = error instanceof Error ? error.message : "读取 Diff 失败";
