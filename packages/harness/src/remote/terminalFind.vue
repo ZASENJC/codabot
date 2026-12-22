@@ -48,12 +48,16 @@ const query = ref("");
 const result = ref<{ index: number; count: number } | null>(null);
 const ready = ref(!props.tmux);
 const typingDelayMs = 120;
+// 历史很长时查一次要几百毫秒，多等一会儿，连续打字不逐字卡住。
+const longTypingDelayMs = 350;
+const longHistoryLines = 10_000;
 let typingTimer: ReturnType<typeof setTimeout> | undefined;
 // 查找所在的终端：普通终端就是原终端，tmux 终端是铺在上面的只读历史。
 let target: Terminal | undefined;
 let search: SearchAddon | undefined;
 let resizing: { dispose(): void } | undefined;
 let disposed = false;
+let released = false;
 
 const statusText = computed(() => {
   if (!ready.value) return "正在读取历史…";
@@ -85,11 +89,19 @@ function step(direction: "previous" | "next", incremental = false) {
   else search.findNext(query.value, options);
 }
 
+// 还没查的先查；已知没有结果时不再重查一遍。
+function submit(direction: "previous" | "next") {
+  if (typingTimer === undefined && result.value?.count === 0) return;
+  clearTimeout(typingTimer);
+  typingTimer = undefined;
+  step(direction);
+}
+
 function onKeydown(event: KeyboardEvent) {
   if (event.isComposing) return;
   if (isFindKey(event)) inputRef.value?.select();
   else if (event.key === "Escape") emit("close");
-  else if (event.key === "Enter") step(event.shiftKey ? "next" : "previous");
+  else if (event.key === "Enter") submit(event.shiftKey ? "next" : "previous");
   else return;
   event.preventDefault();
   event.stopPropagation();
@@ -147,41 +159,55 @@ function onHistoryKey(event: KeyboardEvent) {
   return false;
 }
 
-// 历史铺在上面时原终端不可见：焦点一旦回到原终端就收起，免得看不见的按键发往远端。
-const onLiveFocus = () => emit("close");
+// 焦点一旦回到原终端就收起：tmux 的历史盖着原终端，看不见的按键会发往远端；普通终端每来一次输出插件都会重新选中命中处，
+// Windows / Linux 上 Ctrl+C 就一直是复制，发不出中断。
+function onLiveFocus() {
+  release();
+  emit("close");
+}
+
+// 命中处是选中状态，收起时清掉。点进终端引起的收起只清一次，不打断用户随即开始的拖选。
+function release() {
+  if (released) return;
+  released = true;
+  props.live.textarea?.removeEventListener("focus", onLiveFocus);
+  if (props.tmux) return;
+  search?.dispose();
+  if (props.live.hasSelection()) props.live.clearSelection();
+}
+
+function syncTheme() {
+  if (!props.tmux || !target) return;
+  target.options.theme = props.live.options.theme;
+  target.options.minimumContrastRatio = props.live.options.minimumContrastRatio;
+}
 
 watch(query, () => {
   clearTimeout(typingTimer);
-  typingTimer = setTimeout(() => step("previous", true), typingDelayMs);
+  typingTimer = setTimeout(() => {
+    typingTimer = undefined;
+    step("previous", true);
+  }, (target?.buffer.active.length ?? 0) > longHistoryLines ? longTypingDelayMs : typingDelayMs);
 });
 
 watch(terminalFontSize, size => { if (props.tmux && target) target.options.fontSize = size; });
 
 onMounted(() => {
   inputRef.value?.focus();
-  if (!props.tmux) {
-    attach(props.live);
-    return;
-  }
   props.live.textarea?.addEventListener("focus", onLiveFocus);
-  void loadHistory(historyRef.value as HTMLElement);
+  if (props.tmux) void loadHistory(historyRef.value as HTMLElement);
+  else attach(props.live);
 });
 
 onBeforeUnmount(() => {
   disposed = true;
   clearTimeout(typingTimer);
   resizing?.dispose();
-  if (props.tmux) {
-    props.live.textarea?.removeEventListener("focus", onLiveFocus);
-    target?.dispose();
-    return;
-  }
-  search?.dispose();
-  // 命中处是选中状态：不清掉的话，Windows / Linux 上下一次 Ctrl+C 会变成复制而不是中断。
-  props.live.clearSelection();
+  release();
+  if (props.tmux) target?.dispose();
 });
 
-defineExpose({ focus: () => inputRef.value?.select() });
+defineExpose({ focus: () => inputRef.value?.select(), syncTheme });
 </script>
 
 <style lang="scss" scoped>

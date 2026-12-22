@@ -372,6 +372,7 @@ function onFeed(event: TerminalFeedEvent) {
 function applyOutput(event: Extract<TerminalFeedEvent, { type: "term.output" }>) {
   if (!term || awaitingSnapshot) return;
   const bytes = decode(event.data);
+  findRef.value?.syncTheme();
   const start = event.seq - bytes.length;
   if (event.seq <= lastSeq) return;
   if (start > lastSeq) { requestResync(); return; }
@@ -819,6 +820,8 @@ defineExpose({ focus: () => term?.focus() });
       display: none !important;
     }
 
+    // xterm 内部各层自带 z-index：不自成一层就会盖在查找条与历史上面，点击、滚轮落到看不见的原终端。
+    isolation: isolate;
     :deep(.xterm-scrollable-element > .scrollbar.vertical) {
       opacity: 0 !important;
       pointer-events: none !important;
