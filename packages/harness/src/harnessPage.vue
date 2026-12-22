@@ -865,6 +865,7 @@ import { openTerminalChatKey } from "./remote/remoteSession";
 import archiveDialog from "./remote/sync/archiveDialog.vue";
 import approvalStack from "./remote/toolkit/approvalStack.vue";
 import { normalizePath, samePath } from "./remote/sync/syncFormat";
+import { forgetNewAcpDrafts } from "./acp/acpDrafts";
 import { useProjectNavigation, waitForHistory, type ProjectAction, type NavigationResult } from "./useProjectNavigation";
 import { useWorktreeGroups } from "./remote/sync/worktreeGroups";
 import { useLinkStore } from "./remote/link/linkStore";
@@ -2237,6 +2238,8 @@ function onSelectProjectFromDrawer(value: string) {
 function removeProjectRecord(directory: string) {
   workspaceStore.removeProject?.(directory);
   forgetSessions(directory);
+  // 输入框切走时才存下草稿，等它存完再清。
+  void nextTick(() => forgetNewAcpDrafts(directory));
   clearActiveRecent(directory);
   if (pinnedProjects.value.includes(directory)) {
     pinnedProjects.value = pinnedProjects.value.filter(item => item !== directory);

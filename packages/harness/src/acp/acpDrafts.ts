@@ -1,6 +1,7 @@
 import { shallowReactive } from "vue";
 import type { AcpPromptAttachment, AcpVendor } from "@coda/contracts/harnessAcp";
 import type { HarnessQuoteItem } from "../host";
+import { samePath } from "../remote/sync/syncFormat";
 
 export type AcpDraft = {
   text: string;
@@ -36,6 +37,14 @@ export function takeAcpDraft(target: AcpDraftTarget): AcpDraft | undefined {
   const draft = drafts.get(key);
   drafts.delete(key);
   return draft;
+}
+
+/** 工程移出列表时丢弃它没发出的新对话草稿。 */
+export function forgetNewAcpDrafts(directory: string) {
+  for (const key of drafts.keys()) {
+    const [kind, , dir] = key.split("\n");
+    if (kind === "new" && samePath(dir ?? "", directory)) drafts.delete(key);
+  }
 }
 
 /** 该供应商留有草稿的会话 id，新对话的草稿记为空串。 */
