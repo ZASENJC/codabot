@@ -139,7 +139,7 @@ fn targetOf(root: &Path, path: &str) -> Result<PathBuf, Fail> {
     let mut target = root.to_path_buf();
     target.extend(path.split('/'));
     let expected = target.parent().unwrap_or(root);
-    let actual = fsPath::resolve(root, path.rsplit_once('/').map_or("", |(parent, _)| parent), true)?;
+    let actual = fsPath::resolve(root, parent, true)?;
     if !fsPath::isWithin(expected, &actual) || !fsPath::isWithin(&actual, expected) {
         return Err(fsPath::forbidden("不能通过符号链接操作文件"));
     }
@@ -168,6 +168,21 @@ async fn moveToTrash(target: &Path) -> bool {
             let mut command = tokio::process::Command::new("gio");
             command.args(["trash", "--"]);
             command
+    // 原来的目录换成了同名文件时，git 恢复里面的文件会先删掉它。Windows 把这种路径报成「不存在」，要逐级看。
+    let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
+    let mut dir = root.to_path_buf();
+    for part in parent.split('/').filter(|part| !part.is_empty()) {
+        dir.push(part);
+        match fsPath::lstat(&dir)? {
+            Some(meta) if meta.is_file() => {
+                return Err(conflict(format!(
+                    "「{path}」所在的文件夹现在是同名文件「{part}」，恢复会删掉它，请先移走或改名"
+                )));
+            }
+            Some(_) => {}
+            None => break,
+        }
+    }
         };
         // 路径是绝对路径，不会被当成选项。
         command

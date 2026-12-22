@@ -906,7 +906,7 @@ async function actOnEntry(action: GitFileAction, entry: GitStatusEntry) {
       if (!confirmed || dir !== props.directory || (props.beforeDiscard && !props.beforeDiscard())) return;
     }
     const result = await runGitFileAction(dir, action, entry, leaseClientId?.());
-    if (action === "discard") toast.success(entry.untracked ? (result.trashed ? "已移到回收站" : "已删除") : "已放弃修改");
+    if (action === "discard") toast.success(entry.untracked ? (result.trashed ? "已删除，通常可在回收站找回" : "已删除") : "已放弃修改");
   } catch (error) {
     toast.error(error instanceof Error ? error.message : "处理 Git 改动失败");
   } finally {
