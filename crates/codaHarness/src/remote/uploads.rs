@@ -346,8 +346,8 @@ impl RemoteHub {
         }
         let cancel = CancelSignal::default();
         let _entries: Vec<_> = items.iter().map(|item| self.files.enroll(&view.hostId, &item.uploadId, &cancel)).collect();
-        let (_turn, target) = self.takeUploadTurn(&view, keep, total, &items[0], &cancel).await?;
-        let files = self.sendAll(&target, items, &cancel).await?;
+        let (_turn, target, link) = self.takeUploadTurn(&view, keep, total, &items[0], &cancel).await?;
+        let files = self.sendAll(&link, &target, items, &cancel).await?;
         cancel.check()?;
         if request_paste {
             let words: Vec<String> = files.iter().map(|f| pasteWord(&f.remotePath)).collect();
@@ -356,8 +356,8 @@ impl RemoteHub {
         Ok(UploadResult { files })
     }
 
-    /// 排队取得传输闸门并备好落点；要等时用第一个文件代表整批显示「等待中」，没轮到就结束的也由它收尾。
-    async fn takeUploadTurn(&self, view: &TerminalView, keep: bool, need: u64, first: &Item, cancel: &CancelSignal) -> Result<(tokio::sync::OwnedMutexGuard<()>, Target), RemoteError> {
+    /// 排队取得传输闸门并备好落点与 SFTP 会话；要等时用第一个文件代表整批显示「等待中」，没轮到就结束的也由它收尾。
+    async fn takeUploadTurn(&self, view: &TerminalView, keep: bool, need: u64, first: &Item, cancel: &CancelSignal) -> Result<(tokio::sync::OwnedMutexGuard<()>, Target, Arc<SftpLink>), RemoteError> {
         let mut waiting = Progress { hub: self, terminalId: &view.terminalId, uploadId: first.uploadId.clone(), name: &first.name, total: first.size, last: Instant::now() - progressInterval };
         let mut queued = false;
         let ready = async {
@@ -366,7 +366,8 @@ impl RemoteHub {
                 waiting.emit(0, UploadStatus::Queued, None);
             });
             let turn = turn.await?;
-            Ok((turn, self.prepareTarget(view, keep, need).await?))
+            let target = self.prepareTarget(view, keep, need).await?;
+            Ok((turn, target, self.sftpLink(&view.hostId).await?))
         }
         .await;
         if let Err(error) = &ready
@@ -409,12 +410,11 @@ impl RemoteHub {
         Ok(dir.trim_end_matches('/').to_owned())
     }
 
-    async fn sendAll(&self, target: &Target, items: Vec<Item>, cancel: &CancelSignal) -> Result<Vec<UploadedFile>, RemoteError> {
-        let link = self.sftpLink(&target.hostId).await?;
+    async fn sendAll(&self, link: &SftpLink, target: &Target, items: Vec<Item>, cancel: &CancelSignal) -> Result<Vec<UploadedFile>, RemoteError> {
         let mut governor = Governor::new(|| self.humanActive(&target.hostId)).cancellable(cancel);
         let mut files = Vec::with_capacity(items.len());
         for item in items {
-            let uploaded = self.sendOne(&link, target, item, &mut governor).await;
+            let uploaded = self.sendOne(link, target, item, &mut governor).await;
             match uploaded {
                 Ok(file) => files.push(file),
                 Err(error) => {
