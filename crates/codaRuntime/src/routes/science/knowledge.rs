@@ -73,6 +73,23 @@ fn validateKnowledgeOrManuscriptPath(
     Ok((kind, file.to_owned(), ext, isDirectText))
 }
 
+/// 转换副本的落点：`manuscript/<slug>.<ext>`，已存在则依次加序号。
+pub(super) fn nextManuscriptCandidate(dir: &Path, fileName: &str, targetExt: &str) -> String {
+    let rawStem = Path::new(fileName)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("manuscript");
+    let targetSlug = sanitizeSlug(rawStem, "manuscript", 56);
+    let mut candidate = format!("manuscript/{targetSlug}.{targetExt}");
+    for idx in 2..=99usize {
+        if !dir.join(&candidate).exists() {
+            break;
+        }
+        candidate = format!("manuscript/{targetSlug}-{idx}.{targetExt}");
+    }
+    candidate
+}
+
 pub(super) async fn read(
     control: &Control,
     caller: &Caller,
@@ -99,21 +116,7 @@ pub(super) async fn read(
     .await
     .map_err(|_| unavailable())??;
 
-    let nextCandidatePath = |targetExt: &str| {
-        let rawStem = Path::new(&fileName)
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("manuscript");
-        let targetSlug = sanitizeSlug(rawStem, "manuscript", 56);
-        let mut candidate = format!("manuscript/{targetSlug}.{targetExt}");
-        for idx in 2..=99usize {
-            if !dir.join(&candidate).exists() {
-                break;
-            }
-            candidate = format!("manuscript/{targetSlug}-{idx}.{targetExt}");
-        }
-        candidate
-    };
+    let nextCandidatePath = |targetExt: &str| nextManuscriptCandidate(&dir, &fileName, targetExt);
 
     let revision = sha256Hex(&rawBytes);
     if isDirectText || kind == "knowledge" {
