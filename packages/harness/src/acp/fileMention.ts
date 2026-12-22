@@ -1,8 +1,16 @@
 import { ref, watch, type Ref } from "vue";
 import { insertTextareaText } from "../rows/composerExpand";
 
-// 前面紧挨英文、数字、下划线或另一个 @ 时不算引用（邮箱、装饰器链等），中文与标点后可以直接输入。
-const mentionPattern = /(?:^|[^\w@])@([^\s@]*)$/;
+// 前面紧挨英文、数字、下划线、`/` 或另一个 @ 时不算引用（邮箱、装饰器链、网址里的用户名等），中文与其他标点后可以直接输入。
+const mentionPattern = /(?:^|[^\w@/])@([^\s@]*)$/;
+
+/** 正文里是否还留着这条引用：后面接着路径字符的是另一个更长的路径（`@a.ts` 与 `@a.tsx`）。 */
+export function hasMention(text: string, mention: string): boolean {
+  for (let at = text.indexOf(mention); at >= 0; at = text.indexOf(mention, at + 1)) {
+    if (!/^(?:[\w/-]|\.\w)/.test(text.slice(at + mention.length))) return true;
+  }
+  return false;
+}
 
 /**
  * 多行输入框里的 @ 文件引用：@ 与后面的文字照常留在输入框里，按光标前的内容得出筛选词；
@@ -47,7 +55,7 @@ export function useFileMention(textareaRef: Ref<HTMLTextAreaElement | undefined>
     const el = textareaRef.value;
     if (!el) return;
     el.focus({ preventScroll: true });
-    insertTextareaText(el, /[\w@]$/.test(el.value.slice(0, el.selectionStart)) ? " @" : "@");
+    insertTextareaText(el, /[\w@/]$/.test(el.value.slice(0, el.selectionStart)) ? " @" : "@");
   }
 
   watch(text, () => update(), { flush: "post" });

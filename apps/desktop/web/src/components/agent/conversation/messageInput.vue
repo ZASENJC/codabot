@@ -796,7 +796,7 @@ async function startFileMention() {
   if (!instance || locked.value) return;
   instance.chatElement.richText.focus({ preventScroll: true });
   endHistoryBrowsing();
-  await instance.setText(/[\w@]$/.test(textBeforeCursor()) ? " @" : "@");
+  await instance.setText(/[\w@/]$/.test(textBeforeCursor()) ? " @" : "@");
 }
 
 function updateMentionQuery() {
@@ -806,7 +806,8 @@ function updateMentionQuery() {
     return;
   }
   const before = textBeforeCursor();
-  const pattern = scope.kind === "bot" ? /(?:^|[^\w@＠])[@＠]([^\s@＠]*)$/ : /(?:^|[^\w@])@([^\s@]*)$/;
+  const pattern = scope.kind === "bot" ? /(?:^|[^\w@＠])[@＠]([^\s@＠]*)$/
+    : scope.fileMentionMenu ? /(?:^|[^\w@/])@([^\s@]*)$/ : /(?:^|[^\w@])@([^\s@]*)$/;
   const query = pattern.exec(before)?.[1];
   if (query === undefined || before.length - query.length - 1 !== dismissedMentionStart) dismissedMentionStart = -1;
   mentionQuery.value = dismissedMentionStart < 0 ? query : undefined;

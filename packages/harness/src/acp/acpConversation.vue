@@ -944,7 +944,7 @@ import acpQuestionCard from "./acpQuestionCard.vue";
 import { insertTextareaText, replaceTextareaText, useAutoGrowTextarea, useComposerExpand } from "../rows/composerExpand";
 import { useBottomFollow } from "../rows/useBottomFollow";
 import fileMentionMenu from "../fileMentionMenu.vue";
-import { useFileMention } from "./fileMention";
+import { hasMention, useFileMention } from "./fileMention";
 import harnessProgress from "../rows/harnessProgress.vue";
 import { classifyToolStatus, inspectCurrentTurn, type HarnessProgressStatus } from "../rows/harnessProgress";
 import messageRows, { type MessageRowCapabilities } from "../rows/messageRows.vue";
@@ -1399,8 +1399,8 @@ watch(inputText, value => {
 const fileMention = useFileMention(textareaRef, inputText);
 // 从正文里删掉引用时，一并移除它带上的附件。
 watch(inputText, text => {
-  if (draftAttachments.value.some(item => item.mention && !text.includes(item.mention))) {
-    draftAttachments.value = draftAttachments.value.filter(item => !item.mention || text.includes(item.mention));
+  if (draftAttachments.value.some(item => item.mention && !hasMention(text, item.mention))) {
+    draftAttachments.value = draftAttachments.value.filter(item => !item.mention || hasMention(text, item.mention));
   }
 });
 
@@ -1922,8 +1922,10 @@ function applySlashCommand(cmd: SlashOption) {
 }
 
 // 正文里留下引用文字，文件内容照旧作为附件随消息发送（ACP 为 resource 块，Codex 为正文前的 <file> 段）。
+// Codex 只收 UTF-8 文本附件，图片等二进制文件只留引用文字，由它用自己的工具查看。
+const binaryFile = /\.(?:png|jpe?g|gif|webp|avif|bmp|ico|icns|tiff?|pdf|zip|gz|7z|mp[34]|mov|wav|ogg|webm|woff2?|ttf|otf)$/i;
 function onSelectFileMention(path: string, mention: string) {
-  if (!draftAttachments.value.some(item => item.payload.type === "file" && item.payload.path === path)) {
+  if (!(isCodex.value && binaryFile.test(path)) && !draftAttachments.value.some(item => item.payload.type === "file" && item.payload.path === path)) {
     draftAttachments.value.push({ label: path, payload: { type: "file", path }, mention });
   }
   fileMention.insert(mention);
