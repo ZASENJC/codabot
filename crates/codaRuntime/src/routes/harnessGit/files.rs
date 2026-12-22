@@ -68,8 +68,8 @@ fn trackedFiles(bytes: &[u8], truncated: bool) -> Vec<String> {
 /// 不是 Git 工程、没装 git 或 git 没列出文件（如工程目录整个被上级仓库忽略）时返回 `None`。
 async fn gitFiles(root: &Path) -> Result<Option<(Vec<String>, bool)>, Fail> {
     let (tracked, others) = tokio::join!(
-        runGitWithOptions(root, &["ls-files", "-c", "-d", "-s", "-t", "-z"], maxListBytes, true, listTimeout, true),
-        runGitWithOptions(root, &["ls-files", "-o", "--exclude-standard", "-z"], maxListBytes, true, listTimeout, true),
+        runGitWithOptions(root, &["ls-files", "-c", "-d", "-s", "-t", "-z"], maxListBytes, true, listTimeout, true, None),
+        runGitWithOptions(root, &["ls-files", "-o", "--exclude-standard", "-z"], maxListBytes, true, listTimeout, true, None),
     );
     let tracked = match tracked {
         Ok(out) if out.code == Some(0) => out,

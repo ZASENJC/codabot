@@ -1,10 +1,12 @@
-//! Coda Harness Git 状态、行级 Diff、分支切换与工程文件索引原生路由（`/api/harness/git/{status,diff,branches,checkout,files}`）。
+//! Coda Harness Git 状态、行级 Diff、分支切换、工程文件索引与改动处理原生路由
+//! （`/api/harness/git/{status,diff,branches,checkout,files,stage,unstage,discard,commit}`）。
 //!
 //! 仅在启用 `harness` Cargo feature 时编译挂载；严格复用 `guard::devicePolicy`、`guard::appRequest`
 //! 与 `workspace::resolveWorkspace`，不经 shell 拼接命令、禁用外部 diff/fsmonitor 钩子、
 //! 读操作禁用可选锁文件（`GIT_OPTIONAL_LOCKS=0`）、分支切换校验本机主人与租约并兼容 Windows WSL UNC 目录。
 mod files;
 pub(super) mod project;
+mod write;
 
 use super::{
     Caller, Control, Fail, Out, files::fsPath, input, invalidField, queryMap, strictObject, text,
@@ -24,7 +26,10 @@ use std::{
     process::Stdio,
     time::Duration,
 };
-use tokio::{io::AsyncReadExt, process::Command};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    process::Command,
+};
 
 const gitTimeout: Duration = Duration::from_secs(10);
 const gitSwitchTimeout: Duration = Duration::from_secs(300);
@@ -43,6 +48,10 @@ pub(super) enum Op {
     Branches,
     Checkout,
     Files,
+    Stage,
+    Unstage,
+    Discard,
+    Commit,
 }
 
 impl Op {
@@ -55,6 +64,10 @@ impl Op {
             "/api/harness/git/branches" if get => Some(Self::Branches),
             "/api/harness/git/checkout" if post => Some(Self::Checkout),
             "/api/harness/git/files" if get => Some(Self::Files),
+            "/api/harness/git/stage" if post => Some(Self::Stage),
+            "/api/harness/git/unstage" if post => Some(Self::Unstage),
+            "/api/harness/git/discard" if post => Some(Self::Discard),
+            "/api/harness/git/commit" if post => Some(Self::Commit),
             _ => None,
         }
     }
@@ -115,14 +128,12 @@ async fn runGitWithOptions(
     disableOptionalLocks: bool,
     timeout: Duration,
     killOnStdoutCap: bool,
+    stdin: Option<&str>,
 ) -> Result<GitOutput, GitRunError> {
-    // `--literal-pathspecs` 经环境变量 GIT_LITERAL_PATHSPECS 传给子进程：`git switch` 会触发 post-checkout 等钩子，
-    // 钩子里的通配 pathspec 会因此静默失配，所以切换分支不加（switch 只带分支名参数，不需要字面路径）。
-    let literal = if args.first() == Some(&"switch") {
-        None
-    } else {
-        Some("--literal-pathspecs")
-    };
+    // `--literal-pathspecs` 经环境变量 GIT_LITERAL_PATHSPECS 传给子进程：`git switch` 与 `git commit` 会触发仓库钩子，
+    // 钩子里的通配 pathspec 会因此静默失配，所以这两个不加（它们不带路径参数，不需要字面路径）。
+    let runsHooks = matches!(args.first(), Some(&"switch" | &"commit"));
+    let literal = (!runsHooks).then_some("--literal-pathspecs");
     let safetyArgs = literal.into_iter().chain([
         "-c",
         "core.quotepath=false",
@@ -171,12 +182,22 @@ async fn runGitWithOptions(
         git
     };
     // 子进程只以已经核准的工程为目标。桌面从另一个仓库或钩子启动时不能继承其 Git 定位。
-    if disableOptionalLocks {
-        for name in [
-            "GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
-            "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE",
-        ] {
-            cmd.env_remove(name);
+    // 从终端启动时也不把那个终端交给 GPG 口令输入。
+    for name in [
+        "GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GPG_TTY",
+    ] {
+        cmd.env_remove(name);
+    }
+    // 钩子与签名程序放进没有控制终端的新会话：不会去抢启动 Coda 的终端，超时也能整组结束。
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if runsHooks {
+        // SAFETY: setsid 是异步信号安全的系统调用，不分配内存。
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
         }
     }
     #[cfg(windows)]
@@ -184,7 +205,7 @@ async fn runGitWithOptions(
         const createNoWindow: u32 = 0x0800_0000;
         cmd.creation_flags(createNoWindow);
     }
-    cmd.stdin(Stdio::null())
+    cmd.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
@@ -201,12 +222,19 @@ async fn runGitWithOptions(
     let job = child
         .raw_handle()
         .and_then(coda_core::supervisor::processGroup::Group::tryAdopt);
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let session = child.id().filter(|_| runsHooks);
+    let mut stdinPipe = child.stdin.take();
     let stdoutPipe = child.stdout.take().ok_or(GitRunError::Failed)?;
     let stderrPipe = child.stderr.take().ok_or(GitRunError::Failed)?;
     #[cfg(windows)]
     let jobRef = job.as_ref();
 
     let ioTask = async {
+        // 提交说明上限远小于管道缓冲，写完即关；git 提前退出时的写入错误以它自己的报错为准。
+        if let (Some(mut pipe), Some(text)) = (stdinPipe.take(), stdin) {
+            let _ = pipe.write_all(text.as_bytes()).await;
+        }
         // 始终排空 stderr 至 EOF 避免提前关管道触发 SIGPIPE/EPIPE；`killOnStdoutCap` 为假时 stdout 同样排空至 EOF 且不强杀误报成功。
         let mut stdoutRes = None;
         let mut stderrRes = None;
@@ -270,6 +298,11 @@ async fn runGitWithOptions(
             if let Some(job) = &job {
                 let _ = job.terminate();
             }
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            if let Some(id) = session {
+                // SAFETY: 子进程尚未回收，会话首进程的编号仍属于它。
+                unsafe { libc::kill(-(id as i32), libc::SIGKILL) };
+            }
             let _ = child.kill().await;
             let _ = child.wait().await;
             Err(GitRunError::Timeout)
@@ -278,7 +311,7 @@ async fn runGitWithOptions(
 }
 
 async fn runGit(dir: &Path, args: &[&str], maxStdout: usize) -> Result<GitOutput, GitRunError> {
-    runGitWithOptions(dir, args, maxStdout, true, gitTimeout, true).await
+    runGitWithOptions(dir, args, maxStdout, true, gitTimeout, true, None).await
 }
 
 #[derive(Clone, Copy)]
@@ -435,6 +468,16 @@ fn stripPrefixPath(rawPath: &str, prefix: &str) -> Option<String> {
         .filter(|rest| !rest.is_empty())
 }
 
+/// `--show-toplevel` 的输出换成本机可用的路径（WSL 工程换回 UNC）。
+fn localRepoRoot(root: &Path, top: &str) -> String {
+    match coda_core::path::parseWslUncPath(root) {
+        Some((distro, _)) if top.starts_with('/') => wslUncFromPath(root, &distro, "/", top)
+            .to_string_lossy()
+            .into_owned(),
+        _ => top.to_owned(),
+    }
+}
+
 fn isConflictPair(x: char, y: char) -> bool {
     matches!(
         (x, y),
@@ -523,19 +566,7 @@ async fn statusAt(root: PathBuf, summaryOnly: bool, view: GitView) -> Result<Out
         format!("{rawPrefix}/")
     };
     let rawTop = probeLines.next().unwrap_or("").trim();
-    let repoRoot = if rawTop.is_empty() {
-        None
-    } else if let Some((distro, _)) = coda_core::path::parseWslUncPath(&root)
-        && rawTop.starts_with('/')
-    {
-        Some(
-            wslUncFromPath(&root, &distro, "/", rawTop)
-                .to_string_lossy()
-                .into_owned(),
-        )
-    } else {
-        Some(rawTop.to_owned())
-    };
+    let repoRoot = (!rawTop.is_empty()).then(|| localRepoRoot(&root, rawTop));
 
     if summaryOnly {
         let (branchName, detached) =
@@ -744,6 +775,24 @@ async fn statusAt(root: PathBuf, summaryOnly: bool, view: GitView) -> Result<Out
             "removed": stat.map(|s| s.removed),
             "binary": stat.is_some_and(|s| s.binary),
         }));
+    }
+
+    // 页面要能放弃改动，附上每个文件此刻的磁盘状态标记；供模型用的只读工具不带。
+    if matches!(view, GitView::Page) {
+        entries = tokio::task::spawn_blocking(move || {
+            for entry in &mut entries {
+                if entry["untracked"] == true || entry["unstaged"] == true {
+                    let mark = write::revision(
+                        &root.join(entry["path"].as_str().unwrap_or_default()),
+                        entry["worktreeStatus"].as_str().unwrap_or_default(),
+                    );
+                    entry["revision"] = json!(mark);
+                }
+            }
+            entries
+        })
+        .await
+        .map_err(|_| super::unavailable())?;
     }
 
     Ok(Out::Data(json!({
@@ -1387,6 +1436,7 @@ async fn handleCheckout(
             false,
             gitSwitchTimeout,
             false,
+            None,
         )
         .await
     } else {
@@ -1402,6 +1452,7 @@ async fn handleCheckout(
                 false,
                 gitSwitchTimeout,
                 false,
+                None,
             )
             .await
         } else {
@@ -1419,6 +1470,7 @@ async fn handleCheckout(
                 false,
                 gitSwitchTimeout,
                 false,
+                None,
             )
             .await
         }
@@ -1475,5 +1527,8 @@ pub(super) async fn handle(
         Op::Branches => handleBranches(control, caller, parts).await,
         Op::Checkout => handleCheckout(control, caller, parts, body).await,
         Op::Files => files::handle(control, caller, parts).await,
+        Op::Stage | Op::Unstage | Op::Discard | Op::Commit => {
+            write::handle(op, control, caller, parts, body).await
+        }
     }
 }

@@ -12,7 +12,11 @@ export type GitStatusEntry = {
   added?: number | null;
   removed?: number | null;
   binary: boolean;
+  /** 工作区有改动时文件此刻的磁盘状态标记，放弃修改时原样带回。 */
+  revision?: string;
 };
+
+export type GitFileAction = "stage" | "unstage" | "discard";
 
 export type GitStatusPayload = {
   isRepo: boolean;
@@ -188,6 +192,32 @@ export async function checkoutGitBranch(
   } catch (error) {
     throw new Error(unwrapMessage(error, "切换分支失败"));
   }
+}
+
+async function postGit<T>(action: GitFileAction | "commit", body: Record<string, string>, lease: string | undefined, fallback: string): Promise<T> {
+  try {
+    const { data } = await axios.post<{ code: number; data: T; message?: string }>(
+      `/api/harness/git/${action}`,
+      body,
+      { headers: { ...headers, ...(lease ? { "x-coda-lease": lease } : {}) } },
+    );
+    if (data.code !== 200) throw new Error(data.message || fallback);
+    return data.data;
+  } catch (error) {
+    throw new Error(unwrapMessage(error, fallback));
+  }
+}
+
+/** 暂存、取消暂存或放弃单个文件的改动；`trashed` 表示放弃的新文件进了系统回收站。 */
+export function runGitFileAction(directory: string, action: GitFileAction, entry: GitStatusEntry, lease?: string) {
+  const body: Record<string, string> = { directory, path: entry.path };
+  if (action === "unstage" && entry.oldPath && entry.indexStatus === "R") body.oldPath = entry.oldPath;
+  if (action === "discard") body.revision = entry.revision ?? "";
+  return postGit<{ trashed?: boolean }>(action, body, lease, "处理 Git 改动失败");
+}
+
+export function commitGitStaged(directory: string, message: string, lease?: string) {
+  return postGit<{ commit?: string }>("commit", { directory, message }, lease, "提交失败");
 }
 
 function buildWordPairSegments(oldLine: string, newLine: string): { del: DiffSegment[]; add: DiffSegment[] } {

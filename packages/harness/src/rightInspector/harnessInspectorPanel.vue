@@ -78,7 +78,9 @@
         :wideSplit="isWide"
         :isGuidePreview="isGuidePreview"
         :beforeCheckout="beforeCheckout"
+        :beforeDiscard="beforeDiscard"
         @openFile="onOpenFileFromGit"
+        @filesChanged="fileRef?.refreshAfterTurn()"
         @statusSummary="onGitStatusSummary"
         @branchSwitched="fileRef?.refreshAfterTurn()"
         @quote="(item, done) => emit('quote', item, done)" />
@@ -175,6 +177,7 @@ const props = defineProps<{
   closable?: boolean;
   panelOpen?: boolean;
   beforeCheckout?: () => Promise<boolean>;
+  beforeDiscard?: () => boolean;
   // 停靠在独立窗口里时顶栏空白处兼作窗口拖动区（窄屏抽屉不用）。
   windowDrag?: boolean;
 }>();

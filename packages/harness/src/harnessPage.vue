@@ -606,6 +606,7 @@
                 :closable="effectiveNarrow"
                 :panelOpen="rightSidebarOpen"
                 :beforeCheckout="beforeBranchCheckout"
+                :beforeDiscard="beforeGitDiscard"
                 :windowDrag="!effectiveNarrow"
                 @closeBrowserTab="closeBrowserTab"
                 @collapse="collapseRight"
@@ -1624,6 +1625,14 @@ async function beforeBranchCheckout(): Promise<boolean> {
     }
   }
   return true;
+}
+
+// 与切换分支同一条规则：同仓库还有回合或后台任务在跑时不放弃修改。
+function beforeGitDiscard(): boolean {
+  const kernels = findRunningCheckoutKernels(displayDirectory.value);
+  if (!kernels.length) return true;
+  toast.warning(`当前工程或同仓库目录下仍有对话或后台任务正在执行（${kernels.join("、")}），请等待结束后再放弃修改`);
+  return false;
 }
 
 function onBranchSwitched(branch: string) {

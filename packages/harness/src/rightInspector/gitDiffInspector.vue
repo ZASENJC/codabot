@@ -123,6 +123,9 @@
                     :selectedPath="selectedPath"
                     :scope="scope"
                     :truncated="status.truncated"
+                    :readonly="isGuidePreview"
+                    :busy="acting"
+                    @act="actOnEntry"
                     @select="onSelectFromPopover"
                     @openFile="onOpenFileFromPopover" />
                 </popoverPanel>
@@ -157,6 +160,12 @@
                 <span class="addCount">+{{ diffPayload.added }}</span>
                 <span class="delCount">-{{ diffPayload.removed }}</span>
               </span>
+              <gitEntryActions
+                v-if="!isGuidePreview"
+                :entry="selectedEntry"
+                :scope="scope"
+                :disabled="acting"
+                @act="actOnEntry" />
               <button
                 v-if="selectedEntry.worktreeStatus !== 'D' && selectedEntry.indexStatus !== 'D'"
                 type="button"
@@ -280,12 +289,39 @@
               :selectedPath="selectedPath"
               :scope="scope"
               :truncated="status.truncated"
+              :readonly="isGuidePreview"
+              :busy="acting"
+              @act="actOnEntry"
               @select="selectEntry"
               @openFile="emit('openFile', $event)" />
           </div>
         </aside>
       </template>
     </div>
+
+    <!-- 有已暂存内容时才显示提交区 -->
+    <form v-if="stagedCount && !isGuidePreview" class="commitArea" @submit.prevent="commitStaged">
+      <pre v-if="commitError" class="commitError" role="alert">{{ commitError }}</pre>
+      <div class="commitRow">
+        <textInput
+          v-model="commitMessage"
+          class="commitInput"
+          size="small"
+          :maxlength="2000"
+          :disabled="acting"
+          placeholder="提交说明"
+          aria-label="提交说明" />
+        <actionButton
+          variant="ink"
+          size="small"
+          nativeType="submit"
+          :loading="committing"
+          :disabled="acting || !commitMessage.trim()"
+          :title="`提交 ${stagedCount} 个已暂存的文件到 ${status?.branch || 'HEAD'}`">
+          提交 {{ stagedCount }}
+        </actionButton>
+      </div>
+    </form>
 
     <selectionQuoteMenu
       :root="diffScrollRef"
@@ -297,7 +333,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from "vue";
 import {
   IconAlertCircle,
   IconChecks,
@@ -311,20 +347,25 @@ import {
 } from "@tabler/icons-vue";
 import { splitFilePath } from "../format";
 import {
+  commitGitStaged,
   fetchGitDiff,
   fetchGitStatus,
   gitEntryBadge,
   isAbortError,
   parseUnifiedDiffHunks,
+  runGitFileAction,
   type DiffCodeRow,
   type GitDiffPayload,
   type GitDiffScope,
+  type GitFileAction,
+  type GitStatusEntry,
   type GitStatusPayload,
 } from "../gitApi";
 import { useHost, type HarnessQuoteItem } from "../host";
 import selectionQuoteMenu from "../rows/selectionQuoteMenu.vue";
 import gitBranchPicker from "./gitBranchPicker.vue";
 import gitChangedList from "./gitChangedList.vue";
+import gitEntryActions from "./gitEntryActions.vue";
 import { useDirDock } from "./useDirDock";
 
 export type GitSummary = {
@@ -396,7 +437,9 @@ const previewDiffText = `--- a/crates/codaRuntime/src/routes/fetchModels.rs
 const {
   useWorkspaceFiles,
   toast,
-  components: { spinnerIcon, actionButton, popoverPanel },
+  confirmDialog,
+  leaseClientId,
+  components: { spinnerIcon, actionButton, popoverPanel, textInput },
 } = useHost();
 
 const props = defineProps<{
@@ -406,12 +449,16 @@ const props = defineProps<{
   wideSplit?: boolean;
   isGuidePreview?: boolean;
   beforeCheckout?: () => Promise<boolean>;
+  /** 放弃修改前核对有没有回合在跑；返回 false 表示已提示原因、不要继续。 */
+  beforeDiscard?: () => boolean;
 }>();
 
 const emit = defineEmits<{
   openFile: [path: string];
   statusSummary: [summary: GitSummary];
   branchSwitched: [branch: string];
+  /** 放弃修改或提交（钩子可能改写文件）之后，工作区文件可能已变。 */
+  filesChanged: [];
   quote: [item: HarnessQuoteItem, done?: (accepted: boolean) => void];
 }>();
 
@@ -826,6 +873,72 @@ function onBranchSwitched(branch: string) {
   void loadStatus(true);
 }
 
+const acting = ref(false);
+const committing = ref(false);
+const commitError = ref("");
+const commitDrafts = reactive(new Map<string, string>());
+const commitMessage = computed({
+  get: () => commitDrafts.get(props.directory) ?? "",
+  set: value => void commitDrafts.set(props.directory, value),
+});
+const stagedCount = computed(() => status.value?.entries.filter(entry => entry.staged).length ?? 0);
+
+function discardPrompt(entry: GitStatusEntry) {
+  const name = entry.path;
+  if (entry.untracked) return { title: "删除新文件", confirm: "删除", text: `「${name}」是还没加入 Git 的新文件，放弃它就是删除这个文件。会尽量移到系统回收站；没有可用的回收站时直接删除，无法恢复。` };
+  const base = entry.staged ? "已暂存的内容" : "上次提交的内容";
+  if (entry.worktreeStatus === "D") return { title: "放弃修改", confirm: "恢复文件", text: `「${name}」已从磁盘删除，放弃这处修改会按${base}恢复它。` };
+  return { title: "放弃修改", confirm: "放弃修改", text: `「${name}」会恢复成${base}，未暂存的修改将丢失，无法恢复。` };
+}
+
+async function actOnEntry(action: GitFileAction, entry: GitStatusEntry) {
+  const dir = props.directory;
+  if (!dir || acting.value) return;
+  acting.value = true;
+  try {
+    if (action === "discard") {
+      if (props.beforeDiscard && !props.beforeDiscard()) return;
+      const prompt = discardPrompt(entry);
+      const confirmed = await confirmDialog
+        .confirm(prompt.text, prompt.title, { type: "warning", confirmButtonText: prompt.confirm, cancelButtonText: "取消" })
+        .catch(() => null);
+      // 确认期间可能有新回合开始或切了工程。
+      if (!confirmed || dir !== props.directory || (props.beforeDiscard && !props.beforeDiscard())) return;
+    }
+    const result = await runGitFileAction(dir, action, entry, leaseClientId?.());
+    if (action === "discard") toast.success(entry.untracked ? (result.trashed ? "已移到回收站" : "已删除") : "已放弃修改");
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : "处理 Git 改动失败");
+  } finally {
+    acting.value = false;
+  }
+  if (dir !== props.directory) return;
+  if (action === "discard") emit("filesChanged");
+  void loadStatus(true);
+}
+
+async function commitStaged() {
+  const dir = props.directory;
+  const message = commitMessage.value.trim();
+  if (!dir || !message || acting.value) return;
+  acting.value = true;
+  committing.value = true;
+  commitError.value = "";
+  try {
+    const { commit } = await commitGitStaged(dir, message, leaseClientId?.());
+    commitDrafts.delete(dir);
+    toast.success(commit ? `已提交 ${commit}` : "已提交");
+  } catch (error) {
+    if (dir === props.directory) commitError.value = error instanceof Error ? error.message : "提交失败";
+  } finally {
+    acting.value = false;
+    committing.value = false;
+  }
+  if (dir !== props.directory) return;
+  emit("filesChanged");
+  void loadStatus(true);
+}
+
 function setScope(nextScope: GitDiffScope) {
   if (scope.value === nextScope) return;
   scope.value = nextScope;
@@ -863,6 +976,7 @@ watch(
     loadingDiff.value = false;
     statusError.value = "";
     diffError.value = "";
+    commitError.value = "";
     filePickerOpen.value = false;
     selectedPath.value = null;
     diffPayload.value = null;
@@ -1002,6 +1116,39 @@ defineExpose({
           box-shadow: none;
         }
       }
+    }
+  }
+
+  .commitArea {
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+    gap: var(--uiSpace6);
+    padding: var(--uiSpace8) var(--uiSpace10) var(--uiSpace10);
+
+    .commitError {
+      max-height: 140px;
+      margin: 0;
+      padding: var(--uiSpace8) var(--uiSpace10);
+      overflow: auto;
+      border-radius: var(--uiRadiusSm);
+      background: var(--uiDangerTint);
+      color: var(--uiDangerText);
+      font-family: var(--uiFontMono);
+      font-size: var(--uiFontCaption);
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+
+    .commitRow {
+      display: flex;
+      align-items: center;
+      gap: var(--uiSpace6);
+    }
+
+    .commitInput {
+      flex: 1;
+      min-width: 0;
     }
   }
 
