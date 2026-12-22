@@ -825,8 +825,12 @@ async fn statusAt(root: PathBuf, summaryOnly: bool, view: GitView) -> Result<Out
         }));
     }
 
-    // 页面要能放弃改动，附上每个文件此刻的磁盘状态标记；供模型用的只读工具不带。
+    // 页面要能放弃与提交改动，附上每个文件此刻的磁盘状态标记和暂存内容的标记；供模型用的只读工具不带。
+    let mut stagedRevision = None;
     if matches!(view, GitView::Page) {
+        if entries.iter().any(|entry| entry["staged"] == true) {
+            stagedRevision = write::stagedOf(&root).await.ok().map(|staged| staged.revision);
+        }
         entries = tokio::task::spawn_blocking(move || {
             for entry in &mut entries {
                 if entry["untracked"] == true || entry["unstaged"] == true {
@@ -857,6 +861,7 @@ async fn statusAt(root: PathBuf, summaryOnly: bool, view: GitView) -> Result<Out
         "truncated": truncated,
         "totalAdded": totalAdded,
         "totalRemoved": totalRemoved,
+        "stagedRevision": stagedRevision,
         "entries": entries,
     })))
 }

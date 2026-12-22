@@ -34,6 +34,8 @@ export type GitStatusPayload = {
   truncated?: boolean;
   totalAdded: number;
   totalRemoved: number;
+  /** 有已暂存的改动时暂存内容的标记，提交时原样带回。 */
+  stagedRevision?: string | null;
   entries: GitStatusEntry[];
 };
 
@@ -216,8 +218,9 @@ export function runGitFileAction(directory: string, action: GitFileAction, entry
   return postGit<{ trashed?: boolean }>(action, body, lease, "处理 Git 改动失败");
 }
 
-export function commitGitStaged(directory: string, message: string, lease?: string) {
-  return postGit<{ commit?: string }>("commit", { directory, message }, lease, "提交失败");
+/** 提交已暂存的内容；`revision` 是页面看到的暂存内容标记，已变化时后端拒绝。 */
+export function commitGitStaged(directory: string, message: string, revision: string, lease?: string) {
+  return postGit<{ commit?: string }>("commit", { directory, message, revision }, lease, "提交失败");
 }
 
 function buildWordPairSegments(oldLine: string, newLine: string): { del: DiffSegment[]; add: DiffSegment[] } {

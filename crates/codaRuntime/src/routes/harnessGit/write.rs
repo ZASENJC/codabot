@@ -16,6 +16,7 @@ use axum::{
 };
 use coda_harness::remote::RemoteHub;
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -133,8 +134,55 @@ async fn statesOf(root: &Path, path: &str) -> Result<Vec<(char, char)>, Fail> {
     Ok(states)
 }
 
+/// 暂存区相对上次提交的全部改动，范围是整个仓库。
+pub(super) struct Staged {
+    /// 内容标记：页面提交时带回看到的那个，不一致说明暂存内容已经变了。
+    pub(super) revision: String,
+    /// 相对仓库根的路径。
+    names: Vec<String>,
+}
+
+pub(super) async fn stagedOf(root: &Path) -> Result<Staged, Fail> {
+    // `diff.relative` 会把工程目录之外的改动藏起来。
+    let args = [
+        "-c",
+        "diff.relative=false",
+        "diff",
+        "--cached",
+        "--raw",
+        "--no-abbrev",
+        "--no-renames",
+        "-z",
+    ];
+    let out = checked(runGit(root, &args, 8 * 1024 * 1024).await.map_err(runFail)?)?;
+    if out.truncated {
+        return Err(conflict("已暂存的文件过多，请在终端里提交"));
+    }
+    // 每个文件两段：`:旧模式 新模式 旧哈希 新哈希 状态` 与路径。
+    let names = out.stdout.split(|&b| b == 0).skip(1).step_by(2);
+    Ok(Staged {
+        revision: format!("{:x}", Sha256::digest(&out.stdout)),
+        names: names.map(|name| String::from_utf8_lossy(name).into_owned()).collect(),
+    })
+}
+
 /// 要放弃的文件的绝对路径。各级父目录都不能是链接，文件自身是链接时只动链接本身。
 fn targetOf(root: &Path, path: &str) -> Result<PathBuf, Fail> {
+    // 原来的目录换成了同名文件时，git 恢复里面的文件会先删掉它。Windows 把这种路径报成「不存在」，要逐级看。
+    let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
+    let mut dir = root.to_path_buf();
+    for part in parent.split('/').filter(|part| !part.is_empty()) {
+        dir.push(part);
+        match fsPath::lstat(&dir)? {
+            Some(meta) if meta.is_file() => {
+                return Err(conflict(format!(
+                    "「{path}」所在的文件夹现在是同名文件「{part}」，恢复会删掉它，请先移走或改名"
+                )));
+            }
+            Some(_) => {}
+            None => break,
+        }
+    }
     // 逐段拼接，Windows 回收站接口只认反斜杠。
     let mut target = root.to_path_buf();
     target.extend(path.split('/'));
@@ -168,21 +216,6 @@ async fn moveToTrash(target: &Path) -> bool {
             let mut command = tokio::process::Command::new("gio");
             command.args(["trash", "--"]);
             command
-    // 原来的目录换成了同名文件时，git 恢复里面的文件会先删掉它。Windows 把这种路径报成「不存在」，要逐级看。
-    let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
-    let mut dir = root.to_path_buf();
-    for part in parent.split('/').filter(|part| !part.is_empty()) {
-        dir.push(part);
-        match fsPath::lstat(&dir)? {
-            Some(meta) if meta.is_file() => {
-                return Err(conflict(format!(
-                    "「{path}」所在的文件夹现在是同名文件「{part}」，恢复会删掉它，请先移走或改名"
-                )));
-            }
-            Some(_) => {}
-            None => break,
-        }
-    }
         };
         // 路径是绝对路径，不会被当成选项。
         command
@@ -242,7 +275,7 @@ async fn discard(root: &Path, path: &str, seen: &str, lease: Option<&str>) -> Re
         return Err(changed(path));
     }
     if worktree != '?' {
-        // checkout-index 从暂存区取回单个文件，参数按字面当文件名，也不触发仓库钩子。
+        // checkout-index 从暂存区取回单个文件，参数按字面当文件名。
         writeGit(root, &["checkout-index", "-f", "-u", "--", path], None).await?;
         return Ok(Out::Data(json!({ "trashed": false })));
     }
@@ -253,7 +286,12 @@ async fn discard(root: &Path, path: &str, seen: &str, lease: Option<&str>) -> Re
     Ok(Out::Data(json!({ "trashed": trashed })))
 }
 
-async fn commit(root: &Path, message: &str, gate: Option<Arc<RemoteHub>>) -> Result<Out, Fail> {
+async fn commit(
+    root: &Path,
+    message: &str,
+    seen: &str,
+    gate: Option<Arc<RemoteHub>>,
+) -> Result<Out, Fail> {
     let probe = checked(
         runGit(root, &["rev-parse", "--show-prefix", "--show-toplevel"], 16 * 1024)
             .await
@@ -271,23 +309,24 @@ async fn commit(root: &Path, message: &str, gate: Option<Arc<RemoteHub>>) -> Res
             "远端同步来的改动里有可执行配置或 Agent 指令文件还没确认。提交会运行仓库钩子，请先在同步面板审阅这些改动",
         ));
     }
-    let staged = checked(
-        runGit(root, &["diff", "--cached", "--name-only", "--no-renames", "-z"], 2 * 1024 * 1024)
-            .await
-            .map_err(runFail)?,
-    )?;
-    let names = String::from_utf8_lossy(&staged.stdout);
-    let names: Vec<&str> = names.split('\0').filter(|name| !name.is_empty()).collect();
-    if names.is_empty() {
+    let staged = stagedOf(root).await?;
+    if staged.names.is_empty() {
         return Err(conflict("没有已暂存的改动"));
     }
     // 工程是仓库的子目录时，页面看不到外面的暂存内容，不能替用户一起提交。
-    let outside: Vec<&str> = names.iter().copied().filter(|name| !name.starts_with(prefix)).collect();
+    let outside: Vec<&String> = staged.names.iter().filter(|name| !name.starts_with(prefix)).collect();
     if let Some(first) = outside.first() {
         return Err(conflict(format!(
             "仓库里工程目录之外还有 {} 个已暂存的文件（如 {first}），这里看不到它们，请在终端里提交或取消暂存",
             outside.len()
         )));
+    }
+    if staged.revision != seen {
+        return Err(coded(
+            StatusCode::CONFLICT,
+            "已暂存的内容刚刚有变化，请核对后再提交",
+            "ESTALE",
+        ));
     }
     writeGit(root, &["commit", "--quiet", "-F", "-"], Some(message)).await?;
     let head = runGit(root, &["rev-parse", "--short", "HEAD"], 1024).await.ok();
@@ -310,7 +349,7 @@ pub(super) async fn handle(
     strictObject(
         &map,
         match op {
-            Op::Commit => &["directory", "message"][..],
+            Op::Commit => &["directory", "message", "revision"][..],
             Op::Discard => &["directory", "path", "revision"],
             Op::Unstage => &["directory", "path", "oldPath"],
             _ => &["directory", "path"],
@@ -327,7 +366,8 @@ pub(super) async fn handle(
     fsPath::assertLease(&root, lease)?;
     if op == Op::Commit {
         let message = trimmed(&map, "message", 1, 8192)?;
-        return commit(&root, message, control.harnessHubForGate()).await;
+        let seen = text(&map, "revision", 0, 256)?;
+        return commit(&root, message, seen, control.harnessHubForGate()).await;
     }
 
     let path = relative(&map, "path")?;

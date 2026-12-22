@@ -317,8 +317,8 @@
           nativeType="submit"
           :loading="committing"
           :disabled="acting || !commitMessage.trim()"
-          :title="`提交 ${stagedCount} 个已暂存的文件到 ${status?.branch || 'HEAD'}`">
-          提交 {{ stagedCount }}
+          :title="`提交 ${stagedCount}${status?.truncated ? '+' : ''} 个已暂存的文件到 ${status?.branch || 'HEAD'}`">
+          提交 {{ stagedCount }}{{ status?.truncated ? "+" : "" }}
         </actionButton>
       </div>
     </form>
@@ -925,7 +925,7 @@ async function commitStaged() {
   committing.value = true;
   commitError.value = "";
   try {
-    const { commit } = await commitGitStaged(dir, message, leaseClientId?.());
+    const { commit } = await commitGitStaged(dir, message, status.value?.stagedRevision ?? "", leaseClientId?.());
     commitDrafts.delete(dir);
     toast.success(commit ? `已提交 ${commit}` : "已提交");
   } catch (error) {
