@@ -6,6 +6,7 @@ import type {
   HarnessRemoteHost,
   HarnessRemoteHostState,
   HarnessRemoteTerminal,
+  HarnessRemoteTransferStatus,
 } from "@coda/contracts/harnessRemote";
 import { useHost } from "../host";
 import { agentName } from "./agentBadge";
@@ -31,7 +32,7 @@ const subRetryDelaysMs = [250, 750, 2000];
 const focusRequestMs = 3000;
 
 /** 单个终端的一次上传进度（`percent` 为 0–100）。 */
-export type UploadItem = { uploadId: string; name: string; percent: number; status: "running" | "done" | "failed"; error?: string };
+export type UploadItem = { uploadId: string; name: string; percent: number; status: HarnessRemoteTransferStatus; error?: string };
 /** 终端输出中检测到的本地端口，等待用户确认转发。 */
 export type PortHint = { hostId: string; port: number; text: string };
 
@@ -328,6 +329,10 @@ export function createRemoteSession() {
   }
 
   function applyUpload(event: Extract<HarnessRemoteEvent, { type: "upload.progress" }>) {
+    if (event.status === "cancelled") {
+      dismissUpload(event.terminalId, event.uploadId);
+      return;
+    }
     const percent = event.total > 0 ? Math.min(100, Math.round((event.sent / event.total) * 100)) : event.status === "done" ? 100 : 0;
     const item: UploadItem = { uploadId: event.uploadId, name: event.name, percent, status: event.status, error: event.error };
     const list = (uploads.value[event.terminalId] ?? []).filter(entry => entry.uploadId !== event.uploadId);

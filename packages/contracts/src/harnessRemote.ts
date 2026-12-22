@@ -586,6 +586,17 @@ export interface HarnessRemoteFileStage {
   bytes: number;
 }
 
+/** `files/cancel`：取消排队中或进行中的传输；已传完的文件保留，半成品清理，原请求以 `TRANSFER_CANCELLED` 结束。 */
+export interface HarnessRemoteFileCancelRequest {
+  /** 文件栏操作的 `opId`，或终端上传 `upload.progress` 的 `uploadId`（取消整次上传）。 */
+  opId: string;
+}
+
+export interface HarnessRemoteFileCancelResult {
+  /** 为假表示没有这项传输（已经结束）。 */
+  cancelled: boolean;
+}
+
 export interface HarnessRemoteFileMkdirRequest {
   path: string;
 }
@@ -653,13 +664,16 @@ export interface HarnessRemoteGitDiff {
   truncated: boolean;
 }
 
+/** 传输状态；`queued` 为同一主机前面还有传输，排队中。 */
+export type HarnessRemoteTransferStatus = "queued" | "running" | "done" | "failed" | "cancelled";
+
 export interface HarnessRemoteFileProgress {
   hostId: string;
   opId: string;
   name: string;
   done: number;
   total: number;
-  status: "running" | "done" | "failed";
+  status: HarnessRemoteTransferStatus;
   error?: string;
 }
 
@@ -1171,7 +1185,7 @@ export type HarnessRemoteEvent =
   /** 实时层：屏幕上会话记录里还没有的进行中内容；`live` 为空表示没有。 */
   | { type: "term.live"; terminalId: string; seq: number; live: HarnessConvLive | null }
   | { type: "term.portHint"; terminalId: string; hostId: string; port: number; text: string }
-  | { type: "upload.progress"; terminalId: string; uploadId: string; name: string; sent: number; total: number; status: "running" | "done" | "failed"; error?: string }
+  | { type: "upload.progress"; terminalId: string; uploadId: string; name: string; sent: number; total: number; status: HarnessRemoteTransferStatus; error?: string }
   | { type: "forward.state"; forward: HarnessRemoteForward }
   | { type: "forward.removed"; forwardId: string; hostId: string }
   | { type: "host.state"; state: HarnessRemoteHostState }
@@ -1367,6 +1381,7 @@ export type HarnessRemoteErrorCode =
   | "CC_SESSION_ALIVE"
   | "UPLOAD_TOO_LARGE"
   | "UPLOAD_FAILED"
+  | "TRANSFER_CANCELLED"
   | "FORWARD_FAILED"
   | "FORWARD_NOT_FOUND"
   | "CONTROL_RECLAIMED"

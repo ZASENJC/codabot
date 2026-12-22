@@ -2,6 +2,7 @@
 //! 远端写入只限 `<cacheRoot>/uploads/<key>/`（`keep` 模式例外：用户授权的 tmux 当前目录）。
 
 use super::api::{Event, Persistence, TerminalStatus, TerminalView, UploadRequest, UploadResult, UploadStatus, UploadedFile};
+use super::opCancel::{CancelSignal, isCancelled};
 use super::remoteShell::{shellQuote, tmuxBase, validUploadKey};
 use super::sftp::{self, Governor, Piece, SftpLink};
 use sha2::{Digest, Sha256};
@@ -38,6 +39,8 @@ pub(crate) struct FilesState {
     roots: Mutex<HashMap<String, (u64, String)>>,
     gates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     pub(super) tickers: Mutex<HashMap<String, JoinHandle<()>>>,
+    /// 可取消的传输：（主机，`opId` 或 `uploadId`）→ 取消信号，见 `opCancel.rs`。
+    pub(super) cancels: Mutex<HashMap<(String, String), CancelSignal>>,
 }
 
 impl FilesState {
@@ -47,6 +50,7 @@ impl FilesState {
             roots: Mutex::new(HashMap::new()),
             gates: Mutex::new(HashMap::new()),
             tickers: Mutex::new(HashMap::new()),
+            cancels: Mutex::new(HashMap::new()),
         }
     }
 
@@ -86,6 +90,7 @@ enum Source {
 }
 
 struct Item {
+    uploadId: String,
     /// 原始文件名（回传给前端）。
     name: String,
     /// 清洗后的远端文件名。
@@ -126,6 +131,10 @@ fn tooLarge(name: &str) -> RemoteError {
     RemoteError::new(413, Some("UPLOAD_TOO_LARGE"), format!("文件“{name}”超过单个文件 200 MiB 的上限"))
 }
 
+fn newUploadId() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
 /// 一次性校验并整理请求：本机路径须为普通文件，粘贴内容须为合法 base64。
 fn planItems(request: &UploadRequest) -> Result<Vec<Item>, RemoteError> {
     let mut items = Vec::new();
@@ -145,7 +154,7 @@ fn planItems(request: &UploadRequest) -> Result<Vec<Item>, RemoteError> {
         if meta.len() > maxFileBytes {
             return Err(tooLarge(&name));
         }
-        items.push(Item { clean: sanitizeName(&name), name, size: meta.len(), source: Source::Disk(local) });
+        items.push(Item { uploadId: newUploadId(), clean: sanitizeName(&name), name, size: meta.len(), source: Source::Disk(local) });
     }
     for blob in &request.blobs {
         let bytes = base64::engine::general_purpose::STANDARD.decode(blob.data.trim()).map_err(|_| RemoteError::bad("粘贴内容不是有效的 base64"))?;
@@ -153,7 +162,7 @@ fn planItems(request: &UploadRequest) -> Result<Vec<Item>, RemoteError> {
             return Err(tooLarge(&blob.name));
         }
         let name = if blob.name.trim().is_empty() { "pasted".to_owned() } else { blob.name.clone() };
-        items.push(Item { clean: sanitizeName(&name), name, size: bytes.len() as u64, source: Source::Mem(bytes) });
+        items.push(Item { uploadId: newUploadId(), clean: sanitizeName(&name), name, size: bytes.len() as u64, source: Source::Mem(bytes) });
     }
     if items.is_empty() {
         return Err(RemoteError::bad("没有可上传的文件"));
@@ -279,6 +288,11 @@ impl Progress<'_> {
             error,
         });
     }
+
+    fn fail(&mut self, error: &RemoteError) {
+        let status = if isCancelled(error) { UploadStatus::Cancelled } else { UploadStatus::Failed };
+        self.emit(0, status, Some(error.message.clone()));
+    }
 }
 
 impl RemoteHub {
@@ -309,7 +323,7 @@ impl RemoteHub {
         Ok(link)
     }
 
-    /// 上传文件到远端并把远端路径粘贴进终端（设计 §5.7）。
+    /// 上传文件到远端并把远端路径粘贴进终端（设计 §5.7）。取消其中任一文件即取消整次上传：其余不再传，路径不粘贴。
     pub async fn upload(&self, terminalId: &str, request: UploadRequest) -> Result<UploadResult, RemoteError> {
         let term = self.terminals.get(terminalId)?;
         let view = term.view();
@@ -330,15 +344,37 @@ impl RemoteHub {
             // 真人粘贴图片或拖入文件前先收回控制权，防止 SFTP 传输期间 Harness 继续写入。
             let _ = term.reclaim();
         }
-        let gate = self.files.gate(&view.hostId);
-        let _turn = gate.lock().await;
-        let target = self.prepareTarget(&view, keep, total).await?;
-        let files = self.sendAll(&target, items).await?;
+        let cancel = CancelSignal::default();
+        let _entries: Vec<_> = items.iter().map(|item| self.files.enroll(&view.hostId, &item.uploadId, &cancel)).collect();
+        let (_turn, target) = self.takeUploadTurn(&view, keep, total, &items[0], &cancel).await?;
+        let files = self.sendAll(&target, items, &cancel).await?;
+        cancel.check()?;
         if request_paste {
             let words: Vec<String> = files.iter().map(|f| pasteWord(&f.remotePath)).collect();
             term.pasteText(&words.join(" ")).await?;
         }
         Ok(UploadResult { files })
+    }
+
+    /// 排队取得传输闸门并备好落点；要等时用第一个文件代表整批显示「等待中」，没轮到就结束的也由它收尾。
+    async fn takeUploadTurn(&self, view: &TerminalView, keep: bool, need: u64, first: &Item, cancel: &CancelSignal) -> Result<(tokio::sync::OwnedMutexGuard<()>, Target), RemoteError> {
+        let mut waiting = Progress { hub: self, terminalId: &view.terminalId, uploadId: first.uploadId.clone(), name: &first.name, total: first.size, last: Instant::now() - progressInterval };
+        let mut queued = false;
+        let ready = async {
+            let turn = self.files.turn(&view.hostId, cancel, || {
+                queued = true;
+                waiting.emit(0, UploadStatus::Queued, None);
+            });
+            let turn = turn.await?;
+            Ok((turn, self.prepareTarget(view, keep, need).await?))
+        }
+        .await;
+        if let Err(error) = &ready
+            && queued
+        {
+            waiting.fail(error);
+        }
+        ready
     }
 
     /// 解析落点目录：普通上传建立 `uploads/<key>` 并按配额淘汰；`keep` 取 tmux 当前目录。
@@ -373,16 +409,18 @@ impl RemoteHub {
         Ok(dir.trim_end_matches('/').to_owned())
     }
 
-    async fn sendAll(&self, target: &Target, items: Vec<Item>) -> Result<Vec<UploadedFile>, RemoteError> {
+    async fn sendAll(&self, target: &Target, items: Vec<Item>, cancel: &CancelSignal) -> Result<Vec<UploadedFile>, RemoteError> {
         let link = self.sftpLink(&target.hostId).await?;
-        let mut governor = Governor::new(|| self.humanActive(&target.hostId));
+        let mut governor = Governor::new(|| self.humanActive(&target.hostId)).cancellable(cancel);
         let mut files = Vec::with_capacity(items.len());
         for item in items {
             let uploaded = self.sendOne(&link, target, item, &mut governor).await;
             match uploaded {
                 Ok(file) => files.push(file),
                 Err(error) => {
-                    self.files.dropLink(&target.hostId).await;
+                    if !isCancelled(&error) {
+                        self.files.dropLink(&target.hostId).await;
+                    }
                     return Err(error);
                 }
             }
@@ -392,17 +430,18 @@ impl RemoteHub {
 
     async fn sendOne<F: Fn() -> bool>(&self, link: &SftpLink, target: &Target, item: Item, governor: &mut Governor<F>) -> Result<UploadedFile, RemoteError> {
         let (name, size) = (item.name.clone(), item.size);
-        let mut progress = Progress { hub: self, terminalId: &target.terminalId, uploadId: uuid::Uuid::new_v4().simple().to_string(), name: &name, total: size, last: Instant::now() - progressInterval };
+        let mut progress = Progress { hub: self, terminalId: &target.terminalId, uploadId: item.uploadId.clone(), name: &name, total: size, last: Instant::now() - progressInterval };
         progress.emit(0, UploadStatus::Running, None);
         let result = self.transfer(link, target, item, governor, &mut progress).await;
         match &result {
             Ok(_) => progress.emit(size, UploadStatus::Done, None),
-            Err(error) => progress.emit(0, UploadStatus::Failed, Some(error.message.clone())),
+            Err(error) => progress.fail(error),
         }
         result
     }
 
     async fn transfer<F: Fn() -> bool>(&self, link: &SftpLink, target: &Target, item: Item, governor: &mut Governor<F>, progress: &mut Progress<'_>) -> Result<UploadedFile, RemoteError> {
+        governor.cancel().check()?;
         let temp = format!("{}/.{}.part", target.dir, &uuid::Uuid::new_v4().simple().to_string()[..12]);
         let mut pieces = spawnReader(item.source);
         let flags = OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE;

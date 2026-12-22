@@ -1136,6 +1136,20 @@ pub struct SyncHistoryResult {
     pub message: String,
 }
 
+/// `files/cancel`：取消一次传输，`opId` 为文件栏操作的 `opId` 或终端上传的 `uploadId`。
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FileCancelRequest {
+    pub opId: String,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileCancelResult {
+    /// 为假表示没有这项传输（已经结束）。
+    pub cancelled: bool,
+}
+
 /// 文件栏传输进度（`files.progress`）。
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]

@@ -72,8 +72,9 @@
       <div v-for="item in uploadList" :key="item.uploadId" class="stripItem" :data-status="item.status">
         <span class="stripText">
           {{ item.name }} ·
-          {{ item.status === "done" ? "已上传" : item.status === "failed" ? `上传失败${item.error ? `：${item.error}` : ""}` : `${item.percent}%` }}
+          {{ uploadState(item) }}
         </span>
+        <button v-if="(item.status === 'queued' || item.status === 'running') && !cancelling.has(item.uploadId)" type="button" class="stripButton" @click="cancelUpload(item.uploadId)">取消</button>
         <button v-if="item.status === 'failed'" type="button" class="stripButton" @click="session.dismissUpload(terminal.terminalId, item.uploadId)">关闭</button>
       </div>
     </div>
@@ -96,9 +97,9 @@ import { useHost } from "../host";
 import { createControlGate } from "./controlGate";
 import fileViewer from "./files/fileViewer.vue";
 import { requestFileReveal } from "./files/fileReveal";
-import { statRemoteFiles } from "./files/filesApi";
+import { cancelRemoteTransfer, statRemoteFiles } from "./files/filesApi";
 import { errorMessage, resizeTerminal, terminalHistory } from "./remoteApi";
-import { dismissedOpenedBars, useRemoteSession, type PortHint, type TerminalFeedEvent } from "./remoteSession";
+import { dismissedOpenedBars, useRemoteSession, type PortHint, type TerminalFeedEvent, type UploadItem } from "./remoteSession";
 import { decodeOsc52, isOnScreen } from "./terminalClipboard";
 import terminalFind from "./terminalFind.vue";
 import { isCopyKey, isFindKey, isMac, isPasteKey } from "./terminalKeys";
@@ -678,6 +679,27 @@ async function pasteImages(images: File[]) {
   }
   const message = await uploadBlobFiles(props.terminal.terminalId, images);
   if (message && !disposed) notice.value = message;
+}
+
+const cancelling = ref(new Set<string>());
+
+function uploadState(item: UploadItem) {
+  if (item.status === "done") return "已上传";
+  if (item.status === "failed") return `上传失败${item.error ? `：${item.error}` : ""}`;
+  if (cancelling.value.has(item.uploadId)) return "正在取消…";
+  return item.status === "queued" ? "等待中" : `${item.percent}%`;
+}
+
+// 取消整次上传：同一次粘贴或拖入的其余文件也不再传，路径不插入。
+async function cancelUpload(uploadId: string) {
+  cancelling.value.add(uploadId);
+  try {
+    const { cancelled } = await cancelRemoteTransfer(props.terminal.hostId, uploadId);
+    if (!cancelled) cancelling.value.delete(uploadId);
+  } catch (error) {
+    cancelling.value.delete(uploadId);
+    notice.value = errorMessage(error, "取消失败");
+  }
 }
 
 async function forwardHint(hint: PortHint) {

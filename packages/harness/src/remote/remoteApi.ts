@@ -158,6 +158,9 @@ export function errorCode(error: unknown) {
   return (error as Partial<HarnessRemoteRequestError> | null)?.code ?? "";
 }
 
+/** 传输由主人取消，不算出错。 */
+export const isTransferCancelled = (error: unknown) => errorCode(error) === "TRANSFER_CANCELLED";
+
 /** 出错的主机（目前只有 `HOST_KEY_CHANGED` 带：经跳板连接时可能是途经的一跳）。 */
 export function errorHostId(error: unknown) {
   return (error as Partial<HarnessRemoteRequestError> | null)?.hostId;

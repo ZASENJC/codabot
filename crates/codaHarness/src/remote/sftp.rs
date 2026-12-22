@@ -6,6 +6,7 @@
 
 use super::RemoteError;
 use super::connection::{AuxChannel, ConnectionPool};
+use super::opCancel::CancelSignal;
 use bytes::Bytes;
 use russh_sftp::client::Config;
 use russh_sftp::client::RawSftpSession;
@@ -102,11 +103,22 @@ pub(crate) struct Governor<F: Fn() -> bool> {
     foreground: F,
     current: usize,
     lastTick: Instant,
+    /// 读写期间据此中止。
+    cancel: CancelSignal,
 }
 
 impl<F: Fn() -> bool> Governor<F> {
     pub(crate) fn new(foreground: F) -> Self {
-        Self { foreground, current: inflightFull, lastTick: Instant::now() - governTick }
+        Self { foreground, current: inflightFull, lastTick: Instant::now() - governTick, cancel: CancelSignal::default() }
+    }
+
+    /// 传输期间响应该取消信号。
+    pub(crate) fn cancellable(self, cancel: &CancelSignal) -> Self {
+        Self { cancel: cancel.clone(), ..self }
+    }
+
+    pub(crate) fn cancel(&self) -> &CancelSignal {
+        &self.cancel
     }
 
     /// 当前允许的在途字节数（内部按 100 ms 节拍更新）。
@@ -153,7 +165,8 @@ pub(crate) async fn writeFile<F: Fn() -> bool>(
 ) -> Result<(String, u64), RemoteError> {
     let attrs = FileAttributes { permissions, ..FileAttributes::empty() };
     let handle = link.raw.open(path.to_owned(), flags, attrs).await.map_err(sftpFailed)?.handle;
-    let outcome = pump(link, &handle, pieces, governor, &mut onAcked).await;
+    let cancel = governor.cancel.clone();
+    let outcome = cancel.race(pump(link, &handle, pieces, governor, &mut onAcked)).await;
     let closed = link.raw.close(handle).await.map_err(sftpFailed);
     let end = outcome?;
     closed?;
@@ -244,6 +257,7 @@ fn readFailed(error: SftpError) -> RemoteError {
 async fn readLoop<F: Fn() -> bool>(link: &SftpLink, handle: &russh_sftp::protocol::SftpHandle, size: u64, governor: &mut Governor<F>, out: &mpsc::Sender<Bytes>, onRead: &mut impl FnMut(u64)) -> Result<u64, RemoteError> {
     let mut pending: VecDeque<ReadJob> = VecDeque::new();
     let (mut next, mut inflight, mut got, mut timeout) = (0u64, 0usize, 0u64, 0);
+    let cancel = governor.cancel.clone();
     while got < size {
         let limit = governor.limit();
         if timeoutFor(limit) != timeout {
@@ -260,7 +274,13 @@ async fn readLoop<F: Fn() -> bool>(link: &SftpLink, handle: &russh_sftp::protoco
         }
         let Some(job) = pending.pop_front() else { break };
         inflight -= job.len;
-        let reply = job.task.await.map_err(|_| readFailed(SftpError::Timeout))?;
+        let reply = match cancel.race(async { job.task.await.map_err(|_| readFailed(SftpError::Timeout)) }).await {
+            Ok(reply) => reply,
+            Err(error) => {
+                abortAll(&mut pending);
+                return Err(error);
+            }
+        };
         let data = match reply {
             Ok(data) if !data.data.is_empty() => data.data,
             Ok(_) => break,

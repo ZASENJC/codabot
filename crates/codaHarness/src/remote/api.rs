@@ -606,9 +606,12 @@ pub struct UploadResult {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum UploadStatus {
+    /// 同一主机前面还有传输，排队中。
+    Queued,
     Running,
     Done,
     Failed,
+    Cancelled,
 }
 
 /// 本机正向端口转发（只绑定 `127.0.0.1`）。

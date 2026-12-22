@@ -438,6 +438,7 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 - **上传**：经 SFTP 直传——拖入的文件从本机路径流式读取，粘贴的图片从内存上传，本机不生成临时副本。默认放到远端 `~/.cache/coda-harness/uploads/<terminalId>/<sha256 前 8 位>-<原文件名>`（文件名清洗后使用；目录 `0700`、文件 `0600`），单个文件上限 200 MiB、单终端配额 1 GiB（可调，超出按最久未用淘汰）；大文件上传按 §6.12 调优并发并受前台优先约束。上传目录在项目目录之外，不会被同步或提交。
 - **放进当前目录**：按住 Option / Alt 拖入时改为上传到终端当前所在目录（tmux 取 `#{pane_current_path}`），作为正式文件长期保留、不参与自动清理，重名时弹窗确认。
 - **插入**：以 bracketed paste 把远端绝对路径粘贴进输入框（含空格时加引号）；图片在 `claudeCode` 适配器下等待输入框出现编号更大的 `[Image #n]` 确认，在 `agy` 适配器下等待输入框上方出现更大的 `N media attached` 确认，未确认则保留文字路径并提示。
+- **排队与取消**：与文件栏共用传输闸门（§6.9），排队时提示条显示「等待中」。提示条上的「取消」取消整次上传：同一次粘贴或拖入的其余文件不再传，远端路径不插入，写了一半的临时文件删除，已传完的留在上传目录按下条清理（放进当前目录的保留）。
 - **自动清理**（仅上传目录，无需用户操作）：
   1. **已读入会话即删**：适配器能确认 CLI 已把内容读入会话时立即删除。`claudeCode` 的图片以「含该图片的消息出现在会话记录」为准（Magpie 以此为前提删除，实施时按 CLI 版本实测确认）；非图片文件由 CLI 按路径按需读取，无法确认，转入第 2 级。
   2. **会话结束即删**：终端「彻底结束」、普通终端退出或 tmux 会话结束时删除整个 `uploads/<terminalId>/`。tmux 模式由受管 server 的 `session-closed` 钩子在远端执行清扫，不依赖本机在线或 Coda 进程存活；普通终端以包装 shell 的 `EXIT` / `HUP` trap 删除，本机在通道关闭时再补发一次删除。
@@ -533,6 +534,7 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 - **「远端文件」Tab**（H2a）：基于同一连接的 SFTP 子系统，浏览整台 VPS 任意路径，预览文本与图片，并可对任意目录右键「同步此目录到本地工作区」。远程终端里点开的目录、查看框的「在远端文件中显示」会切到本标签进入该目录并选中文件（§4.5）。
 - **拖进**：从访达 / 资源管理器拖到文件栏某个目录即上传到该目录（经宿主转发的系统拖放事件取得本机路径），重名时确认。
 - **拖出**：网页界面无法直接把远端文件交给系统。按下拖动时先把选中项下载到本机拖拽缓存 `<data>/harness/dragCache/`（显示进度），完成后由宿主发起系统原生文件拖拽（桌面外壳经 `drag` crate 发起，macOS 与 Windows 均支持，Linux 沿用「不支持」；宿主 `startFileDrag` 对应路由 `POST /stages/drag`）；合计超过 50 MiB 时改为「下载到…」。拖拽结束（放下或取消）后删除缓存，应用启动时清扫超过 1 小时的残留。交互细节实施时在双平台实测校准。
+- **排队、取消与重试**：同一台主机的上传、下载、拖出暂存与终端上传共用一把传输闸门，逐个进行。文件栏在前端按主机排队，轮到才发请求（等待中的请求若都发出去会占满 WebView 对本机的 6 条并发连接）；被终端上传等挡住时由后端在 `files.progress` / `upload.progress` 里报 `queued`，界面都显示「等待中」。取消经 `POST /hosts/:hostId/files/cancel`（正文 `opId`：文件栏操作的 `opId`，或终端上传的 `uploadId`；已结束时返回 `cancelled: false`），与其他远程路由一样只限本机。取消只置信号，由传输自己停下：关闭句柄，删除写了一半的临时文件（远端或本机的 `.<随机>.part`）、本次新建而仍为空的目录与整个拖出暂存，已传完的文件保留，原请求以 409 `TRANSFER_CANCELLED` 结束，期间界面显示「正在取消…」。上传与下载失败时可「重试」，沿用原主机、目录与路径；首次已传完的文件会按同名项再问是否覆盖。限制：取消时连接恰好已断，远端临时文件无法删除。
 - **不做 OS 级挂盘**：整台服务器的浏览只在文件栏内进行；不采用网络文件系统、WinFsp、macFUSE 或系统云盘框架（`H-D5`）。
 
 ### 6.10 可选会话级远端助手（`H-D16`，H2b）
@@ -675,7 +677,7 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 - **终端**：
   - `GET/POST /api/harness/remote/terminals`（`launch: "shell" | "claudeCode" | "codex" | "agy"`、`persistence: "tmux" | "plain"`、`attachSession?`，续接与启动参数 `resumeSession?`、`model?`、`effort?` 见 [`harnessTermViewDesign.md`](./harnessTermViewDesign.md)）、`DELETE .../terminals/:terminalId`（`mode: "detach" | "kill"`）
   - `POST .../terminals/:terminalId/{input,resize,reclaim,files}`（`reclaim` 真人收回控制权，`files` 上传文件并粘贴路径，`keep: true` 放入终端当前目录）、`GET .../terminals/:terminalId/history`
-- **SFTP 与端口转发**：`POST .../hosts/:hostId/files/{list,preview,stat,upload,download,stage,mkdir,delete}`（路径一律放在 JSON 正文里；`stage` 下载到本机拖拽缓存供拖出，`stat` 批量查询路径类型供终端文件路径链接，§4.5）、`POST .../stages/drag`（经桌面外壳发起原生拖拽，拖拽结束才返回）、`DELETE .../stages/:stageId`；`GET/POST .../hosts/:hostId/forwards`（仅 `-L` 本机回环）、`DELETE .../forwards/:forwardId`、`GET .../hosts/:hostId/ports`（只读发现远端监听端口）
+- **SFTP 与端口转发**：`POST .../hosts/:hostId/files/{list,preview,stat,upload,download,stage,cancel,mkdir,delete}`（路径一律放在 JSON 正文里；`stage` 下载到本机拖拽缓存供拖出，`cancel` 取消传输（§6.9），`stat` 批量查询路径类型供终端文件路径链接，§4.5）、`POST .../stages/drag`（经桌面外壳发起原生拖拽，拖拽结束才返回）、`DELETE .../stages/:stageId`；`GET/POST .../hosts/:hostId/forwards`（仅 `-L` 本机回环）、`DELETE .../forwards/:forwardId`、`GET .../hosts/:hostId/ports`（只读发现远端监听端口）
 - **远端 Git 审阅**：`POST .../hosts/:hostId/git/{status,diff}`（只读，H3）
 - **镜像同步**：`GET/POST .../sync/bindings`、`POST .../sync/preflight`、`GET/PATCH/DELETE .../sync/bindings/:bindingId`、`POST .../sync/bindings/:bindingId/{pause,resume,handoff,resolvePause,resolveConflict,approveReview,restore,diff,conflictOrigins}`、`GET .../sync/bindings/:bindingId/{conflicts,trash,pending}`、`POST .../sync/bindings/:bindingId/historyPull`（`git bundle` 回流）、`GET .../sync/bindings/:bindingId/worktrees` 与 `POST .../sync/bindings/:bindingId/{switchWorktree,dismissWorktrees}`（工作树跟随，§6.1）、`POST .../sync/bindings/:bindingId/{worktreeProject,archive}`（工作树工程的新建与归档，§3.4）
 - **远程工具包**：`GET .../toolkit/approvals`、`POST .../toolkit/approvals/:approvalId`（外部授权收件箱）、`GET/POST .../toolkit/grants`、`DELETE .../toolkit/grants/:grantId`（对外 MCP 授权管理），见 [`harnessRemoteToolkitDesign.md`](./harnessRemoteToolkitDesign.md) §4、§5
