@@ -33,6 +33,9 @@
         :text="selectionMenuState.text"
         :title="terminal.title"
         :hostAlias="hostAlias"
+        :canSendCtrlV="!isMac"
+        @paste="pasteFromMenu"
+        @sendCtrlV="sendCtrlV"
         @close="selectionMenuState = null" />
     </Teleport>
     <div v-if="linkTip" class="linkTip" :style="{ left: `${linkTip.x}px`, top: `${linkTip.y}px` }" aria-hidden="true">{{ linkTip.text }}</div>
@@ -78,6 +81,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebglAddon } from "@xterm/addon-webgl";
 import "@xterm/xterm/css/xterm.css";
+import { appShortcutFromEvent } from "@coda/contracts/appShortcuts";
 import type { HarnessRemoteTerminal } from "@coda/contracts/harnessRemote";
 import { useHost } from "../host";
 import { createControlGate } from "./controlGate";
@@ -117,11 +121,11 @@ const uploadList = computed(() => session.uploads.value[props.terminal.terminalI
 const isTmux = () => props.terminal.persistence === "tmux";
 const inputBlocked = () => props.terminal.status === "ended" || props.terminal.status === "reconnecting";
 const resizeDebounceMs = 120;
-// 选中文字后的右键菜单（发到 Harness 对话 / 复制）。
+// 右键菜单：选中文字时可发到 Harness 对话、复制；任何时候都能粘贴。
 const selectionMenuState = ref<{ x: number; y: number; text: string } | null>(null);
 const hostAlias = computed(() => session.hosts.value.find(item => item.hostId === props.terminal.hostId)?.alias ?? "远端主机");
 const menuWidth = 170;
-const menuHeight = 72;
+const menuItemHeight = 42;
 
 // 输出里的链接（网址与文件路径）：悬停提示与点开后的查看框。
 const viewing = ref<PathTarget | null>(null);
@@ -166,13 +170,41 @@ const wheelKeys = new Set(["\x1b[A", "\x1b[B", "\x1bOA", "\x1bOB", "\x1b[5~", "\
 
 function onContextMenu(event: MouseEvent) {
   const text = term?.getSelection() ?? "";
-  if (!text.trim()) return;
   event.preventDefault();
+  const items = (text.trim() ? 2 : 0) + (isMac ? 1 : 2);
   selectionMenuState.value = {
     x: Math.min(event.clientX, window.innerWidth - menuWidth),
-    y: Math.min(event.clientY, window.innerHeight - menuHeight),
+    y: Math.min(event.clientY, window.innerHeight - items * menuItemHeight),
     text,
   };
+}
+
+// 点菜单时 WebView 不会给粘贴事件，文字经宿主剪贴板读取；宿主读不到图片，图片仍用粘贴键。
+async function pasteFromMenu() {
+  closeSelectionMenu();
+  term?.focus();
+  const key = isMac ? "⌘V" : "Ctrl+V";
+  let text: string;
+  try {
+    text = await (remote.readClipboard ? remote.readClipboard() : navigator.clipboard.readText());
+  } catch {
+    toast.error(`读取剪贴板失败，请按 ${key} 粘贴`);
+    return;
+  }
+  if (!text) {
+    toast.info(`剪贴板里没有文字，图片请按 ${key} 粘贴`);
+    return;
+  }
+  if (disposed) return;
+  pasting = true;
+  term?.paste(text);
+  pasting = false;
+}
+
+function sendCtrlV() {
+  closeSelectionMenu();
+  term?.focus();
+  routeInput("\x16", "utf8");
 }
 
 function closeSelectionMenu() {
@@ -216,6 +248,10 @@ function handleFontKey(event: KeyboardEvent) {
   else zoomTerminalFont(step === "in" ? 1 : -1);
   return true;
 }
+
+// Windows / Linux 上 Ctrl+V 是粘贴：不交给 xterm（它会发出 0x16），由 WebView 照常触发粘贴事件，文字与图片都走 `onPaste`。
+// macOS 用 ⌘V 粘贴，Ctrl+V 照常发往远端。Windows / Linux 上要发按键本身用右键菜单「发送 Ctrl+V」。
+const isPasteKey = (event: KeyboardEvent) => !isMac && appShortcutFromEvent(event) === "Ctrl+KeyV";
 
 function handleCopyKey(event: KeyboardEvent) {
   if (!copyKey(event)) return false;
@@ -581,6 +617,7 @@ function bindInput(created: Terminal) {
     const pass = imeText?.onKey(event) ?? true;
     if (handleFontKey(event)) return false;
     if (handleCopyKey(event)) return false;
+    if (isPasteKey(event)) return false;
     // 应用快捷键（如 Ctrl+Tab 切换会话、Ctrl+` 终端面板）交给宿主，不发往远端；不带其他修饰键的 Ctrl+字母等控制字符宿主不认领，照常进终端。
     return event.type === "keydown" && isAppShortcut?.(event) ? false : pass;
   });
@@ -599,12 +636,21 @@ function bindInput(created: Terminal) {
 }
 
 // 粘贴内容含图片时先经收回闸门收回控制权，再上传到远端并插入路径；纯文本粘贴保持原样交给 xterm。
+// Windows / Linux 上从表格等复制会同时带文字与截图，有文字就按文字粘贴。
 function onPaste(event: ClipboardEvent) {
+  const text = event.clipboardData?.getData("text/plain");
   const images = Array.from(event.clipboardData?.files ?? []).filter(file => file.type.startsWith("image/"));
-  if (images.length && !inputBlocked()) {
+  if (images.length && (isMac || !text) && !inputBlocked()) {
     event.preventDefault();
     event.stopPropagation();
     void pasteImages(images);
+    return;
+  }
+  // 没有可粘贴的内容：不交给 xterm，否则会向远端发出一对空的粘贴标记。
+  if (!text && !images.length) {
+    event.preventDefault();
+    event.stopPropagation();
+    toast.info("剪贴板里没有可粘贴的文字或图片");
     return;
   }
   pasting = true;

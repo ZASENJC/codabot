@@ -1,7 +1,11 @@
 <template>
   <div class="selectionMenu" role="menu" :style="{ left: `${x}px`, top: `${y}px` }" @pointerdown.stop>
-    <button type="button" role="menuitem" class="menuItem" @click="sendToHarness">发到 Harness 对话</button>
-    <button type="button" role="menuitem" class="menuItem" @click="copy">复制</button>
+    <template v-if="text.trim()">
+      <button type="button" role="menuitem" class="menuItem" @click="sendToHarness">发到 Harness 对话</button>
+      <button type="button" role="menuitem" class="menuItem" @click="copy">复制</button>
+    </template>
+    <button type="button" role="menuitem" class="menuItem" @click="emit('paste')">粘贴</button>
+    <button v-if="canSendCtrlV" type="button" role="menuitem" class="menuItem" title="把 Ctrl+V 按键本身发给远端程序，如 vim 的列选" @click="emit('sendCtrlV')">发送 Ctrl+V</button>
   </div>
 </template>
 
@@ -9,8 +13,9 @@
 import { useHost } from "../../host";
 import { useSyncStore } from "./syncStore";
 
-const props = defineProps<{ x: number; y: number; text: string; title: string; hostAlias: string }>();
-const emit = defineEmits<{ close: [] }>();
+// text：右键时选中的文字，没有选中为空，只显示粘贴类操作。canSendCtrlV：Windows / Linux 上 Ctrl+V 用于粘贴，这里保留发送按键本身的入口。
+const props = defineProps<{ x: number; y: number; text: string; title: string; hostAlias: string; canSendCtrlV: boolean }>();
+const emit = defineEmits<{ close: []; paste: []; sendCtrlV: [] }>();
 
 const { toast } = useHost();
 const store = useSyncStore();
