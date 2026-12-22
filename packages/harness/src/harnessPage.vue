@@ -612,7 +612,8 @@
                 @toggleSwap="toggleCenterRightSwap"
                 @toggleMaximize="toggleInspectorMaximize"
                 @toggleChatDrawer="maximizedChatOpen = !maximizedChatOpen"
-                @gitSummary="onGitSummary" />
+                @gitSummary="onGitSummary"
+                @quote="onInspectorQuote" />
             </Teleport>
           </div>
         </div>
@@ -1075,6 +1076,14 @@ async function onQuoteReply(quote: HarnessQuoteItem, done?: (accepted: boolean) 
   } finally {
     done?.(accepted);
   }
+}
+
+// 「变更」页引用代码：对话此刻被右栏盖住时提示一句，否则输入框里直接可见。
+function onInspectorQuote(quote: HarnessQuoteItem, done?: (accepted: boolean) => void) {
+  return onQuoteReply(quote, accepted => {
+    if (accepted && (effectiveNarrow.value || centerDockHidden.value)) toast.success("已加到对话输入框");
+    done?.(accepted);
+  });
 }
 const codaLogo = "/logoMark.svg";
 const kernelSwitchRef = ref<HTMLElement>();

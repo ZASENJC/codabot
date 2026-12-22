@@ -191,7 +191,7 @@
           <div v-else-if="!displayItems.length" class="diffNotice">
             <span>{{ emptyDiffNotice }}</span>
           </div>
-          <div v-else ref="diffScrollRef" class="diffScroll" tabindex="0" :aria-label="`${selectedEntry.path} 代码变更`">
+          <div v-else ref="diffScrollRef" class="diffScroll" data-harness-quote-root tabindex="0" :aria-label="`${selectedEntry.path} 代码变更`">
             <template v-for="item in displayItems" :key="item.key">
               <div v-if="item.kind === 'gap'" class="diffGapRow">
                 <div class="diffGapGroup">
@@ -286,6 +286,13 @@
         </aside>
       </template>
     </div>
+
+    <selectionQuoteMenu
+      :root="diffScrollRef"
+      :active="active !== false && !isGuidePreview"
+      :contextKey="`${selectedPath}\0${scope}`"
+      :describe="describeSelection"
+      @quote="(item, done) => emit('quote', item, done)" />
   </section>
 </template>
 
@@ -314,7 +321,8 @@ import {
   type GitDiffScope,
   type GitStatusPayload,
 } from "../gitApi";
-import { useHost } from "../host";
+import { useHost, type HarnessQuoteItem } from "../host";
+import selectionQuoteMenu from "../rows/selectionQuoteMenu.vue";
 import gitBranchPicker from "./gitBranchPicker.vue";
 import gitChangedList from "./gitChangedList.vue";
 import { useDirDock } from "./useDirDock";
@@ -404,6 +412,7 @@ const emit = defineEmits<{
   openFile: [path: string];
   statusSummary: [summary: GitSummary];
   branchSwitched: [branch: string];
+  quote: [item: HarnessQuoteItem, done?: (accepted: boolean) => void];
 }>();
 
 const gitContentRef = ref<HTMLElement>();
@@ -565,6 +574,34 @@ const displayItems = computed<DisplayDiffItem[]>(() => {
   pushGap(diffGaps.value.get("bottom"));
   return items;
 });
+
+// 选中的代码按整行引用：首行是路径与行号，含增删时保留 +/- 标记。
+function describeSelection(range: Range) {
+  const entry = selectedEntry.value;
+  const box = diffScrollRef.value;
+  if (!entry || !box) return;
+  const rows = displayItems.value.flatMap((item, index) => {
+    const text = box.children[index]?.querySelector(".lineText");
+    if (item.kind !== "code" || !text || !range.intersectsNode(text)) return [];
+    // 选到下一行开头时那一行没有选中内容，不算在内。
+    const clipped = document.createRange();
+    clipped.selectNodeContents(text);
+    if (range.compareBoundaryPoints(Range.START_TO_START, clipped) > 0) clipped.setStart(range.startContainer, range.startOffset);
+    if (range.compareBoundaryPoints(Range.END_TO_END, clipped) < 0) clipped.setEnd(range.endContainer, range.endOffset);
+    return clipped.toString() ? [item.row] : [];
+  });
+  if (!rows.length) return;
+  const kept = rows.filter(row => row.kind !== "del");
+  const numbers = (kept.length ? kept.map(row => row.newLine) : rows.map(row => row.oldLine)).filter(line => line !== undefined);
+  const lines = numbers.length > 1 ? `${numbers[0]}-${numbers.at(-1)}` : `${numbers[0]}`;
+  const path = kept.length ? entry.path : entry.oldPath ?? entry.path;
+  const marked = rows.some(row => row.kind !== "context");
+  const code = rows.map(row => (marked ? { add: "+", del: "-", context: " " }[row.kind] : "") + rowText(row));
+  return {
+    text: [`${path}:${lines}${kept.length ? "" : "（已删除，旧文件行号）"}`, ...code].join("\n"),
+    source: `引用自变更 ${splitFilePath(path).name}:${lines}`,
+  };
+}
 
 const rowText = (row: DiffCodeRow) => row.segments.map(seg => seg.text).join("");
 

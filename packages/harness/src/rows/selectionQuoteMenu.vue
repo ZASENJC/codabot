@@ -50,7 +50,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowR
 import { IconMessageCirclePlus } from "@tabler/icons-vue";
 import type { HarnessQuoteItem } from "../host";
 import { insertTextareaText } from "./composerExpand";
-import { createQuoteItem, extractRangeQuoteText, quoteSkipContainerSelector } from "./quoteReply";
+import { createQuoteItem, extractRangeQuoteText, normalizeQuoteText, quoteSkipContainerSelector } from "./quoteReply";
 
 // 监听 Harness 中栏会话区域（含内置 codacli、本机 ACP 与远程 TUI）的文本选区，
 // 直接在选中位置浮现内联引用回复气泡，供用户输入一一对应回复并添加到输入框引用列表。
@@ -58,6 +58,8 @@ const props = defineProps<{
   root?: HTMLElement;
   active?: boolean;
   contextKey?: string;
+  /** 自定义摘录（「变更」页按整行取代码并带路径与行号），返回空则不弹出。缺省取选中的文字。 */
+  describe?: (range: Range) => { text: string; source: string } | undefined;
 }>();
 
 const emit = defineEmits<{
@@ -169,7 +171,9 @@ function readSelection(): ActiveSelection | null {
   if (!startRoot || startRoot !== endRoot || !root.contains(startRoot) || !startRoot.getClientRects().length) return null;
   if (elementOf(range.commonAncestorContainer)?.closest(skipSelector)) return null;
 
-  const { text, truncated } = extractRangeQuoteText(range);
+  const described = props.describe?.(range);
+  if (props.describe && !described) return null;
+  const { text, truncated } = described ? normalizeQuoteText(described.text) : extractRangeQuoteText(range);
   if (!text) return null;
 
   const scrollBox = startRoot.closest<HTMLElement>(".messageList, .acpScroll, .ccScroll") ?? startRoot;
@@ -181,7 +185,7 @@ function readSelection(): ActiveSelection | null {
     scrollBox,
     innerScrollBox,
     range: range.cloneRange(),
-    item: createQuoteItem(text, inferSourceLabel(range), truncated, undefined, inferSourceMessageId(range)),
+    item: createQuoteItem(text, described?.source ?? inferSourceLabel(range), truncated, undefined, inferSourceMessageId(range)),
   };
 }
 
@@ -252,12 +256,13 @@ function schedulePlace() {
 }
 
 function hide() {
+  // 中栏与「变更」页各有一个气泡，没在显示的不能清掉另一个的选区标记。
+  if (current.value) setAnchorHighlight(null);
   current.value = null;
   replyText.value = "";
   editing.value = false;
   interacting = false;
   committing = false;
-  setAnchorHighlight(null);
   if (placeFrame !== null) {
     cancelAnimationFrame(placeFrame);
     placeFrame = null;

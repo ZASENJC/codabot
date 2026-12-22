@@ -80,7 +80,8 @@
         :beforeCheckout="beforeCheckout"
         @openFile="onOpenFileFromGit"
         @statusSummary="onGitStatusSummary"
-        @branchSwitched="fileRef?.refreshAfterTurn()" />
+        @branchSwitched="fileRef?.refreshAfterTurn()"
+        @quote="(item, done) => emit('quote', item, done)" />
       <div v-show="activeTab === 'memory'" class="memoryInspectorPane">
         <component
           :is="memoryPanel"
@@ -126,7 +127,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch, type Component } from "vue";
 import { IconBrain, IconBrowser, IconFileCode, IconGitCompare, IconX } from "@tabler/icons-vue";
-import { useHost } from "../host";
+import { useHost, type HarnessQuoteItem } from "../host";
 import { fileRevealRequest } from "../remote/files/fileReveal";
 import remotePanel from "../remote/remotePanel.vue";
 import type { RemotePanelView } from "../remote/remoteSession";
@@ -187,6 +188,7 @@ const emit = defineEmits<{
   toggleMaximize: [];
   toggleChatDrawer: [];
   gitSummary: [summary: GitSummary];
+  quote: [item: HarnessQuoteItem, done?: (accepted: boolean) => void];
 }>();
 
 const remoteFace = computed(() => !props.isGuidePreview && (props.activeTab === "remote" || props.activeTab === "remoteFiles"));
