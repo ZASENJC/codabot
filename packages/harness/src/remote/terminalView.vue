@@ -22,7 +22,7 @@
         class="terminalScreen"
         :class="{ isScrolling: terminalScrolling }"
         :aria-label="`远程终端 ${terminal.title}`"
-        @contextmenu="openMenu($event, term?.getSelection() ?? '')" />
+        @contextmenu="openMenu($event, term?.getSelection() || pressedText)" />
       <terminalFind
         v-if="finding"
         ref="findRef"
@@ -179,8 +179,12 @@ const wheelWindowMs = 120;
 let lastWheelAt = 0;
 const wheelKeys = new Set(["\x1b[A", "\x1b[B", "\x1bOA", "\x1bOB", "\x1b[5~", "\x1b[6~"]);
 
+// 右键按下时选中的文字：查找开着时右键会让焦点回到终端、命中处随之取消选中，菜单仍要能复制它。
+let pressedText = "";
+
 function openMenu(event: MouseEvent, text: string) {
   event.preventDefault();
+  pressedText = "";
   const items = (text.trim() ? 2 : 0) + (isMac ? 1 : 2);
   selectionMenuState.value = {
     x: Math.min(event.clientX, window.innerWidth - menuWidth),
@@ -209,8 +213,14 @@ async function pasteFromMenu() {
 }
 
 function pasteText(text: string) {
+  const clean = cleanPaste(text);
+  // 没有可粘贴的内容时不向远端发出一对空的粘贴标记。
+  if (!clean) {
+    toast.info("剪贴板里没有可粘贴的文字或图片");
+    return;
+  }
   pasting = true;
-  term?.paste(cleanPaste(text));
+  term?.paste(clean);
   pasting = false;
 }
 
@@ -623,8 +633,13 @@ function createTerminal(element: HTMLElement) {
   });
   // 注册在链接拦截之后：被拦下的 Ctrl / ⌘ 点击已 preventDefault，不算作放行远端打开请求与剪贴板写入的手势
   element.addEventListener("mousedown", event => {
-    // 右键用来开菜单，不再同时上报给接管鼠标的远端程序。
-    if (event.button === 2) event.stopPropagation();
+    // 右键（macOS 含 Control 加单击）用来开菜单，不再同时上报给接管鼠标的远端程序；保住焦点，免得远端收到失焦又聚焦。
+    if (event.button === 2 || isMac && event.button === 0 && event.ctrlKey) {
+      pressedText = created.getSelection();
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     if (event.button !== 0 || event.defaultPrevented) return;
     lastGesture = Date.now();
     notePress(created, event);
@@ -681,9 +696,7 @@ function onPaste(event: ClipboardEvent) {
   const images = Array.from(event.clipboardData?.files ?? []).filter(file => file.type.startsWith("image/"));
   if (images.length && (isMac || !text)) {
     if (!inputBlocked()) void pasteImages(images);
-  } else if (text) pasteText(text);
-  // 没有可粘贴的内容时不向远端发出一对空的粘贴标记。
-  else toast.info("剪贴板里没有可粘贴的文字或图片");
+  } else pasteText(text ?? "");
 }
 
 async function pasteImages(images: File[]) {
