@@ -102,7 +102,7 @@ Bot 专属目录的生成与校验共用 `botIdentity.rs`，保留旧文件名�
 
 `request::ConnectorTurn` 只承载已核对的连接器会话标识，`delegation::background` 保留旧导出。设备访问级别、主人身份和来源审查仍在入口与回合策略中判定。
 
-工程清单绑定由 `model/project.rs` 统一解析。回合和本机模型桥都按原目录句柄读取最新 `.coda.json` 并执行现有清单契约。
+工程清单绑定由 `model/project.rs` 统一解析。回合和本机模型桥都按原目录句柄读取最新 `.coda.json` 并执行现有清单契约；没有清单的普通文件夹按不在工程内处理，回合在开始时判定一次，模型桥每次请求重新判定。
 
 科研工具直接使用页面控制和当前请求提供的目录解析器。`registry::tools::ResolveDirectory` 保留兼容导出。
 
