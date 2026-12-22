@@ -18,10 +18,11 @@
           v-else-if="isDsh && status && (!status.available || store.versionBlocked.value)"
           :store="store"
           @switchToCoda="emit('switchToCoda')" />
-        <div v-else-if="status && !status.available" class="acpSetup">
-          <strong>无法运行 {{ binaryName }}，请检查安装路径</strong>
-          <p v-if="status.error" class="acpCardDesc">{{ status.error }}</p>
-          <div class="acpPathRow">
+        <!-- 没装 / 路径不可用，或装了但启动、握手、状态检测失败 -->
+        <div v-else-if="(status && !status.available) || store.startError.value" class="acpSetup" role="region" :aria-label="setupTitle">
+          <strong>{{ setupTitle }}</strong>
+          <p v-if="setupReason" class="acpCardDesc acpSetupReason">{{ setupReason }}</p>
+          <div v-if="status && (!status.available || status.configuredPath)" class="acpPathRow">
             <textInput
               v-model="pathDraft"
               size="small"
@@ -33,7 +34,9 @@
             </actionButton>
           </div>
           <div class="acpCardActions">
-            <actionButton size="small" :disabled="store.loadingStatus.value" @click="store.refreshStatus(true)">重新检测</actionButton>
+            <actionButton size="small" :disabled="store.loadingStatus.value" @click="retryStart">
+              {{ store.loadingStatus.value ? "正在检测…" : "重新检测" }}
+            </actionButton>
             <actionButton size="small" @click="emit('switchToCoda')">切回 Coda</actionButton>
           </div>
         </div>
@@ -1032,9 +1035,23 @@ const binaryName = computed(() => props.store.vendor);
 const features = computed(() => props.store.features.value);
 const needsLogin = computed(() => features.value.auth && status.value?.authState === "authRequired");
 const needsSetup = computed(() => {
+  if (props.store.startError.value) return true;
   if (!status.value) return props.store.loadingStatus.value;
   return !status.value.available || (isDsh.value && props.store.versionBlocked.value) || needsLogin.value;
 });
+const setupTitle = computed(() => status.value && !status.value.available
+  ? `无法运行 ${binaryName.value}，请检查安装路径`
+  : `无法连接 ${vendorLabel.value}`);
+const setupReason = computed(() => (status.value && !status.value.available ? status.value.error : props.store.startError.value) ?? "");
+
+async function retryStart() {
+  await props.store.refreshStatus(true);
+  await nextTick();
+  // 登录状态由未知变为已登录时页面会补建草稿；dsh / codex 的登录状态可能一直没变，在这里补上。
+  if (!isReady.value || status.value?.authState !== "authenticated" || !props.directory) return;
+  if (props.store.activeSessionId.value || props.store.loadingSession.value) return;
+  await props.store.createSession(props.directory);
+}
 // 不支持回合内追加输入（`dsh`）：回合进行中发的消息先排队，回合结束后自动发出。
 const steeringQueued = computed(() => !features.value.steering);
 // 回合进行中，或回合已结束但 agy 还有后台命令在跑、自己在接着输出。
@@ -1059,6 +1076,7 @@ async function onForkMessage(msg: RowMessage) {
 const liveTps = computed(() => (busy.value ? props.store.liveTps(session.value?.sessionId) : null));
 const isReady = computed(() => Boolean(
   status.value?.available
+  && !props.store.startError.value
   && !(features.value.auth && status.value.authState === "authRequired")
   && !props.store.versionBlocked.value,
 ));
@@ -2308,6 +2326,13 @@ defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom });
       font-family: var(--uiFontMono);
       font-size: 12px;
     }
+  }
+
+  // 进程的报错可能有多行、很长。
+  .acpSetupReason {
+    max-height: 200px;
+    overflow-y: auto;
+    white-space: pre-wrap;
   }
 
   .acpPathRow {

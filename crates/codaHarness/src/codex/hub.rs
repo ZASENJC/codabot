@@ -804,6 +804,12 @@ impl CodexHub {
             return self.buildStatus(self.hasAnyAlive());
         }
         let (_, native) = tokio::join!(self.refreshCodaCatalog(""), self.refreshNative(None));
+        // 启动或握手没成功时把原因写进状态，界面据此提示（探测成功会先清掉旧错误）。
+        if let Err(err) = &native {
+            let mut meta = self.meta.lock();
+            meta.lastError = Some(err.message.clone());
+            meta.lastErrorCode = err.code.map(str::to_owned);
+        }
         let status = self.buildStatus(self.hasAnyAlive());
         if native.is_ok() {
             self.broadcast(AcpStreamEvent::Status { status: status.clone() });

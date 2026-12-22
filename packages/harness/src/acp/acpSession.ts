@@ -107,6 +107,9 @@ export type AcpQueuedPrompt = {
 /** 排队暂停的原因：主人点了停止、排队消息触发的回合出错、自动发送失败。 */
 export type AcpQueuePause = "stopped" | "error" | "failed";
 
+// 新建 / 打开会话时表示内核进程没能启动或握手的错误码。
+const startFailureCodes = new Set(["ACP_SPAWN_FAILED", "ACP_INIT_FAILED", "CODEX_SPAWN_FAILED", "CODEX_INIT_FAILED"]);
+
 const reconnectMaxMs = 10_000;
 
 function sleep(ms: number, signal: AbortSignal) {
@@ -248,7 +251,8 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
   const loadingSession = ref(false);
   const streamOnline = ref(false);
   const activeSessionId = ref("");
-  const lastError = ref("");
+  // 内核没连上的原因：只认显式建连（`connect = 1`）的结果与检测请求本身失败；轻量探测本来就不建连，不算失败。
+  const startError = ref("");
 
   const sessionsByDirectory = reactive<Record<string, AcpSessionSummary[]>>({});
   const hasMoreByDirectory = reactive<Record<string, boolean>>({});
@@ -540,6 +544,7 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
         return;
       case "acp.status":
         status.value = event.status;
+        if (event.status.connected && event.status.authState !== "unknown") startError.value = "";
         if (event.status.authState === "authenticated" && (vendor !== "codex" || event.status.capabilities?.logout)) {
           authChallenge.value = null;
         }
@@ -863,17 +868,35 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
     return true;
   }
 
+  // 建连后的状态：没连上，或连上了却查不出登录状态，且后端给了原因，都算失败；未登录走登录卡。
+  function noteStartResult(res: AcpStatusResponse) {
+    const loginNeeded = res.authState === "authRequired" && res.errorCode === "ACP_AUTH_REQUIRED";
+    const failed = res.available && !loginNeeded && (!res.connected || res.authState === "unknown");
+    startError.value = failed ? res.error ?? "" : "";
+  }
+
+  // 新建或打开会话时内核没拉起来：同样落到失败卡。别的工程还连着时只提示，不挡住它们的会话。
+  function noteStartFailure(error: unknown): boolean {
+    const { code, message } = (error ?? {}) as { code?: string; message?: string };
+    if (!code || !startFailureCodes.has(code) || status.value?.connected) return false;
+    startError.value = message || `启动 ${label} 失败`;
+    return true;
+  }
+
   async function refreshStatus(connect = true): Promise<AcpStatusResponse | null> {
     loadingStatus.value = true;
-    lastError.value = "";
     try {
       const res = await api.fetchAcpStatus(connect);
+      if (connect) noteStartResult(res);
+      else if (!status.value || res.connected) startError.value = "";
       status.value = res;
       // 仅在显式连接、后端已连上或存在打开/运行中的 ACP 会话时才建立事件流，避免仅探测可用性就常驻占用 HTTP/1.1 槽位。
       if (res.available && (connect || res.connected || hasActiveSessions())) start();
       return res;
     } catch (error) {
-      lastError.value = error instanceof Error ? error.message : `检测 ${label} 状态失败`;
+      if (!status.value || (connect && !status.value.connected)) {
+        startError.value = (error instanceof Error && error.message) || `检测 ${label} 状态失败`;
+      }
       return null;
     } finally {
       loadingStatus.value = false;
@@ -885,6 +908,7 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
     if (!opts.quiet) loadingStatus.value = true;
     try {
       const res = await api.updateAcpSettings(patch);
+      noteStartResult(res);
       status.value = res;
       if (!opts.quiet) toast.success(`已更新 ${label} 设置`);
       return res;
@@ -1048,6 +1072,8 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
   }
 
   async function createSession(directory: string): Promise<AcpSessionDetail | null> {
+    // 刚建连失败时界面已停在失败卡，不再拉起一次。
+    if (startError.value) return null;
     start();
     pendingCreations++;
     const mine = ++selection;
@@ -1066,7 +1092,7 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
       const err = error as { code?: string; message?: string };
       if (err?.code === "ACP_AUTH_REQUIRED") {
         await refreshStatus(true);
-      } else if (!(await handleVersionRejected(error))) {
+      } else if (!noteStartFailure(error) && !(await handleVersionRejected(error))) {
         toast.error(err?.message || `创建 ${label} 会话失败`);
       }
       return null;
@@ -1160,6 +1186,7 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
       try {
         const detail = await api.openAcpSession(directory, sessionId, "load");
         if (!current()) return null;
+        startError.value = "";
         const applied = applySnapshot(detail, epoch, Boolean(opts.force), watch);
         const live = openSessions[sessionId];
         if (live && !watch.outputs.every(output => appendToolOutput(live, output))) watch.resync = true;
@@ -1171,7 +1198,7 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
         const err = error as { code?: string; message?: string };
         if (err?.code === "ACP_AUTH_REQUIRED") {
           await refreshStatus(true);
-        } else if (!(await handleVersionRejected(error)) && current() && !opts.quiet) {
+        } else if (!noteStartFailure(error) && !(await handleVersionRejected(error)) && current() && !opts.quiet) {
           toast.error(err?.message || `打开 ${label} 会话失败`);
         }
         return null;
@@ -1545,7 +1572,7 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
     streamOnline,
     activeSessionId,
     activeSession,
-    lastError,
+    startError,
     sessionsByDirectory,
     hasMoreByDirectory,
     loadingMoreByDirectory,
