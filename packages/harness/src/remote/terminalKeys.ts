@@ -4,6 +4,9 @@ import { appShortcutFromEvent } from "@coda/contracts/appShortcuts";
 
 export const isMac = /Mac/i.test(navigator.platform);
 
+/** 点击链接时要按住的键：macOS 只认 ⌘，Control 加单击是右键；其他系统为 Ctrl。 */
+export const withOpenKey = (event: MouseEvent) => event.metaKey || (!isMac && event.ctrlKey);
+
 /** 查找键：macOS 为 ⌘F；其他系统为 Ctrl+Shift+F，Ctrl+F 留给 shell 与 vim。 */
 export const isFindKey = (event: KeyboardEvent) => appShortcutFromEvent(event) === (isMac ? "Meta+KeyF" : "Ctrl+Shift+KeyF");
 

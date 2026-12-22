@@ -102,7 +102,7 @@ import { errorMessage, resizeTerminal, terminalHistory } from "./remoteApi";
 import { dismissedOpenedBars, useRemoteSession, type PortHint, type TerminalFeedEvent, type UploadItem } from "./remoteSession";
 import { cleanPaste, decodeOsc52, isOnScreen } from "./terminalClipboard";
 import terminalFind from "./terminalFind.vue";
-import { isCopyKey, isFindKey, isMac, isPasteKey } from "./terminalKeys";
+import { isCopyKey, isFindKey, isMac, isPasteKey, withOpenKey } from "./terminalKeys";
 import { installReplyGuards } from "./terminalGuards";
 import { installImeText } from "./terminalIme";
 import { classifyOrigin, createInputQueue } from "./terminalInput";
@@ -185,6 +185,8 @@ let pressedText = "";
 function openMenu(event: MouseEvent, text: string) {
   event.preventDefault();
   pressedText = "";
+  // xterm 右键时把选中文字放进隐藏输入框，留着会让随后输入法上屏的字被截掉。
+  if (term?.textarea) term.textarea.value = "";
   const items = (text.trim() ? 2 : 0) + (isMac ? 1 : 2);
   selectionMenuState.value = {
     x: Math.min(event.clientX, window.innerWidth - menuWidth),
@@ -474,8 +476,6 @@ async function syncSize() {
     notice.value = error instanceof Error ? error.message : "调整终端尺寸失败";
   }
 }
-
-const withOpenKey = (event: MouseEvent) => event.ctrlKey || event.metaKey;
 
 function openTarget(target: LinkTarget) {
   hideLinkTip();
