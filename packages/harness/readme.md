@@ -1,6 +1,6 @@
 # Coda Harness（`@coda/harness`）
 
-`@coda/harness` 是产品系列中 **Coda Harness** 的前端模块包，提供三栏式独立编程 Agent 工作台（`/harness`）：内置 `codacli` 内核，另可经官方 ACP v1 / 本机服务协议切换本机 Antigravity（`acp:agy`）、DeepSeek Harness（`acp:dsh`）与本地 Codex CLI（`acp:codex`），或在中栏操作远端受管 tmux 里的 Claude Code / Codex / Antigravity TUI（`tui:claudeCode` / `tui:agy` / `tui:codex`）。本包不导入任何 `apps/*` 或 `@coda/workbench` 源码；共享能力统一经宿主在加载前注入的 `HarnessHost`（`harnessHostVersion = 7`）取用。内置 Agent 的后端回合能力（`/api/agent/*`）、Git 状态/Diff/分支切换路由（`/api/harness/git/{status,diff,branches,checkout}`）、远程 VPS 路由（`/api/harness/remote/*`）与外部 ACP 路由（`/api/harness/acp/*`）常驻客户端 Rust 宿主（`crates/codaRuntime`），不随本包下载或删除。视觉规格（栏宽、圆角、输入浮岛尺寸、行样式）以 [设计规范 §11.11](../../docs/designSystem.md) 为准，本文只写文件职责与行为。
+`@coda/harness` 是产品系列中 **Coda Harness** 的前端模块包，提供三栏式独立编程 Agent 工作台（`/harness`）：内置 `codacli` 内核，另可经官方 ACP v1 / 本机服务协议切换本机 Antigravity（`acp:agy`）、DeepSeek Harness（`acp:dsh`）与本地 Codex CLI（`acp:codex`），或在中栏操作远端受管 tmux 里的 Claude Code / Codex / Antigravity TUI（`tui:claudeCode` / `tui:agy` / `tui:codex`）。本包不导入任何 `apps/*` 或 `@coda/workbench` 源码；共享能力统一经宿主在加载前注入的 `HarnessHost`（`harnessHostVersion = 7`）取用。内置 Agent 的后端回合能力（`/api/agent/*`）、Git 状态/Diff/分支切换与工程文件索引路由（`/api/harness/git/{status,diff,branches,checkout,files}`）、远程 VPS 路由（`/api/harness/remote/*`）与外部 ACP 路由（`/api/harness/acp/*`）常驻客户端 Rust 宿主（`crates/codaRuntime`），不随本包下载或删除。视觉规格（栏宽、圆角、输入浮岛尺寸、行样式）以 [设计规范 §11.11](../../docs/designSystem.md) 为准，本文只写文件职责与行为。
 
 ## 公开入口与页面结构
 

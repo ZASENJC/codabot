@@ -1,8 +1,9 @@
-//! Coda Harness Git 状态、行级 Diff 与分支切换原生路由（`/api/harness/git/{status,diff,branches,checkout}`）。
+//! Coda Harness Git 状态、行级 Diff、分支切换与工程文件索引原生路由（`/api/harness/git/{status,diff,branches,checkout,files}`）。
 //!
 //! 仅在启用 `harness` Cargo feature 时编译挂载；严格复用 `guard::devicePolicy`、`guard::appRequest`
 //! 与 `workspace::resolveWorkspace`，不经 shell 拼接命令、禁用外部 diff/fsmonitor 钩子、
 //! 读操作禁用可选锁文件（`GIT_OPTIONAL_LOCKS=0`）、分支切换校验本机主人与租约并兼容 Windows WSL UNC 目录。
+mod files;
 pub(super) mod project;
 
 use super::{
@@ -41,6 +42,7 @@ pub(super) enum Op {
     Diff,
     Branches,
     Checkout,
+    Files,
 }
 
 impl Op {
@@ -52,6 +54,7 @@ impl Op {
             "/api/harness/git/diff" if get => Some(Self::Diff),
             "/api/harness/git/branches" if get => Some(Self::Branches),
             "/api/harness/git/checkout" if post => Some(Self::Checkout),
+            "/api/harness/git/files" if get => Some(Self::Files),
             _ => None,
         }
     }
@@ -1471,5 +1474,6 @@ pub(super) async fn handle(
         Op::Diff => handleDiff(control, caller, parts).await,
         Op::Branches => handleBranches(control, caller, parts).await,
         Op::Checkout => handleCheckout(control, caller, parts, body).await,
+        Op::Files => files::handle(control, caller, parts).await,
     }
 }
