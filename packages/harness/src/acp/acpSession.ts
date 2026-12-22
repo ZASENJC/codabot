@@ -222,8 +222,8 @@ type LoadWatch = {
   turn?: "started" | "settled";
   title?: string;
   content: boolean;
-  /** 载入途中收到的工具输出增量：快照可能比它们旧，落地后按总长核对补上。 */
-  outputs: ToolOutputDelta[];
+  /** 载入途中收到的工具与输出增量：快照可能比它们旧，落地后按原顺序重放，增量按总长核对补上。 */
+  tools: (AcpToolCall | ToolOutputDelta)[];
   resync: boolean;
 };
 
@@ -430,11 +430,14 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
     if (event.type === "acp.turn.start") watch.turn = "started";
     else if (event.type === "acp.turn.done" || event.type === "acp.turn.error") watch.turn = "settled";
     else if (event.type === "acp.session.updated" && event.title !== undefined) watch.title = event.title;
-    else if (event.type === "acp.turn.toolOutput") watch.outputs.push({ toolCallId: event.toolCallId, offset: event.offset, text: event.delta });
+    else if (event.type === "acp.turn.toolOutput") watch.tools.push({ toolCallId: event.toolCallId, offset: event.offset, text: event.delta });
     else if (
       event.type === "acp.turn.text" || event.type === "acp.turn.thinking" || event.type === "acp.turn.tool" || event.type === "acp.turn.part"
       || event.type === "acp.live.delta" || event.type === "acp.live.commit" || event.type === "acp.live.drop"
-    ) watch.content = true;
+    ) {
+      watch.content = true;
+      if (event.type === "acp.turn.tool") watch.tools.push(event.tool);
+    }
   }
 
   function afterTurn(sessionId: string) {
@@ -1188,7 +1191,7 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
       return pending.task;
     }
     const epoch = streamEpoch;
-    const watch: LoadWatch = { content: false, outputs: [], resync: false };
+    const watch: LoadWatch = { content: false, tools: [], resync: false };
     const current = () => loads.get(sessionId)?.watch === watch;
     const task = (async () => {
       try {
@@ -1196,8 +1199,14 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
         if (!current()) return null;
         startError.value = "";
         const applied = applySnapshot(detail, epoch, Boolean(opts.force), watch);
+        // 沿用本页已有会话时，途中的事件已经实时写入，不再重放。
         const live = openSessions[sessionId];
-        if (live && !watch.outputs.every(output => appendToolOutput(live, output))) watch.resync = true;
+        if (live && applied.detail === detail) {
+          for (const item of watch.tools) {
+            if (!("offset" in item)) upsertMessageTool(live, item);
+            else if (!appendToolOutput(live, item)) watch.resync = true;
+          }
+        }
         if (applied.resync) watch.resync = true;
         if (!status.value || !status.value.connected) void refreshStatus(false);
         return applied.detail;
