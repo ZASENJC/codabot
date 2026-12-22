@@ -155,6 +155,21 @@ export async function fetchGitBranches(directory: string, signal?: AbortSignal):
   }
 }
 
+/** 工程内的文件相对路径（`/` 分隔，已排好序）；`truncated` 表示没有全部列出。 */
+export async function fetchProjectFiles(directory: string, signal?: AbortSignal): Promise<{ files: string[]; truncated: boolean }> {
+  try {
+    const { data } = await axios.get<{ code: number; data: { files: string[]; truncated: boolean }; message?: string }>(
+      "/api/harness/git/files",
+      { params: { directory }, headers, signal },
+    );
+    if (data.code !== 200) throw new Error(data.message || "读取工程文件失败");
+    return data.data;
+  } catch (error) {
+    if (isAbortError(error)) throw error;
+    throw new Error(unwrapMessage(error, "读取工程文件失败"));
+  }
+}
+
 export async function checkoutGitBranch(
   directory: string,
   branch: string,
