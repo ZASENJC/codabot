@@ -611,7 +611,7 @@ flowchart LR
 - **与 `0.2.2` 的差异**：
   - Node.js 要求改为 `^24.22.3 || >=26.13.1`，25.x 不再满足。
   - 供应商显示名「DeepSeek」改为「DeepSeek API」，以 `dsh` 给出的名称为准。
-  - 新增 `apply_patch` 工具，按编辑类显示 Diff；去掉 `working_directory` 工具。
+  - 新增 `apply_patch` 工具，归入编辑类；Diff 与 `edit` 一样来自历史日志，进行中显示补丁参数，重新打开会话后显示 Diff；去掉 `working_directory` 工具。
   - 会话日志仍是 `session.v4.jsonl.zstd`，新增 `workspace-root/change` 等事件，投影按未知类型忽略；会话头的 `cwd` 改记规范化后的路径。
   - 完全访问下，工具申请切到更低沙箱不再报错。
 - macOS 与 Windows 仍未实测，待测清单同 §10.1。
