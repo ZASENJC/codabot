@@ -25,6 +25,11 @@ const maxConversationSubs: usize = 16;
 /// 历史输出的字节上限（5 万行带转义序列的宽屏内容）。
 const historyMaxBytes: usize = 32 * 1024 * 1024;
 
+/// `kill-session` 的退出码是否说明会话确实不在了：0 已结束，1 本就不存在；通道中途断开（没有退出码）不算。
+fn sessionGone(exitStatus: Option<u32>) -> bool {
+    matches!(exitStatus, Some(0 | 1))
+}
+
 fn ptySpec(request: &OpenTerminal, cwd: Option<String>, program: PtyProgram, sessionId: Option<String>, claudeFlags: String, link: Option<LinkEnv>) -> PtySpec {
     let resume = sessionId.is_some() && request.resumeSession.is_some();
     PtySpec { cols: request.cols, rows: request.rows, launch: request.launch, cwd, term: "xterm-256color", program, sessionId, resume, claudeFlags, link }
@@ -246,8 +251,10 @@ impl RemoteHub {
             return self.closeTerminal(&terminalId, Some(CloseMode::Kill)).await;
         }
         let options = ExecOptions { timeout: Duration::from_secs(10), ..ExecOptions::default() };
-        self.connections.exec(hostId, &killSessionCommand(name), options).await?;
-        self.ccTmuxGone(hostId, name);
+        let output = self.connections.exec(hostId, &killSessionCommand(name), options).await?;
+        if sessionGone(output.exitStatus) {
+            self.ccTmuxGone(hostId, name);
+        }
         Ok(())
     }
 
@@ -256,7 +263,7 @@ impl RemoteHub {
         term.setClosing(true);
         let options = ExecOptions { timeout: Duration::from_secs(10), ..ExecOptions::default() };
         let killed = self.connections.exec(term.hostId(), &killSessionCommand(name), options).await;
-        if killed.is_ok() {
+        if killed.as_ref().is_ok_and(|output| sessionGone(output.exitStatus)) {
             self.ccTmuxGone(term.hostId(), name);
         }
         if let Err(e) = killed

@@ -308,6 +308,8 @@ export function modelLabel(model: string | undefined, adapter: HarnessCcAdapter 
 const initialPageLimit = 60;
 const olderPageLimit = 150;
 const startWaitMs = 90_000;
+/** 接回仍在运行的会话后，等它就绪并定位到当前会话的时限。 */
+const reattachWaitMs = 20_000;
 /** 连上远程主机后默认每个绑定工作区只验证前 10 条主会话；用户点展开后再按需读取更多。 */
 export const remoteDefaultHistoryLimit = 10;
 export const remoteExpandedHistoryLimit = 100;
@@ -1886,25 +1888,30 @@ export function createCcStore(remote: RemoteSession) {
 
   // —— 新建 ——
 
-  type StartResult = "idle" | "gone" | "timeout" | "removed" | "asking";
+  type StartResult = "idle" | "gone" | "timeout" | "removed" | "asking" | "unidentified";
 
-  /** 等 CLI 就绪。`reattached`（接回仍在运行的会话）：工作中也算就绪（照常排队发出），正等人作答则不等，交回给用户先处理。 */
+  /**
+   * 等 CLI 就绪。`reattached`（接回仍在运行的会话）：工作中也算就绪（照常排队发出），正等人作答则不等，交回给用户先处理；
+   * 断开期间它可能已在别处换过会话，所以还要等后端定位到当前会话，由 `validTarget` 核对，迟迟定位不到就不发。
+   */
   function waitForStart(sessionId: string, reattached: boolean): Promise<StartResult> {
     return new Promise(resolve => {
-      const deadline = setTimeout(() => finish("timeout"), startWaitMs);
+      const deadline = setTimeout(() => finish(reattached ? "unidentified" : "timeout"), reattached ? reattachWaitMs : startWaitMs);
       const stopWatch = watch(
         () => {
           const session = sessions.value.find(item => item.sessionId === sessionId);
-          return { exists: Boolean(session), terminal: session ? terminalOf(session) : undefined };
+          return { exists: Boolean(session), hasHistory: session?.hasHistory !== false, terminal: session ? terminalOf(session) : undefined };
         },
-        ({ exists, terminal }) => {
+        ({ exists, hasHistory, terminal }) => {
           if (!exists) {
             finish("removed");
             return;
           }
           if (!terminal) return;
           if (terminal.status === "ended" || terminal.agent.state === "ended") finish("gone");
-          else if (terminal.agent.state === "idle" || (reattached && terminal.agent.state === "working")) finish("idle");
+          else if (terminal.agent.state === "idle" || (reattached && terminal.agent.state === "working")) {
+            if (!reattached || !hasHistory || terminal.agentSessionId) finish("idle");
+          }
           else if (terminal.agent.state === "awaitingHuman") {
             if (reattached) finish("asking");
             else setStartPhase(sessionId, "blocked");
@@ -1989,6 +1996,7 @@ export function createCcStore(remote: RemoteSession) {
       }
       session = alive.session;
       reattached = true;
+      if (input.launch?.model || input.launch?.effort) toast.info("远端会话仍在运行，已接回，模型与思考强度沿用原会话");
     }
     setStartPhase(openingKey, "");
     if (input.resume) {
@@ -2035,6 +2043,7 @@ export function createCcStore(remote: RemoteSession) {
       if (started !== "idle" || !terminalId || !validTarget(key, terminalId)) {
         warnStartFailure(
           started === "timeout" ? `等待 ${cliName} 启动超时，请在终端里查看`
+            : started === "unidentified" ? `已接回远端终端，但还没确认 ${cliName} 当前所在的会话，消息未发送`
             : started === "asking" ? `${cliName} 正在等待作答，请先处理后再发送`
             : "原终端已关闭或会话已变化，消息未发送",
         );
