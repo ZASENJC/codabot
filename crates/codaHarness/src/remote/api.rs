@@ -205,7 +205,7 @@ pub struct ConnectRequest {
     pub attemptId: Option<String>,
     #[serde(default)]
     pub answers: Option<Vec<String>>,
-    /// 已连接时先核实连接仍可用，失效则立即重连。
+    /// 已连接时先核实连接仍可用，失效则立即重试；正在自动重连时只提前下一次重试，不打断它。
     #[serde(default)]
     pub verify: bool,
 }

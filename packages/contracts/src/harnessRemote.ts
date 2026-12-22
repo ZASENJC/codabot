@@ -136,7 +136,8 @@ export interface HarnessRemoteConnectRequest {
   attemptId?: string;
   answers?: string[];
   /**
-   * 已连接时先以 3 秒 keepalive 核实连接仍然可用；失效则立即断开并按正常流程重连。
+   * 已连接时先以 3 秒 keepalive 核实连接仍然可用，失效则转入自动重连并立即重试；正在自动重连时只立即触发下一次重试。
+   * 两种情况都等这次重试有结果再应答，仍连不上返回错误、自动重连照常继续；其他状态按普通连接处理。
    * 前端在窗口重新可见、系统网络恢复时发送，使休眠或切换网络后秒级恢复。
    */
   verify?: boolean;

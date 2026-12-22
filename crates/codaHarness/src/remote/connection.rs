@@ -20,7 +20,7 @@ use russh::client::{Handle, Msg};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::{Semaphore, broadcast, watch};
+use tokio::sync::{Notify, Semaphore, broadcast, watch};
 use tokio::task::JoinHandle;
 
 /// 远端 `MaxSessions` 临时紧张时，等待通道释放的重试次数与退避间隔。
@@ -105,6 +105,10 @@ struct HostConn {
     watchSlots: Arc<Semaphore>,
     bulkSlots: Arc<Semaphore>,
     tailSlots: Arc<Semaphore>,
+    /// 唤醒退避等待中的重连任务，立即进行下一次重试；正在拨号时记下一次，该次失败后马上再试。
+    retryNow: Notify,
+    /// 每次对外发布状态（含一次重连尝试失败）时变化，供 `verify` 等到结果。
+    changes: watch::Sender<()>,
 }
 
 struct ConnData {
@@ -162,13 +166,25 @@ enum Carrier {
 /// 开始连接前的判定。
 enum Begin {
     AlreadyConnected(HostState),
-    Go(u64),
+    /// `resuming`：打断了正在进行的自动重连，因网络类原因失败时须回到重连循环。
+    Go { epoch: u64, resuming: bool },
 }
 
-/// 重连尝试的结局。
+/// 重连尝试的结局，附原因。
 enum Retry {
-    Again,
+    Again(String),
     Stop(String),
+}
+
+impl Retry {
+    fn of(e: RemoteError) -> Self {
+        if retryable(&e) { Self::Again(e.message) } else { Self::Stop(e.message) }
+    }
+}
+
+/// 自动重连可以继续重试的失败：网络类与钥匙串暂时不可用；认证失败、指纹变更、需要确认或作答则停下等用户。
+fn retryable(e: &RemoteError) -> bool {
+    matches!(e.code, Some("CONNECT_FAILED" | "VAULT_UNAVAILABLE"))
 }
 
 fn connectFailed(message: impl Into<String>) -> RemoteError {
@@ -215,7 +231,7 @@ impl ConnectionPool {
 
     fn conn(&self, hostId: &str) -> Arc<HostConn> {
         let mut conns = self.inner.conns.lock();
-        conns.entry(hostId.to_owned()).or_insert_with(|| Arc::new(HostConn { hostId: hostId.to_owned(), data: Mutex::new(ConnData::new()), shortCommands: Arc::new(Semaphore::new(shortCommandsMax)), watchSlots: Arc::new(Semaphore::new(watchStreamsMax)), bulkSlots: Arc::new(Semaphore::new(bulkStreamsMax)), tailSlots: Arc::new(Semaphore::new(tailStreamsMax)) })).clone()
+        conns.entry(hostId.to_owned()).or_insert_with(|| Arc::new(HostConn { hostId: hostId.to_owned(), data: Mutex::new(ConnData::new()), shortCommands: Arc::new(Semaphore::new(shortCommandsMax)), watchSlots: Arc::new(Semaphore::new(watchStreamsMax)), bulkSlots: Arc::new(Semaphore::new(bulkStreamsMax)), tailSlots: Arc::new(Semaphore::new(tailStreamsMax)), retryNow: Notify::new(), changes: watch::channel(()).0 })).clone()
     }
 
     fn existing(&self, hostId: &str) -> Option<Arc<HostConn>> {
@@ -239,6 +255,7 @@ impl ConnectionPool {
 
     fn publish(&self, conn: &HostConn) {
         self.inner.streams.broadcast(Event::HostState { state: Self::snapshot(conn) });
+        conn.changes.send_replace(());
     }
 
     /// 各主机的当前状态（未连接过的主机返回默认的 `disconnected`）。
@@ -273,7 +290,9 @@ impl ConnectionPool {
             return self.resume(&record.hostId, &attemptId, request.answers).await;
         }
         let conn = self.conn(&record.hostId);
-        let torn = request.verify && self.verifyConnection(&conn).await;
+        if request.verify && let Some(result) = self.verifyConnection(&conn).await {
+            return result;
+        }
         let result = self.connectFresh(&conn, store, record, request).await;
         // 只记主机编号与错误码：主机地址、用户名与说明文字不进日志（反馈可能附带 warn 日志）。
         match &result {
@@ -286,18 +305,14 @@ impl ConnectionPool {
                 "远程主机连接失败"
             ),
         }
-        // 探活失败拆除了旧连接而新连接又没建成：旧连接上的 tmux 终端不必再等，随即结束。
-        if torn && !matches!(result, Ok(ConnectResult::Connected { .. })) {
-            let _ = self.inner.events.send(PoolEvent::Lost { hostId: conn.hostId.clone(), retrying: false });
-        }
         result
     }
 
     async fn connectFresh(&self, conn: &Arc<HostConn>, store: &HostStore, record: HostRecord, request: ConnectRequest) -> Result<ConnectResult, RemoteError> {
         let conn = conn.clone();
-        let epoch = match self.begin(&conn, store)? {
+        let (epoch, resuming) = match self.begin(&conn, store)? {
             Begin::AlreadyConnected(state) => return Ok(ConnectResult::Connected { host: state }),
-            Begin::Go(epoch) => epoch,
+            Begin::Go { epoch, resuming } => (epoch, resuming),
         };
         let result = self.runConnect(&conn, store, &record, request.trustFingerprint, epoch).await;
         match &result {
@@ -308,8 +323,17 @@ impl ConnectionPool {
             Ok(ConnectResult::Prompt { hostId, .. }) if *hostId != record.hostId => {
                 self.setStatus(&conn, Some(epoch), ConnectionStatus::Disconnected, None);
             }
+            // 用户在自动重连途中手动连接：网络仍不通时继续自动重连，错误照常返回给用户。
+            Err(e) if resuming && retryable(e) => {
+                if self.setStatus(&conn, Some(epoch), ConnectionStatus::Reconnecting, Some(e.message.clone())) {
+                    self.startReconnect(&conn, store.clone(), epoch);
+                }
+            }
             Err(e) => {
-                self.setStatus(&conn, Some(epoch), ConnectionStatus::Failed, Some(e.message.clone()));
+                // 自动重连到此为止：旧连接上的 tmux 终端不必再等，随即结束。
+                if self.setStatus(&conn, Some(epoch), ConnectionStatus::Failed, Some(e.message.clone())) && resuming {
+                    let _ = self.inner.events.send(PoolEvent::Lost { hostId: conn.hostId.clone(), retrying: false });
+                }
             }
             Ok(_) => {}
         }
@@ -318,7 +342,7 @@ impl ConnectionPool {
 
     fn begin(&self, conn: &Arc<HostConn>, store: &HostStore) -> Result<Begin, RemoteError> {
         let pending = self.inner.attempts.lock().values().any(|a| a.hostId == conn.hostId);
-        let epoch = {
+        let (epoch, resuming) = {
             let mut d = conn.data.lock();
             if d.status == ConnectionStatus::Connected && d.handle.as_ref().is_some_and(|h| !h.is_closed()) {
                 return Ok(Begin::AlreadyConnected(Self::stateOf(&conn.hostId, &d, activeNonPtyCount(conn, &d))));
@@ -326,6 +350,7 @@ impl ConnectionPool {
             if d.status == ConnectionStatus::Connecting && !pending {
                 return Err(RemoteError::new(409, None, "该主机正在连接中"));
             }
+            let resuming = d.status == ConnectionStatus::Reconnecting;
             d.epoch += 1;
             if let Some(task) = d.reconnect.take() {
                 task.abort();
@@ -337,11 +362,11 @@ impl ConnectionPool {
             d.observedLimit = None;
             d.rttMs = None;
             d.store = Some(store.clone());
-            d.epoch
+            (d.epoch, resuming)
         };
         self.dropAttempts(&conn.hostId);
         self.publish(conn);
-        Ok(Begin::Go(epoch))
+        Ok(Begin::Go { epoch, resuming })
     }
 
     async fn runConnect(&self, conn: &Arc<HostConn>, store: &HostStore, record: &HostRecord, trust: Option<String>, epoch: u64) -> Result<ConnectResult, RemoteError> {
@@ -476,7 +501,7 @@ impl ConnectionPool {
             d.interactive = interactive;
             (Self::stateOf(&conn.hostId, &d, activeNonPtyCount(conn, &d)), d.epoch)
         };
-        self.inner.streams.broadcast(Event::HostState { state: state.clone() });
+        self.publish(conn);
         tokio::spawn(self.clone().monitor(conn.clone(), handle, closed, newEpoch));
         let _ = self.inner.events.send(PoolEvent::Connected { hostId: conn.hostId.clone() });
         Ok(ConnectResult::Connected { host: state })
@@ -484,47 +509,45 @@ impl ConnectionPool {
 
     // ---- 探活与多跳 ProxyJump ----
 
-    /// `verify`：已连接时 ping（3 秒）；失败则就地拆除旧连接（返回 `true`），使随后的连接流程立即重连、不等退避。
-    async fn verifyConnection(&self, conn: &Arc<HostConn>) -> bool {
+    /// `verify`：已连接时 ping（3 秒），失效则转入自动重连；已在自动重连时只唤醒重连任务，两者都等这一次重试有了结果再返回。
+    /// 从不另起一次拨号，所以不会打断重连；网络仍不通时返回失败，重连照常继续。
+    /// 既没有连接也不在重连时返回 `None`，由调用方按普通连接处理。
+    async fn verifyConnection(&self, conn: &Arc<HostConn>) -> Option<Result<ConnectResult, RemoteError>> {
         let live = {
             let d = conn.data.lock();
             match (&d.handle, d.status) {
                 (Some(h), ConnectionStatus::Connected) => Some((h.clone(), d.epoch)),
-                _ => None,
+                (_, ConnectionStatus::Reconnecting) => None,
+                _ => return None,
             }
         };
-        let Some((handle, epoch)) = live else { return false };
-        // `send_ping` 在会话结束时也会返回成功，故再核对一次 `is_closed`。
-        let replied = tokio::time::timeout(verifyTimeout, handle.send_ping()).await;
-        if matches!(replied, Ok(Ok(()))) && !handle.is_closed() {
-            return false;
+        if let Some((handle, epoch)) = live {
+            // `send_ping` 在会话结束时也会返回成功，故再核对一次 `is_closed`。
+            let replied = tokio::time::timeout(verifyTimeout, handle.send_ping()).await;
+            if matches!(replied, Ok(Ok(()))) && !handle.is_closed() {
+                return Some(Self::verified(conn));
+            }
+            self.onClosed(conn, epoch);
+            tokio::spawn(async move { closeHandle(&handle).await });
         }
-        if !self.tearDown(conn, epoch) {
-            return false;
+        let mut changes = conn.changes.subscribe();
+        if conn.data.lock().status == ConnectionStatus::Reconnecting {
+            conn.retryNow.notify_one();
+            let _ = changes.changed().await;
         }
-        tokio::spawn(async move { closeHandle(&handle).await });
-        true
+        Some(Self::verified(conn))
     }
 
-    /// 把一条失效的连接标记为「重连中」并广播中断（旧代次随之失效）；代次已变则不处理。
-    fn tearDown(&self, conn: &Arc<HostConn>, epoch: u64) -> bool {
-        {
-            let mut d = conn.data.lock();
-            if d.epoch != epoch {
-                return false;
-            }
-            d.epoch += 1;
-            d.handle = None;
-            d.used = 0;
-            d.aux = 0;
-            d.observedLimit = None;
-            d.rttMs = None;
-            d.status = ConnectionStatus::Reconnecting;
-            d.error = Some("连接已失效，正在重新连接".to_owned());
+    /// 核实之后的连接状态；探活或重试期间用户可能已断开或另行连接，以当下为准，不替用户重新连接。
+    fn verified(conn: &HostConn) -> Result<ConnectResult, RemoteError> {
+        let state = Self::snapshot(conn);
+        let reason = state.error.clone();
+        match state.status {
+            ConnectionStatus::Connected => Ok(ConnectResult::Connected { host: state }),
+            ConnectionStatus::Reconnecting => Err(connectFailed(format!("{}，仍在自动重连", reason.as_deref().unwrap_or("连接已中断")))),
+            ConnectionStatus::Failed => Err(connectFailed(reason.unwrap_or_else(|| "连接已断开".to_owned()))),
+            ConnectionStatus::Connecting | ConnectionStatus::Disconnected => Err(notConnected()),
         }
-        self.publish(conn);
-        let _ = self.inner.events.send(PoolEvent::Lost { hostId: conn.hostId.clone(), retrying: true });
-        true
     }
 
     /// 第一段承载：无跳板直连；有跳板则先确保整条跳板链已连接，再经最近一跳的 `direct-tcpip` 通道到达目标。
@@ -547,7 +570,7 @@ impl ConnectionPool {
             let chain = store.jumpChain(record).await.map_err(|e| Retry::Stop(e.message))?;
             for hop in &chain {
                 match self.status(&hop.hostId) {
-                    Some(ConnectionStatus::Reconnecting | ConnectionStatus::Connecting) => return Err(Retry::Again),
+                    Some(ConnectionStatus::Reconnecting | ConnectionStatus::Connecting) => return Err(Retry::Again(format!("正在等待跳板主机「{}」", hop.alias))),
                     Some(ConnectionStatus::Disconnected) => return Err(Retry::Stop(format!("跳板主机「{}」已断开", hop.alias))),
                     _ => {}
                 }
@@ -556,8 +579,7 @@ impl ConnectionPool {
         match self.openVia(store, record, false).await {
             Ok(Carrier::Ready(via)) => Ok(via),
             Ok(Carrier::Pending(_)) => Err(Retry::Stop("跳板主机需要确认，请重新连接".to_owned())),
-            Err(e) if matches!(e.code, Some("JUMP_HOST_INVALID" | "HOST_KEY_CHANGED")) => Err(Retry::Stop(e.message)),
-            Err(_) => Err(Retry::Again),
+            Err(e) => Err(Retry::of(e)),
         }
     }
 
@@ -598,7 +620,11 @@ impl ConnectionPool {
                 let own = e.hostId.as_deref() == Some(jump.hostId.as_str());
                 Err(if own { RemoteError { message: format!("跳板主机「{}」：{}", jump.alias, e.message), ..e } } else { e })
             }
-            Err(e) => Err(connectFailed(format!("跳板主机「{}」连接失败：{}", jump.alias, e.message))),
+            // 保留错误码：跳板认证失败与网络不通不同，自动重连须停下而不是反复重试。
+            Err(e) => {
+                let e = if e.code.is_some() { e } else { connectFailed(e.message) };
+                Err(RemoteError { message: format!("跳板主机「{}」连接失败：{}", jump.alias, e.message), ..e })
+            }
         }
     }
 
@@ -657,11 +683,11 @@ impl ConnectionPool {
             match &store {
                 Some(_) => {
                     d.status = ConnectionStatus::Reconnecting;
-                    d.error = Some("连接已断开，正在重连".to_owned());
+                    d.error = None;
                 }
                 None => {
                     d.status = ConnectionStatus::Failed;
-                    d.error = Some("连接已断开".to_owned());
+                    d.error = Some("连接已断开；登录需要交互验证，请重新连接".to_owned());
                 }
             }
             store.map(|s| (s, d.epoch))
@@ -669,26 +695,38 @@ impl ConnectionPool {
         self.publish(conn);
         let _ = self.inner.events.send(PoolEvent::Lost { hostId: conn.hostId.clone(), retrying: retry.is_some() });
         if let Some((store, epoch)) = retry {
-            let task = tokio::spawn(self.clone().reconnectLoop(conn.clone(), store, epoch));
-            let mut d = conn.data.lock();
-            if d.epoch == epoch {
-                d.reconnect = Some(task);
-            } else {
-                task.abort();
-            }
+            self.startReconnect(conn, store, epoch);
+        }
+    }
+
+    fn startReconnect(&self, conn: &Arc<HostConn>, store: HostStore, epoch: u64) {
+        let task = tokio::spawn(self.clone().reconnectLoop(conn.clone(), store, epoch));
+        let mut d = conn.data.lock();
+        if d.epoch == epoch {
+            d.reconnect = Some(task);
+        } else {
+            task.abort();
         }
     }
 
     async fn reconnectLoop(self, conn: Arc<HostConn>, store: HostStore, epoch: u64) {
         let mut delay = reconnectFirst;
         loop {
-            tokio::time::sleep(delay).await;
+            tokio::select! {
+                () = tokio::time::sleep(delay) => {}
+                () = conn.retryNow.notified() => delay = reconnectFirst,
+            }
             if conn.data.lock().epoch != epoch {
                 return;
             }
             match self.reestablish(&conn, &store, epoch).await {
                 Ok(()) => return,
-                Err(Retry::Again) => delay = (delay * 2).min(reconnectMax),
+                Err(Retry::Again(reason)) => {
+                    delay = (delay * 2).min(reconnectMax);
+                    if !self.setStatus(&conn, Some(epoch), ConnectionStatus::Reconnecting, Some(reason)) {
+                        return;
+                    }
+                }
                 Err(Retry::Stop(message)) => {
                     if self.setStatus(&conn, Some(epoch), ConnectionStatus::Failed, Some(message)) {
                         let _ = self.inner.events.send(PoolEvent::Lost { hostId: conn.hostId.clone(), retrying: false });
@@ -708,7 +746,7 @@ impl ConnectionPool {
         let via = self.reconnectVia(store, &record).await?;
         let dialed = match transport::dial(&record.host, record.port, Some(confirmed), None, via).await {
             Ok(d) => d,
-            Err(DialError::Failed(_)) => return Err(Retry::Again),
+            Err(DialError::Failed(m)) => return Err(Retry::Again(m)),
             Err(_) => return Err(Retry::Stop("服务器公钥已变化，已阻断重连".to_owned())),
         };
         let mut handle = dialed.handle;
@@ -716,8 +754,7 @@ impl ConnectionPool {
         let outcome = match step {
             Ok(AuthStep::Authenticated) => Ok(()),
             Ok(AuthStep::Prompt(_)) => Err(Retry::Stop("服务器要求交互验证，请手动重新连接".to_owned())),
-            Err(e) if e.code == Some("CONNECT_FAILED") || e.code == Some("VAULT_UNAVAILABLE") => Err(Retry::Again),
-            Err(e) => Err(Retry::Stop(e.message)),
+            Err(e) => Err(Retry::of(e)),
         };
         if let Err(e) = outcome {
             closeHandle(&handle).await;

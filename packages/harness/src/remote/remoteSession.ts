@@ -433,16 +433,20 @@ export function createRemoteSession() {
     { immediate: true },
   );
 
-  // 休眠唤醒、网络恢复后立即核实连接：失效则后端马上断开并重连，不必等 keepalive 超时。
+  // 休眠唤醒、网络恢复后立即核实连接：失效则后端马上断开并重连，不必等 keepalive 超时；已在自动重连的主机只提前下一次重试。
+  // 后端等到这次重试有结果才应答，同一主机上一次还没回来就不再发；失败不用提示，状态与原因经 `host.state` 推送。
   let verifyTimer: ReturnType<typeof setTimeout> | undefined;
+  const verifying = new Set<string>();
   function verifyConnections() {
     if (verifyTimer) clearTimeout(verifyTimer);
     verifyTimer = setTimeout(() => {
       verifyTimer = undefined;
       for (const state of Object.values(hostStates.value)) {
-        if (state.status === "connected" || state.status === "reconnecting") void api.verifyHost(state.hostId).then(result => {
+        if ((state.status !== "connected" && state.status !== "reconnecting") || verifying.has(state.hostId)) continue;
+        verifying.add(state.hostId);
+        void api.verifyHost(state.hostId).then(result => {
           if (result.state === "connected") setHostState(result.host);
-        }).catch(() => {});
+        }).catch(() => {}).finally(() => verifying.delete(state.hostId));
       }
     }, verifyDebounceMs);
   }
