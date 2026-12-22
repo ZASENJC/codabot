@@ -6,6 +6,7 @@
     :state="rowState"
     :streaming="busy && msg.id === lastId"
     :directory="directory"
+    :remoteFiles="remoteFiles"
     :capabilities="capabilities"
     :canFork="canFork(msg)"
     :actionsDisabled="actionsDisabled"
@@ -51,6 +52,8 @@ const props = defineProps<{
   /** 会话运行中：最后一条消息末尾的思考与正文按进行中显示。 */
   busy: boolean;
   directory?: string;
+  /** 远端主机上的会话：`directory` 与正文里的路径都在远端，不当成本机文件打开，也不解析成本机图片。 */
+  remoteFiles?: boolean;
   /** 仅本机桌面 ACP 会话启用 Coda 受控浏览器内嵌画面卡。 */
   showBrowserPreview?: boolean;
   /** 后端上报的当前活跃受控浏览器会话 ID（覆盖子代理委派执行 `coda-browser` 时父消息流的内嵌画面联动）。 */

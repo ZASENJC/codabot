@@ -106,7 +106,8 @@
                     :content="block.items[index]!.text"
                     :streaming="block.items[index]!.live"
                     :directory="directory"
-                    :remoteImages="false" />
+                    :remoteImages="false"
+                    :localFiles="!remoteFiles" />
                   <template v-else>{{ block.items[index]!.text }}</template>
                 </div>
                 <toolStep
@@ -165,7 +166,8 @@
                     :content="block.items[0]!.text"
                     :streaming="block.items[0]!.live"
                     :directory="directory"
-                    :remoteImages="false" />
+                    :remoteImages="false"
+                    :localFiles="!remoteFiles" />
                   <template v-else>{{ block.items[0]!.text }}</template>
                 </div>
                 <toolStep
@@ -192,7 +194,7 @@
                       </span>
                     </button>
                     <div v-if="state.openBlocks[step.key]" class="convThinkingText" :class="{ plain: !messageMarkdown }">
-                      <component :is="messageMarkdown" v-if="messageMarkdown" :content="step.text" :streaming="step.live" :directory="directory" :remoteImages="false" />
+                      <component :is="messageMarkdown" v-if="messageMarkdown" :content="step.text" :streaming="step.live" :directory="directory" :remoteImages="false" :localFiles="!remoteFiles" />
                       <template v-else>{{ step.text }}</template>
                     </div>
                   </div>
@@ -213,7 +215,7 @@
           <!-- 正文与内置内核同一个 Markdown 渲染（表格、有序列表、代码高亮、工作区文件链接）；
                外部内核会读不可信的远端内容，远程图片只显示为链接，不自动下载进工程（防经图片网址外传数据） -->
           <div v-else-if="block.kind === 'text'" class="convProse" :class="{ plain: !messageMarkdown }">
-            <component :is="messageMarkdown" v-if="messageMarkdown" :content="block.text" :streaming="block.live" :directory="directory" :remoteImages="false" />
+            <component :is="messageMarkdown" v-if="messageMarkdown" :content="block.text" :streaming="block.live" :directory="directory" :remoteImages="false" :localFiles="!remoteFiles" />
             <template v-else>{{ block.text }}</template>
           </div>
 
@@ -336,6 +338,7 @@ const props = defineProps<{
   /** 会话运行中且这是最后一条：末尾的思考与正文按进行中显示。 */
   streaming: boolean;
   directory?: string;
+  remoteFiles?: boolean;
   capabilities?: MessageRowCapabilities;
   canFork?: boolean;
   actionsDisabled?: boolean;

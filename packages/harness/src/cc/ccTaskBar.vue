@@ -233,7 +233,8 @@
               :content="displayResult"
               :streaming="false"
               :directory="directory"
-              :remoteImages="false" />
+              :remoteImages="false"
+              :localFiles="false" />
             <pre v-else class="ccTaskPlainPre">{{ displayResult }}</pre>
           </div>
           <pre v-else class="ccTaskTerminalPre" tabindex="0">{{ displayResult }}</pre>

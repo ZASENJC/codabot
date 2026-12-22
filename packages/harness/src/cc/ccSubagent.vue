@@ -18,6 +18,7 @@
       :messages="messages"
       :busy="Boolean(running)"
       :directory="directory"
+      remoteFiles
       :capabilities="{ userCopy: true, assistantCopy: true }" />
   </div>
 </template>

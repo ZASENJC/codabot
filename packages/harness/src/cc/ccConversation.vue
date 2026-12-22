@@ -82,6 +82,7 @@
           :messages="rows"
           :busy="working"
           :directory="session.cwd"
+          remoteFiles
           :capabilities="{ userCopy: true, assistantCopy: true }" />
 
         <!-- 排队中：工作中发出的消息，CC 回合结束后自动送达（§6.4）；会话记录还没写排队时用屏幕上的 -->
