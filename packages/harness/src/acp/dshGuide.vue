@@ -21,7 +21,7 @@
       </dl>
     </template>
     <p v-else class="dshGuideDesc">
-      {{ status?.error || "安装需要 Node.js 24.9 或更高版本。" }}
+      {{ status?.error || "安装需要 Node.js 24.22.3 以上的 24.x，或 26.13.1 以上版本。" }}
     </p>
 
     <div class="dshGuideCommand">
@@ -74,7 +74,7 @@ const {
 } = useHost();
 
 // 状态里没有支持版本表（还没探测到 dsh）时，引导安装当前首批验证过的版本。
-const fallbackVersion = "0.2.2-rc.5";
+const fallbackVersion = "0.3.0-rc.4";
 
 const status = computed(() => props.store.status.value);
 const versionBlocked = computed(() => props.store.versionBlocked.value);
