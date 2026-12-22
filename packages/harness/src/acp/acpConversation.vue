@@ -227,7 +227,13 @@
       :initial="codexCommand.name"
       :seed="codexCommand.seed"
       @close="codexCommand = undefined" />
-    <div v-if="session?.codexWriterBusy" class="codexGoalBar" role="status">
+    <div v-if="store.startError.value && !needsSetup" class="codexGoalBar" role="status">
+      <span :title="store.startError.value">无法连接 {{ vendorLabel }}：{{ store.startError.value }}</span>
+      <actionButton size="small" :disabled="store.loadingStatus.value" @click="retryStart">
+        {{ store.loadingStatus.value ? "正在检测…" : "重新检测" }}
+      </actionButton>
+    </div>
+    <div v-else-if="session?.codexWriterBusy" class="codexGoalBar" role="status">
       <span>其他 Codex 进程正在使用此会话，当前仅可查看历史。释放占用后可重新连接。</span>
       <actionButton size="small" :disabled="store.loadingSession.value" @click="store.openSession(session.directory, session.sessionId)">重新连接</actionButton>
     </div>
@@ -1041,8 +1047,10 @@ const binaryName = computed(() => props.store.vendor);
 // 供应商能力（缺省当 agy 全有）：没有的部件（计划、提问表单、分叉、登录与退出登录等）不显示。
 const features = computed(() => props.store.features.value);
 const needsLogin = computed(() => features.value.auth && status.value?.authState === "authRequired");
+// 会话里已有内容时失败原因只在输入框上方提示，不把可读的对话换成整页卡片；再发消息会重新启动内核。
+const startBlocked = computed(() => Boolean(props.store.startError.value && !session.value?.messages.length));
 const needsSetup = computed(() => {
-  if (props.store.startError.value) return true;
+  if (startBlocked.value) return true;
   if (!status.value) return props.store.loadingStatus.value;
   return !status.value.available || (isDsh.value && props.store.versionBlocked.value) || needsLogin.value;
 });
@@ -1083,7 +1091,7 @@ async function onForkMessage(msg: RowMessage) {
 const liveTps = computed(() => (busy.value ? props.store.liveTps(session.value?.sessionId) : null));
 const isReady = computed(() => Boolean(
   status.value?.available
-  && !props.store.startError.value
+  && !startBlocked.value
   && !(features.value.auth && status.value.authState === "authRequired")
   && !props.store.versionBlocked.value,
 ));
