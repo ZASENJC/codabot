@@ -214,6 +214,10 @@
         <codexModelSetup v-else-if="isCodex && noUsableModels && !busy" :loading="activeAuthMethod === 'chatgpt'" @login="onAuthenticate('chatgpt')" @openSettings="onOpenSettings" @recheck="recheckModels" />
       </div>
     </div>
+    <backToLatest
+      :visible="Boolean(session?.messages.length) && !needsSetup && !following"
+      :pending="session?.pendingPermissions.length ? 'permission' : session?.pendingElicitations.length ? 'question' : undefined"
+      @go="pinToBottom" />
 
     <codexInline
       v-if="isCodex && codexCommand && session?.sessionId === codexCommand.id"
@@ -924,6 +928,7 @@ import codexInline from "./codexInline.vue";
 import { codexCommands, goalLabels, type CodexCommandName } from "./codexCommands";
 import acpPlanDock from "./acpPlanDock.vue";
 import acpQueueDock from "./acpQueueDock.vue";
+import backToLatest from "../backToLatest.vue";
 import sessionStart from "../sessionStart.vue";
 import codexModelSetup from "./codexModelSetup.vue";
 import dshGuide from "./dshGuide.vue";

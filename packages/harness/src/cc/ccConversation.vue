@@ -161,6 +161,7 @@
         </div>
       </div>
     </div>
+    <backToLatest :visible="Boolean(session) && !stickToBottom" :pending="pendingBelow" @go="pinToBottom" />
 
     <!-- 固定在输入框上方的子代理与后台任务状态槽：实时同步运行中的子代理动作与耗时，不把通知正文塞进中栏消息流 -->
     <ccTaskBar
@@ -500,6 +501,7 @@ import {
   type HarnessConvLiveTask,
 } from "@coda/contracts/harnessRemote";
 import { useHost, type HarnessQuoteItem } from "../host";
+import backToLatest from "../backToLatest.vue";
 import sessionStart from "../sessionStart.vue";
 import antigravityLogo from "../acp/antigravityLogo.svg";
 import connectDialog from "../remote/connectDialog.vue";
@@ -785,6 +787,11 @@ const dialogCard = computed(() => {
   if (dialog?.picker === "model" && props.store.switchingModel.value) return null;
   const hasInteractive = Boolean(dialog?.options.length || dialog?.actions?.length);
   return dialog && !terminalOnlyDialogs.has(dialog.kind) && hasInteractive ? dialog : null;
+});
+// 上翻时「回到最新消息」按钮的提示：下方有没有等主人处理的授权或提问。
+const pendingBelow = computed(() => {
+  if (!awaiting.value || props.store.switchingModel.value || checkingUsage.value) return undefined;
+  return (dialogCard.value?.kind ?? terminal.value?.agent.dialog) === "permission" ? "permission" : "question";
 });
 const isShortcutDialog = computed(() => Boolean(dialogCard.value?.actions?.length && !dialogCard.value?.options.length));
 
