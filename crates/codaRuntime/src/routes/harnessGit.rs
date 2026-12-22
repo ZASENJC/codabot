@@ -121,6 +121,15 @@ async fn readCapped<R: AsyncReadExt + Unpin>(
     Ok((out, truncated))
 }
 
+/// 读文件开头至多 `limit` 字节，并报告是否还有剩余。
+fn readHead(path: &Path, limit: usize) -> io::Result<(Vec<u8>, bool)> {
+    let mut out = Vec::new();
+    File::open(path)?.take(limit as u64 + 1).read_to_end(&mut out)?;
+    let truncated = out.len() > limit;
+    out.truncate(limit);
+    Ok((out, truncated))
+}
+
 async fn runGitWithOptions(
     dir: &Path,
     args: &[&str],
@@ -132,18 +141,26 @@ async fn runGitWithOptions(
 ) -> Result<GitOutput, GitRunError> {
     // `--literal-pathspecs` 经环境变量 GIT_LITERAL_PATHSPECS 传给子进程：`git switch` 与 `git commit` 会触发仓库钩子，
     // 钩子里的通配 pathspec 会因此静默失配，所以这两个不加（它们不带路径参数，不需要字面路径）。
+    // `-c` 同样会传进钩子：空的 `diff.external` 让钩子里输出补丁的 `git diff` 直接失败，检查类钩子会被绕过。
+    // 其余命令不该运行仓库钩子，写索引的几个却会触发 `post-index-change`，把钩子目录指到空处。
     let runsHooks = matches!(args.first(), Some(&"switch" | &"commit"));
-    let literal = (!runsHooks).then_some("--literal-pathspecs");
-    let safetyArgs = literal.into_iter().chain([
-        "-c",
-        "core.quotepath=false",
-        "-c",
-        "core.fsmonitor=false",
-        "-c",
-        "core.pager=cat",
-        "-c",
-        "diff.external=",
-    ]);
+    let safetyArgs: &[&str] = if runsHooks {
+        &["-c", "core.fsmonitor=false"]
+    } else {
+        &[
+            "--literal-pathspecs",
+            "-c",
+            "core.quotepath=false",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.pager=cat",
+            "-c",
+            "diff.external=",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ]
+    };
     let mut cmd = if let Some((distro, linuxPath)) = coda_core::path::parseWslUncPath(dir) {
         let mut wsl = Command::new("wsl.exe");
         // Linux 侧工作目录由 `--cd` 指定，隔离 Win32 CWD 避免占住安装目录。
@@ -209,6 +226,17 @@ async fn runGitWithOptions(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    // 钩子可能留下不关闭输出的后台进程，等管道读完会一直等下去。输出改写临时文件，git 退出即可返回，
+    // 后台进程照常运行、继续写也不出错。
+    let hookOutput = if runsHooks {
+        let files = tempfile::NamedTempFile::new().and_then(|out| Ok((out, tempfile::NamedTempFile::new()?)));
+        let (out, err) = files.map_err(|_| GitRunError::Failed)?;
+        cmd.stdout(out.reopen().map_err(|_| GitRunError::Failed)?)
+            .stderr(err.reopen().map_err(|_| GitRunError::Failed)?);
+        Some((out, err))
+    } else {
+        None
+    };
 
     let mut child = cmd.spawn().map_err(|err| {
         if err.kind() == io::ErrorKind::NotFound {
@@ -225,8 +253,8 @@ async fn runGitWithOptions(
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let session = child.id().filter(|_| runsHooks);
     let mut stdinPipe = child.stdin.take();
-    let stdoutPipe = child.stdout.take().ok_or(GitRunError::Failed)?;
-    let stderrPipe = child.stderr.take().ok_or(GitRunError::Failed)?;
+    let stdoutPipe = child.stdout.take();
+    let stderrPipe = child.stderr.take();
     #[cfg(windows)]
     let jobRef = job.as_ref();
 
@@ -235,6 +263,19 @@ async fn runGitWithOptions(
         if let (Some(mut pipe), Some(text)) = (stdinPipe.take(), stdin) {
             let _ = pipe.write_all(text.as_bytes()).await;
         }
+        if let Some((out, err)) = &hookOutput {
+            let status = child.wait().await?;
+            let (stdout, truncated) = readHead(out.path(), maxStdout)?;
+            return Ok(GitOutput {
+                code: status.code(),
+                stdout,
+                stderr: readHead(err.path(), maxStderrBytes)?.0,
+                truncated,
+            });
+        }
+        let (Some(stdoutPipe), Some(stderrPipe)) = (stdoutPipe, stderrPipe) else {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        };
         // 始终排空 stderr 至 EOF 避免提前关管道触发 SIGPIPE/EPIPE；`killOnStdoutCap` 为假时 stdout 同样排空至 EOF 且不强杀误报成功。
         let mut stdoutRes = None;
         let mut stderrRes = None;
@@ -283,7 +324,14 @@ async fn runGitWithOptions(
     };
 
     match tokio::time::timeout(timeout, ioTask).await {
-        Ok(Ok(output)) => Ok(output),
+        Ok(Ok(output)) => {
+            // 与终端里提交一致：钩子留下的后台进程与签名拉起的 gpg-agent 不随 Job 关闭结束。
+            #[cfg(windows)]
+            if runsHooks && let Some(job) = job {
+                let _ = job.release();
+            }
+            Ok(output)
+        }
         Ok(Err(_)) => {
             #[cfg(windows)]
             if let Some(job) = &job {
