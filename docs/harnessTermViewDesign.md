@@ -212,7 +212,7 @@ Claude Code 的 `/usage` 就绪判定与额度解析只读取当前面板正文�
 
 ### 6.4 行渲染与输入框（`TV-D5`）
 
-- 行（用户气泡、正文、思考、工具、工具组、时间线）在公共目录 `src/rows/`（`messageRows.vue`、`toolStep.vue`、`toolMeta.ts`、`rowStyle.scss`），`agy`、`dsh` 与远程 TUI 共用，保证几种内核长相一致：连续的思考与工具步骤合成默认折叠的过程块，标题栏滚动显示当前动作，完成后收敛为步骤汇总；各内核的消息时间与气泡操作栏统一（时间在操作按钮之前），远程 TUI 与子代理的操作栏只有复制。
+- 行（用户气泡、正文、思考、工具、工具组、时间线）在公共目录 `src/rows/`（`messageRows.vue`、每条消息一个的 `messageRow.vue`、`toolStep.vue`、`toolMeta.ts`、`rowStyle.scss`），`agy`、`dsh` 与远程 TUI 共用，保证几种内核长相一致：连续的思考与工具步骤合成默认折叠的过程块，标题栏滚动显示当前动作，完成后收敛为步骤汇总；各内核的消息时间与气泡操作栏统一（时间在操作按钮之前），远程 TUI 与子代理的操作栏只有复制。
 - 正文里的远端路径复用终端的路径识别（`terminalPaths.ts`），Ctrl / ⌘ 点击在远程文件查看器里打开。
 - 新路由 `POST /terminals/:terminalId/compose`（严格本机），动作与 `vpsTerminalSend` 相同（`message`、`files`、`command`、`key`、`queue`），走 `sendPipeline.rs`，以真人身份写入；Harness 接管中则先收回再发送，Harness 当前工具调用收到 `CONTROL_RECLAIMED`。发给 Claude Code 的常规多行消息（不超过 80 行且不超过 8000 UTF-16 单元）按行拆成不超 600 单元的短 bracketed paste 并以 `Ctrl+J`（`0x0a`）换行，避免触发 CC 折叠粘贴与 `<pasted_content>` 外部粘贴包裹；同时适配器识别滚动输入框（`─── ↑ N more ───`）与输入框内的多行编号清单，防止回显确认误判。
 - 工作中发送按 CC 的排队行为（回车即排队并写 `queue-operation`）显示「排队中」，进会话后消失；停止按钮发 `Escape`；斜杠命令原样作为 `command` 发送；附件走现有上传（图片核对 `[Image #n]`）。
