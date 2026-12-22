@@ -241,6 +241,8 @@
       :plan="session.plan ?? []"
       :messages="session.messages"
       :busy="busy"
+      :running="Boolean(session.running)"
+      :kernelName="vendorLabel"
       :expanded="composerExpanded"
       :directory="directory" />
 
