@@ -18,7 +18,7 @@ import { tryUseHost, useHost, type HarnessAgentHistory } from "../host";
 import { createLiveTpsMeter, estimateJsonTokens, estimateTokens, type LiveTpsMeter } from "../rows/liveTps";
 import { focusFromTool, planEntriesFromTool, toolState } from "../rows/toolMeta";
 import { createAcpApi } from "./acpApi";
-import type { AcpDraft } from "./acpDrafts";
+import { acpDraftSessions, type AcpDraft } from "./acpDrafts";
 import { applyLiveDelta, assistantTail, attachLiveTail, commitLive, dropLive, endThinkingBefore, forgetLive, liveRunStart } from "./acpLive";
 import { findEffortOption, findModelOption, isEffortOption, isModelOption, readRememberedChoice, writeRememberedChoice } from "./acpModelChoices";
 
@@ -353,6 +353,14 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
   // 回合进行中或后台仍在运行：左栏照样标出运行中，离开与重启 agy 前照样提醒。
   const busyIds = computed<string[]>(() => Array.from(new Set([...runningIds.value, ...backgroundIds.value])));
   const runningFileKeys = computed<string[]>(() => busyIds.value.map(fileKey));
+  // 离开页面或更新前要提醒的未完事项（个数）。已删除会话留下的草稿不算。
+  const unfinished = computed(() => ({
+    running: runningIds.value.size,
+    background: backgroundIds.value.size,
+    queued: Object.values(queues).reduce((sum, list) => sum + list.length, 0),
+    drafts: acpDraftSessions(vendor).filter(id => !id || id in openSessions
+      || Object.values(sessionsByDirectory).some(list => list.some(item => item.sessionId === id))).length,
+  }));
 
   function markDraft(sessionId: string, draft: boolean) {
     if (draftIds.value.has(sessionId) === draft) return;
@@ -1580,6 +1588,7 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
     runningIds,
     busyIds,
     runningFileKeys,
+    unfinished,
     start,
     stop,
     refreshStatus,

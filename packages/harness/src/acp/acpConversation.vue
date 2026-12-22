@@ -2183,7 +2183,14 @@ function fillPrompt(prompt: string, options?: { append?: boolean }): boolean {
   return true;
 }
 
-defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom });
+const hasDraft = () => slashMenuOrigin.value !== "empty" && hasDraftContent.value;
+const draftRevision = computed(() => {
+  if (!hasDraft()) return;
+  // 订阅文字、附件和引用的实际内容，宿主只读标记。
+  void [inputText.value, draftAttachments.value.length, ...draftQuotes.value.map(item => item.reply)];
+  return Symbol();
+});
+defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom, hasDraft, draftRevision });
 </script>
 
 <style lang="scss" scoped>
