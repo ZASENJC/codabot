@@ -229,7 +229,7 @@
             {{ showDriftedDrawer ? "收起冲突" : "查看冲突" }}
           </button>
           <button
-            v-if="effectiveSourceMode && anchoredSuggestions.length"
+            v-if="panelSuggestions.length"
             type="button"
             class="bannerBtn"
             @click="showSourceSuggestions = !showSourceSuggestions">
@@ -253,23 +253,25 @@
       </div>
     </transition>
 
-    <!-- 源码模式可定位建议对照面板（用于 .tex / .txt / 源码保护文档的逐条定位与接受） -->
+    <!-- 建议对照面板：源码模式列出全部可定位建议；富文本模式只列跨段落、表格、链接等无法内联标注、改按 Markdown 源码定位的建议 -->
     <transition name="sciPanelDown">
       <div
-        v-if="effectiveSourceMode && showSourceSuggestions && anchoredSuggestions.length"
+        v-if="showSourceSuggestions && panelSuggestions.length"
+        ref="suggestionsPanelRef"
         class="sourceSuggestionsPanel"
         role="region"
-        aria-label="源码模式待审建议对照">
+        aria-label="待审建议对照">
         <div
-          v-for="item in anchoredSuggestions"
+          v-for="item in panelSuggestions"
           :key="item.id"
+          :data-suggestion-id="item.id"
           class="sourceSuggestionCard"
           :class="{ active: activeSuggestionId === item.id }">
           <div class="sourceSuggestionHead">
             <span class="sourceBadge">{{ sourceBadgeLabel(item.source) }}</span>
             <span class="sourceRationale" :title="item.rationale">{{ item.rationale }}</span>
             <div class="sourceCardBtns">
-              <button type="button" class="miniBtn" @click="focusSourceSuggestion(item.id)">定位</button>
+              <button v-if="effectiveSourceMode" type="button" class="miniBtn" @click="focusSourceSuggestion(item.id)">定位</button>
               <button
                 v-if="editable !== false && !loading"
                 type="button"
@@ -496,6 +498,7 @@ const editor = shallowRef<Editor>();
 const surfaceWrapRef = ref<HTMLElement>();
 const tiptapScrollRef = ref<HTMLElement>();
 const sourceAreaRef = ref<HTMLTextAreaElement>();
+const suggestionsPanelRef = ref<HTMLElement>();
 const citationPickerRef = ref<InstanceType<typeof citationPickerMenu>>();
 
 const outlineOpen = ref(Boolean(props.maximized));
@@ -556,10 +559,11 @@ const pendingSuggestions = computed(() =>
 );
 
 const suggestionMatchMap = computed(() => {
-  const map = new Map<string, { matched: boolean; ambiguous: boolean; start?: number; end?: number }>();
+  const map = new Map<string, { matched: boolean; ambiguous: boolean; viaSource?: boolean; start?: number; end?: number }>();
+  const source = props.modelValue;
   if (effectiveSourceMode.value) {
     for (const item of pendingSuggestions.value) {
-      const res = matchSuggestionInText(props.modelValue, item);
+      const res = matchSuggestionInText(source, item);
       map.set(item.id, {
         matched: res.matched,
         ambiguous: Boolean(res.ambiguous),
@@ -579,13 +583,29 @@ const suggestionMatchMap = computed(() => {
   const docMap = buildDocTextMap(current.state.doc);
   for (const item of pendingSuggestions.value) {
     const res = matchSuggestionInDoc(docMap, item);
-    map.set(item.id, { matched: res.matched, ambiguous: Boolean(res.ambiguous) });
+    if (res.matched) {
+      map.set(item.id, { matched: true, ambiguous: false });
+      continue;
+    }
+    // 建议原文取自 Markdown 源码，跨段落、表格、链接等在富文本里没有对应的连续文字，改按源码定位，两边都找不到才算冲突。
+    const inSource = matchSuggestionInText(source, item);
+    map.set(item.id, {
+      matched: inSource.matched,
+      ambiguous: Boolean(res.ambiguous || inSource.ambiguous),
+      viaSource: inSource.matched,
+    });
   }
   return map;
 });
 
 const anchoredSuggestions = computed(() =>
   pendingSuggestions.value.filter(item => suggestionMatchMap.value.get(item.id)?.matched),
+);
+
+const panelSuggestions = computed(() =>
+  effectiveSourceMode.value
+    ? anchoredSuggestions.value
+    : anchoredSuggestions.value.filter(item => suggestionMatchMap.value.get(item.id)?.viaSource),
 );
 
 const ambiguousSuggestionIds = computed(() => {
@@ -991,7 +1011,8 @@ watch(
 watch(
   () => props.editable,
   next => {
-    editor.value?.setEditable(next !== false);
+    // 切换可编辑状态不是改动：默认会触发 update，把刚打开的原文重排并标成未保存。
+    editor.value?.setEditable(next !== false, false);
     syncDiffDecorations();
   },
 );
@@ -1146,8 +1167,41 @@ function focusSourceSuggestion(suggestionId: string) {
   area.scrollTop = Math.max(0, Math.round((lineIndex / totalLines) * area.scrollHeight) - area.clientHeight / 3);
 }
 
+// 把按源码改好的全文写回；富文本模式同步重载编辑器，未改动部分保持原 Markdown 写法。
+function commitSourceText(nextText: string) {
+  lastEmittedMd = nextText;
+  const cur = editor.value;
+  if (!effectiveSourceMode.value && cur) {
+    suppressDocUpdate = true;
+    try {
+      cur.commands.setContent(nextText, { contentType: "markdown" });
+    } finally {
+      suppressDocUpdate = false;
+    }
+  }
+  emit("update:modelValue", nextText);
+}
+
+// 在同一份源码上从后往前替换，重叠的建议留待下次处理。
+function replaceInSource(items: readonly ManuscriptSuggestion[]) {
+  const targets = items
+    .map(item => ({ item, anchor: matchSuggestionInText(props.modelValue, item) }))
+    .filter(x => x.anchor.matched)
+    .sort((a, b) => b.anchor.start - a.anchor.start);
+  let text = props.modelValue;
+  const acceptedIds: string[] = [];
+  let prevStart = Number.POSITIVE_INFINITY;
+  for (const { item, anchor } of targets) {
+    if (anchor.end > prevStart) continue;
+    text = `${text.slice(0, anchor.start)}${item.replacement}${text.slice(anchor.end)}`;
+    prevStart = anchor.start;
+    acceptedIds.push(item.id);
+  }
+  return { text, acceptedIds, matchedIds: new Set(targets.map(x => x.item.id)) };
+}
+
 function acceptSingleSourceSuggestion(suggestionId: string) {
-  if (props.editable === false || props.loading || !effectiveSourceMode.value) return;
+  if (props.editable === false || props.loading) return;
   const suggestion = pendingSuggestions.value.find(item => item.id === suggestionId);
   if (!suggestion) return;
   const matched = matchSuggestionInText(props.modelValue, suggestion);
@@ -1160,8 +1214,7 @@ function acceptSingleSourceSuggestion(suggestionId: string) {
     return;
   }
   const nextText = `${props.modelValue.slice(0, matched.start)}${suggestion.replacement}${props.modelValue.slice(matched.end)}`;
-  lastEmittedMd = nextText;
-  emit("update:modelValue", nextText);
+  commitSourceText(nextText);
   emit("acceptSuggestions", [suggestion.id]);
 }
 
@@ -1191,39 +1244,29 @@ function acceptSingleSuggestion(suggestionId: string) {
 
 function acceptAllAnchored() {
   if (props.editable === false || props.loading) return;
-  if (effectiveSourceMode.value) {
-    const targets = anchoredSuggestions.value
-      .map(item => ({ item, anchor: matchSuggestionInText(props.modelValue, item) }))
-      .filter(x => x.anchor.matched)
-      .sort((a, b) => b.anchor.start - a.anchor.start);
-    if (!targets.length) return;
-    let nextText = props.modelValue;
-    const acceptedIds: string[] = [];
-    let prevStart = Number.POSITIVE_INFINITY;
-    for (const { item, anchor } of targets) {
-      if (anchor.end > prevStart) continue;
-      nextText = `${nextText.slice(0, anchor.start)}${item.replacement}${nextText.slice(anchor.end)}`;
-      prevStart = anchor.start;
-      acceptedIds.push(item.id);
-    }
-    if (acceptedIds.length) {
-      lastEmittedMd = nextText;
-      emit("update:modelValue", nextText);
-      emit("acceptSuggestions", acceptedIds);
-    }
-    return;
+  let remaining = anchoredSuggestions.value;
+  const acceptedIds: string[] = [];
+  let needsSource = effectiveSourceMode.value;
+  if (panelSuggestions.value.length) {
+    const replaced = replaceInSource(remaining);
+    if (replaced.acceptedIds.length) commitSourceText(replaced.text);
+    acceptedIds.push(...replaced.acceptedIds);
+    // 源码里能定位但因重叠跳过的不再按富文本匹配，免得改到别处相同的文字。
+    remaining = remaining.filter(item => !replaced.matchedIds.has(item.id));
+    // 新内容带图片、脚注等富文本存不下的写法时即将转入源码保护，其余建议留到那时处理。
+    needsSource ||= hasUnsupportedRichMarkdown(replaced.text);
   }
   const cur = editor.value;
-  if (!cur) return;
+  if (needsSource || !cur) {
+    if (acceptedIds.length) emit("acceptSuggestions", acceptedIds);
+    return;
+  }
   const docMap = buildDocTextMap(cur.state.doc);
-  const targets = anchoredSuggestions.value
+  const targets = remaining
     .map(item => ({ item, anchor: matchSuggestionInDoc(docMap, item) }))
     .filter(x => x.anchor.matched)
     .sort((a, b) => b.anchor.from - a.anchor.from);
 
-  if (!targets.length) return;
-
-  const acceptedIds: string[] = [];
   let prevStart = Number.POSITIVE_INFINITY;
   for (const { item, anchor } of targets) {
     if (anchor.to > prevStart) continue;
@@ -1257,8 +1300,10 @@ function stepSuggestion(delta: number) {
   }
   activeSuggestionId.value = chosen.id;
   syncDiffDecorations();
+  const inPanel = Boolean(suggestionMatchMap.value.get(chosen.id)?.viaSource);
+  if (inPanel) showSourceSuggestions.value = true;
   void nextTick(() => {
-    const el = tiptapScrollRef.value?.querySelector<HTMLElement>(`[data-suggestion-id="${chosen.id}"]`);
+    const el = (inPanel ? suggestionsPanelRef : tiptapScrollRef).value?.querySelector<HTMLElement>(`[data-suggestion-id="${chosen.id}"]`);
     el?.scrollIntoView({ behavior: "smooth", block: "center" });
   });
 }
