@@ -28,7 +28,7 @@
       </template>
       <template v-else>{{ query ? "没有匹配的文件" : "工程里没有文件" }}</template>
     </div>
-    <p v-if="index.truncated" class="fileMentionNote">文件较多，未全部收录</p>
+    <p v-if="note" class="fileMentionNote">{{ note }}</p>
   </div>
 </template>
 
@@ -63,6 +63,10 @@ const activePath = ref("");
 
 const matches = computed(() => (props.query === undefined ? { paths: [], total: 0 } : matchFiles(index.value.files, props.query, maxRows)));
 const items = computed(() => matches.value.paths.map(path => ({ path, ...splitFilePath(path), icon: mediaKindForPath(path) ? IconPhoto : IconFileCode })));
+const note = computed(() => {
+  if (index.value.error && index.value.files.length) return "刷新失败，显示上次的结果";
+  return index.value.truncated ? "文件较多，未全部收录" : "";
+});
 const activeIndex = computed(() => Math.max(0, matches.value.paths.indexOf(activePath.value)));
 
 function select(path: string) {

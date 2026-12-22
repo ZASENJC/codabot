@@ -163,6 +163,8 @@ export type HarnessAgentScope = {
   beginHistoryRead?(directory: string): (listed: HarnessAgentHistory[]) => HarnessAgentHistory[] | undefined;
   beginRename?(directory: string, file: string): (name: string) => boolean;
   sessionStart?: Component;
+  /** 宿主输入框里的 @ 工程文件浮层（`fileMentionMenu.vue`）；旧宿主忽略此项。 */
+  fileMentionMenu?: Component;
   slashActions?(): readonly SlashActionItem[];
   openBrowserInSidebar?(sessionId?: string): boolean;
 };
