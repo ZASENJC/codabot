@@ -522,7 +522,7 @@ import ccSubagent from "./ccSubagent.vue";
 import ccTaskBar from "./ccTaskBar.vue";
 import type { AcpMessagePart, AcpToolCall } from "@coda/contracts/harnessAcp";
 import type { RowMessage } from "../rows/toolMeta";
-import { buildCcMessages, isLiveTextCommitted, isLiveToolSettled, normalizeText } from "./ccMessages";
+import { buildCcMessages, isLiveTextCommitted, isLiveToolSettled, normalizeText, type CcConversationView } from "./ccMessages";
 import {
   modelChoices,
   modelEffortLevels,
@@ -622,7 +622,7 @@ const historyEmptyText = computed(() => (isAgy.value ? "这台主机暂无历史
 const draftSlotKey = computed(() => props.store.activeSessionId.value || (effectiveAdapter.value === "claudeCode" ? "" : `draft:${effectiveAdapter.value}`));
 const terminal = computed(() => props.store.activeTerminal.value);
 const conv = computed(() => props.store.activeConversation.value);
-const view = computed(() => buildCcMessages(conv.value?.entries ?? []));
+const view = computed<CcConversationView>(previous => buildCcMessages(conv.value?.entries ?? [], previous));
 const meta = computed(() => conv.value?.meta ?? {});
 const working = computed(() => terminal.value?.agent.state === "working");
 const checkingUsage = computed(() => props.store.isCheckingUsage(session.value?.hostId));

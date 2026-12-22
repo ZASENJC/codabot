@@ -28,7 +28,7 @@ import {
   parseSpinnerOutputTokens,
   type LiveTpsMeter,
 } from "../rows/liveTps";
-import { buildCcMessages } from "./ccMessages";
+import { hasCcMessages } from "./ccMessages";
 import { createRemoteHistoryScheduler } from "./remoteHistoryScheduler";
 
 export const ccSessionPrefix = "tui:claudeCode:";
@@ -715,8 +715,7 @@ export function createCcStore(remote: RemoteSession) {
   function inspectConversationEntries(sessionId: string, state: CcConversation, finalEmpty: boolean) {
     const session = sessionById(sessionId);
     if (!session) return;
-    const hasMessages = buildCcMessages(state.entries).messages.length > 0;
-    if (hasMessages) {
+    if (hasCcMessages(state.entries)) {
       emptyCheckedIds.delete(sessionId);
       if (isIndexed(sessionId) && session.hasHistory !== true) {
         session.hasHistory = true;
