@@ -733,6 +733,7 @@ async function onTabClick(item: HarnessRemoteTerminal) {
   if (performance.now() - dragEndedAt < 300) return;
   pickedByUser = true;
   session.selectTerminal(item.terminalId);
+  session.requestFocus(item.terminalId);
   const tree = terminalTrees.value[item.terminalId];
   const target = tree ? targetOf(tree) : undefined;
   const away = item.terminalId in awayTerminals.value;

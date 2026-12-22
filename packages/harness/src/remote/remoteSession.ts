@@ -1,4 +1,4 @@
-import { computed, inject, ref, watch, type InjectionKey } from "vue";
+import { computed, inject, ref, shallowRef, watch, type InjectionKey } from "vue";
 import type {
   HarnessRemoteEvent,
   HarnessRemoteFileProgress,
@@ -28,6 +28,7 @@ const reconnectMaxMs = 10_000;
 const verifyDebounceMs = 800;
 const uploadDoneKeepMs = 4000;
 const subRetryDelaysMs = [250, 750, 2000];
+const focusRequestMs = 3000;
 
 /** 单个终端的一次上传进度（`percent` 为 0–100）。 */
 export type UploadItem = { uploadId: string; name: string; percent: number; status: "running" | "done" | "failed"; error?: string };
@@ -217,6 +218,23 @@ export function createRemoteSession() {
     if (targetHostId !== selectedHostId.value) selectedHostId.value = targetHostId;
     explicitTerminalId.value = terminalId;
     activeTerminalId.value = terminalId;
+  }
+
+  // 键盘焦点只在用户主动点标签、新建或接入终端、点「去终端」时交给终端：这里登记一次，由终端视图取用。
+  // 自动重连、按工程换标签、右栏跟随中栏会话引起的重新挂载没有登记，不会把正在别处输入的按键带到远端。
+  // 新建与续接要等一会儿，期间用户已在别的输入框里打字就不登记；登记也只短时间有效，不留给之后的自动挂载。
+  const focusRequest = shallowRef<{ terminalId: string; at: number }>();
+  function requestFocus(terminalId: string) {
+    const active = document.activeElement;
+    const typing = active instanceof HTMLElement && !active.closest(".xterm") && (active.isContentEditable || active.matches("input, textarea"));
+    if (!typing) focusRequest.value = { terminalId, at: Date.now() };
+  }
+
+  function takeFocus(terminalId: string) {
+    const request = focusRequest.value;
+    if (request?.terminalId !== terminalId) return false;
+    focusRequest.value = undefined;
+    return Date.now() - request.at < focusRequestMs;
   }
 
   // 当前工程的同步绑定（工程根目录的优先，其次工程子目录的）即该工程的远端工作区：打开或切换工程（含重启后恢复）、绑定载入、绑定所在主机出现在主机列表时选中该主机；
@@ -569,7 +587,7 @@ export function createRemoteSession() {
     uploads, portHints, forwards, fileProgress, dropTargetId, pendingCommands, histories,
     dismissUpload, forgetFileProgress, dismissPortHint, loadForwards, upsertForward, forwardPort, stopForward,
     selectedHost, selectedState, connectedCount, hostTerminals, activeTerminal,
-    refresh, reclaimTerminal, registerControlGate, isControlBusy, ensureHumanControl, setHostState, selectHost, selectTerminal, upsertTerminal, start, stop, attachTerminal, attachConversation, resubscribe,
+    refresh, reclaimTerminal, registerControlGate, isControlBusy, ensureHumanControl, setHostState, selectHost, selectTerminal, focusRequest, requestFocus, takeFocus, upsertTerminal, start, stop, attachTerminal, attachConversation, resubscribe,
   };
 }
 

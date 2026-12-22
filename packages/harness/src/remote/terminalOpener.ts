@@ -31,6 +31,7 @@ export function useTerminalOpener(session: RemoteSession) {
     });
     session.upsertTerminal(terminal);
     session.selectTerminal(terminal.terminalId);
+    session.requestFocus(terminal.terminalId);
     return terminal;
   }
 
@@ -151,6 +152,7 @@ export function useTerminalOpener(session: RemoteSession) {
     const host = session.selectedHost.value;
     if (terminalId && session.terminals.value.some(item => item.terminalId === terminalId)) {
       session.selectTerminal(terminalId);
+      session.requestFocus(terminalId);
       return;
     }
     // 接入后重读一次：会话已不存在时列表随之更新。

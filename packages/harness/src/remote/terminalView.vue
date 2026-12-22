@@ -633,10 +633,19 @@ async function forwardHint(hint: PortHint) {
   }
 }
 
+function focusIfRequested() {
+  if (term && session.takeFocus(props.terminal.terminalId)) term.focus();
+}
+
+// 点的就是已经显示的终端（如再点一次当前标签）时没有重新挂载，在这里取用。
+watch(session.focusRequest, focusIfRequested);
+
 onMounted(async () => {
   const element = screenRef.value as HTMLElement;
   term = createTerminal(element);
   bindInput(term);
+  // 自动重连、换标签与跟随会话都会重新挂载：没有用户主动操作的登记就不抢焦点。
+  focusIfRequested();
   observer = new ResizeObserver(scheduleResize);
   observer.observe(element);
   themeObserver = new MutationObserver(applyTheme);
@@ -649,7 +658,6 @@ onMounted(async () => {
   window.addEventListener("mouseup", onPointerRelease, true);
   stopControlGate = session.registerControlGate(props.terminal.terminalId, gate);
   detach = session.attachTerminal(props.terminal.terminalId, onFeed);
-  if (props.terminal.openedBy !== "harness") term.focus();
 });
 
 // 字号变了：重排并按新的行列数同步远端 PTY。
