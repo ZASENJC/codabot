@@ -648,6 +648,7 @@ async function loadTabContent(tab: OpenFileTab, dir: string, options?: { quiet?:
 
     const snapshot = await files.readTextSnapshot(tab.path, { maxBytes: maxEditableBytes });
     if (isStale() || isUserEditing()) return;
+    tab.conflict = undefined;
     if (snapshot.text.includes("\0")) {
       releaseTabResources(tab);
       tab.kind = "binary";
@@ -804,6 +805,8 @@ async function saveTab(tab: OpenFileTab, base: HarnessTextSnapshot | null) {
     if (base) {
       saved = { ...base, text, revision: await files.writeTextSnapshot(tab.path, text, base) };
     } else {
+      const parent = tab.path.split("/").slice(0, -1).join("/");
+      if (parent) await files.mkdir(parent, true);
       await files.write(tab.path, text, true);
       saved = await files.readTextSnapshot(tab.path, { maxBytes: maxEditableBytes });
     }
@@ -815,9 +818,9 @@ async function saveTab(tab: OpenFileTab, base: HarnessTextSnapshot | null) {
     toast.success(`已保存 ${splitFilePath(tab.path).name}`);
   } catch (error) {
     if (dir !== props.directory) return;
-    // 工程被别处占用也是 409，按错误码区分。
-    const code = axios.isAxiosError<{ data?: { code?: string } }>(error) && error.response?.status === 409 ? error.response.data?.data?.code : "";
-    if (code !== "ESTALE" && code !== "EEXIST") {
+    // 工程被别处占用也是 409，按错误码区分。连同所在文件夹一起删掉时是 404。
+    const code = axios.isAxiosError<{ data?: { code?: string } }>(error) ? error.response?.data?.data?.code : "";
+    if (code !== "ESTALE" && code !== "EEXIST" && code !== "ENOENT") {
       toast.error(error instanceof Error ? error.message : "保存文件失败");
       return;
     }
