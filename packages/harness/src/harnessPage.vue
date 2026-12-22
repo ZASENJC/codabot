@@ -54,6 +54,7 @@
               :pinnedSessions="pinnedSessions"
               :sessionsByDirectory="displaySessionsByDirectory"
               :loadingDirectories="loadingDirectories"
+              :failedDirectories="failedDirectories"
               :hasMoreDirectories="hasMoreSessionsByDirectory"
               :loadingMoreDirectories="loadingMoreSessionsByDirectory"
               :canRemoveProject="Boolean(workspaceStore.removeProject)"
@@ -83,6 +84,7 @@
               @newChat="onNewChat"
               @newChatInProject="onNewChatInProject"
               @refreshSessions="onRefreshSessions"
+              @reloadProjectSessions="loadProjectSessions"
               @selectSession="onSelectSession"
               @selectProjectSession="onSelectProjectSession"
               @expandProjectMore="onExpandProjectMore"
@@ -129,6 +131,7 @@
                 :pinnedSessions="pinnedSessions"
                 :sessionsByDirectory="displaySessionsByDirectory"
                 :loadingDirectories="loadingDirectories"
+                :failedDirectories="failedDirectories"
                 :hasMoreDirectories="hasMoreSessionsByDirectory"
                 :loadingMoreDirectories="loadingMoreSessionsByDirectory"
                 :canRemoveProject="Boolean(workspaceStore.removeProject)"
@@ -159,6 +162,7 @@
                 @newChat="onNewChatFromDrawer"
                 @newChatInProject="onNewChatInProjectFromDrawer"
                 @refreshSessions="onRefreshSessions"
+                @reloadProjectSessions="loadProjectSessions"
                 @selectSession="onSelectSessionFromDrawer"
                 @selectProjectSession="onSelectProjectSessionFromDrawer"
                 @expandProjectMore="onExpandProjectMore"
@@ -1314,7 +1318,7 @@ const projection = useSessionProjection({
   viewed: computed(() => pageVisible.value && !centerDockHidden.value),
 });
 const {
-  agentState, onAgentStateChange, loadingDirectories, loadProjectSessions, refreshAllProjectSessions,
+  agentState, onAgentStateChange, loadingDirectories, failedDirectories, loadProjectSessions, refreshAllProjectSessions,
   displaySessionsByDirectory, displayHistory, displaySessionFile, displaySessionName, displayRunningFiles, isAnySessionRunning,
   isCurrentSessionDraft, hasListedUnread, sessionRunning, sessionUnread, parseAcpTarget, activeAcpStore,
 } = projection;

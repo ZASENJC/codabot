@@ -168,6 +168,23 @@
 
             <!-- 每个工程下均可独立折叠展开会话；若当前激活会话在此工程中，折叠时固定保留当前会话 -->
             <div class="projectSessions">
+              <div
+                v-if="failedDirectories?.[project.directory]"
+                class="sessionFold"
+                :class="{ collapsed: !isProjectExpanded(project.directory) }"
+                :aria-hidden="!isProjectExpanded(project.directory) || undefined">
+                <div class="sessionFoldInner">
+                  <div class="sessionsFailed" role="status">
+                    <span>{{ isProjectLoading(project.directory) ? "正在重新读取会话…" : "会话列表读取失败" }}</span>
+                    <button
+                      v-if="!isProjectLoading(project.directory)"
+                      type="button"
+                      @click="emit('reloadProjectSessions', project.directory)">
+                      重试
+                    </button>
+                  </div>
+                </div>
+              </div>
               <ul v-if="showProjectDraft(project.directory) || activeSessionsForProject(project.directory).length" class="sessionList">
                 <li v-if="showProjectDraft(project.directory)" class="sessionDraftSlot">
                   <div class="sessionItem active">
@@ -375,7 +392,7 @@
                 </li>
               </ul>
               <div
-                v-else-if="isProjectLoading(project.directory) || !archivedSessionsForProject(project.directory).length"
+                v-else-if="!failedDirectories?.[project.directory] && (isProjectLoading(project.directory) || !archivedSessionsForProject(project.directory).length)"
                 class="sessionFold"
                 :class="{ collapsed: !isProjectExpanded(project.directory) }"
                 :aria-hidden="!isProjectExpanded(project.directory) || undefined">
@@ -708,6 +725,8 @@ const props = defineProps<{
   pinnedSessions?: Readonly<Record<string, readonly string[]>>;
   sessionsByDirectory?: Readonly<Record<string, readonly HarnessAgentHistory[]>>;
   loadingDirectories?: Readonly<Record<string, boolean>>;
+  /** 会话列表最近一次读取失败的工程。 */
+  failedDirectories?: Readonly<Record<string, boolean>>;
   hasMoreDirectories?: Readonly<Record<string, boolean>>;
   loadingMoreDirectories?: Readonly<Record<string, boolean>>;
   canRemoveProject?: boolean;
@@ -743,6 +762,7 @@ const emit = defineEmits<{
   newChat: [];
   newChatInProject: [directory: string];
   refreshSessions: [];
+  reloadProjectSessions: [directory: string];
   selectSession: [file: string];
   selectProjectSession: [directory: string, file: string];
   expandProjectMore: [directory: string];
@@ -1923,6 +1943,29 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory: string
 
         > .sessionList {
           padding-top: var(--uiSpace4);
+        }
+
+        .sessionsFailed {
+          display: flex;
+          align-items: center;
+          gap: var(--uiSpace8);
+          min-height: 28px;
+          padding: 0 var(--uiSpace6);
+          color: var(--uiTextTertiary);
+          font-size: var(--uiFontCaption);
+
+          button {
+            padding: var(--uiSpace2) var(--uiSpace6);
+            border: 0;
+            border-radius: var(--uiRadiusSm);
+            background: transparent;
+            color: var(--uiTextSecondary);
+            font: inherit;
+            cursor: pointer;
+
+            &:hover { background: var(--uiFillSubtle); color: var(--uiTextPrimary); }
+            &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
+          }
         }
 
         .sessionEmpty {
