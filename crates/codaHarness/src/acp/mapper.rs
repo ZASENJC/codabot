@@ -891,6 +891,7 @@ pub fn parseToolCall(obj: &serde_json::Map<String, Value>) -> Option<AcpToolCall
         status,
         args,
         output,
+        outputLength: None,
         diffs,
         locations,
         locationDetails,

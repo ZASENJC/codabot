@@ -41,7 +41,8 @@
         <!-- 终端：命令 + 输出，底板 --uiTerminalBg（§11.11 终端输出块） -->
         <div v-if="terminal" class="terminalBlock">
           <div v-if="command" class="terminalCommand"><span class="terminalPrompt" data-quote-skip="1" aria-hidden="true">$</span>{{ command }}</div>
-          <pre class="terminalOutput" tabindex="0" aria-label="终端输出">{{ tool.output || (state === 'running' ? '正在执行…' : '(无输出)') }}</pre>
+          <button v-if="hiddenChars" type="button" class="outputMore" data-quote-skip="1" @click="showAll = true">显示前面 {{ hiddenChars.toLocaleString() }} 个字符</button>
+          <pre class="terminalOutput" tabindex="0" @vue:mounted="showTail" aria-label="终端输出">{{ shownOutput || (state === 'running' ? '正在执行…' : '(无输出)') }}</pre>
         </div>
 
         <!-- 文件改动：按行对比，只留改动附近的上下文（§11.11 代码 Diff 块） -->
@@ -139,7 +140,8 @@
           </div>
           <div v-if="tool.output && !planSteps.length" class="dataBlock">
             <span class="dataLabel" data-quote-skip="1">{{ questions.length ? "回答" : subagentInfo ? "返回结果" : "输出" }}</span>
-            <pre class="dataPre" :class="{ error: state === 'failed' }" tabindex="0" aria-label="工具输出">{{ tool.output }}</pre>
+            <button v-if="hiddenChars" type="button" class="outputMore" data-quote-skip="1" @click="showAll = true">显示前面 {{ hiddenChars.toLocaleString() }} 个字符</button>
+            <pre class="dataPre" :class="{ error: state === 'failed' }" tabindex="0" aria-label="工具输出" @vue:mounted="showTail">{{ shownOutput }}</pre>
           </div>
         </template>
         <div v-if="!terminal && !diffs.length && !planSteps.length && !subagentInfo && !tool.media?.length && !tool.resourceLinks?.length && !hasArgs(tool.args) && !tool.output" class="dataEmpty" data-quote-skip="1">
@@ -154,7 +156,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, inject } from "vue";
+import { computed, inject, ref, type VNode } from "vue";
 import {
   IconAlertCircle,
   IconChevronRight,
@@ -224,6 +226,22 @@ const locations = computed<AcpLocation[]>(() => {
   if (props.tool.locationDetails?.length) return props.tool.locationDetails;
   return (props.tool.locations ?? []).map(path => ({ path }));
 });
+// 超长输出先只显示末尾一到两段，点按钮再显示全部：整段塞进页面会拖慢展开与流式刷新。
+// 起点按段前移，输出还在增长时正在看的文字不会每次都跟着挪。
+const outputChunkChars = 20_000;
+const showAll = ref(false);
+const hiddenChars = computed(() => {
+  const output = props.tool.output ?? "";
+  const cut = showAll.value ? 0 : (Math.floor(output.length / outputChunkChars) - 1) * outputChunkChars;
+  if (cut <= 0) return 0;
+  // 尽量从整行开始；附近没有换行就照字数切。
+  const line = output.indexOf("\n", cut);
+  return line >= 0 && line - cut < 1000 ? line + 1 : cut;
+});
+const shownOutput = computed(() => props.tool.output?.slice(hiddenChars.value) ?? "");
+function showTail({ el }: VNode) {
+  if (hiddenChars.value) (el as HTMLElement).scrollTop = (el as HTMLElement).scrollHeight;
+}
 const subagentSlot = inject(subagentSlotKey, null);
 const agentId = computed(() => subagentSlot?.agentOf(props.tool.toolCallId));
 
@@ -313,6 +331,32 @@ function openResourceLink(link: AcpResourceLink) {
       outline: none;
       background: var(--uiFillSubtle);
     }
+  }
+}
+
+.outputMore {
+  align-self: flex-start;
+  padding: 0 var(--uiSpace4);
+  border: 0;
+  border-radius: var(--uiRadiusSm);
+  background: transparent;
+  color: var(--uiTextTertiary);
+  font: inherit;
+  font-size: var(--uiFontCaption);
+  line-height: var(--uiLineCaption);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+
+  &:hover { color: var(--uiTextPrimary); }
+
+  &:focus-visible {
+    outline: none;
+    background: var(--uiFocusPlate);
+    color: var(--uiTextPrimary);
+  }
+
+  .terminalBlock & {
+    margin: var(--uiSpace8) var(--uiSpace8) 0;
   }
 }
 

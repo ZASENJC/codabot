@@ -186,6 +186,7 @@ sequenceDiagram
   - `acp.status`：实例探测/连接/登录/退出状态变化
   - `acp.session.updated`：标题、配置选项（模型、思考档位、会话模式）、Slash Commands、活跃 `browserSessionId`、运行态与用量变化
   - `acp.turn.start` / `acp.turn.text` / `acp.turn.thinking` / `acp.turn.tool` / `acp.turn.done` / `acp.turn.error`：与 Coda 对话流对齐的回合增量。发送消息时可带一次性 `promptId`（UUID），开始帧在原会话回传此标识。若 HTTP 响应超时但已收到对应的开始帧，前端不再把同一消息放回草稿或待发队列。该标识不落盘，不参与授权。
+  - `acp.turn.toolOutput`（目前只有 `codex` 发）：命令执行中的输出增量，带 `toolCallId`、`offset`（这段之前的输出总长，UTF-16 单位）与 `delta`。前端按帧合并后，以工具的 `outputLength`（缺省为 `output` 长度）核对：已有的部分跳过，中间有缺口或找不到该工具时重新载入会话；载入途中收到的增量在快照落地后按同样规则补上。`codex` 单个工具输出超过 256 KiB 时，后端只留开头 32 KiB 与结尾 96 KiB 并注明省略了多少字符，改发完整的 `acp.turn.tool` 让前端整体替换。`agy` 与 `dsh` 按协议每次给出整份内容，仍只发 `acp.turn.tool`。
   - `acp.permission.requested` / `acp.permission.resolved`：待审批工具请求与结算状态
   - `acp.elicit.requested` / `acp.elicit.resolved`：提问答复表单与结算状态
 - **后台运行态**（`background`，随 `acp.session.updated`、会话快照与列表摘要下发）：`agy` 1.5.15 起只要还有非守护的后台命令（`run_command` 超过 `WaitMsBeforeAsync` 转入后台）、子智能体或定时任务，就让 `session/prompt` 一直挂着，回合照常显示运行中；更早的版本在命令还在跑时就以 `end_turn` 结束回合，命令跑完后自己醒来接着输出（正文、思考、工具调用、授权或提问卡片），这段输出不经任何 `session/prompt`，也没有开始与结束信号。为此 `AcpHub` 在没有进行中的回合时，满足任一条件即标为后台运行：

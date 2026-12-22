@@ -495,6 +495,10 @@ pub struct AcpToolCall {
     pub args: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<String>,
+    /// 输出的原始总长（UTF-16 单位），流式追加或省略过中间部分时才有；缺省即 `output` 的长度。
+    /// 前端用它核对 `acp.turn.toolOutput` 接不接得上。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outputLength: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub diffs: Vec<AcpDiffBlock>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -756,6 +760,14 @@ pub enum AcpStreamEvent {
     TurnTool {
         sessionId: String,
         tool: AcpToolCall,
+    },
+    /// 工具输出增量：`offset` 是这段之前的输出总长（UTF-16 单位）。与已有总长对不上即漏收，重新载入会话。
+    #[serde(rename = "acp.turn.toolOutput", rename_all = "camelCase")]
+    TurnToolOutput {
+        sessionId: String,
+        toolCallId: String,
+        offset: u64,
+        delta: String,
     },
     /// 实时块增量：同一 `attempt` + `block` 的增量依次拼接；块还没有时新建（工具块带 `toolCallId` / `toolName`）。
     #[serde(rename = "acp.live.delta", rename_all = "camelCase")]
