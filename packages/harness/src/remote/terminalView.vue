@@ -22,7 +22,17 @@
         class="terminalScreen"
         :class="{ isScrolling: terminalScrolling }"
         :aria-label="`远程终端 ${terminal.title}`"
-        @contextmenu="onContextMenu" />
+        @contextmenu="openMenu($event, term?.getSelection() ?? '')" />
+      <terminalFind
+        v-if="finding"
+        ref="findRef"
+        :live="finding"
+        :tmux="isTmux()"
+        :terminalId="terminal.terminalId"
+        @close="closeFind"
+        @copy="copyText"
+        @menu="openMenu"
+        @notice="notice = $event" />
     </div>
     <!-- 挂到 body：侧栏外框的 transform 与 contain 会让 fixed 改按外框定位，菜单被推出侧栏并裁掉 -->
     <Teleport to="body">
@@ -75,13 +85,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebglAddon } from "@xterm/addon-webgl";
 import "@xterm/xterm/css/xterm.css";
-import { appShortcutFromEvent } from "@coda/contracts/appShortcuts";
 import type { HarnessRemoteTerminal } from "@coda/contracts/harnessRemote";
 import { useHost } from "../host";
 import { createControlGate } from "./controlGate";
@@ -91,6 +100,8 @@ import { statRemoteFiles } from "./files/filesApi";
 import { errorMessage, resizeTerminal, terminalHistory } from "./remoteApi";
 import { dismissedOpenedBars, useRemoteSession, type PortHint, type TerminalFeedEvent } from "./remoteSession";
 import { decodeOsc52, isOnScreen } from "./terminalClipboard";
+import terminalFind from "./terminalFind.vue";
+import { isCopyKey, isFindKey, isMac, isPasteKey } from "./terminalKeys";
 import { installReplyGuards } from "./terminalGuards";
 import { installImeText } from "./terminalIme";
 import { classifyOrigin, createInputQueue } from "./terminalInput";
@@ -130,7 +141,6 @@ const menuItemHeight = 42;
 // 输出里的链接（网址与文件路径）：悬停提示与点开后的查看框。
 const viewing = ref<PathTarget | null>(null);
 const linkTip = ref<{ x: number; y: number; text: string } | null>(null);
-const isMac = /Mac/i.test(navigator.platform);
 const openKey = isMac ? "⌘" : "Ctrl";
 const tipWidth = 220;
 // 停留一会儿才出提示，鼠标扫过整屏输出时不闪。
@@ -168,8 +178,7 @@ const wheelWindowMs = 120;
 let lastWheelAt = 0;
 const wheelKeys = new Set(["\x1b[A", "\x1b[B", "\x1bOA", "\x1bOB", "\x1b[5~", "\x1b[6~"]);
 
-function onContextMenu(event: MouseEvent) {
-  const text = term?.getSelection() ?? "";
+function openMenu(event: MouseEvent, text: string) {
   event.preventDefault();
   const items = (text.trim() ? 2 : 0) + (isMac ? 1 : 2);
   selectionMenuState.value = {
@@ -182,7 +191,7 @@ function onContextMenu(event: MouseEvent) {
 // 点菜单时 WebView 不会给粘贴事件，文字经宿主剪贴板读取；宿主读不到图片，图片仍用粘贴键。
 async function pasteFromMenu() {
   closeSelectionMenu();
-  term?.focus();
+  closeFind();
   const key = isMac ? "⌘V" : "Ctrl+V";
   let text: string;
   try {
@@ -203,8 +212,26 @@ async function pasteFromMenu() {
 
 function sendCtrlV() {
   closeSelectionMenu();
-  term?.focus();
+  closeFind();
   routeInput("\x16", "utf8");
+}
+
+// 查找条：打开时持有所在终端，关闭后焦点还给终端。
+const finding = shallowRef<Terminal | null>(null);
+const findRef = ref<InstanceType<typeof terminalFind>>();
+
+function closeFind() {
+  finding.value = null;
+  term?.focus();
+}
+
+function handleFindKey(event: KeyboardEvent) {
+  if (!isFindKey(event)) return false;
+  if (event.type !== "keydown") return true;
+  event.preventDefault();
+  if (finding.value) findRef.value?.focus();
+  else finding.value = term ?? null;
+  return true;
 }
 
 function closeSelectionMenu() {
@@ -227,17 +254,6 @@ function routeInput(data: string, encoding: "utf8" | "binary") {
   gate.feed(wheeled ? "mouse" : classifyOrigin(data, pasting), encoding, data);
 }
 
-// 复制键：macOS 为 ⌘C；其他系统为 Ctrl+Shift+C、Ctrl+Insert，有选中内容时 Ctrl+C 也复制并清掉选区（再按一次即中断），与 Windows Terminal 一致。
-// 由这里直接写剪贴板：WebView2 里 Ctrl+Shift+C 不会触发浏览器复制，WKWebView 在终端的隐藏输入框里也没有可复制的选区。
-// 复制键一律不进终端输入，也就不会触发收回；没有选中内容时，只有 Ctrl+C 照常作为中断发给远端。
-function copyKey(event: KeyboardEvent) {
-  const key = event.key.toLowerCase();
-  if (isMac) return event.metaKey && !event.ctrlKey && !event.altKey && key === "c";
-  if (!event.ctrlKey || event.altKey || event.metaKey) return false;
-  if (key === "insert") return !event.shiftKey;
-  return key === "c" && (event.shiftKey || Boolean(term?.hasSelection()));
-}
-
 // Ctrl / ⌘ + `=` / `-` / `0` 调整字号（全局，所有终端一起变），按键不送到远端。
 function handleFontKey(event: KeyboardEvent) {
   const step = fontKeyStep(event);
@@ -249,12 +265,9 @@ function handleFontKey(event: KeyboardEvent) {
   return true;
 }
 
-// Windows / Linux 上 Ctrl+V 是粘贴：不交给 xterm（它会发出 0x16），由 WebView 照常触发粘贴事件，文字与图片都走 `onPaste`。
-// macOS 用 ⌘V 粘贴，Ctrl+V 照常发往远端。Windows / Linux 上要发按键本身用右键菜单「发送 Ctrl+V」。
-const isPasteKey = (event: KeyboardEvent) => !isMac && appShortcutFromEvent(event) === "Ctrl+KeyV";
-
+// 复制键一律不进终端输入，也就不会触发收回；没有选中内容时，只有 Ctrl+C 照常作为中断发给远端。Ctrl+C 复制后清掉选区，再按一次即中断。
 function handleCopyKey(event: KeyboardEvent) {
-  if (!copyKey(event)) return false;
+  if (!isCopyKey(event, Boolean(term?.hasSelection()))) return false;
   if (event.type !== "keydown") return true;
   event.preventDefault();
   const text = term?.getSelection() ?? "";
@@ -618,6 +631,7 @@ function bindInput(created: Terminal) {
     if (handleFontKey(event)) return false;
     if (handleCopyKey(event)) return false;
     if (isPasteKey(event)) return false;
+    if (handleFindKey(event)) return false;
     // 应用快捷键（如 Ctrl+Tab 切换会话、Ctrl+` 终端面板）交给宿主，不发往远端；不带其他修饰键的 Ctrl+字母等控制字符宿主不认领，照常进终端。
     return event.type === "keydown" && isAppShortcut?.(event) ? false : pass;
   });
@@ -752,6 +766,7 @@ defineExpose({ focus: () => term?.focus() });
 
   // 四周留白放在外层：FitAddon 按挂载点的尺寸算行列，挂载点本身不带内边距才不会多算一行。
   .terminalFrame {
+    position: relative;
     display: flex;
     flex: 1;
     min-height: 0;
