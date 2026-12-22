@@ -80,7 +80,7 @@
         :beforeCheckout="beforeCheckout"
         @openFile="onOpenFileFromGit"
         @statusSummary="onGitStatusSummary"
-        @branchSwitched="fileRef?.refreshQuietly()" />
+        @branchSwitched="fileRef?.refreshAfterTurn()" />
       <div v-show="activeTab === 'memory'" class="memoryInspectorPane">
         <component
           :is="memoryPanel"
@@ -233,10 +233,9 @@ function onOpenFileFromGit(path: string) {
 }
 
 function refreshAfterTurn() {
+  void fileRef.value?.refreshAfterTurn();
   if (props.activeTab === "git" && props.panelOpen !== false) {
     void gitRef.value?.refresh();
-  } else if (props.activeTab === "files") {
-    void fileRef.value?.refreshQuietly();
   } else if (props.activeTab === "memory") {
     memoryRefreshKey.value = String(++refreshCounter);
   }

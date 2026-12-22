@@ -331,6 +331,8 @@ type OpenFileTab = {
   releaseMedia?: () => void;
   loading: boolean;
   saving: boolean;
+  /** 回合结束或切分支后还没重读过，切到眼前时补读。 */
+  stale: boolean;
   error: string;
 };
 
@@ -370,6 +372,7 @@ const imageEditorOpen = ref(false);
 const gutterRef = ref<HTMLElement>();
 const textareaRef = ref<HTMLTextAreaElement>();
 
+let dirStale = false;
 let dirLoadSeq = 0;
 let dirAbort: AbortController | undefined;
 const tabLoadSeq = new WeakMap<OpenFileTab, number>();
@@ -473,6 +476,7 @@ async function loadDirectory(subPath: string) {
   const controller = new AbortController();
   dirAbort = controller;
   const seq = ++dirLoadSeq;
+  dirStale = false;
   loadingDir.value = true;
   dirError.value = "";
   const files = useWorkspaceFiles(dir);
@@ -553,6 +557,7 @@ async function loadTabContent(tab: OpenFileTab, dir: string, options?: { quiet?:
     return;
   }
 
+  tab.stale = false;
   // 静默刷新不置 loading 也不提前释放资源，避免卸载编辑器造成闪烁与阅读位置丢失。
   if (!quiet) {
     tab.loading = true;
@@ -654,7 +659,9 @@ async function loadTabContent(tab: OpenFileTab, dir: string, options?: { quiet?:
     }
   } catch (error) {
     if (isStale() || isUserEditing()) return;
-    if (!quiet) {
+    if (quiet) {
+      tab.stale = true;
+    } else {
       tab.error = error instanceof Error ? error.message : "读取文件失败";
     }
   } finally {
@@ -672,9 +679,8 @@ async function openFile(rawPath: string) {
   const existing = openTabs.value.find(item => item.path === relPath);
   if (existing) {
     activateTab(existing.path);
-    if (!isTabDirty(existing) && !existing.loading && existing.error) {
-      await loadTabContent(existing, dir);
-    }
+    if (existing.error && !isTabDirty(existing) && !existing.loading) await loadTabContent(existing, dir);
+    else await refreshTab(existing, true);
     return;
   }
 
@@ -696,6 +702,7 @@ async function openFile(rawPath: string) {
     mediaUrl: null,
     loading: true,
     saving: false,
+    stale: false,
     error: "",
   };
   openTabs.value = [...openTabs.value, nextTab];
@@ -850,17 +857,30 @@ async function openExternal(path: string) {
   }
 }
 
-async function refreshQuietly() {
+// 补上磁盘上的新内容。有未保存修改、正在读写的标签不动。
+// 图片编辑器开着时也不重载：重载会先清空 mediaUrl 卸下编辑器，未保存的版本与进行中的生成随之丢失。
+async function refreshTab(tab: OpenFileTab, force = false) {
   const dir = props.directory;
-  if (!dir || props.isGuidePreview) return;
-  const current = activeTab.value;
-  const dirTask = loadDirectory(currentDirPath.value);
-  // 图片编辑器开着时不重载当前标签：重载会先清空 mediaUrl 卸下编辑器，未保存的版本与进行中的生成随之丢失。
-  if (current && !isTabDirty(current) && !current.loading && !current.saving && !imageEditorOpen.value) {
-    await Promise.all([dirTask, loadTabContent(current, dir, { quiet: true })]);
+  if (!dir || !(tab.stale || force) || isTabDirty(tab) || tab.loading || tab.saving || imageEditorOpen.value) return;
+  // 预览地址在占用期间有缓存，媒体要先释放再读才会更新，因此只在确知过期时重载。
+  if (tab.kind === "media") {
+    if (tab.stale) await loadTabContent(tab, dir);
     return;
   }
-  await dirTask;
+  await loadTabContent(tab, dir, { quiet: true });
+}
+
+// 回合结束或切分支后：目录与所有没改过的标签都算过期，正在看的立即重读，其余等切到眼前再读。
+async function refreshAfterTurn() {
+  if (!props.directory || props.isGuidePreview) return;
+  dirStale = true;
+  for (const tab of openTabs.value) if (!isTabDirty(tab)) tab.stale = true;
+  if (!props.active) return;
+  const current = activeTab.value;
+  await Promise.all([
+    loadDirectory(currentDirPath.value),
+    current && current.kind !== "media" ? refreshTab(current) : undefined,
+  ]);
 }
 
 watch(
@@ -886,6 +906,14 @@ watch(
   () => props.active,
   isActive => {
     if (!isActive) dirPopoverOpen.value = false;
+    else if (dirStale) void loadDirectory(currentDirPath.value);
+  },
+);
+
+watch(
+  () => props.active ? activeTab.value : null,
+  tab => {
+    if (tab) void refreshTab(tab);
   },
 );
 
@@ -898,7 +926,7 @@ onBeforeUnmount(() => {
 const dirtyRevision = computed(() => openTabs.value.filter(isTabDirty).length ? Symbol() : undefined);
 defineExpose({
   openFile,
-  refreshQuietly,
+  refreshAfterTurn,
   isDirty: () => openTabs.value.some(isTabDirty),
   dirtyRevision,
 });
