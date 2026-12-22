@@ -286,14 +286,12 @@ impl ConnectionPool {
     // ---- 连接 ----
 
     pub(crate) async fn connect(&self, store: &HostStore, record: HostRecord, request: ConnectRequest) -> Result<ConnectResult, RemoteError> {
-        if let Some(attemptId) = request.attemptId.clone() {
-            return self.resume(&record.hostId, &attemptId, request.answers).await;
-        }
         let conn = self.conn(&record.hostId);
-        if request.verify && let Some(result) = self.verifyConnection(&conn).await {
+        if request.attemptId.is_none() && request.verify && let Some(result) = self.verifyConnection(&conn).await {
             return result;
         }
-        let result = self.connectFresh(&conn, store, record, request).await;
+        let task = self.connectTask(&conn, store, record, request);
+        let result = task.await.unwrap_or_else(|_| Err(RemoteError::new(500, None, "连接过程被中断")));
         // 只记主机编号与错误码：主机地址、用户名与说明文字不进日志（反馈可能附带 warn 日志）。
         match &result {
             Ok(ConnectResult::Connected { .. }) => tracing::info!(host = %conn.hostId, "远程主机已连接"),
@@ -306,6 +304,18 @@ impl ConnectionPool {
             ),
         }
         result
+    }
+
+    /// 连接放进独立任务，调用方只等结果：请求断开、工具调用被停止或重连循环被打断时，连接照常走完并落到确定的状态，
+    /// 不会停在「正在连接」；期间用户断开则由代次作废。
+    fn connectTask(&self, conn: &Arc<HostConn>, store: &HostStore, record: HostRecord, request: ConnectRequest) -> JoinHandle<Result<ConnectResult, RemoteError>> {
+        let (pool, conn, store) = (self.clone(), conn.clone(), store.clone());
+        tokio::spawn(async move {
+            match request.attemptId.clone() {
+                Some(attemptId) => pool.resume(&record.hostId, &attemptId, request.answers).await,
+                None => pool.connectFresh(&conn, &store, record, request).await,
+            }
+        })
     }
 
     async fn connectFresh(&self, conn: &Arc<HostConn>, store: &HostStore, record: HostRecord, request: ConnectRequest) -> Result<ConnectResult, RemoteError> {
