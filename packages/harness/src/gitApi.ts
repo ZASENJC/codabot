@@ -34,7 +34,7 @@ export type GitStatusPayload = {
   truncated?: boolean;
   totalAdded: number;
   totalRemoved: number;
-  /** 有已暂存的改动时暂存内容的标记，提交时原样带回。 */
+  /** 暂存内容的标记，提交时原样带回。 */
   stagedRevision?: string | null;
   entries: GitStatusEntry[];
 };

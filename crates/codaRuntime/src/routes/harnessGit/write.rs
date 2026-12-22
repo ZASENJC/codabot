@@ -143,7 +143,7 @@ pub(super) struct Staged {
 }
 
 pub(super) async fn stagedOf(root: &Path) -> Result<Staged, Fail> {
-    // `diff.relative` 会把工程目录之外的改动藏起来。
+    // `diff.relative` 会把工程目录之外的改动藏起来，子模块的 `ignore` 设置会把已暂存的新指针藏起来。
     let args = [
         "-c",
         "diff.relative=false",
@@ -152,6 +152,7 @@ pub(super) async fn stagedOf(root: &Path) -> Result<Staged, Fail> {
         "--raw",
         "--no-abbrev",
         "--no-renames",
+        "--ignore-submodules=none",
         "-z",
     ];
     let out = checked(runGit(root, &args, 8 * 1024 * 1024).await.map_err(runFail)?)?;

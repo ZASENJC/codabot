@@ -17,6 +17,7 @@ use axum::{
     body::Body,
     http::{Method, StatusCode, request::Parts},
 };
+use parking_lot::Mutex;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -24,15 +25,19 @@ use std::{
     io::{self, Read},
     path::{Path, PathBuf},
     process::Stdio,
+    sync::Arc,
     time::Duration,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     process::Command,
+    task::JoinHandle,
 };
 
 const gitTimeout: Duration = Duration::from_secs(10);
 const gitSwitchTimeout: Duration = Duration::from_secs(300);
+/// 会运行钩子的命令退出后，等它剩余输出的时间。
+const hookOutputGrace: Duration = Duration::from_millis(300);
 const maxStatusEntries: usize = 1000;
 const maxStatusBytes: usize = 2 * 1024 * 1024;
 const maxBranchEntries: usize = 500;
@@ -121,13 +126,23 @@ async fn readCapped<R: AsyncReadExt + Unpin>(
     Ok((out, truncated))
 }
 
-/// 读文件开头至多 `limit` 字节，并报告是否还有剩余。
-fn readHead(path: &Path, limit: usize) -> io::Result<(Vec<u8>, bool)> {
-    let mut out = Vec::new();
-    File::open(path)?.take(limit as u64 + 1).read_to_end(&mut out)?;
-    let truncated = out.len() > limit;
-    out.truncate(limit);
-    Ok((out, truncated))
+/// 管道开头的内容，以及是否还有没留下的部分。
+type PipeHead = Arc<Mutex<(Vec<u8>, bool)>>;
+
+/// 在独立任务里把管道读到结束，只留开头至多 `limit` 字节；调用方不等它，也不影响写的一方。
+fn drainHead<R: AsyncReadExt + Unpin + Send + 'static>(mut pipe: R, limit: usize) -> (PipeHead, JoinHandle<()>) {
+    let head = PipeHead::default();
+    let shared = head.clone();
+    let task = tokio::spawn(async move {
+        let mut buf = [0u8; 8192];
+        while let Ok(n @ 1..) = pipe.read(&mut buf).await {
+            let mut head = shared.lock();
+            let room = n.min(limit - head.0.len());
+            head.0.extend_from_slice(&buf[..room]);
+            head.1 |= room < n;
+        }
+    });
+    (head, task)
 }
 
 async fn runGitWithOptions(
@@ -226,17 +241,6 @@ async fn runGitWithOptions(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    // 钩子可能留下不关闭输出的后台进程，等管道读完会一直等下去。输出改写临时文件，git 退出即可返回，
-    // 后台进程照常运行、继续写也不出错。
-    let hookOutput = if runsHooks {
-        let files = tempfile::NamedTempFile::new().and_then(|out| Ok((out, tempfile::NamedTempFile::new()?)));
-        let (out, err) = files.map_err(|_| GitRunError::Failed)?;
-        cmd.stdout(out.reopen().map_err(|_| GitRunError::Failed)?)
-            .stderr(err.reopen().map_err(|_| GitRunError::Failed)?);
-        Some((out, err))
-    } else {
-        None
-    };
 
     let mut child = cmd.spawn().map_err(|err| {
         if err.kind() == io::ErrorKind::NotFound {
@@ -253,8 +257,8 @@ async fn runGitWithOptions(
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let session = child.id().filter(|_| runsHooks);
     let mut stdinPipe = child.stdin.take();
-    let stdoutPipe = child.stdout.take();
-    let stderrPipe = child.stderr.take();
+    let stdoutPipe = child.stdout.take().ok_or(GitRunError::Failed)?;
+    let stderrPipe = child.stderr.take().ok_or(GitRunError::Failed)?;
     #[cfg(windows)]
     let jobRef = job.as_ref();
 
@@ -263,19 +267,26 @@ async fn runGitWithOptions(
         if let (Some(mut pipe), Some(text)) = (stdinPipe.take(), stdin) {
             let _ = pipe.write_all(text.as_bytes()).await;
         }
-        if let Some((out, err)) = &hookOutput {
+        // 钩子可能留下不关闭输出的后台进程，等管道读完会一直等下去。git 退出后只再等片刻收尾，
+        // 后台进程照常运行、继续写也不出错。
+        if runsHooks {
+            let (stdout, stdoutTask) = drainHead(stdoutPipe, maxStdout);
+            let (stderr, stderrTask) = drainHead(stderrPipe, maxStderrBytes);
             let status = child.wait().await?;
-            let (stdout, truncated) = readHead(out.path(), maxStdout)?;
+            let _ = tokio::time::timeout(hookOutputGrace, async {
+                let _ = stdoutTask.await;
+                let _ = stderrTask.await;
+            })
+            .await;
+            let (stdout, truncated) = std::mem::take(&mut *stdout.lock());
+            let (stderr, _) = std::mem::take(&mut *stderr.lock());
             return Ok(GitOutput {
                 code: status.code(),
                 stdout,
-                stderr: readHead(err.path(), maxStderrBytes)?.0,
+                stderr,
                 truncated,
             });
         }
-        let (Some(stdoutPipe), Some(stderrPipe)) = (stdoutPipe, stderrPipe) else {
-            return Err(io::ErrorKind::BrokenPipe.into());
-        };
         // 始终排空 stderr 至 EOF 避免提前关管道触发 SIGPIPE/EPIPE；`killOnStdoutCap` 为假时 stdout 同样排空至 EOF 且不强杀误报成功。
         let mut stdoutRes = None;
         let mut stderrRes = None;
@@ -659,6 +670,13 @@ async fn statusAt(root: PathBuf, summaryOnly: bool, view: GitView) -> Result<Out
         })));
     }
 
+    // 页面提交时带回的暂存内容标记。要在读列表之前取：读列表期间又暂存了别的，标记过期、提交被拒绝，
+    // 反过来就会放行页面上没有的文件。
+    let stagedRevision = match view {
+        GitView::Page => write::stagedOf(&root).await.ok().map(|staged| staged.revision),
+        GitView::Tool => None,
+    };
+
     let statusOut = view.read(
         &root,
         &[
@@ -825,12 +843,8 @@ async fn statusAt(root: PathBuf, summaryOnly: bool, view: GitView) -> Result<Out
         }));
     }
 
-    // 页面要能放弃与提交改动，附上每个文件此刻的磁盘状态标记和暂存内容的标记；供模型用的只读工具不带。
-    let mut stagedRevision = None;
+    // 页面要能放弃改动，附上每个文件此刻的磁盘状态标记；供模型用的只读工具不带。
     if matches!(view, GitView::Page) {
-        if entries.iter().any(|entry| entry["staged"] == true) {
-            stagedRevision = write::stagedOf(&root).await.ok().map(|staged| staged.revision);
-        }
         entries = tokio::task::spawn_blocking(move || {
             for entry in &mut entries {
                 if entry["untracked"] == true || entry["unstaged"] == true {
