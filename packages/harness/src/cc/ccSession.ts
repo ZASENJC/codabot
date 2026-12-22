@@ -82,6 +82,8 @@ export interface CcConversation {
   liveSeq: number;
   loading: boolean;
   loadingOlder: boolean;
+  /** 上次往前翻失败：不再随滚动自动重试，由按钮重试。 */
+  olderFailed: boolean;
   /** 还没有会话记录（新会话首条消息之前 CC 不建文件）或读取失败的说明。 */
   error: string;
   generation: number;
@@ -365,7 +367,7 @@ function saveHiddenHistory(list: readonly string[]) {
 function emptyConversation(terminalId: string): CcConversation {
   return {
     terminalId, path: "", entries: [], startOffset: 0, endOffset: 0, hasMore: false, meta: {}, live: null, liveSeq: 0,
-    loading: false, loadingOlder: false, error: "", generation: 0, ended: false, cachedAt: 0, cacheBehind: false,
+    loading: false, loadingOlder: false, olderFailed: false, error: "", generation: 0, ended: false, cachedAt: 0, cacheBehind: false,
   };
 }
 
@@ -1459,25 +1461,29 @@ export function createCcStore(remote: RemoteSession) {
     return job;
   }
 
-  async function loadOlder() {
+  /** 载入更早的一页；`beforeInsert` 在插入前同步调用，供视图记下阅读位置。 */
+  async function loadOlder(beforeInsert?: () => void) {
     const sessionId = activeSessionId.value;
     const state = conversations[sessionId];
     if (!state || !state.hasMore || state.loadingOlder) return;
     if (state.cacheBehind && !activeHostConnected.value) return;
     state.loadingOlder = true;
+    state.olderFailed = false;
     try {
       const page = await fetchPage(sessionId, state, state.startOffset, olderPageLimit);
       state.cacheBehind = false;
       if (page.path !== state.path) return;
       const known = new Set(state.entries.map(entry => entry.id));
       const older = tagged(page.entries, state.generation).filter(entry => !known.has(entry.id));
+      if (activeSessionId.value === sessionId) beforeInsert?.();
       state.entries = [...older, ...state.entries];
       state.startOffset = page.startOffset;
       state.hasMore = page.hasMore;
       state.meta = mergeMeta(page.meta, state.meta);
     } catch (error) {
-      // 往前翻失败不影响当前内容，下次滚动再试；本机缓存还没同步到这里时等连上主机再翻
+      // 往前翻失败不影响当前内容；本机缓存还没同步到这里时等连上主机再翻
       if (api.errorCode(error) === "CACHE_BEHIND") state.cacheBehind = true;
+      else state.olderFailed = true;
     } finally {
       state.loadingOlder = false;
     }

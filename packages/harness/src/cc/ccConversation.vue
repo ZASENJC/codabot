@@ -1,6 +1,6 @@
 <template>
   <div class="ccConversation">
-    <div ref="scrollRef" class="ccScroll" :class="{ draftMode: !session }" @scroll.passive="onScroll">
+    <div ref="scrollRef" class="ccScroll" :class="{ draftMode: !session }" @scroll.passive="onListScroll">
       <!-- 草稿态：选执行位置（远程主机 + 远端目录），发出第一条时在那里新开终端运行原版 CLI（§6.2） -->
       <sessionStart
         v-if="!session"
@@ -66,8 +66,8 @@
       </sessionStart>
 
       <div v-else ref="messageListRef" class="ccMessageList" data-harness-quote-root="1">
-        <button v-if="conv?.hasMore" type="button" class="ccOlder" data-quote-skip="1" :disabled="conv.loadingOlder" @click="store.loadOlder()">
-          {{ conv.loadingOlder ? "正在载入…" : "载入更早的消息" }}
+        <button v-if="conv?.hasMore" type="button" class="ccOlder" data-quote-skip="1" :disabled="conv.loadingOlder" @click="loadOlder">
+          {{ conv.loadingOlder ? "正在载入…" : conv.olderFailed ? "载入失败，重试" : "载入更早的消息" }}
         </button>
         <div v-if="conv?.loading && !conv.entries.length" class="ccCenter" data-quote-skip="1">
           <component :is="spinnerIcon" :size="14" />
@@ -520,6 +520,7 @@ import quoteTray from "../rows/quoteTray.vue";
 import { formatQuotedPrompt, maxAttachedQuotes, quoteDedupKey } from "../rows/quoteReply";
 import { subagentSlotKey } from "../rows/subagentSlot";
 import ccSubagent from "./ccSubagent.vue";
+import { useReadingAnchor } from "./readingAnchor";
 import ccTaskBar from "./ccTaskBar.vue";
 import type { AcpMessagePart, AcpToolCall } from "@coda/contracts/harnessAcp";
 import type { RowMessage } from "../rows/toolMeta";
@@ -608,9 +609,25 @@ const { following: stickToBottom, scrollToEnd, pinToBottom, onScroll } = useBott
   scrollRef,
   contentRef: messageListRef,
   onReachTop: () => {
-    if (conv.value?.hasMore) void props.store.loadOlder();
+    if (conv.value?.hasMore && !conv.value.olderFailed) void loadOlder();
   },
 });
+const readingAnchor = useReadingAnchor({ scrollRef, contentRef: messageListRef, following: stickToBottom });
+
+function onListScroll() {
+  onScroll();
+  readingAnchor.onScroll();
+}
+
+/** 载入更早的一页，插入前后阅读位置不动。 */
+async function loadOlder() {
+  let restore: (() => void) | undefined;
+  await props.store.loadOlder(() => {
+    restore = readingAnchor.holdForInsert();
+  });
+  await nextTick();
+  restore?.();
+}
 
 const session = computed(() => props.store.activeSession.value);
 const effectiveAdapter = computed<HarnessCcAdapter>(() => (session.value ? sessionAdapter(session.value) : props.adapter));
