@@ -131,7 +131,7 @@ export function createRemoteSession() {
     const became = after.agent.state;
     if (became !== "awaitingHuman" && !(became === "idle" && before.agent.state === "working")) return;
     const message = became === "idle" ? `${after.title}：${agentName(after)} 已回到空闲` : `${after.title}：${agentName(after)} 正在等待你处理`;
-    toast.info({ message, type: became === "idle" ? "info" : "warning", onClick: () => { selectTerminal(after.terminalId); } });
+    toast.info({ message, type: became === "idle" ? "info" : "warning", onClick: () => { selectTerminal(after.terminalId); requestFocus(after.terminalId); } });
   }
 
   // 空闲超时被后端自动结束的终端：提示一次；中栏会话留在左栏，可读记录、可续接。
@@ -223,18 +223,28 @@ export function createRemoteSession() {
 
   // 键盘焦点只在用户主动点标签、新建或接入终端、点「去终端」时交给终端：这里登记一次，由终端视图取用。
   // 自动重连、按工程换标签、右栏跟随中栏会话引起的重新挂载没有登记，不会把正在别处输入的按键带到远端。
-  // 新建与续接要等一会儿，期间用户已在别的输入框里打字就不登记；登记也只短时间有效，不留给之后的自动挂载。
+  // 新建与续接要等一会儿，期间用户已在别的输入框里打字就不登记；登记之后又按键或点了别处即作废，也只短时间有效，
+  // 不留给之后的自动挂载。
   const focusRequest = shallowRef<{ terminalId: string; at: number }>();
   function requestFocus(terminalId: string) {
     const active = document.activeElement;
     const typing = active instanceof HTMLElement && !active.closest(".xterm") && (active.isContentEditable || active.matches("input, textarea"));
-    if (!typing) focusRequest.value = { terminalId, at: Date.now() };
+    if (typing) return;
+    focusRequest.value = { terminalId, at: Date.now() };
+    window.addEventListener("keydown", dropFocusRequest, true);
+    window.addEventListener("pointerdown", dropFocusRequest, true);
+  }
+
+  function dropFocusRequest() {
+    focusRequest.value = undefined;
+    window.removeEventListener("keydown", dropFocusRequest, true);
+    window.removeEventListener("pointerdown", dropFocusRequest, true);
   }
 
   function takeFocus(terminalId: string) {
     const request = focusRequest.value;
     if (request?.terminalId !== terminalId) return false;
-    focusRequest.value = undefined;
+    dropFocusRequest();
     return Date.now() - request.at < focusRequestMs;
   }
 

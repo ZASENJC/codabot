@@ -229,6 +229,7 @@ export function useRemotePanel(options: PanelOptions) {
     if (terminal) {
       if (!hosts.some(item => item.hostId === terminal.hostId)) return false;
       remoteSession.selectTerminal(terminal.terminalId);
+      remoteSession.requestFocus(terminal.terminalId);
       return true;
     }
     if (!focus.terminalId && resolvedHostId && hosts.some(item => item.hostId === resolvedHostId)) {

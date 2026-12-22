@@ -716,11 +716,11 @@ async function forwardHint(hint: PortHint) {
 }
 
 function focusIfRequested() {
-  if (term && session.takeFocus(props.terminal.terminalId)) term.focus();
+  if (term && screenRef.value?.clientWidth && session.takeFocus(props.terminal.terminalId)) term.focus();
 }
 
 // 点的就是已经显示的终端（如再点一次当前标签）时没有重新挂载，在这里取用。
-watch(session.focusRequest, focusIfRequested);
+watch(session.focusRequest, focusIfRequested, { flush: "post" });
 
 onMounted(async () => {
   const element = screenRef.value as HTMLElement;
@@ -728,7 +728,11 @@ onMounted(async () => {
   bindInput(term);
   // 自动重连、换标签与跟随会话都会重新挂载：没有用户主动操作的登记就不抢焦点。
   focusIfRequested();
-  observer = new ResizeObserver(scheduleResize);
+  observer = new ResizeObserver(() => {
+    scheduleResize();
+    focusIfRequested();
+  });
+// 右栏收起或停在别的面时终端还没显示，聚焦不会生效：登记留着，等显示出来（尺寸变化）再取用。
   observer.observe(element);
   themeObserver = new MutationObserver(applyTheme);
   themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "style"] });
