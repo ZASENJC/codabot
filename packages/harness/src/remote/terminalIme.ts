@@ -56,12 +56,14 @@ export function installImeText(term: Terminal) {
       }
       if (composing || event.isComposing || event.keyCode === 229) return true;
       if (event.type === "keydown") {
-        if (event.key === "Dead" || event.key === "AltGraph") deadKey = true;
-        else if (!modifierKey.test(event.key)) {
+        if (event.key === "Dead" || event.key === "AltGraph") {
+          afterDeadKey = deadKey;
+          deadKey = true;
+        } else if (!modifierKey.test(event.key)) {
           afterDeadKey = deadKey;
           deadKey = false;
         }
-      }
+      } else if (afterDeadKey) deadKey = false;
       return afterDeadKey || event.ctrlKey || event.altKey || event.metaKey || !symbolKey.test(event.key);
     },
     dispose() {
