@@ -260,7 +260,7 @@ sequenceDiagram
    - `agy` 未安装或未登录时，左栏无缝退化为现有纯 `codacli` 会话列表，零错误弹窗干扰。
 3. **输入浮岛与选项联动**：
    - 处于 `Antigravity` 会话时，底部模型与思考档位下拉绑定 ACP 返回的 Model（账号可用 Gemini 模型，底部附官方 ACP 范围提示）与 Thinking Level（`Low` / `Medium` / `High` / `Extra` / `Max`），并按工程目录记忆在 `localStorage`（`coda.harness.agy.model:<目录>`），新建会话自动回填上次选择。
-   - 支持斜线命令候选项、图片粘贴与 `@` 文件引用传递给 ACP。
+   - 支持斜线命令候选项、图片粘贴与 `@` 文件引用传递给 ACP。输入 `@` 后按工程文件索引筛选，选中的文件在正文里留下 `@相对路径`，并作为 `file` 附件发送；从正文删掉引用时附件一并移除。
 4. **原生权限授权卡与提问答复卡**：
    - 收到 `acp.permission.requested` 时在对应工具消息下方渲染 Allow / Deny 授权卡（展示拟执行命令或文件变更预览）；收到 `acp.elicit.requested` 时渲染提问卡（`acpQuestionCard.vue`，表单解析在 `acpElicitForm.ts`）。
    - 提问卡与授权卡同形：每题一组可点选的选项行（悬停 `fillDefault`，选中 `fillStrong` + 600 + 墨色对勾，推荐项去掉「(Recommended)」前缀改标「推荐」，多选题标「可多选」并按 `maxItems` 封顶，单选再点一次取消），配对的 `qN_other` 显示为选项下方的「其他回答（可选）」输入框；扁平表单里的字符串、数字、布尔字段同样可填。答了至少一题且必答题都有效才能提交；「跳过」回 `decline`。`agy` 的套话 message（「The agent has N questions.」）不重复显示，标题写「Antigravity 有 N 个问题」。答完后卡片收起，工具行显示为「提问 · 首个问题」，展开列出问题、选项与 `agy` 回传的回答。
