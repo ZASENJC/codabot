@@ -348,10 +348,11 @@ function extractTrackedTask(tool: AcpToolCall, movedOn: boolean): AcpTrackedTask
   // `codex` 的命令条目没有后台标记，`agy` 也可能只保持「执行中」：命令没结束而模型已往下走，就是已转入后台。
   const isExec = leaf === "run_command" || tool.kind === "execute";
   if (isExec) {
+    if (movedOn) movedOnIds.add(tool.toolCallId);
     const isDaemon = Boolean(tool.args) && typeof tool.args === "object" && (tool.args as Record<string, unknown>).IsDaemon === true;
     const isBackground = isDaemon
       || Boolean(tool.output?.includes("Tool is running as a background task"))
-      || (state === "running" && movedOn);
+      || (state === "running" && movedOnIds.has(tool.toolCallId));
     if (!isBackground || state === "pending") return null;
     const cmd = terminalCommand(tool);
     const summary = readArgString(tool.args, ["toolSummary"]) || cmd || "后台命令";
@@ -369,6 +370,8 @@ function extractTrackedTask(tool: AcpToolCall, movedOn: boolean): AcpTrackedTask
   return null;
 }
 
+// 已判定转入后台的命令：之后再发新消息、新回合还没出正文时仍算后台。
+const movedOnIds = new Set<string>();
 const tasks = computed<AcpTrackedTask[]>(() => {
   const list: AcpTrackedTask[] = [];
   let movedOn = !props.running;
