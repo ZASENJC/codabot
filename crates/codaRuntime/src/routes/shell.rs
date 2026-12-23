@@ -211,6 +211,15 @@ pub trait Shell: Send + Sync {
     async fn openModuleWindow(&self, _request: ModuleWindowOpen) -> Result<(), String> {
         Err(moduleWindowUnsupported.to_owned())
     }
+    /// 在虚拟屏上显示窗口列表或底部横条，已显示则移到新位置；`None` 时关闭。
+    /// 坐标以主屏左上角为原点，macOS 用逻辑点，Windows 用物理像素。
+    #[cfg(all(feature = "deviceScreen", not(any(target_os = "android", target_os = "ios"))))]
+    fn showDeviceScreen(
+        &self,
+        _bounds: Option<coda_device_screen::protocol::Rect>,
+    ) -> Result<(), String> {
+        Err("当前平台不支持设备屏幕".to_owned())
+    }
     /// 聚焦模块独立窗口；`module` 为 `"main"` 时聚焦主窗口。
     fn focusModuleWindow(&self, _module: &str) -> Result<(), String> {
         Err(moduleWindowUnsupported.to_owned())

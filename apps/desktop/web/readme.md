@@ -35,6 +35,8 @@
 
 [工作台转接](./src/lib/botWorkbench.ts)承接本地 Bot 与签名手机回合的页面操作，参见[主工作机工作台](../../../docs/botContinuity.md#工作台操作)。
 
+[设备屏幕](./src/components/deviceScreen/)是独立页面入口 `deviceScreen.html`，由外壳在虚拟屏上打开，不加载主应用；设置在[设备屏幕面板](./src/components/settings/panels/deviceScreen.vue)。行为见[设计](../../../docs/deviceScreenDesign.md)。
+
 「设置 → 设备互联」下的[设备授权](./src/components/harnessRelay.vue)分别展示 Bot 和 Harness 的批准与撤销入口，见[主工作机](../../../docs/botContinuity.md)。
 
 桌面 Bot 单聊在输入框左侧使用 [Coda 模型菜单](./src/components/modelPopover.vue)或[原生模型菜单](./src/components/bot/kernelModelPicker.vue)，[菜单状态](./src/components/bot/kernelMenu.ts)按会话和内核统一缓存目录、媒体能力与推理档位。右侧复用共享[思考强度滑块](./src/components/thinkingSlider.vue)调节推理强度，并由使用各官方 Logo（[kernelLogo.vue](./src/components/bot/kernelLogo.vue)）的[内核选择器](./src/components/bot/kernelPicker.vue)提供[本机安装提示和分享授权管理](../../../docs/botLocalKernelsDesign.md#查看和撤回分享授权)，经共用对话输入栏发送明确选择，并展示宿主对运行中切换的拒绝原因，见[单聊本地内核](../../../docs/botLocalKernelsDesign.md)。不依赖 Harness 前端。宿主模块活动沿用[工具名称](./src/components/bot/botToolLabels.ts)和原有[授权卡](./src/components/bot/permissionCard.vue)，首次使用可只授权一轮。图片、音频和文件复用消息输入栏和 Bot 上传流程，见[附件输入](../../../docs/botLocalKernelsDesign.md#附件输入)。

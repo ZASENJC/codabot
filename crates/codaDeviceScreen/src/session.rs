@@ -496,6 +496,19 @@ impl Session {
         Rect { height: area.height - self.bar(), ..area }
     }
 
+    fn surface(&self) -> Option<Rect> {
+        let bar = self.bar();
+        if bar == 0.0 {
+            return None;
+        }
+        let area = self.area();
+        Some(if self.listVisible {
+            Rect { height: area.height + bar, ..area }
+        } else {
+            Rect { y: area.y + area.height, height: bar, ..area }
+        })
+    }
+
     fn updateGesture(&self) {
         let target = match (&self.active, self.screen()) {
             (Some(active), Some(screen)) if active.device.touch => Some(gesture::Target {
@@ -531,7 +544,7 @@ impl Session {
             touch: self.active.as_ref().is_some_and(|active| active.device.touch),
             listVisible: self.listVisible,
             window: self.placed.as_ref().map(|placed| placed.window.info.clone()),
-            barHeight: self.bar(),
+            surface: self.surface(),
             message: self.message.clone(),
         }
     }

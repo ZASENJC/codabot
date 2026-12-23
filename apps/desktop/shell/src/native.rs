@@ -574,6 +574,13 @@ impl Shell for NativeShell {
             .await
             .map_err(|e| e.to_string())?
     }
+    #[cfg(feature = "product-bot")]
+    fn showDeviceScreen(
+        &self,
+        bounds: Option<coda_device_screen::protocol::Rect>,
+    ) -> Result<(), String> {
+        window::showDeviceScreen(&self.app, bounds)
+    }
     fn focusModuleWindow(&self, module: &str) -> Result<(), String> {
         window::focusModuleWindow(&self.app, module)
     }
@@ -1109,6 +1116,9 @@ impl Native {
             },
         )?;
         remoteClient.setLocalGatewayPort(gatewayPort);
+        // 已启用时随应用启动，等待设备连入。
+        #[cfg(feature = "product-bot")]
+        control.control().deviceScreen();
         remoteClient.startHeartbeat(tauri::async_runtime::handle().inner());
         #[cfg(debug_assertions)]
         if let Some(vitePort) = std::env::var("CODA_DEV_VITE_PORT")

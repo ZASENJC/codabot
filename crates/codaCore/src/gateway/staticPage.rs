@@ -15,7 +15,8 @@ pub(super) fn asset(method: &Method, path: &str) -> Option<(String, &'static str
     }
     let file = match path {
         "/" => "index.html",
-        "/favicon.svg"
+        "/deviceScreen.html"
+        | "/favicon.svg"
         | "/logoMark.svg"
         | "/aitreezLogo.png"
         | "/appleTouchIcon.png"

@@ -11,7 +11,6 @@ pub enum DeviceKind {
 
 /// 一台控制设备的屏幕配置，以 UU 显示的名称为键。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Device {
     pub name: String,
     pub kind: DeviceKind,
@@ -70,7 +69,7 @@ impl Device {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Settings {
     pub enabled: bool,
     /// 常驻并设为主屏，让 UU 连入后直接进入该屏
@@ -140,8 +139,8 @@ pub struct State {
     pub touch: bool,
     pub listVisible: bool,
     pub window: Option<WindowInfo>,
-    /// 触摸模式下底部横条的高度
-    pub barHeight: f64,
+    /// 触摸模式下屏上界面的位置：窗口列表占满可用区域，否则只留底部横条
+    pub surface: Option<Rect>,
     pub message: Option<String>,
 }
 
