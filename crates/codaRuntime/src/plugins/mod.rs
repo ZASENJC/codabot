@@ -1089,6 +1089,7 @@ impl PluginRuntime {
                     pluginId: loaded.id.clone(),
                     callId: callId.to_owned(),
                     workspaceId: context.workspaceId.clone(),
+                    leaseClient: context.leaseClient.clone(),
                     isOwner: context.isOwner,
                     restricted: context.restricted,
                 },

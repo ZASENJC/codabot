@@ -2,7 +2,7 @@
 use super::super::invalid;
 use coda_contracts::HostFailure;
 use serde_json::{Map, Value, json};
-use std::path::PathBuf;
+use std::{collections::HashMap, path::PathBuf};
 
 /// 链中出现的文件引用，由调用方换成经过授权与复核的绝对路径。
 pub(super) trait Paths: Sync {
@@ -129,8 +129,10 @@ fn filterString(spec: &Value) -> Result<String, HostFailure> {
     Ok(result)
 }
 
+type FilterFile<'a> = dyn Fn(&str) -> Result<String, HostFailure> + 'a;
+
 /// 把滤镜字符串或对象里的文件引用换成已授权的根内相对路径。
-fn authorizeFilter(value: &Value, paths: &dyn Paths) -> Result<Value, HostFailure> {
+fn authorizeFilter(value: &Value, paths: &FilterFile<'_>) -> Result<Value, HostFailure> {
     Ok(match value {
         Value::String(graph) => Value::String(authorizeGraph(graph, paths)?),
         Value::Array(items) => Value::Array(
@@ -168,7 +170,7 @@ fn authorizeFilter(value: &Value, paths: &dyn Paths) -> Result<Value, HostFailur
                     Value::Object(mut map) => {
                         for (key, value) in map.iter_mut() {
                             if fileKey(&name, key) {
-                                *value = Value::String(paths.filterFile(&text(value)?)?);
+                                *value = Value::String(paths(&text(value)?)?);
                             }
                         }
                         Value::Object(map)
@@ -192,18 +194,18 @@ fn authorizeOption(
     filter: &str,
     index: usize,
     item: &str,
-    paths: &dyn Paths,
+    paths: &FilterFile<'_>,
 ) -> Result<String, HostFailure> {
     match item.split_once('=') {
         Some((key, value)) if fileKey(filter, key) => {
-            Ok(format!("{key}={}", paths.filterFile(value)?))
+            Ok(format!("{key}={}", paths(value)?))
         }
-        None if index == 0 && filter != "drawtext" => paths.filterFile(item),
+        None if index == 0 && filter != "drawtext" => paths(item),
         _ => Ok(item.to_owned()),
     }
 }
 
-fn authorizeOptions(filter: &str, options: &str, paths: &dyn Paths) -> Result<String, HostFailure> {
+fn authorizeOptions(filter: &str, options: &str, paths: &FilterFile<'_>) -> Result<String, HostFailure> {
     if !matches!(filter, "drawtext" | "subtitles" | "ass") {
         return Ok(options.to_owned());
     }
@@ -215,7 +217,7 @@ fn authorizeOptions(filter: &str, options: &str, paths: &dyn Paths) -> Result<St
         .join(":"))
 }
 
-fn authorizeGraph(graph: &str, paths: &dyn Paths) -> Result<String, HostFailure> {
+fn authorizeGraph(graph: &str, paths: &FilterFile<'_>) -> Result<String, HostFailure> {
     let mut result = String::with_capacity(graph.len());
     for part in graph.split_inclusive([';', ',']) {
         let (clause, separator) = match part.strip_suffix([';', ',']) {
@@ -247,18 +249,27 @@ fn authorizeGraph(graph: &str, paths: &dyn Paths) -> Result<String, HostFailure>
     Ok(result)
 }
 
-/// `-vf x`、`-filter:v x` 这类原始选项里的滤镜值同样要做文件授权。
-fn authorizeRaw(options: &mut [String], paths: &dyn Paths) -> Result<(), HostFailure> {
-    let mut expected = false;
-    for option in options {
-        if std::mem::take(&mut expected) {
-            *option = authorizeGraph(option, paths)?;
-            continue;
-        }
-        let name = option
-            .strip_prefix('-')
-            .map(|rest| rest.split(':').next().unwrap_or_default());
-        expected = name.is_some_and(|name| coda_host::filterOptionBaseNames.contains(&name));
+fn filterFlag(option: &str) -> bool {
+    option.strip_prefix('-')
+        .and_then(|rest| rest.split(':').next())
+        .is_some_and(|name| coda_host::filterOptionBaseNames.contains(&name))
+}
+
+/// 同时处理 `-vf x` 和分开传入的 `-filter:v`、`x`。
+fn mapFilterOption(
+    option: &mut String,
+    split: bool,
+    expected: &mut bool,
+    map: &FilterFile<'_>,
+) -> Result<(), HostFailure> {
+    if std::mem::take(expected) {
+        *option = authorizeGraph(option, map)?;
+    } else if split && let Some((flag, graph)) = option.split_once(' ')
+        && !graph.contains(' ') && filterFlag(flag)
+    {
+        *option = format!("{flag} {}", authorizeGraph(graph, map)?);
+    } else {
+        *expected = filterFlag(option);
     }
     Ok(())
 }
@@ -280,8 +291,49 @@ fn rawOptions(args: &[Value], paths: &dyn Paths) -> Result<Vec<String>, HostFail
             result.push(item);
         }
     }
-    authorizeRaw(&mut result, paths)?;
+    let mut expected = false;
+    for option in &mut result {
+        mapFilterOption(option, false, &mut expected, &|path| paths.filterFile(path))?;
+    }
     Ok(result)
+}
+
+/// C1 预检前同步已声明输入的相对路径。未声明的引用仍交给预检和最终 argv 校验拒绝。
+pub(crate) fn mapFilterInputs(steps: &mut [Value], aliases: &HashMap<String, String>) -> Result<(), HostFailure> {
+    use coda_host::ffmpeg::{isFilterMethod, isInputOptionMethod, isOutputOptionMethod};
+    if aliases.is_empty() {
+        return Ok(());
+    }
+    let map = |path: &str| {
+        let key = super::super::normalize(path, false)?;
+        Ok(aliases.get(&key).cloned().unwrap_or_else(|| path.to_owned()))
+    };
+    for step in steps {
+        let method = step["method"].as_str().unwrap_or_default().to_owned();
+        let Some(args) = step.get_mut("args").and_then(Value::as_array_mut) else { continue };
+        if isFilterMethod(&method) {
+            let count = if matches!(method.as_str(), "filterGraph" | "complexFilter") { 1 } else { args.len() };
+            for arg in args.iter_mut().take(count) {
+                *arg = authorizeFilter(arg, &map)?;
+            }
+        } else if isInputOptionMethod(&method) || isOutputOptionMethod(&method) {
+            // 保留原始参数数量和 undefinedArgs 下标，只改滤镜引用。
+            let split = args.len() == 1;
+            let items = match args.as_mut_slice() {
+                [Value::Array(items)] => items.as_mut_slice(),
+                items => items,
+            };
+            let mut expected = false;
+            for item in items {
+                if let Value::String(option) = item {
+                    mapFilterOption(option, split, &mut expected, &map)?;
+                } else {
+                    expected = false;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn filterList(args: &[Value], paths: &dyn Paths) -> Result<Vec<String>, HostFailure> {
@@ -291,7 +343,7 @@ fn filterList(args: &[Value], paths: &dyn Paths) -> Result<Vec<String>, HostFail
     };
     items
         .into_iter()
-        .map(|item| filterString(&authorizeFilter(item, paths)?))
+        .map(|item| filterString(&authorizeFilter(item, &|path| paths.filterFile(path))?))
         .collect()
 }
 
@@ -608,7 +660,7 @@ impl Chain {
             "filterGraph" | "complexFilter" => {
                 let spec = authorizeFilter(
                     args.first().ok_or_else(|| invalid("滤镜图不能为空"))?,
-                    paths,
+                    &|path| paths.filterFile(path),
                 )?;
                 let specs = match spec {
                     Value::Array(items) => items,

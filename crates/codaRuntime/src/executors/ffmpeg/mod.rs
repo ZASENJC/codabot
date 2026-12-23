@@ -8,6 +8,7 @@ use super::{
     reservedOnWindows,
 };
 use chain::{Chain, Paths};
+pub(crate) use chain::mapFilterInputs;
 use coda_contracts::{
     FileRoot, HostFailure, HostFfmpegInput, HostFfmpegInputOperation, ScopedPath,
 };
@@ -30,7 +31,7 @@ use std::{
     path::{Component, Path, PathBuf},
     process::Command,
     sync::{Arc, LazyLock},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 use tokio::sync::{Semaphore, mpsc};
 use tokio_util::sync::CancellationToken;
@@ -64,8 +65,16 @@ pub(crate) fn missingFfmpeg() -> HostFailure {
 struct Scope {
     root: Root,
     roots: Arc<dyn RootResolver>,
+    leaseClient: Option<String>,
     inputs: HashMap<String, String>,
     outputs: HashSet<String>,
+}
+
+fn checkWriteLease(root: &Root, client: Option<&str>) -> Result<(), HostFailure> {
+    Leases::assertWrite(root.path(), client).map_err(|error| match error {
+        StorageError::Lost => failure(409, "leaseLost", "项目已被其他客户端接管，本次写入已拒绝，请重新打开项目"),
+        _ => failure(503, "SERVICE_UNAVAILABLE", "工作区占用校验失败"),
+    })
 }
 
 impl Scope {
@@ -115,6 +124,7 @@ impl Paths for Scope {
         if found.is_none() {
             self.roots.checkWritable(&folder)?;
         }
+        checkWriteLease(&self.root, self.leaseClient.as_deref())?;
         Ok(folder)
     }
 
@@ -131,7 +141,8 @@ impl Paths for Scope {
 #[derive(Default)]
 struct Cleanup {
     files: Vec<PathBuf>,
-    sequences: Vec<(PathBuf, regex::Regex, HashSet<String>)>,
+    sequences: Vec<(PathBuf, regex::Regex)>,
+    existing: HashMap<PathBuf, (u64, Option<SystemTime>)>,
     armed: bool,
 }
 
@@ -149,8 +160,12 @@ impl Cleanup {
         match (target.parent(), name) {
             (Some(parent), Some(name)) if name.contains('%') => {
                 let matcher = argv::sequenceMatcher(&name)?;
-                let existing = entries(parent).filter(|e| matcher.is_match(e)).collect();
-                self.sequences.push((parent.to_owned(), matcher, existing));
+                for entry in entries(parent).filter(|e| matcher.is_match(e)) {
+                    let path = parent.join(entry);
+                    let meta = path.symlink_metadata().map_err(|_| invalid("无法检查已有序列文件"))?;
+                    self.existing.insert(path, (meta.len(), meta.modified().ok()));
+                }
+                self.sequences.push((parent.to_owned(), matcher));
             }
             _ => {
                 if target.symlink_metadata().is_err() {
@@ -170,9 +185,9 @@ impl Drop for Cleanup {
         for file in &self.files {
             let _ = std::fs::remove_file(file);
         }
-        for (directory, matcher, existing) in &self.sequences {
+        for (directory, matcher) in &self.sequences {
             for name in entries(directory) {
-                if matcher.is_match(&name) && !existing.contains(&name) {
+                if matcher.is_match(&name) && !self.existing.contains_key(&directory.join(&name)) {
                     let _ = std::fs::remove_file(directory.join(name));
                 }
             }
@@ -287,7 +302,6 @@ async fn screenshots(
         .and_then(Value::as_str)
         .or_else(|| args.get(1).and_then(Value::as_str))
         .unwrap_or("");
-    let folder = paths.outputDir(rawFolder)?;
     let source = chain
         .inputs
         .last()
@@ -402,6 +416,8 @@ async fn screenshots(
         }
         names.push(name);
     }
+    // 探测媒体可能耗时，在实际建目录前再解析目录并校验写租约。
+    let folder = paths.outputDir(rawFolder)?;
     if !folder.exists() {
         std::fs::create_dir(&folder).map_err(|_| invalid("无法创建截图目录"))?;
     }
@@ -507,6 +523,7 @@ impl NativeFfmpegBridge {
         let mut scope = Scope {
             root: self.root(context, kind)?,
             roots: self.roots.clone(),
+            leaseClient: if kind == FileRoot::Workspace { context.leaseClient.clone() } else { None },
             inputs: HashMap::new(),
             outputs: HashSet::new(),
         };
@@ -527,6 +544,37 @@ impl NativeFfmpegBridge {
                 .insert(normalize(item.relative.as_str(), true)?);
         }
         Ok(scope)
+    }
+
+    fn outputInfo(root: &Root, output: &str, cleanup: &Cleanup) -> Result<Value, HostFailure> {
+        let path = root.relative(Path::new(output))?;
+        let missing = || failure(500, "FFMPEG_OUTPUT_MISSING", format!("FFmpeg 未在工作区生成可用文件：{path}，请检查输出路径、格式和时长"));
+        let (parent, name) = path.rsplit_once('/').unwrap_or(("", &path));
+        if !name.contains('%') {
+            let (_, meta) = root.file(&path).map_err(|_| missing())?;
+            if meta.len() == 0 {
+                return Err(missing());
+            }
+            return Ok(json!({ "path": path, "bytes": meta.len() }));
+        }
+        // 序列可能有大量分片，只返回模式和汇总，避免把每个文件名送进模型上下文。
+        let matcher = argv::sequenceMatcher(name)?;
+        let (directory, _) = root.walk(parent)?;
+        let mut count = 0usize;
+        let mut bytes = 0u64;
+        for entry in entries(&directory).filter(|entry| matcher.is_match(entry)) {
+            let relative = root.relative(&directory.join(entry))?;
+            let (file, meta) = root.file(&relative)?;
+            if cleanup.existing.get(&file) == Some(&(meta.len(), meta.modified().ok())) {
+                continue;
+            }
+            count += 1;
+            bytes = bytes.saturating_add(meta.len());
+        }
+        if bytes == 0 {
+            return Err(missing());
+        }
+        Ok(json!({ "path": path, "count": count, "bytes": bytes }))
     }
 
     async fn execute(
@@ -655,7 +703,7 @@ impl NativeFfmpegBridge {
         if outputs.is_empty() {
             return Err(invalid("FFmpeg 没有指定输出"));
         }
-        let arguments = argv::validate(&chain.arguments()?, &inputs, &outputs, &scope.root, &cwd)?;
+        let (arguments, fileOutputs) = argv::validate(&chain.arguments()?, &inputs, &outputs, &scope.root, &cwd)?;
         // 复核通过（含符号链接）后校验受保护清单并占用。声明顺序决定释放顺序：先清理半成品，再放开占用。
         let targets = lockTargets(&outputs)?;
         for target in &targets {
@@ -666,6 +714,7 @@ impl NativeFfmpegBridge {
         for output in &outputs {
             cleanup.watch(Path::new(output))?;
         }
+        checkWriteLease(&scope.root, scope.leaseClient.as_deref())?;
         cleanup.armed = true;
 
         let mut command = Command::new(&programs.ffmpeg);
@@ -681,9 +730,13 @@ impl NativeFfmpegBridge {
                 ),
             ));
         }
+        let verified = fileOutputs.iter()
+            .map(|path| Self::outputInfo(&scope.root, path, &cleanup))
+            .collect::<Result<Vec<_>, _>>()?;
         cleanup.armed = false;
         let mut result = Map::new();
         result.insert("ok".into(), json!(true));
+        result.insert("outputs".into(), Value::Array(verified));
         if let Some(names) = filenames {
             result.insert("filenames".into(), json!(names));
         }
@@ -1266,7 +1319,7 @@ impl NativeFfmpegBridge {
             return Err(StreamError::Failed(invalid("FFmpeg 没有指定输出")));
         }
         let rawArgs = chain.arguments().map_err(StreamError::Failed)?;
-        let arguments = argv::validate(&rawArgs, &inputs, &outputs, &paths.root, &cwd)
+        let (arguments, _) = argv::validate(&rawArgs, &inputs, &outputs, &paths.root, &cwd)
             .map_err(StreamError::Failed)?;
 
         let targets = lockTargets(&outputs).map_err(StreamError::Failed)?;
@@ -1274,16 +1327,7 @@ impl NativeFfmpegBridge {
         // ACT: `packages/ffmpeg/src/browser.ts` 暂不携带 `x-coda-lease`（与旧 TS 一致）；
         // 若调用方显式传了租约头，则在持有写锁后核验租约，防止失权客户端覆盖输出。
         if let Some(lease) = request.lease.as_deref().filter(|s| !s.is_empty()) {
-            Leases::assertWrite(paths.root.path(), Some(lease)).map_err(|error| {
-                StreamError::Failed(match error {
-                    StorageError::Lost => failure(
-                        409,
-                        "leaseLost",
-                        "项目已被其他客户端接管，本次写入已拒绝，请重新打开项目",
-                    ),
-                    _ => failure(503, "SERVICE_UNAVAILABLE", "工作区占用校验失败"),
-                })
-            })?;
+            checkWriteLease(&paths.root, Some(lease)).map_err(StreamError::Failed)?;
         }
         let mut cleanup = Cleanup::default();
         for output in &outputs {

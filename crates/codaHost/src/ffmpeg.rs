@@ -456,6 +456,9 @@ pub struct FfmpegContext {
     pub pluginId: String,
     pub callId: String,
     pub workspaceId: Option<String>,
+    /// 仅供进程内的执行器核对工作区写租约，不接受传输层赋值。
+    #[serde(skip)]
+    pub leaseClient: Option<String>,
     pub isOwner: bool,
     pub restricted: bool,
 }
@@ -800,7 +803,7 @@ fn isOutputFormatMethod(method: &str) -> bool {
     )
 }
 
-fn isInputOptionMethod(method: &str) -> bool {
+pub fn isInputOptionMethod(method: &str) -> bool {
     matches!(
         method,
         "addInputOption"
@@ -812,7 +815,7 @@ fn isInputOptionMethod(method: &str) -> bool {
     )
 }
 
-fn isOutputOptionMethod(method: &str) -> bool {
+pub fn isOutputOptionMethod(method: &str) -> bool {
     matches!(
         method,
         "addOutputOption"
@@ -828,7 +831,7 @@ fn isOutputOptionMethod(method: &str) -> bool {
     )
 }
 
-fn isFilterMethod(method: &str) -> bool {
+pub fn isFilterMethod(method: &str) -> bool {
     matches!(
         method,
         "filterGraph"

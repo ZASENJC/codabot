@@ -241,8 +241,9 @@ pub(super) fn validate(
     outputs: &[String],
     root: &Root,
     cwd: &Path,
-) -> Result<Vec<String>, HostFailure> {
+) -> Result<(Vec<String>, Vec<String>), HostFailure> {
     let mut result = Vec::with_capacity(args.len() + 8 * inputs.len());
+    let mut fileOutputs = Vec::new();
     let (mut inputIndex, mut outputIndex) = (0, 0);
     let (mut format, mut segmentFormat): (Option<&str>, Option<&str>) = (None, None);
     let writable = |name: &str| outputFormats.contains(&name) && name != "ape";
@@ -304,6 +305,10 @@ pub(super) fn validate(
                 result.push(kind.into());
             }
             checkPath(root, argument)?;
+            // null 复用器只消费流，不产生文件，不能把同名的旧文件当成本次输出。
+            if kind != "null" {
+                fileOutputs.push(argument.clone());
+            }
             result.push(argument.clone());
             (format, segmentFormat) = (None, None);
             continue;
@@ -353,5 +358,5 @@ pub(super) fn validate(
     {
         return Err(invalid("FFmpeg 输入输出或参数归属不完整"));
     }
-    Ok(result)
+    Ok((result, fileOutputs))
 }
