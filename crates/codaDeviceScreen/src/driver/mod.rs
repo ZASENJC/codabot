@@ -8,4 +8,4 @@ mod wire;
 
 pub use client::{plug, unplug};
 pub use install::{change, runHelper, status};
-pub use wire::{Mode, Plugged, maxModes};
+pub use wire::{Mode, maxModes};

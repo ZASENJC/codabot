@@ -6,7 +6,7 @@ use axum::{
     http::{Method, StatusCode},
 };
 use coda_device_screen::protocol::Command;
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 const maxBodyBytes: usize = 64 * 1024;
 
@@ -15,6 +15,13 @@ pub(super) enum Op {
     Get,
     Settings,
     Action,
+    Driver,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DriverChange {
+    install: bool,
 }
 
 impl Op {
@@ -24,6 +31,7 @@ impl Op {
             "/api/devicescreen" if *method == Method::GET => Some(Self::Get),
             "/api/devicescreen/settings" if *method == Method::POST => Some(Self::Settings),
             "/api/devicescreen/action" if *method == Method::POST => Some(Self::Action),
+            "/api/devicescreen/driver" if *method == Method::POST => Some(Self::Driver),
             _ => None,
         }
     }
@@ -58,6 +66,15 @@ pub(super) async fn handle(
                 .await
                 .map_err(|message| TurnError::new(StatusCode::CONFLICT, message))?;
             data(&reply)
+        }
+        Op::Driver => {
+            let DriverChange { install } = json(body).await?;
+            // 其间会等待用户在系统弹窗中授权。
+            let view = tokio::task::spawn_blocking(move || manager.changeDriver(install))
+                .await
+                .map_err(|_| unavailable())?
+                .map_err(|message| TurnError::new(StatusCode::CONFLICT, message))?;
+            data(&view)
         }
     }
 }

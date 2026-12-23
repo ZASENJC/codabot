@@ -252,6 +252,23 @@ Section "Uninstall"
   ${EndIf}
   !insertmacro ensureAppStopped "卸载"
   SetOutPath "$TEMP"
+  ; 显示驱动对整台电脑生效，需要管理员权限移除，由用户决定。只有 Coda Bot 附带驱动。
+!if "${appIdentifier}" == "local.coda.desktop"
+  ClearErrors
+  ExecWait '"$INSTDIR\app\bin\launcher.exe" --coda-device-screen-driver status' $0
+  ${IfNot} ${Errors}
+  ${AndIf} $0 == 0
+    MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "这台电脑上还装有「设备屏幕」的虚拟显示驱动和证书。是否一并移除？$\r$\n$\r$\n移除需要管理员授权。如果其他用户仍在使用，请选择“否”。" /SD IDNO IDNO keepDriver
+    ExecShellWait "runas" "$INSTDIR\app\bin\launcher.exe" "--coda-device-screen-driver remove" SW_HIDE
+    ClearErrors
+    ExecWait '"$INSTDIR\app\bin\launcher.exe" --coda-device-screen-driver status' $0
+    ${IfNot} ${Errors}
+    ${AndIf} $0 == 0
+      MessageBox MB_OK|MB_ICONEXCLAMATION "驱动没有移除，可在设备管理器的“显示适配器”中卸载「Coda Device Screen」。" /SD IDOK
+    ${EndIf}
+  ${EndIf}
+keepDriver:
+!endif
   ClearErrors
   RMDir /r "$INSTDIR\app"
   IfErrors uninstallFailed

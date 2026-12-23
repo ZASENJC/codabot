@@ -17,6 +17,17 @@
       </div>
     </div>
 
+    <div v-if="view?.driver" class="settingRow">
+      <div class="settingRowText">
+        <div class="settingRowTitle">虚拟显示驱动</div>
+        <div class="settingRowDesc">{{ driverTexts[view.driver] }}</div>
+      </div>
+      <div v-if="view.driver !== 'unavailable'" class="settingRowControl">
+        <actionButton v-if="view.driver !== 'ready'" variant="secondary" size="medium" compactTouch :loading="changing" @click="installDriver">{{ view.driver === "outdated" ? "更新" : "安装" }}</actionButton>
+        <actionButton v-if="view.driver !== 'missing'" size="medium" compactTouch :disabled="changing" @click="removeDriver">卸载</actionButton>
+      </div>
+    </div>
+
     <template v-if="settings?.enabled">
       <div v-if="state && !state.permitted" class="settingRow">
         <div class="settingRowText">
@@ -105,7 +116,7 @@
 <script setup lang="ts">
 import { computed, ref, useId } from "vue";
 import { IconPencil, IconPlus, IconTrash } from "@tabler/icons-vue";
-import { runDeviceScreen, saveDeviceScreen, useDeviceScreen, type Device, type DeviceKind, type DeviceScreenAction, type DeviceScreenPatch } from "@/components/deviceScreen/deviceScreenApi";
+import { changeDriver, runDeviceScreen, saveDeviceScreen, useDeviceScreen, type Device, type DeviceKind, type DeviceScreenAction, type DeviceScreenPatch } from "@/components/deviceScreen/deviceScreenApi";
 import { openRemoteDesktopPrivacy } from "@/components/remoteDesktop/remoteDesktopApi";
 import actionButton from "@/components/ui/actionButton.vue";
 import { confirmDialog } from "@/components/ui/confirmDialog";
@@ -129,6 +140,13 @@ const defaults: Record<DeviceKind, Pick<Device, "width" | "height" | "portrait" 
   computer: { width: 1920, height: 1080, portrait: false, landscape: false, touch: false },
 };
 
+const driverTexts = {
+  ready: "已安装",
+  missing: "建立虚拟屏需要先安装驱动",
+  outdated: "已安装的驱动版本不匹配，更新后才能使用",
+  unavailable: "此版本没有附带驱动，暂时无法建立虚拟屏",
+};
+
 const props = defineProps<{ visible?: boolean }>();
 const enabledId = useId();
 const mainId = useId();
@@ -139,12 +157,13 @@ const state = computed(() => view.value?.state);
 const alert = computed(() => error.value || view.value?.error || state.value?.message || "");
 const saving = ref(false);
 const acting = ref(false);
+const changing = ref(false);
 
 const statusText = computed(() => {
   const now = state.value;
   if (!now) return "正在启动";
   const screen = now.screens.find(item => item.id === now.current)?.name;
-  if (screen) return now.selected ? `正在显示「${screen}」` : `「${screen}」已就绪，请在 UU 中切换到这块屏幕`;
+  if (screen) return now.selected ? `正在显示「${screen}」` : `「${screen}」已就绪，请在 UU 中切换到这块屏幕${view.value?.driver ? "，再点一下画面" : ""}`;
   if (now.connected) return now.controller ? `${now.controller} 已连入` : "已连入，未读到设备名称";
   return now.uuRunning ? "等待设备连入" : "UU 远程未运行";
 });
@@ -183,6 +202,35 @@ async function run(action: DeviceScreenAction) {
   }
 }
 
+async function change(install: boolean) {
+  changing.value = true;
+  try {
+    accept(await changeDriver(install));
+    toast.success(install ? "驱动已安装" : "驱动已卸载");
+  } catch (cause) {
+    toast.error((cause as Error).message);
+  } finally {
+    changing.value = false;
+  }
+}
+
+async function installDriver() {
+  const confirmed = await confirmDialog.confirm(
+    "驱动由 Coda Bot 自行签名。安装时会把它的证书加入本机「受信任的根证书颁发机构」和「受信任的发布者」，对这台电脑的所有用户生效。接下来系统会请求管理员授权，屏幕可能短暂闪烁。卸载驱动时一并移除证书。",
+    "安装虚拟显示驱动",
+    { confirmButtonText: "继续", type: "warning" },
+  ).then(() => true, () => false);
+  if (confirmed) await change(true);
+}
+
+async function removeDriver() {
+  const confirmed = await confirmDialog.confirm("驱动和它的证书会从这台电脑移除，之后无法建立虚拟屏。", "卸载虚拟显示驱动", {
+    confirmButtonText: "卸载",
+    confirmVariant: "danger",
+  }).then(() => true, () => false);
+  if (confirmed) await change(false);
+}
+
 async function openPermission() {
   try {
     await openRemoteDesktopPrivacy("accessibility");
@@ -194,7 +242,7 @@ async function openPermission() {
 async function changeMainScreen(value: boolean) {
   if (value) {
     const confirmed = await confirmDialog.confirm(
-      "菜单栏、新窗口和登录框会出现在虚拟屏上，本机显示器变为扩展屏。关闭此项或停用设备屏幕即可恢复。",
+      "新窗口和登录框会出现在虚拟屏上，本机显示器变为扩展屏。关闭此项或停用设备屏幕即可恢复。",
       "设为主屏",
       { confirmButtonText: "设为主屏", type: "warning" },
     ).then(() => true, () => false);

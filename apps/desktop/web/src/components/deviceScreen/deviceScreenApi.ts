@@ -34,6 +34,8 @@ export type DeviceScreenState = {
 };
 export type DeviceScreenView = {
   supported: boolean;
+  /** 仅 Windows 有值 */
+  driver: "ready" | "missing" | "outdated" | "unavailable" | null;
   settings: { enabled: boolean; mainScreen: boolean; devices: Device[] };
   state: DeviceScreenState | null;
   error: string | null;
@@ -58,6 +60,7 @@ async function request<T>(method: "get" | "post", path: string, body?: unknown):
 }
 
 export const saveDeviceScreen = (patch: DeviceScreenPatch) => request<DeviceScreenView>("post", "/settings", patch);
+export const changeDriver = (install: boolean) => request<DeviceScreenView>("post", "/driver", { install });
 export const runDeviceScreen = (action: DeviceScreenAction) => request<Reply>("post", "/action", action);
 
 /** 每秒读取一次状态，`active` 为假时暂停。 */

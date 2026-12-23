@@ -7,7 +7,10 @@ use windows::{
         Devices::{DeviceAndDriverInstallation::*, Properties::{DEVPKEY_Device_DriverInfPath, DEVPROPTYPE}},
         Foundation::*,
         Security::Cryptography::*,
-        System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject},
+        System::{
+            Com::{COINIT_APARTMENTTHREADED, CoInitializeEx},
+            Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject},
+        },
         UI::{
             Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW},
             WindowsAndMessaging::SW_HIDE,
@@ -51,6 +54,15 @@ pub fn status() -> DriverStatus {
 
 /// 请求管理员授权后安装或卸载，等待完成。
 pub fn change(install: bool) -> std::result::Result<(), String> {
+    // 外壳接口要求单线程套间，不改动调用方线程。
+    let run = move || {
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        elevate(install)
+    };
+    std::thread::spawn(run).join().unwrap_or_else(|_| Err("驱动操作意外中断".into()))
+}
+
+fn elevate(install: bool) -> std::result::Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("无法定位自身程序：{e}"))?;
     let file = HSTRING::from(exe.as_os_str());
     let parameters = HSTRING::from(format!("{driverArg} {}", if install { "install" } else { "remove" }));

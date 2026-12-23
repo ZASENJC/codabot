@@ -3,7 +3,8 @@
 
 use crate::routes::Shell;
 use coda_device_screen::{
-    protocol::{Command, Device, Event, Rect, Reply, Request, Settings, State},
+    changeDriver, driverStatus,
+    protocol::{Command, Device, DriverStatus, Event, Rect, Reply, Request, Settings, State},
     supported, workerArg,
 };
 use parking_lot::Mutex;
@@ -45,6 +46,8 @@ const allowedEnvKeys: &[&str] = &[
 #[derive(Serialize)]
 pub struct View {
     supported: bool,
+    /// 仅 Windows 需要驱动
+    driver: Option<DriverStatus>,
     settings: Settings,
     /// 工作进程未运行时为空
     state: Option<State>,
@@ -74,6 +77,8 @@ struct Inner {
     /// 每次启动加一，旧进程的读取线程据此停止更新状态
     generation: u64,
     crashes: u32,
+    /// 正在安装或卸载驱动，期间不启动工作进程
+    changingDriver: bool,
     closed: bool,
 }
 
@@ -131,9 +136,11 @@ impl Manager {
     }
 
     pub fn view(&self) -> View {
+        let driver = driverStatus();
         let inner = self.inner.lock();
         View {
             supported,
+            driver,
             settings: inner.settings.clone(),
             state: inner.state.clone(),
             error: inner.error.clone(),
@@ -172,6 +179,29 @@ impl Manager {
             worker.stop();
         }
         Ok(self.view())
+    }
+
+    /// 安装（含更新）或卸载驱动。驱动被占用时无法替换，先停下工作进程。
+    pub fn changeDriver(self: &Arc<Self>, install: bool) -> Result<View, String> {
+        let worker = {
+            let mut inner = self.inner.lock();
+            if std::mem::replace(&mut inner.changingDriver, true) {
+                return Err("正在安装或卸载驱动".into());
+            }
+            self.apply(&mut inner)
+        };
+        if let Some(worker) = worker {
+            self.show(None);
+            worker.stop();
+        }
+        let result = changeDriver(install);
+        let mut inner = self.inner.lock();
+        inner.changingDriver = false;
+        inner.crashes = 0;
+        inner.error = None;
+        self.apply(&mut inner);
+        drop(inner);
+        result.map(|()| self.view())
     }
 
     pub async fn run(&self, command: Command) -> Result<Reply, String> {
@@ -214,7 +244,7 @@ impl Manager {
 
     /// 按设置启停工作进程并下发配置。返回需要在锁外等待退出的进程。
     fn apply(self: &Arc<Self>, inner: &mut Inner) -> Option<Worker> {
-        if !supported || !inner.settings.enabled || inner.closed {
+        if !supported || !inner.settings.enabled || inner.changingDriver || inner.closed {
             inner.generation += 1;
             inner.state = None;
             return inner.worker.take();

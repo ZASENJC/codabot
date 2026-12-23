@@ -8,7 +8,7 @@ pub mod protocol;
 #[cfg(any(target_os = "macos", windows))]
 mod display;
 #[cfg(windows)]
-pub mod driver;
+mod driver;
 #[cfg(any(target_os = "macos", windows))]
 mod gesture;
 #[cfg(any(target_os = "macos", windows))]
@@ -37,6 +37,22 @@ const driverArg: &str = "--coda-device-screen-driver";
 
 /// 当前平台是否提供设备屏幕。
 pub const supported: bool = cfg!(any(target_os = "macos", windows));
+
+/// Windows 虚拟显示驱动的状态，其他平台不需要驱动。
+pub fn driverStatus() -> Option<protocol::DriverStatus> {
+    #[cfg(windows)]
+    return Some(driver::status());
+    #[cfg(not(windows))]
+    None
+}
+
+/// 请求管理员授权后安装（含更新）或卸载驱动，等待完成。调用前须停止工作进程。
+pub fn changeDriver(install: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    return driver::change(install);
+    #[cfg(not(windows))]
+    Err(format!("当前系统不需要{}驱动", if install { "安装" } else { "卸载" }))
+}
 
 /// 当前进程以本 crate 的隐藏参数启动时接管进程并返回退出码。
 pub fn tryRunWorker() -> Option<i32> {
