@@ -23,7 +23,7 @@
 
 ## 模块边界
 
-[对话内查找](./src/components/bot/chatFind.vue)按当前角色装配，复用消息定位和应用快捷键。过滤范围见 [Bot](../../../docs/botMode.md#对话内查找)。
+[对话内查找](./src/components/bot/chatFind.vue)按当前角色装配，卡片菜单和应用快捷键共用 [botChat.vue](./src/components/bot/botChat.vue) 的 `openFind`。已隐藏的常驻弹窗不阻止查找。过滤范围见 [Bot](../../../docs/botMode.md#对话内查找)。
 
 [开场建议与草稿](./src/components/agent/conversation.vue)、[对话历史](./src/components/agent/conversation/messageList.vue)的虚拟行测量和首次显示见 [Bot 前端](../../../docs/botMode.md#前端)。
 

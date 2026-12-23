@@ -177,7 +177,9 @@ function locateResult(id: string) {
   if (active && finding.value) (bot.members ? groupView.value : view.value)?.locateResult(id);
 }
 function openFind() {
-  if (!active || !session.value || root.value?.closest("[inert]") || document.querySelector('[aria-modal="true"]')) return;
+  if (!active || !session.value || root.value?.closest("[inert]")) return;
+  // modalDialog 关闭后默认保留在 DOM 中，只有仍在显示的模态框需要独占焦点。
+  if (Array.from(document.querySelectorAll('[aria-modal="true"]')).some(panel => panel.getClientRects().length > 0)) return;
   finding.value = true;
   finder.value?.focus();
 }
