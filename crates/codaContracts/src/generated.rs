@@ -463,6 +463,19 @@ pub struct ApiInventoryShared {
     pub notes: ::std::vec::Vec<::std::string::String>,
     pub sources: ::std::vec::Vec<::std::string::String>,
 }
+#[doc = "`ClientBotOwnership`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ClientBotOwnership {
+    pub matches: bool,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub tenant: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "usernameHint",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub username_hint: ::std::option::Option<::std::string::String>,
+}
 #[doc = "`ClientBotRevision`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -509,6 +522,8 @@ pub struct ClientContracts {
     pub abort_run: AbortRun,
     #[serde(rename = "apiInventory")]
     pub api_inventory: ApiInventory,
+    #[serde(rename = "clientBotOwnership")]
+    pub client_bot_ownership: ClientBotOwnership,
     #[serde(rename = "clientBotRevision")]
     pub client_bot_revision: ClientBotRevision,
     #[serde(rename = "clientBotSync")]
@@ -828,6 +843,11 @@ pub struct ClientLease {
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct ClientLoginProgress {
+    #[serde(
+        rename = "botOwnership",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub bot_ownership: ::std::option::Option<ClientBotOwnership>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub completing: ::std::option::Option<bool>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]

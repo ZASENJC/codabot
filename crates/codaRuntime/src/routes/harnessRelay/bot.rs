@@ -19,7 +19,7 @@ pub(super) async fn dispatch(
     body: &str,
 ) -> Result<Out, Fail> {
     let control = &routes.control;
-    crate::continuity::claim(&control.data, snapshot)?;
+    crate::continuity::claim(&control.data, snapshot, crate::continuity::Side::Desktop)?;
     if !control.botRelay.valid(snapshot, client) {
         return Err(denied());
     }

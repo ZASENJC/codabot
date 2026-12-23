@@ -169,10 +169,17 @@ struct Endpoint {
     static let workspacesLeaseRelease = Endpoint(method: "POST", path: "/api/workspaces/lease/release")
 }
 
+struct ClientBotOwnership: Codable {
+    var matches: Bool
+    var tenant: String? = nil
+    var usernameHint: String? = nil
+}
+
 struct ClientLoginProgress: Codable {
     var state: String
     var completing: Bool? = nil
     var message: String? = nil
+    var botOwnership: ClientBotOwnership? = nil
 }
 
 struct ClientBotRevision: Codable {

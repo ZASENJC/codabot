@@ -29,12 +29,6 @@ struct Pair<'a> {
     cancel: CancellationToken,
 }
 
-#[derive(Clone, Copy)]
-enum Side {
-    Phone,
-    Desktop,
-}
-
 impl Pair<'_> {
     async fn send(&self, side: Side, request: Command) -> Result<Vec<u8>, TurnError> {
         self.link.verify().await?;
@@ -519,7 +513,7 @@ pub(crate) async fn synchronize(
     link: &dyn Link,
     only: Option<&str>,
 ) -> Result<Value, TurnError> {
-    let data = claim(host.dataDir(), account)?;
+    let data = claim(host.dataDir(), account, Side::Phone)?;
     let owner = accountKey(account);
     let peer = digest(format!("{owner}:{device}").as_bytes());
     let cancel = CancellationToken::new();

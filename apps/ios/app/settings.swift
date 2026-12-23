@@ -45,7 +45,22 @@ final class SettingsPage: ListPage, SFSafariViewControllerDelegate {
         let user = status.object("user")
         var account: [Item] = []
         if status.flag("signedIn") {
-            account.append(Item(user.text("displayName", user.text("username", "Coda")), status.text("tenant"), symbol: "person.circle.fill"))
+            let sites = status.rows("sites")
+            func channel(_ id: String) -> String {
+                sites.first { $0.text("id") == id }?.text("label", id) ?? id
+            }
+            account.append(Item(user.text("displayName", user.text("username", "Coda")), channel(status.text("tenant")), symbol: "person.circle.fill"))
+            if let value = status["botOwnership"] as? Record,
+               let owner = try? JSONDecoder().decode(ClientBotOwnership.self, from: JSONSerialization.data(withJSONObject: value)) {
+                if owner.matches {
+                    account.append(Item("本机对话属于当前账号", symbol: "checkmark.circle"))
+                } else {
+                    let hint = [owner.tenant.map(channel), owner.usernameHint].compactMap { $0 }.joined(separator: " · ")
+                    let original = hint.nilIfEmpty ?? "首次在本机登录的账号（未保存账号提示）"
+                    account.append(Item("本机对话属于其他账号", "请退出后切回\(original)。新建角色不会改变归属。",
+                                        symbol: "exclamationmark.triangle"))
+                }
+            }
             account.append(Item("退出登录", symbol: "rectangle.portrait.and.arrow.right") { [weak self] in
                 self?.confirm("退出登录？", "手机上的会话会保留。", button: "退出登录", destructive: true) {
                     self?.performTask {

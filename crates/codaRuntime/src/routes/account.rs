@@ -66,7 +66,7 @@ pub(super) async fn handle(
     let hint = tenant(input)?;
     let account = authority(control)?;
     // 状态查询覆盖已有登录的升级场景，登录回调覆盖首次授权。认领失败不能覆盖旧归属。
-    let data = match op {
+    let mut data = match op {
         Op::Status => view(&account.status().await.map_err(fail)?)?,
         Op::Start => view(&account.start(hint).await.map_err(fail)?)?,
         Op::Me => view(&account.me().await.map_err(fail)?)?,
@@ -77,6 +77,7 @@ pub(super) async fn handle(
                     state: "pending".into(),
                     completing: Some(completing),
                     message: None,
+                    bot_ownership: None,
                 };
                 return Ok((view(&progress)?, "成功"));
             }
@@ -125,8 +126,17 @@ pub(super) async fn handle(
         && (matches!(op, Op::Status) && data["signedIn"] == true
             || matches!(op, Op::Poll) && data["state"] == "authenticated")
         && let Ok(view) = account.currentAccount().await
-        && let Some(snapshot) = view.snapshot {
-        let _ = crate::continuity::claim(&control.data, &snapshot);
+        && let Some(snapshot) = view.snapshot
+        && data["user"]["id"] == snapshot.userId
+        && data["user"]["tenant"] == snapshot.tenant.asStr()
+    {
+        // 账号状态也允许接力及配对设备读取。归属提示只给本机真人，且与这次返回的账号一致。
+        let localUser = view.user.as_ref().filter(|_| {
+            !shared.context.agentOperation && super::guard::strictLocal(shared.context).is_ok()
+        });
+        if let Some(owner) = crate::continuity::loginOwnership(&control.data, &snapshot, localUser) {
+            data["botOwnership"] = serde_json::json!(owner);
+        }
     }
     Ok((data, "成功"))
 }

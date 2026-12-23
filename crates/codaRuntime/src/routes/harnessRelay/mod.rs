@@ -230,7 +230,7 @@ pub(super) async fn handle(
         .verify(&snapshot, host, action)
         .map_err(|_| denied())?;
     if op == Op::BotPair {
-        crate::continuity::claim(&control.data,&snapshot)?;
+        crate::continuity::claim(&control.data, &snapshot, crate::continuity::Side::Desktop)?;
     }
     if matches!(op, Op::Pair | Op::BotPair) {
         let mut proof=proof;

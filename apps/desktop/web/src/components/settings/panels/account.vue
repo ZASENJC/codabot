@@ -17,6 +17,11 @@
 
     <template v-else-if="loaded">
       <template v-if="enabled">
+        <inlineAlert v-if="user && botOwnership && !botOwnership.matches" type="warning" showIcon
+          :title="'本机对话属于' + ownerLabel">
+          要同步这些对话，请用原登录渠道切回该账号，并在两端登录同一账号。新建角色不会改变归属。
+          要用当前账号独立同步，请换用从未登录过 Coda 的设备。原对话和附件会保留。
+        </inlineAlert>
         <!-- 移动端专属排版 -->
         <template v-if="isMobile">
           <template v-if="user">
@@ -46,6 +51,7 @@
                     <span class="mobileTenantBadge">{{ siteName(actualTenant) }}</span>
                   </div>
                   <p class="mobileProfileHandle">{{ user.email || user.username }}</p>
+                  <p v-if="botOwnership?.matches" class="mobileProfileHandle">本机对话属于当前账号</p>
                 </div>
                 <button
                   type="button"
@@ -245,6 +251,7 @@
                     <span class="settingTag">{{ siteName(actualTenant) }}</span>
                   </div>
                   <p class="userHandle">{{ user.username }}</p>
+                  <p v-if="botOwnership?.matches" class="userHandle">本机对话属于当前账号</p>
                 </div>
               </div>
               <div class="accountActions">
@@ -421,7 +428,7 @@ import {
   IconUpload,
 } from "@tabler/icons-vue";
 import { createIdentityClient, type IdentityUser } from "@coda/identity/client";
-import type { ClientLoginProgress } from "@coda/contracts/clientPolicy";
+import type { ClientBotOwnership, ClientLoginProgress } from "@coda/contracts/clientPolicy";
 import { tenantLabels, type SiteEntitlement, type TenantId } from "@coda/identity/types";
 import {
   clearBrokenAccountAvatar,
@@ -474,6 +481,13 @@ const sites = ref<SiteEntry[]>([]);
 const siteId = ref<TenantId>("coda");
 const enabled = ref(false);
 const user = ref<IdentityUser>();
+const botOwnership = ref<ClientBotOwnership>();
+const ownerLabel = computed(() => {
+  const owner = botOwnership.value;
+  if (!isValidSiteId(owner?.tenant)) return "最初在本机登录的账号（未保存账号提示）";
+  const channel = sites.value.find(site => site.id === owner.tenant)?.label || siteName(owner.tenant);
+  return owner.usernameHint ? `「${channel} · ${owner.usernameHint}」` : `最初登录的「${channel}」账号`;
+});
 const entitlement = ref<SiteEntitlement | null>(null);
 const pending = ref<PendingLogin | null>(null);
 const busy = ref(false);
@@ -619,6 +633,7 @@ async function perform(run: (generation: number) => Promise<void>) {
 
 function clearSite() {
   user.value = undefined;
+  botOwnership.value = undefined;
   entitlement.value = null;
   pending.value = null;
 }
@@ -656,12 +671,14 @@ async function readStatus(current: number) {
     sites?: SiteEntry[];
     signedIn?: boolean;
     user?: IdentityUser;
+    botOwnership?: ClientBotOwnership;
     pending: Authorization | null;
   }>(`status?${new URLSearchParams({ siteId: siteId.value })}`);
   if (current !== generation || startScope !== currentAccountScopeKey()) return;
   enabled.value = result.enabled;
   loaded.value = true;
   if (result.sites?.length) sites.value = result.sites;
+  botOwnership.value = undefined;
   if (startRevision !== accountCacheRevision()) {
     const latest = peekDesktopAccount();
     if (latest?.signedIn && latest.user) {
@@ -696,6 +713,7 @@ async function readStatus(current: number) {
   }
   user.value = currentUser;
   if (currentUser) {
+    botOwnership.value = result.botOwnership;
     const tenant = syncAuthenticatedTenant(currentUser);
     syncOwnSnapshot(
       { enabled: result.enabled, signedIn: true, tenant, user: { ...currentUser, tenant } },
@@ -808,6 +826,7 @@ function poll() {
     if (result.state === "authenticated" && result.user) {
       retryPoll = false;
       user.value = result.user;
+      botOwnership.value = result.botOwnership;
       pending.value = null;
       notice.value = "客户端已登录";
       const tenant = syncAuthenticatedTenant(result.user);
@@ -850,6 +869,7 @@ function onWindowFocus() {
 
 function onAccountAuthenticated() {
   if (disposed || dispatchingOwnAuthEvent) return;
+  botOwnership.value = undefined;
   const next = selectedSite();
   const hadUser = Boolean(user.value);
   generation += 1;
@@ -875,6 +895,7 @@ function onAccountInvalidated() {
 
 function onAccountReplaced() {
   if (disposed || dispatchingOwnAuthEvent) return;
+  botOwnership.value = undefined;
   const latest = peekDesktopAccount();
   if (!latest?.signedIn || !latest.user) return;
   generation += 1;
@@ -888,8 +909,9 @@ function onAccountReplaced() {
   const tenant = isValidSiteId(latest.tenant) ? latest.tenant : siteId.value;
   siteId.value = tenant;
   user.value = { ...latest.user, tenant };
-  const current = generation;
-  void loadEntitlement(current, tenant);
+  // 其他窗口切换了账号，公共缓存没有本机对话归属。
+  if (currentAccountScopeKey() === "local") void perform(readStatus);
+  else void loadEntitlement(generation, tenant);
 }
 
 function logout() {

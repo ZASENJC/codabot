@@ -65,7 +65,7 @@
 - [Coda Bot 宿主机桌面远程控制](./remoteDesktopDesign.md)：常驻、局域网查看、虚拟指针，以及键鼠控制（RD1c）与自建 TURN 查看端中转（RD2a，已合入 `dev`，含 [`deploy/selfHostedTurn/`](../deploy/selfHostedTurn/readme.md)，待 Windows 跨网与多缩放实机验收）与规划中的官方有限中转节点（RD2c，`RD-D19`）。
 - [Coda News](./newsDesign.md)：科技 / AI 资讯伴侣模块、`apps/news` 聚合与全局伴随抽屉。
 - [Bot 单聊本地内核](./botLocalKernelsDesign.md)（已合入，跨机待验）。电脑端内核选择、输入框左侧模型菜单、启动与续接、上下文交接、附件与模块授权。
-- [主工作机与对话同步](./botContinuity.md)。按设备绑定，追踪增量合并、附件补传、双向删除和授权恢复。
+- [主工作机与对话同步](./botContinuity.md)。按设备绑定，核对[切换账号后的对话归属](./botContinuity.md#切换账号与对话归属)，追踪增量合并、附件补传、双向删除和授权恢复。
 - [接力会话一览与远端续聊](./botRelaySessionsDesign.md)（决策已确认，实施中）。会话栏同时列出本机与远端会话，点远端会话继承电脑的内核与模型，优化打开与观看延迟。
 - [iOS Harness 接力直达与新建会话](./harnessRelayDirectDesign.md)（决策已确认，实施中）。进入 Harness 直接列出电脑工程，工程内合并全部内核的会话，新建窗口选内核、模型与强度，透传桌面会话功能。
 - [Coda Bot 原生 iOS 与 Harness 可信接力](./iosNativeDesign.md)（已合入，跨机联验待完成）。手机 Bot、四模块接力、电脑端设备授权与会话控制。

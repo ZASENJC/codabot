@@ -67,7 +67,7 @@ final class BotContinuity {
         if !bound { bindingState = .checking }
     }
 
-    func request(_ connection: API, from presenter: UIViewController, host: String) {
+    func request(_ connection: API, from presenter: BotPage, host: String) {
         guard !binding else { return }
         let replaced = primaryDevice != nil && connection.device != primaryDevice
         let warning = replaced ? "原工作机将停止同步。" : ""
@@ -159,7 +159,7 @@ final class BotContinuity {
         return try await job.value
     }
 
-    private func run(_ connection: API, bind: Bool, presenter: UIViewController?) {
+    private func run(_ connection: API, bind: Bool, presenter: BotPage?) {
         let token = UUID()
         version = token
         binding = bind
@@ -216,11 +216,19 @@ final class BotContinuity {
                 } catch is CancellationError { return }
                 catch {
                     guard token == version, !Task.isCancelled else { return }
-                    approval?.dismiss(animated: true)
+                    let alert = approval
                     approval = nil
                     binding = false
                     update(error.localizedDescription, ready: false)
-                    if explicit { presenter?.showError(error); explicit = false }
+                    if explicit {
+                        explicit = false
+                        let report = { [weak self, weak presenter] in
+                            guard self?.version == token else { return }
+                            presenter?.showBindingError(error)
+                        }
+                        if let alert { alert.dismiss(animated: true, completion: report) }
+                        else { report() }
+                    } else { alert?.dismiss(animated: true) }
                     if let failure = error as? ServiceError, [401, 403, 404].contains(failure.status) {
                         bindingState = .checking
                         task = nil
