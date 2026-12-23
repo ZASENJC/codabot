@@ -20,7 +20,9 @@ use std::{
 use tokio::sync::oneshot;
 
 /// 工作进程撤屏并还原窗口的最长时间，超时强制结束，下次启动时再还原。
-const stopTimeout: Duration = Duration::from_secs(8);
+const stopTimeout: Duration = Duration::from_secs(30);
+/// 应用退出时最多等这么久，之后由工作进程自行收尾。
+const exitTimeout: Duration = Duration::from_secs(8);
 /// 打开应用、搬窗口都在其中，最慢的一步约 20 秒。
 const replyTimeout: Duration = Duration::from_secs(40);
 /// 工作进程意外退出后隔这么久重启。运行不足 `stableTime` 连续退出 3 次则停止。
@@ -102,18 +104,25 @@ impl Worker {
     }
 
     /// 关闭输入管道即通知工作进程收尾退出。
-    fn stop(mut self) {
-        drop(self.stdin);
-        let deadline = Instant::now() + stopTimeout;
+    fn finish(self, limit: Duration) -> Result<(), Child> {
+        let Self { mut child, stdin, .. } = self;
+        drop(stdin);
+        let deadline = Instant::now() + limit;
         while Instant::now() < deadline {
-            if !matches!(self.child.try_wait(), Ok(None)) {
-                return;
+            if !matches!(child.try_wait(), Ok(None)) {
+                return Ok(());
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        tracing::warn!("设备屏幕工作进程没有按时退出，强制结束");
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        Err(child)
+    }
+
+    fn stop(self) {
+        if let Err(mut child) = self.finish(stopTimeout) {
+            tracing::warn!("设备屏幕工作进程没有按时退出，强制结束");
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 }
 
@@ -225,8 +234,10 @@ impl Manager {
             inner.generation += 1;
             inner.worker.take()
         };
-        if let Some(worker) = worker {
-            worker.stop();
+        if let Some(worker) = worker
+            && worker.finish(exitTimeout).is_err()
+        {
+            tracing::warn!("设备屏幕仍在收尾，应用先行退出");
         }
     }
 

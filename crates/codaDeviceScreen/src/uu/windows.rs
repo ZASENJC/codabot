@@ -22,7 +22,9 @@ const serverProcess: &str = "GameViewerServer.exe";
 /// 连续这么多次采样都在编码，才算有人连入。
 const encodingSamples: u32 = 3;
 /// 画面静止时编码会停，期间仍视为连着。
-const encodingHold: Duration = Duration::from_secs(60);
+///
+/// ACT: UU 收在托盘时没有其他断开信号，宁可晚撤屏，也不在用户静读时搬走窗口。真机测出 UU 静止时的编码间隔后再调整。
+const encodingHold: Duration = Duration::from_secs(300);
 /// 目标应用无响应时单次读取的最长等待毫秒数。
 const timeout: u32 = 1000;
 

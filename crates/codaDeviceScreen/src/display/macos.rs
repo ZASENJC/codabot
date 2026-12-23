@@ -73,7 +73,10 @@ impl VirtualDisplay {
         }
         // 刚上线时系统还会自行套用记住的模式，稳定后再切到基准档。
         waitUntil(Duration::from_millis(800), || false);
-        display.resize(ladder, ladder.base())?;
+        if let Err(message) = display.resize(ladder, ladder.base()) {
+            super::discard(display);
+            return Err(message);
+        }
         Ok(display)
     }
 

@@ -40,7 +40,7 @@
       <button v-for="item in apps" :key="item.path" class="listItem" type="button" :disabled="busy" @click="run({ type: 'open', path: item.path })">
         <span class="itemTitle">{{ item.name }}</span>
       </button>
-      <p v-if="!windows.length && !apps.length && !busy" class="listEmpty">没有找到</p>
+      <p v-if="query && !windows.length && !apps.length" class="listEmpty">没有找到</p>
     </section>
   </main>
 </template>
@@ -93,14 +93,20 @@ function confirmDevice() {
   return attempt(async () => accept(await saveDeviceScreen({ devices })));
 }
 
-// 每次回到列表时重新读取。
+async function load() {
+  try {
+    allWindows.value = (await runDeviceScreen({ type: "windows" })).windows ?? [];
+    allApps.value = (await runDeviceScreen({ type: "apps" })).apps ?? [];
+  } catch (cause) {
+    error.value = (cause as Error).message;
+  }
+}
+
+// 每次回到列表时重新读取。返回列表的操作此时还没结束，不受 `busy` 限制。
 watch(() => state.value?.listVisible, visible => {
   if (!visible) return;
   query.value = "";
-  void attempt(async () => {
-    allWindows.value = (await runDeviceScreen({ type: "windows" })).windows ?? [];
-    allApps.value = (await runDeviceScreen({ type: "apps" })).apps ?? [];
-  });
+  void load();
 }, { immediate: true });
 </script>
 

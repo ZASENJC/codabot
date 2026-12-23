@@ -133,16 +133,16 @@ pub fn list() -> Vec<Window> {
         .filter(|app| app.activationPolicy() == NSApplicationActivationPolicy::Regular)
         .flat_map(|app| {
             let name = app.localizedName().map(|name| name.to_string()).unwrap_or_default();
-            windowsOf(app.processIdentifier(), &name, own)
+            windowsOf(app.processIdentifier(), &name, own).unwrap_or_default()
         })
         .collect();
     windows.sort_by_key(|window| !window.info.own);
     windows
 }
 
-fn windowsOf(pid: i32, app: &str, own: i32) -> Vec<Window> {
-    let elements = Element::application(pid).elements("AXWindows").unwrap_or_default();
-    elements
+fn windowsOf(pid: i32, app: &str, own: i32) -> Result<Vec<Window>, Unresponsive> {
+    let elements = Element::application(pid).elements("AXWindows")?;
+    let windows = elements
         .into_iter()
         .filter(|element| element.string("AXSubrole").as_deref() == Some("AXStandardWindow"))
         .filter_map(|element| {
@@ -151,7 +151,8 @@ fn windowsOf(pid: i32, app: &str, own: i32) -> Vec<Window> {
             let info = WindowInfo { id, app: app.to_owned(), title, own: pid == own };
             (info.title != surfaceTitle).then_some(Window { element, pid, info })
         })
-        .collect()
+        .collect();
+    Ok(windows)
 }
 
 pub fn find(id: u32) -> Option<Window> {
@@ -215,7 +216,12 @@ impl Window {
 
 /// 把窗口放回原样。窗口已关闭视为完成。
 pub fn restore(original: &Original) -> Result<(), String> {
-    let window = windowsOf(original.pid, "", 0).into_iter().find(|w| w.info.id == original.window);
+    let apps = NSWorkspace::sharedWorkspace().runningApplications();
+    if !apps.iter().any(|app| app.processIdentifier() == original.pid) {
+        return Ok(());
+    }
+    let windows = windowsOf(original.pid, "", 0).map_err(|_| "应用没有响应")?;
+    let window = windows.into_iter().find(|w| w.info.id == original.window);
     let Some(window) = window else { return Ok(()) };
     window.unfold()?;
     window.setFrame(original.frame);
@@ -272,7 +278,7 @@ pub fn open(path: &str) -> Result<Window, String> {
             .and_then(|app| {
                 let name = app.localizedName().map(|name| name.to_string()).unwrap_or_default();
                 let own = std::os::unix::process::parent_id() as i32;
-                windowsOf(app.processIdentifier(), &name, own).into_iter().next()
+                windowsOf(app.processIdentifier(), &name, own).ok()?.into_iter().next()
             });
         found.is_some()
     });

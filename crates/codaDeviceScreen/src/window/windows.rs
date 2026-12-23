@@ -9,6 +9,7 @@ use windows::{
     Win32::{
         Foundation::{CloseHandle, E_ACCESSDENIED, HWND, LPARAM, RECT},
         Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWINDOWATTRIBUTE, DwmGetWindowAttribute},
+        Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect},
         Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW},
         System::{
             Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree},
@@ -263,6 +264,21 @@ fn unfold(window: HWND) -> Result<(), String> {
     done.then_some(()).ok_or_else(|| "窗口没有退出最大化或最小化状态".into())
 }
 
+/// 还原后的位置。系统按去掉任务栏的区域计算原点，换算成全局坐标。
+fn normalFrame(placement: &WINDOWPLACEMENT) -> RECT {
+    let mut frame = placement.rcNormalPosition;
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    if unsafe { GetMonitorInfoW(MonitorFromRect(&frame, MONITOR_DEFAULTTONEAREST), &mut info) }.as_bool() {
+        let across = info.rcWork.left - info.rcMonitor.left;
+        let down = info.rcWork.top - info.rcMonitor.top;
+        frame.left += across;
+        frame.right += across;
+        frame.top += down;
+        frame.bottom += down;
+    }
+    frame
+}
+
 impl Window {
     /// 看得见的边框范围。
     pub fn frame(&self) -> Option<Rect> {
@@ -297,7 +313,7 @@ impl Window {
         let minimized = unsafe { IsIconic(self.handle) }.as_bool();
         let maximized = unsafe { IsZoomed(self.handle) }.as_bool()
             || minimized && placement.flags.contains(WPF_RESTORETOMAXIMIZED);
-        let frame = if minimized || maximized { placement.rcNormalPosition } else { outer(self.handle)? };
+        let frame = if minimized || maximized { normalFrame(&placement) } else { outer(self.handle)? };
         Some(Original {
             pid: self.pid as i32,
             window: self.info.id,

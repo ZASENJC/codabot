@@ -892,6 +892,8 @@ pub fn showDeviceScreen(
         // 移到另一块屏后缩放比例可能变化，大小须在移动之后设定。
         window.set_position(position)?;
         window.set_size(size)?;
+        // macOS 改大小时固定左下角，须再放回原位。
+        window.set_position(position)?;
         window.show()
     };
     place().map_err(|err: tauri::Error| err.to_string())

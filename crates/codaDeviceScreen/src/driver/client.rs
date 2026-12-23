@@ -1,4 +1,5 @@
 use super::wire::{self, Mode, Ping, Plug, Plugged, Unplug};
+use crate::mainLoop::waitUntil;
 use std::{
     ffi::c_void,
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
@@ -44,7 +45,17 @@ pub fn plug(serial: u32, name: &str, millimeters: (u32, u32), modes: &[Mode]) ->
         None => (connect()?, 0),
     };
     input.owner = opened.owner;
-    let result = opened.call(wire::ioctlPlug, &input).map_err(|error| match error.code() {
+    // 驱动刚装好时还在初始化，上个工作进程崩溃后要等看门狗撤屏，都只需稍等。
+    let mut result = opened.call(wire::ioctlPlug, &input);
+    waitUntil(Duration::from_secs(8), || {
+        let waiting = [ERROR_BUSY, ERROR_NOT_READY].map(|code| code.to_hresult());
+        if !result.as_ref().is_err_and(|error: &windows::core::Error| waiting.contains(&error.code())) {
+            return true;
+        }
+        result = opened.call(wire::ioctlPlug, &input);
+        false
+    });
+    let result = result.map_err(|error| match error.code() {
         code if code == HRESULT::from_win32(ERROR_BUSY.0) => "另一个程序正在使用虚拟显示驱动".to_owned(),
         code if code == HRESULT::from_win32(ERROR_NOT_READY.0) => "虚拟显示驱动没有就绪，请稍后重试".to_owned(),
         _ => format!("无法接入虚拟屏：{}", error.message()),

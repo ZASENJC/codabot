@@ -4,3 +4,13 @@
 mod platform;
 
 pub use platform::*;
+
+use crate::mainLoop::waitUntil;
+use std::time::Duration;
+
+/// 撤掉没能准备好的屏并等它下线，之后还原布局才有效。
+fn discard(display: VirtualDisplay) {
+    let id = display.id;
+    drop(display);
+    waitUntil(Duration::from_secs(5), || !isOnline(id));
+}

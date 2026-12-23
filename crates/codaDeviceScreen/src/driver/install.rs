@@ -1,7 +1,7 @@
 //! 驱动与证书的安装、更新和卸载。由宿主发起，在带管理员权限的短命子进程中执行。
 use super::{client, wire};
 use crate::{driverArg, protocol::DriverStatus};
-use std::path::PathBuf;
+use std::{io::Write, path::PathBuf};
 use windows::{
     Win32::{
         Devices::{DeviceAndDriverInstallation::*, Properties::{DEVPKEY_Device_DriverInfPath, DEVPROPTYPE}},
@@ -16,13 +16,12 @@ use windows::{
             WindowsAndMessaging::SW_HIDE,
         },
     },
-    core::{BOOL, Error, HSTRING, PCWSTR, Result, w},
+    core::{BOOL, Error, GUID, HSTRING, PCWSTR, Result, w},
 };
 
 const hardwareId: &str = "Root\\CodaDeviceScreen";
 const certificateName: PCWSTR = w!("Coda Device Screen Driver");
-const displayClass: windows::core::GUID =
-    windows::core::GUID::from_u128(0x4d36e968_e325_11ce_bfc1_08002be10318);
+const displayClass: GUID = GUID::from_u128(0x4d36e968_e325_11ce_bfc1_08002be10318);
 
 /// 随应用附带的驱动包。
 struct Package {
@@ -124,24 +123,25 @@ pub fn runHelper(action: &str) -> i32 {
 fn install() -> Result<bool> {
     let Package { files, certificate } = package.ok_or(ERROR_FILE_NOT_FOUND)?;
     let mut reboot = remove()?;
-    for store in [w!("ROOT"), w!("TrustedPublisher")] {
-        unsafe {
-            CertAddEncodedCertificateToStore(
-                Some(openStore(store)?.0),
-                X509_ASN_ENCODING,
-                certificate,
-                CERT_STORE_ADD_REPLACE_EXISTING,
-                None,
-            )?;
-        }
-    }
     // 文件即使被改动，也过不了系统对目录文件的签名校验。
     let directory = PathBuf::from(std::env::var_os("SystemRoot").ok_or(ERROR_PATH_NOT_FOUND)?)
-        .join(format!("Temp\\codaDeviceScreen-{}", std::process::id()));
+        .join(format!("Temp\\codaDeviceScreen-{:032x}", GUID::new()?.to_u128()));
     let run = || -> Result<bool> {
-        std::fs::create_dir_all(&directory)?;
+        // 普通用户也能在系统临时目录中建文件，已存在的一律不用。
+        std::fs::create_dir(&directory)?;
         for (name, data) in files {
-            std::fs::write(directory.join(name), data)?;
+            std::fs::File::create_new(directory.join(name))?.write_all(data)?;
+        }
+        for store in [w!("ROOT"), w!("TrustedPublisher")] {
+            unsafe {
+                CertAddEncodedCertificateToStore(
+                    Some(openStore(store)?.0),
+                    X509_ASN_ENCODING,
+                    certificate,
+                    CERT_STORE_ADD_REPLACE_EXISTING,
+                    None,
+                )?;
+            }
         }
         createDevice()?;
         let inf = HSTRING::from(directory.join(files[0].0).as_os_str());
@@ -172,6 +172,13 @@ fn install() -> Result<bool> {
 
 /// 移除设备、驱动包和证书，返回是否需要重启。没有安装时什么也不做。
 fn remove() -> Result<bool> {
+    let reboot = removeDevices();
+    // 驱动没有移除干净时，也不留下受信任的证书。
+    removeCertificates()?;
+    reboot
+}
+
+fn removeDevices() -> Result<bool> {
     let mut reboot = false;
     let devices = Devices::all()?;
     for data in devices.ours() {
@@ -183,6 +190,10 @@ fn remove() -> Result<bool> {
             unsafe { SetupUninstallOEMInfW(&inf, SUOI_FORCEDELETE, None).ok()? };
         }
     }
+    Ok(reboot)
+}
+
+fn removeCertificates() -> Result<()> {
     for name in [w!("ROOT"), w!("TrustedPublisher")] {
         let store = openStore(name)?;
         // SAFETY: 删除会释放传入的证书上下文，每次重新查找。
@@ -203,7 +214,7 @@ fn remove() -> Result<bool> {
             }
         }
     }
-    Ok(reboot)
+    Ok(())
 }
 
 struct Store(HCERTSTORE);

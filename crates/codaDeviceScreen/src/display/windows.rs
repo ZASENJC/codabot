@@ -47,15 +47,22 @@ impl VirtualDisplay {
         *adapter.lock().unwrap_or_else(|e| e.into_inner()) =
             Some(LUID { LowPart: plugged.adapterLow, HighPart: plugged.adapterHigh });
         let display = Self { serial, id: plugged.target };
+        if let Err(message) = display.settle(ladder) {
+            super::discard(display);
+            return Err(message);
+        }
+        Ok(display)
+    }
+
+    fn settle(&self, ladder: &Ladder) -> Result<(), String> {
         // 系统可能沿用复制模式或不启用新屏，等不到时明确要求扩展。
-        if !waitUntil(Duration::from_secs(3), || extended(display.id)) {
+        if !waitUntil(Duration::from_secs(3), || extended(self.id)) {
             check(unsafe { SetDisplayConfig(None, None, SDC_APPLY | SDC_TOPOLOGY_EXTEND) })?;
-            if !waitUntil(Duration::from_secs(5), || extended(display.id)) {
+            if !waitUntil(Duration::from_secs(5), || extended(self.id)) {
                 return Err("虚拟屏建好后没有上线，请在系统显示设置中检查".into());
             }
         }
-        display.resize(ladder, ladder.base())?;
-        Ok(display)
+        self.resize(ladder, ladder.base())
     }
 
     /// 切到 `ladder` 中的一档，并按 2 倍设定缩放。

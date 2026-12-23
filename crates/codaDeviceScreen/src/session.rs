@@ -73,6 +73,8 @@ pub struct Session {
     leaving: Vec<u32>,
     placed: Option<Placed>,
     moved: Vec<Original>,
+    /// 撤屏或启动后还原一次窗口。没放回的留在记录里，下次再试
+    restoring: bool,
     listVisible: bool,
     /// 用户结束或准备失败后，本次连接内不再自动准备
     held: bool,
@@ -98,6 +100,7 @@ impl Session {
             leaving: Vec::new(),
             placed: None,
             moved,
+            restoring: true,
             listVisible: true,
             held: false,
             message: None,
@@ -260,6 +263,11 @@ impl Session {
             return Err("Snug 正在运行，两者不能同时使用，请先退出 Snug".into());
         }
         self.releaseScreens();
+        // 新旧两块屏可能共用编号或身份，等旧屏下线再建。
+        crate::mainLoop::waitUntil(Duration::from_secs(5), || {
+            self.leaving.retain(|&id| display::isOnline(id));
+            self.leaving.is_empty()
+        });
         // 上次撤下的屏还没下线时，沿用当时记录的布局。
         if self.surroundings.is_none() {
             self.surroundings = Some(Surroundings::capture(&self.leaving));
@@ -324,6 +332,7 @@ impl Session {
         let Some(active) = self.active.take() else { return };
         gesture::setTarget(None);
         self.placed = None;
+        self.restoring = true;
         for screen in active.screens {
             display::rescuePointer(screen.display.id);
             self.leaving.push(screen.display.id);
@@ -352,15 +361,22 @@ impl Session {
 
     fn restoreWindows(&mut self) {
         // 没有权限时保留记录，下次再还原。
-        if self.moved.is_empty() || !window::permitted() {
+        if !self.restoring || self.moved.is_empty() || !window::permitted() {
             return;
         }
+        self.restoring = false;
         for original in std::mem::take(&mut self.moved) {
             if let Err(message) = window::restore(&original) {
                 tracing::warn!("窗口没有放回原位：{message}");
+                self.message = Some(format!("有窗口没有放回原位：{message}"));
+                self.moved.push(original);
             }
         }
-        let _ = std::fs::remove_file(&self.recordPath);
+        if self.moved.is_empty() {
+            let _ = std::fs::remove_file(&self.recordPath);
+        } else if let Err(e) = self.saveMoved() {
+            tracing::warn!("无法更新窗口记录：{e}");
+        }
     }
 
     /// 退出前同步收尾。
