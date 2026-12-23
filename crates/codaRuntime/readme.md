@@ -106,6 +106,8 @@ Bot 专属目录的生成与校验共用 `botIdentity.rs`，保留旧文件名�
 
 工程清单绑定由 `model/project.rs` 统一解析。回合和本机模型桥都按原目录句柄读取最新 `.coda.json` 并执行现有清单契约。
 
+[Codex 模型桥](./src/modelBridge/codex.rs)为模型绑定、请求预检和生成错误补充阶段、模型来源和已知协议，复用[错误映射](./src/modelBridge/failure.rs)的固定提示。
+
 科研工具直接使用页面控制和当前请求提供的目录解析器。`registry::tools::ResolveDirectory` 保留兼容导出。
 
 ### 后台续跑

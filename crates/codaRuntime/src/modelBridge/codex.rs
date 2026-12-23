@@ -1424,6 +1424,27 @@ fn retryable(failure: &Failure) -> bool {
     matches!((failure.code, failure.status), ("RATE_LIMIT", 429) | ("SERVER", 502 | 503))
 }
 
+// Codex 可能只展示错误消息。用固定的阶段、来源和协议定位问题，避免回显自定义模型标识和地址。
+fn modelFailure(mut failure: Failure, stage: &str, custom: bool, protocol: Option<ModelProtocol>) -> Failure {
+    if failure.code == "ABORTED" || failure.code == truncatedCode {
+        return failure;
+    }
+    let source = if custom { "自定义供应商" } else { "Coda 账号" };
+    let api = match protocol {
+        Some(ModelProtocol::OpenAiCompletions) => " · Chat Completions",
+        Some(ModelProtocol::OpenAiResponses) => " · Responses",
+        Some(ModelProtocol::AnthropicMessages) => " · Anthropic Messages",
+        _ => "",
+    };
+    let hint = match (custom, failure.code) {
+        (true, "AUTH") => "请检查自定义供应商的密钥是否已配置且有效",
+        (true, "ACCOUNT_QUOTA") => "请检查自定义供应商的可用额度",
+        _ => &failure.message,
+    };
+    failure.message = format!("Codex 模型桥{stage}失败（{source}{api}）：{hint}");
+    failure
+}
+
 async fn handleResponses(
     codex: Arc<Codex>,
     reg: Arc<CodexReg>,
@@ -1541,14 +1562,16 @@ async fn runResponses(
                 ms = started.elapsed().as_millis() as u64,
                 "codex 模型桥授权失败"
             );
+            let failure = modelFailure(failure, "绑定模型", modelId.starts_with("custom:"), None);
             let _ = tx.send(StreamItem::Failed(failure));
             return;
         }
     };
+    let describe = |failure, stage| modelFailure(failure, stage, bound.isCustom(), Some(bound.description().protocol));
     let built = match buildRequest(&body, &bound, &reg.id, &Uuid::new_v4().to_string()) {
         Ok(built) => built,
         Err(failure) => {
-            let _ = tx.send(StreamItem::Failed(failure));
+            let _ = tx.send(StreamItem::Failed(describe(failure, "转换请求")));
             return;
         }
     };
@@ -1561,7 +1584,7 @@ async fn runResponses(
         return;
     }
     if let Err(error) = bound.preflight(&built.request) {
-        let _ = tx.send(StreamItem::Failed(Failure::from(error)));
+        let _ = tx.send(StreamItem::Failed(describe(Failure::from(error), "请求预检")));
         return;
     }
 
@@ -1593,7 +1616,7 @@ async fn runResponses(
                         ms = started.elapsed().as_millis() as u64,
                         "codex 模型桥生成失败"
                     );
-                    writer.lock().fail(failure);
+                    writer.lock().fail(describe(failure, "生成回复"));
                     return;
                 }
                 attempt += 1;
