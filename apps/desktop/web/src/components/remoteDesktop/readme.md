@@ -28,7 +28,7 @@
 - **Linux Tauri WebView 回退**：通过 `isLinuxDesktop`（仅匹配 Linux Tauri WebKitGTK 内置 WebView，不误判系统浏览器）拦截 WebKitGTK 内建 `RTCPeerConnection`，通过 `openBrowserRelay()` 在系统浏览器打开线上 Web 首页，浏览器单独登录并选择接力设备。
 - **macOS 本机授权**：设备互联面板经 `openRemoteDesktopPrivacy()` 打开对应系统设置，回到应用时仅刷新权限相关字段。
 - **跨平台查看**：按宿主机的 `capabilities.platform` 显示快捷键。缺少输入权限时仅申请查看，旧版 Windows 宿主机继续使用原流程。详见[设计 §8](../../../../../../docs/remoteDesktopDesign.md)。
-- **关联入口**：接力设备列表入口位于 [`../relayDialog.vue`](../relayDialog.vue)，宿主机本机管理分区（三层设置：基础「启用远程控制 / 无人值守访问密码 / 已信任设备」、自建服务器连接串与连通性测试、高级「公共 STUN / 选路策略 / 固定 UDP 端口 / 手动 TURN / 证书指纹 / 审计记录」）位于 [`../settings/panels/deviceLink.vue`](../settings/panels/deviceLink.vue)。
+- **关联入口**：接力设备列表位于 [`../relayDialog.vue`](../relayDialog.vue)。[设备互联 → 远程控制](../settings/panels/deviceLink.vue)显示本机开关和系统权限，按用途展开访问密码与信任、自建服务器、网络设置和会话审计记录。TURN 可用连接串或手动填写，两种方式都可测试。
 
 ## 后续分期
 

@@ -1,34 +1,44 @@
 <template>
   <template v-if="settings">
-    <div class="settingSubTitle">{{ bot ? "Bot 主工作机" : "Harness 可信设备" }}</div>
     <div class="settingRow">
       <div class="settingRowText">
-        <div class="settingRowTitle">{{ bot ? "对话同步与单聊内核" : "编程会话与远程终端" }}</div>
-        <div v-if="bot" class="settingRowDesc">在 iPhone 或 iPad 的对话标题菜单里选择「绑定主工作机」。核对校验码后可同步单聊、群聊和附件，删除也会同步。</div>
-        <div v-else class="settingRowDesc">在手机上打开 Harness 后核对校验码。只批准你自己的设备。受信设备可以查看、接管会话，使用已配置主机的终端。</div>
-        <div v-if="error" class="settingRowDesc" role="alert">{{ error }}</div>
+        <div class="settingRowTitle grantTitle">
+          {{ bot ? "Bot 主工作机" : "Harness 可信设备" }}
+          <statusTag v-if="pendingCount" tone="warning" size="small" round role="status">{{ pendingCount }} 个待批准</statusTag>
+          <span v-if="state.devices.length" class="settingTag">已批准 {{ state.devices.length }} 台</span>
+        </div>
+        <div v-if="bot" class="settingRowDesc">在对话标题菜单中绑定主工作机。批准后可用电脑内核，单聊、群聊、附件和删除操作都会同步。</div>
+        <div v-else-if="!harnessAvailable" class="settingRowDesc">先在「模块」中启用 Harness，才能授权新设备。</div>
+        <div v-else class="settingRowDesc">在移动端打开 Harness 并核对校验码。批准后可接管编程会话、使用远程终端。</div>
+        <div v-if="error" class="settingRowDesc grantError" role="alert">{{ error }}</div>
       </div>
       <div class="settingRowControl">
-        <actionButton variant="secondary" size="medium" :disabled="busy" @click="refresh">刷新</actionButton>
+        <actionButton v-if="!bot && !harnessAvailable" size="medium" variant="secondary" @click="revealInOpenSettings('modules')">管理模块</actionButton>
+        <actionButton variant="secondary" size="medium" iconOnly compactTouch :aria-label="bot ? '刷新 Bot 授权' : '刷新 Harness 授权'" :disabled="busy" @click="refresh">
+          <icon-refresh :size="18" aria-hidden="true" />
+        </actionButton>
       </div>
     </div>
     <div v-for="item in state.pending" :key="item.id" class="settingRow">
       <div class="settingRowText">
         <div class="settingRowTitle">{{ item.name }}</div>
-        <div class="settingRowDesc">校验码 <code dir="ltr">{{ item.code }}</code></div>
+        <div class="settingRowDesc">{{ bot ? "Bot" : "Harness" }} 校验码 <code class="grantCode" dir="ltr">{{ item.code }}</code></div>
       </div>
       <div class="settingRowControl">
-        <actionButton variant="secondary" :disabled="busy" @click="decide({ action: 'reject', id: item.id })">拒绝</actionButton>
-        <actionButton :disabled="busy" @click="approve(item)">核对并批准</actionButton>
+        <actionButton variant="secondary" size="medium" :disabled="busy" @click="decide({ action: 'reject', id: item.id })">拒绝</actionButton>
+        <actionButton variant="ink" size="medium" :disabled="busy" @click="approve(item)">核对并批准</actionButton>
       </div>
     </div>
     <div v-for="device in state.devices" :key="device.key" class="settingRow">
       <div class="settingRowText">
         <div class="settingRowTitle">{{ device.name }}</div>
-        <div class="settingRowDesc">已批准 · <code dir="ltr">{{ device.key.slice(0, 10) }}</code></div>
+        <div class="settingRowDesc">{{ bot ? "Bot" : "Harness" }} 已批准 · <code dir="ltr">{{ device.key.slice(0, 10) }}</code></div>
       </div>
       <div class="settingRowControl">
-        <actionButton variant="danger" :disabled="busy" @click="revoke(device)">撤销</actionButton>
+        <actionButton variant="danger" size="medium" :disabled="busy" @click="revoke(device)">
+          <icon-trash :size="16" aria-hidden="true" />
+          <span>撤销</span>
+        </actionButton>
       </div>
     </div>
   </template>
@@ -42,8 +52,8 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, shallowRef } from "vue";
-import { IconDeviceMobile } from "@tabler/icons-vue";
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from "vue";
+import { IconDeviceMobile, IconRefresh, IconTrash } from "@tabler/icons-vue";
 import { clientApi } from "@coda/contracts/clientApi";
 import { clientSchemas } from "@coda/contracts/clientPolicy";
 import {
@@ -53,13 +63,18 @@ import {
   type HarnessRelayState,
 } from "@coda/contracts/harnessRelay";
 import actionButton from "@/components/ui/actionButton.vue";
+import statusTag from "@/components/ui/statusTag.vue";
 import { confirmDialog } from "@/components/ui/confirmDialog";
 import { toast } from "@/components/ui/toast";
 import { peekDesktopAccount } from "@/lib/cloudClient";
+import { harnessAvailable } from "@/lib/appMode";
+import { revealInOpenSettings } from "@/lib/settingsReveal";
 
 const props = defineProps<{ settings?: boolean; bot?: boolean }>();
 const empty: HarnessRelayState = { controls: [], devices: [], pending: [] };
 const state = shallowRef(empty);
+const pendingCount = computed(() => state.value.pending.length);
+defineExpose({ pendingCount });
 const error = ref("");
 const busy = ref(false);
 let request: AbortController | undefined;
@@ -143,6 +158,28 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped lang="scss">
+.settingRow {
+  .grantTitle {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--uiSpace8);
+  }
+
+  .grantCode {
+    color: var(--uiTextPrimary);
+    font-family: var(--uiFontMono);
+    font-size: var(--uiFontTitleSm);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    user-select: text;
+  }
+
+  .grantError {
+    color: var(--uiDangerText);
+  }
+}
+
 .relayControl {
   position: fixed;
   inset-block-start: calc(var(--windowInsetTop, 0px) + var(--uiSpace8));
