@@ -138,6 +138,8 @@ Bot 专属目录的生成与校验共用 `botIdentity.rs`，保留旧文件名�
 
 文件工具异步执行时复用 `FilePolicySnapshot`。回合与 MCP 经当前宿主的 `ToolAccess` 和弱绑定的应用路由访问同一文档管理器，每次操作同时核对页面与原生会话打开的路径。读对调度见[内核说明](../codaKernel/readme.md)。
 
+[文本写入](./src/files/mod.rs)的 `write` 默认用 `WriteMode::Exclusive` 原子新建，同名返回 `EEXIST`。仅显式传入 `overwrite: true` 时允许整文件替换。局部 `edit` 仍核对原文件摘要。
+
 回合准备阶段核对未决工具记录。一次目标确认的 128 次生成预算由首轮和续跑共享，不改变无目标普通回合上限。用量账本按模型目录的实际价格分项统计未计价 Token。
 
 [回合目录](./src/desktop/catalog.rs) 依次核对文件授权、发现插件、登记工具、选择可见集合，再交给 [Live](./src/desktop/catalog/active.rs) 激活。插件、记忆和回合工具在 [register.rs](./src/desktop/catalog/register.rs) 登记，页面、应用操作及协作工具由 [host.rs](./src/desktop/catalog/host.rs) 绑定。[selection.rs](./src/desktop/catalog/selection.rs) 区分临时会话、团队白名单和普通回合可展开工具。
