@@ -35,6 +35,10 @@ fn main() {
     if let Some(code) = coda_remote_desktop::tryRunWorker() {
         std::process::exit(code);
     }
+    #[cfg(all(feature = "product-bot", target_os = "macos"))]
+    if let Some(code) = coda_device_screen::tryRunWorker() {
+        std::process::exit(code);
+    }
     #[cfg(desktop)]
     coda_desktop_lib::runDesktop(coda_desktop_lib::LaunchOptions::fromCurrentArgs());
     #[cfg(not(desktop))]

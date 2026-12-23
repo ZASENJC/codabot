@@ -19,7 +19,7 @@ required-features = ["forwarder"]
 
 [features]
 default = ["product-bot"]
-product-bot = ["coda-runtime/bot", "coda-runtime/work", "coda-runtime/harness", "coda-runtime/science", "coda-runtime/news", "coda-runtime/remoteDesktop", "dep:coda-remote-desktop"]
+product-bot = ["coda-runtime/bot", "coda-runtime/work", "coda-runtime/harness", "coda-runtime/science", "coda-runtime/news", "coda-runtime/remoteDesktop", "dep:coda-remote-desktop", "dep:coda-device-screen"]
 product-work = ["coda-runtime/work"]
 product-harness = ["coda-runtime/harness"]
 product-science = ["coda-runtime/science"]
@@ -68,6 +68,7 @@ winreg = "0.56"
 drag = "2.1.1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+coda-device-screen = { path = "../../../crates/codaDeviceScreen", optional = true }
 block2 = "0.6"
 objc2 = { version = "0.6", features = ["exception"] }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [

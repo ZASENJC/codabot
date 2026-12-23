@@ -107,6 +107,7 @@
 | [codaNews](../crates/codaNews/readme.md) | Coda News 原生本地资讯与伴读引擎（SQLite `<data>/news/news.db`、RSS/Atom/OPML、防 SSRF 抓正文与云端离线镜像） |
 | [codaMobile](../crates/codaMobile/readme.md) | Android 移动端协议校验与服务桥，原生 iOS 直接接入 Runtime |
 | [codaRemoteDesktop](../crates/codaRemoteDesktop/readme.md) | 宿主机桌面远程控制独立媒体工作进程（Windows、macOS、Linux X11 / Wayland 采集、H.264 与可选 HEVC / AV1 编码、STUN 反射、键鼠注入、`str0m` WebRTC，仅桌面 `product-bot` 可选链接） |
+| [codaDeviceScreen](../crates/codaDeviceScreen/readme.md) | 设备屏幕工作进程，为 UU 远程的控制设备建虚拟屏、铺满窗口并翻译触摸手势（目前仅 macOS） |
 | [codaRuntime](../crates/codaRuntime/readme.md) | 桌面、Android 与 iOS 全部原生业务：回合、审查、上下文与双库分层记忆、原生内置工具组与执行器、插件编译安装、内外部 MCP、媒体任务、宿主机远控控制面与前端登记路由 |
 
 ### 共享包（`packages/`）
