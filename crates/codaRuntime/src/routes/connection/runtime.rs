@@ -372,16 +372,26 @@ impl RemoteClient {
         }
     }
 
-    pub fn onAccountChanged(&self) {
-        let mut st = self.state.lock();
-        st.activeLanUrl = None;
-        st.lastLanProbeFailedAt = 0;
-        if matches!(st.active, Some(RemoteConnection::Relay(_))) {
+    pub(crate) async fn onAccountChanged(&self, mobile: bool) {
+        let generation = {
+            let mut st = self.state.lock();
+            st.activeLanUrl = None;
+            st.lastLanProbeFailedAt = 0;
+            if !matches!(st.active, Some(RemoteConnection::Relay(_))) {
+                return;
+            }
             st.online = None;
             if let Some((_, cancel)) = st.heartbeatCancel.take() {
                 cancel.cancel();
             }
-        }
+            if !mobile || st.changing || st.committing {
+                return;
+            }
+            st.changeGeneration = st.changeGeneration.wrapping_add(1);
+            st.changeGeneration
+        };
+        // 旧接力目标会挡住新账号的自动连接。切号不算手动断开，也不覆盖随后选定的设备。
+        let _ = self.saveConnection(None, false, generation).await;
     }
 
     pub(crate) fn clientMeta(&self) -> ClientMeta {

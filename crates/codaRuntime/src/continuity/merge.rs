@@ -23,10 +23,15 @@ pub(crate) trait Link: Sync {
 
 struct Pair<'a> {
     host: Arc<DesktopHost>,
-    owner: String,
     peer: String,
     link: &'a dyn Link,
     cancel: CancellationToken,
+}
+
+#[derive(Clone, Copy)]
+enum Side {
+    Phone,
+    Desktop,
 }
 
 impl Pair<'_> {
@@ -38,7 +43,6 @@ impl Pair<'_> {
             Side::Phone => {
                 exchange(
                     self.host.clone(),
-                    self.owner.clone(),
                     self.peer.clone(),
                     self.cancel.clone(),
                     input,
@@ -513,14 +517,12 @@ pub(crate) async fn synchronize(
     link: &dyn Link,
     only: Option<&str>,
 ) -> Result<Value, TurnError> {
-    let data = claim(host.dataDir(), account, Side::Phone)?;
-    let owner = accountKey(account);
-    let peer = digest(format!("{owner}:{device}").as_bytes());
+    let data = storage(host.dataDir())?;
+    let peer = home::peer(account, device);
     let cancel = CancellationToken::new();
     let _drop = cancel.clone().drop_guard();
     let pair = Pair {
         host,
-        owner,
         peer,
         link,
         cancel,
@@ -683,7 +685,7 @@ pub(crate) async fn synchronize(
         .map_err(turnError)?;
     }
     if !created.is_empty() {
-        home::update(pair.host.dataDir(), &home::peer(account, device), |homes| {
+        home::update(pair.host.dataDir(), &pair.peer, |homes| {
             for (key, side) in created {
                 homes.origin.entry(key).or_insert_with(|| side.into());
             }

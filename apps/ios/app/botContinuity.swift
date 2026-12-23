@@ -67,12 +67,12 @@ final class BotContinuity {
         if !bound { bindingState = .checking }
     }
 
-    func request(_ connection: API, from presenter: BotPage, host: String) {
+    func request(_ connection: API, from presenter: UIViewController, host: String) {
         guard !binding else { return }
         let replaced = primaryDevice != nil && connection.device != primaryDevice
         let warning = replaced ? "原工作机将停止同步。" : ""
         presenter.confirm("绑定「\(host)」为主工作机？",
-            warning + "两端的对话和附件会自动合并，需在电脑上核对校验码。",
+            warning + "请在电脑上核对校验码。绑定后两端会自动合并本地对话和附件，包括切换账号前的历史。",
             button: "开始绑定") { [weak self, weak presenter] in
             guard let self, let presenter, connection == api else { return }
             stop()
@@ -159,7 +159,7 @@ final class BotContinuity {
         return try await job.value
     }
 
-    private func run(_ connection: API, bind: Bool, presenter: BotPage?) {
+    private func run(_ connection: API, bind: Bool, presenter: UIViewController?) {
         let token = UUID()
         version = token
         binding = bind
@@ -224,7 +224,7 @@ final class BotContinuity {
                         explicit = false
                         let report = { [weak self, weak presenter] in
                             guard self?.version == token else { return }
-                            presenter?.showBindingError(error)
+                            presenter?.showError(error)
                         }
                         if let alert { alert.dismiss(animated: true, completion: report) }
                         else { report() }

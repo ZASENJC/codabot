@@ -8,9 +8,9 @@
 
 [对话页](./app/conversation.swift)按消息标识提供[查找定位](./app/chatFind.swift)、左滑删除和长按菜单。[Markdown 解析](./app/messageMarkdown.swift)和[气泡排版](./app/markdownBody.swift)负责[消息正文与复制](../../docs/iosNativeDesign.md#消息正文与复制)。角色和群聊移除走[双向删除](../../docs/botContinuity.md#双向删除)。
 
-[账号设置](./app/settings.swift)显示浏览器回调后的[登录进度](../../docs/botContinuity.md#登录处理)和[本机对话归属](../../docs/botContinuity.md#切换账号与对话归属)。绑定时遇到本机归属冲突可从提示直接打开设置，选择独立空间或返回原空间。
+[账号设置](./app/settings.swift)显示浏览器回调后的[登录进度](../../docs/botContinuity.md#登录处理)。
 
-[主工作机](./app/botContinuity.swift)负责绑定、[离线与手动断开](../../docs/botContinuity.md#离线和手动断开)、前台同步、[缺失附件提示](../../docs/botContinuity.md#存量对话与附件)和切换前对齐，[执行端选择](./app/application.swift)按稳定角色标识接续。已绑定设备使用签名接口操作主工作机的三种单聊内核，Rust 维护授权与合并。见[对话同步](../../docs/botContinuity.md)。
+[主工作机](./app/botContinuity.swift)负责[按账号绑定](../../docs/botContinuity.md#切换账号与接力权限)、[离线与手动断开](../../docs/botContinuity.md#离线和手动断开)、前台同步、[缺失附件提示](../../docs/botContinuity.md#存量对话与附件)和切换前对齐，[执行端选择](./app/application.swift)按稳定角色标识接续。已绑定设备使用签名接口操作主工作机的三种单聊内核，Rust 维护授权与合并。见[对话同步](../../docs/botContinuity.md)。
 
 | 位置 | 职责 |
 | --- | --- |

@@ -56,15 +56,6 @@
     "compactionResult": {
       "$ref": "#/definitions/CompactionResult"
     },
-    "clientBotOwnership": {
-      "$ref": "#/definitions/ClientBotOwnership"
-    },
-    "clientBotSpace": {
-      "$ref": "#/definitions/ClientBotSpace"
-    },
-    "clientBotSpaceChange": {
-      "$ref": "#/definitions/ClientBotSpaceChange"
-    },
     "clientLoginProgress": {
       "$ref": "#/definitions/ClientLoginProgress"
     },
@@ -403,9 +394,6 @@
     "abortRun",
     "compactSession",
     "compactionResult",
-    "clientBotOwnership",
-    "clientBotSpace",
-    "clientBotSpaceChange",
     "clientLoginProgress",
     "clientBotRevision",
     "clientBotSync",
@@ -4955,56 +4943,6 @@
       ],
       "additionalProperties": false
     },
-    "ClientBotOwnership": {
-      "type": "object",
-      "properties": {
-        "matches": {
-          "type": "boolean"
-        },
-        "tenant": {
-          "type": "string"
-        },
-        "usernameHint": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "matches"
-      ],
-      "additionalProperties": false
-    },
-    "ClientBotSpace": {
-      "type": "object",
-      "properties": {
-        "independent": {
-          "type": "boolean"
-        },
-        "pending": {
-          "type": "boolean"
-        },
-        "revision": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "independent",
-        "pending",
-        "revision"
-      ],
-      "additionalProperties": false
-    },
-    "ClientBotSpaceChange": {
-      "type": "object",
-      "properties": {
-        "revision": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "revision"
-      ],
-      "additionalProperties": false
-    },
     "ClientLoginProgress": {
       "type": "object",
       "properties": {
@@ -5016,20 +4954,6 @@
         },
         "message": {
           "type": "string"
-        },
-        "botOwnership": {
-          "allOf": [
-            {
-              "$ref": "#/definitions/ClientBotOwnership"
-            }
-          ]
-        },
-        "botSpace": {
-          "allOf": [
-            {
-              "$ref": "#/definitions/ClientBotSpace"
-            }
-          ]
         }
       },
       "required": [

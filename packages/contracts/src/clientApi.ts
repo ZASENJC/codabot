@@ -43,7 +43,6 @@ export const clientApi = {
   connectionDisconnect: {"method":"POST","path":"/api/connection/disconnect","channel":"local"},
   desktopAccountLogout: {"method":"POST","path":"/api/desktop/account/logout","channel":"local"},
   desktopAccountPoll: {"method":"POST","path":"/api/desktop/account/poll","channel":"local"},
-  desktopAccountSpace: {"method":"POST","path":"/api/desktop/account/space","channel":"local"},
   desktopAccountStart: {"method":"POST","path":"/api/desktop/account/start","channel":"local"},
   desktopAccountStatus: {"method":"GET","path":"/api/desktop/account/status","channel":"local"},
   desktopProvidersFetchModels: {"method":"POST","path":"/api/desktop/providers/fetchModels","channel":"local"},

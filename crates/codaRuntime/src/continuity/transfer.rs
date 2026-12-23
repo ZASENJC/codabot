@@ -107,13 +107,12 @@ fn asset(files: &ScopedFiles, path: &str, bytes: &[u8]) -> Result<(), TurnError>
 
 fn run(
     host: &DesktopHost,
-    owner: &str,
     peer: &str,
     cancel: &CancellationToken,
     request: Command,
 ) -> Result<Vec<u8>, TurnError> {
     let data = storage(host.dataDir())?;
-    if data.read("owner", 128).map_err(turnError)? != owner.as_bytes() || cancel.is_cancelled() {
+    if cancel.is_cancelled() {
         return Err(store::stale());
     }
     let record = |key: &str, kind: &str| -> Result<String, TurnError> {
@@ -318,7 +317,6 @@ fn run(
 
 pub(crate) async fn exchange(
     host: Arc<DesktopHost>,
-    owner: String,
     peer: String,
     cancel: CancellationToken,
     body: serde_json::Value,
@@ -327,7 +325,7 @@ pub(crate) async fn exchange(
     let guard = writes.lock().await;
     tokio::task::spawn_blocking(move || {
         let _guard = guard;
-        run(&host, &owner, &peer, &cancel, request)
+        run(&host, &peer, &cancel, request)
     })
     .await
     .map_err(turnError)?

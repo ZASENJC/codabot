@@ -29,6 +29,7 @@ use axum::http::StatusCode;
 use coda_core::{
     desktopAccount::{DesktopAccountAuthority, DesktopAccountConfig},
     gateway::{ExecutionDevice, NativeRoutes},
+    lanTls,
     lease::Leases,
     offlineProviders::OfflineProviderStore,
 };
@@ -288,9 +289,12 @@ impl MobileHost {
         Self::assemble(config, true).await
     }
 
-    async fn assemble(mut config: MobileHostConfig, native: bool) -> io::Result<Arc<Self>> {
+    async fn assemble(config: MobileHostConfig, native: bool) -> io::Result<Arc<Self>> {
         crate::ensureCryptoProvider();
         fs::create_dir_all(&config.dataDir)?;
+        fs::create_dir_all(&config.botHome)?;
+        #[cfg(target_os = "ios")]
+        if native { crate::history::ios::restore(&config.botHome)?; }
         // 同一进程里宿主可能多次启动，日志只初始化一次；Android 进程常被系统回收，不记运行中标记。
         if coda_core::diagnostics::init(coda_core::diagnostics::Options {
             dir: config.dataDir.join("logs"),
@@ -337,23 +341,8 @@ impl MobileHost {
             }
             None => None,
         };
-        let mut protected = vec![config.webRoot.clone()];
-        let botSpace = if native {
-            Some(crate::BotSpace::open(
-                &mut config.dataDir, &mut config.botHome, account.as_deref(), &mut protected,
-            ).await?)
-        } else {
-            None
-        };
-        let spaceKey = botSpace.as_ref().and_then(crate::BotSpace::key);
-        fs::create_dir_all(&config.botHome)?;
-        #[cfg(target_os = "ios")]
-        if native { crate::history::ios::restore(&config.botHome, spaceKey)?; }
-        let providers = match spaceKey {
-            Some(key) => OfflineProviderStore::openMobileSpace(&config.dataDir, key),
-            None => OfflineProviderStore::open(&config.dataDir, false),
-        }
-        .map_err(io::Error::other)?;
+        let providers = OfflineProviderStore::open(&config.dataDir, false)
+            .map_err(io::Error::other)?;
         let model = account.as_ref().map(|a| {
             ModelAuthority::new(
                 a.clone(),
@@ -381,7 +370,7 @@ impl MobileHost {
             config.botHome.clone(),
             model.clone(),
             None,
-            protected,
+            vec![config.webRoot.clone()],
             config.appVersion.clone(),
             memory.clone(),
             None,
@@ -417,7 +406,8 @@ impl MobileHost {
             },
         });
 
-        let vaultProfile = providers.profile().to_owned();
+        let vaultProfile = lanTls::deriveVaultProfile(&config.dataDir, false)
+            .map_err(|err| io::Error::other(format!("无法初始化安全存储配置：{}", err.code())))?;
         let device = Arc::new(RwLock::new(ExecutionDevice::Local));
         let busyMedia = mediaEngine.clone();
         let remoteClient = RemoteClient::open(RemoteClientConfig {
@@ -454,7 +444,6 @@ impl MobileHost {
             None,
             desktopHost.clone(),
             true,
-            botSpace,
         );
         controlCore.setRemoteClient(remoteClient.clone());
 

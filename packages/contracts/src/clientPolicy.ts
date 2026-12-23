@@ -41,19 +41,8 @@ const clientModel = z.object({
   reasoningLevels: z.array(z.string()).optional(),
 }).meta({ id: "ClientModel" });
 
-// 仅本机账号设置展示。旧版只有归属摘要，无法提供渠道和用户名提示。
-const clientBotOwnership = z.strictObject({
-  matches: z.boolean(), tenant: z.string().optional(), usernameHint: z.string().optional(),
-}).meta({ id: "ClientBotOwnership" });
-const clientBotSpace = z.strictObject({
-  independent: z.boolean(), pending: z.boolean(), revision: z.string(),
-}).meta({ id: "ClientBotSpace" });
-const clientBotSpaceChange = z.strictObject({
-  revision: z.string(),
-}).meta({ id: "ClientBotSpaceChange" });
 const clientLoginProgress = z.object({
   state: z.string(), completing: z.boolean().optional(), message: z.string().optional(),
-  botOwnership: clientBotOwnership.optional(), botSpace: clientBotSpace.optional(),
 }).meta({ id: "ClientLoginProgress" });
 
 const clientBotRevision = z.strictObject({
@@ -127,7 +116,7 @@ const newsCompanion = z.strictObject({
 }).meta({ id: "NewsCompanion" });
 
 export const clientSchemas = {
-  clientBotOwnership, clientBotSpace, clientBotSpaceChange, clientLoginProgress, clientBotRevision, clientBotSync, clientKernelAccess, clientKernelQuery, clientKernelChoice, clientKernelModel, clientKernelCatalog,
+  clientLoginProgress, clientBotRevision, clientBotSync, clientKernelAccess, clientKernelQuery, clientKernelChoice, clientKernelModel, clientKernelCatalog,
   providerProbe, providerTestResult, clientReleaseNotes, harnessDevice, harnessPairRequest, harnessHandback, harnessRelayState, harnessPairInput,
   harnessTerminalInput, harnessTerminalSize, harnessSessionAddress, workspaceDocumentSave, scienceSeat, newsCompanion,
   clientCapabilities, clientModule, relayPair, workspaceTodoChange, clientSession, clientLease, clientReadState, clientModel,
@@ -153,9 +142,6 @@ export type ClientSession = z.infer<typeof clientSession>;
 export type ClientLease = z.infer<typeof clientLease>;
 export type ClientReadState = z.infer<typeof clientReadState>;
 export type ClientModel = z.infer<typeof clientModel>;
-export type ClientBotOwnership = z.infer<typeof clientBotOwnership>;
-export type ClientBotSpace = z.infer<typeof clientBotSpace>;
-export type ClientBotSpaceChange = z.infer<typeof clientBotSpaceChange>;
 export type ClientLoginProgress = z.infer<typeof clientLoginProgress>;
 export type ClientBotRevision = z.infer<typeof clientBotRevision>;
 export type ClientBotSync = z.infer<typeof clientBotSync>;

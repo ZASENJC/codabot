@@ -19,7 +19,6 @@ pub(super) async fn dispatch(
     body: &str,
 ) -> Result<Out, Fail> {
     let control = &routes.control;
-    crate::continuity::claim(&control.data, snapshot, crate::continuity::Side::Desktop)?;
     if !control.botRelay.valid(snapshot, client) {
         return Err(denied());
     }
@@ -195,11 +194,10 @@ pub(super) async fn dispatch(
             )))
         }
         Op::BotSync => {
-            let owner = crate::continuity::accountKey(snapshot);
             let cancel = client.cancel.clone();
             tokio::select! {biased;
                 _=cancel.cancelled()=>Err(denied()),
-                result=crate::continuity::exchange(control.desktopHost.clone(),owner,peer,cancel.clone(),input)=>{
+                result=crate::continuity::exchange(control.desktopHost.clone(),peer,cancel.clone(),input)=>{
                     let bytes=result?;
                     if !control.botRelay.valid(snapshot,client){return Err(denied());}
                     Ok(Out::Raw(axum::response::Response::builder().header("Content-Type","application/octet-stream").header("Cache-Control","no-store").body(Body::from(bytes)).map_err(|_|unavailable())?))

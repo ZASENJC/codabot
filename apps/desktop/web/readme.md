@@ -31,11 +31,11 @@
 
 [聊天工具标签](./src/components/bot/botToolLabels.ts)区分 [Harness 工程查询](../../../docs/botLocalKernelsDesign.md#harness-本机工程)与 Work 工程操作。
 
-[账号面板](./src/components/settings/panels/account.vue)区分浏览器授权和[本机凭据处理](../../../docs/botContinuity.md#登录处理)，可核对[本机对话归属并选择独立空间](../../../docs/botContinuity.md#切换账号与对话归属)。面板关闭时收到的登录回调由[桌面协议](./src/lib/desktopProtocol.ts)继续轮询。
+[账号面板](./src/components/settings/panels/account.vue)区分浏览器授权和[本机凭据处理](../../../docs/botContinuity.md#登录处理)。面板关闭时收到的登录回调由[桌面协议](./src/lib/desktopProtocol.ts)继续轮询。
 
 [工作台转接](./src/lib/botWorkbench.ts)承接本地 Bot 与签名手机回合的页面操作，参见[主工作机工作台](../../../docs/botContinuity.md#工作台操作)。
 
-「设置 → 设备互联」下的[设备授权](./src/components/harnessRelay.vue)分别展示 Bot 和 Harness 的批准与撤销入口，见[主工作机](../../../docs/botContinuity.md)。
+「设置 → 设备互联」下的[设备授权](./src/components/harnessRelay.vue)分别展示 Bot 和 Harness 的批准与撤销入口。Bot 批准前说明[切换账号前的历史也会同步](../../../docs/botContinuity.md#切换账号与接力权限)。
 
 桌面 Bot 单聊在输入框左侧使用 [Coda 模型菜单](./src/components/modelPopover.vue)或[原生模型菜单](./src/components/bot/kernelModelPicker.vue)，[菜单状态](./src/components/bot/kernelMenu.ts)按会话和内核统一缓存目录、媒体能力与推理档位。右侧复用共享[思考强度滑块](./src/components/thinkingSlider.vue)调节推理强度，并由使用各官方 Logo（[kernelLogo.vue](./src/components/bot/kernelLogo.vue)）的[内核选择器](./src/components/bot/kernelPicker.vue)提供[本机安装提示和分享授权管理](../../../docs/botLocalKernelsDesign.md#查看和撤回分享授权)，经共用对话输入栏发送明确选择，并展示宿主对运行中切换的拒绝原因，见[单聊本地内核](../../../docs/botLocalKernelsDesign.md)。不依赖 Harness 前端。宿主模块活动沿用[工具名称](./src/components/bot/botToolLabels.ts)和原有[授权卡](./src/components/bot/permissionCard.vue)，首次使用可只授权一轮。图片、音频和文件复用消息输入栏和 Bot 上传流程，见[附件输入](../../../docs/botLocalKernelsDesign.md#附件输入)。
 

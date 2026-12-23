@@ -114,7 +114,7 @@ async function approve(item: HarnessPairRequest) {
   try {
     await confirmDialog.confirm(
       props.bot
-        ? '请核对手机上的校验码 ' + item.code + '。' + item.name + ' 将同步这台电脑的全部 Bot 对话和附件，删除会传播到另一端。获准后还能在单聊里调用电脑内核和模块工具，继承电脑的完全访问设置。'
+        ? '请核对手机上的校验码 ' + item.code + '。' + item.name + ' 将同步这台电脑的全部 Bot 对话和附件，包括切换账号前的历史。删除会传播到另一端。获准后还能在单聊里调用电脑内核和模块工具，继承电脑的完全访问设置。'
         : '确认两端都显示 ' + item.code + '。批准后，' + item.name + ' 可以查看本机编程会话、发起和接管任务、处理单次授权，并以远程账号的实际权限使用终端。',
       props.bot ? "将这台电脑设为主工作机？" : "批准此设备使用 Harness？",
       { confirmButtonText: "校验码一致，批准", cancelButtonText: "取消", type: "warning" },

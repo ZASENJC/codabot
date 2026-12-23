@@ -1,7 +1,5 @@
 # coda-core
 
-[移动端离线供应商](./src/offlineProviders.rs)按[独立空间](../../docs/botContinuity.md#切换账号与对话归属)区分钥匙串作用域，覆盖安装后沿用同一空间的凭据。
-
 [账号轮询](./src/desktopAccount.rs)只投影[登录处理进度](../../docs/botContinuity.md#登录处理)，等待本机凭据时不再次交换授权码。
 
 `credentials/harnessDevice.rs` 使用系统凭据库保存设备签名私钥与电脑端批准清单。应用层仅获得签名后的请求。协议见[原生 iOS 与可信接力](../../docs/iosNativeDesign.md#7-harness-设备授权与控制权)。

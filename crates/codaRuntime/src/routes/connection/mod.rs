@@ -152,10 +152,8 @@ pub(super) async fn handle(
                 && let Some(account) = &client.account
                 && let Ok(view) = account.currentAccount().await
                 && let Some(snapshot) = view.snapshot
-                && let Ok(store) = crate::continuity::claim(&control.data, &snapshot, crate::continuity::Side::Phone)
-                && let Ok(bytes) = store.read("primary", 256)
-                && let Ok(id) = String::from_utf8(bytes)
-                && uuid::Uuid::parse_str(&id).is_ok() {
+                && let Ok(binding) = crate::continuity::Binding::open(&control.data, &snapshot)
+                && let Ok(Some(id)) = binding.device() {
                 status["botPrimaryDevice"] = serde_json::json!(id);
             }
             Ok(rawJson(StatusCode::OK, status))

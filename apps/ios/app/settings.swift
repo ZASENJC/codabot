@@ -50,17 +50,6 @@ final class SettingsPage: ListPage, SFSafariViewControllerDelegate {
                 sites.first { $0.text("id") == id }?.text("label", id) ?? id
             }
             account.append(Item(user.text("displayName", user.text("username", "Coda")), channel(status.text("tenant")), symbol: "person.circle.fill"))
-            if let value = status["botOwnership"] as? Record,
-               let owner = try? JSONDecoder().decode(ClientBotOwnership.self, from: JSONSerialization.data(withJSONObject: value)) {
-                if owner.matches {
-                    account.append(Item("本机对话属于当前账号", symbol: "checkmark.circle"))
-                } else {
-                    let hint = [owner.tenant.map(channel), owner.usernameHint].compactMap { $0 }.joined(separator: " · ")
-                    let original = hint.nilIfEmpty ?? "首次在本机登录的账号（未保存账号提示）"
-                    account.append(Item("本机对话属于其他账号", "请退出后切回\(original)。新建角色不会改变归属。",
-                                        symbol: "exclamationmark.triangle"))
-                }
-            }
             account.append(Item("退出登录", symbol: "rectangle.portrait.and.arrow.right") { [weak self] in
                 self?.confirm("退出登录？", "手机上的会话会保留。", button: "退出登录", destructive: true) {
                     self?.performTask {
@@ -71,26 +60,6 @@ final class SettingsPage: ListPage, SFSafariViewControllerDelegate {
             })
         } else {
             account.append(Item("登录 Coda", symbol: "person.crop.circle") { [weak self] in self?.login(status) })
-        }
-        if let value = status["botSpace"] as? Record,
-           let space = try? JSONDecoder().decode(ClientBotSpace.self, from: JSONSerialization.data(withJSONObject: value)) {
-            let title = space.pending ? "取消切换" : (space.independent ? "返回原空间" : "使用独立空间")
-            let target = space.independent ? "原空间" : "独立空间"
-            let detail = space.independent
-                ? "返回后恢复原空间的对话和设置。独立空间的数据会保留，登录账号不变。"
-                : "当前账号将使用单独的对话、附件、设置和设备授权。首次使用需重新配置，原空间的数据会保留。"
-            let pending = "下次启动将进入\(target)。请从多任务界面关闭 Coda 再打开，核对账号后重新连接并绑定主工作机。"
-            account.append(Item(title, space.pending ? pending : detail, symbol: "arrow.triangle.2.circlepath") { [weak self] in
-                let change: () -> Void = { [weak self] in
-                    self?.performTask {
-                        let body = try ClientBotSpaceChange(revision: space.revision).fields()
-                        _ = try await api.json(.desktopAccountSpace, body)
-                        self?.reload()
-                    }
-                }
-                if space.pending { change() }
-                else { self?.confirm(title, detail + " 关闭并重新打开 Coda 后生效。", button: "下次启动时切换") { change() } }
-            })
         }
         let enabled = settings.object("memory").flag("enabled", true)
         let memory = Item("自动记忆", symbol: "brain",

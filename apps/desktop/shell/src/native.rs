@@ -721,9 +721,20 @@ impl Native {
         let appName = currentAppName();
         let _ = coda_core::lease::setAppName(appName);
         let standaloneApp = appProduct != "bot";
-        let (mut roots, _, isolatedVaultProfile) = layout.resolve_data_roots()?;
+        let (roots, _, isolatedVaultProfile) = layout.resolve_data_roots()?;
         let isolatedVaultProfile = isolatedVaultProfile || standaloneApp;
         std::fs::create_dir_all(&roots.data)?;
+        let vaultProfile = if cfg!(debug_assertions) {
+            if standaloneApp {
+                format!("{}.dev:{}", currentAppIdentifier(), roots.data.display())
+            } else {
+                format!("coda.dev:{}", roots.data.display())
+            }
+        } else if standaloneApp {
+            currentAppIdentifier()
+        } else {
+            "coda".into()
+        };
         let ssoOrigin = resolveServiceOrigin(
             "CODA_DESKTOP_ACCOUNT_ORIGIN",
             option_env!("CODA_DESKTOP_ACCOUNT_ORIGIN"),
@@ -756,32 +767,6 @@ impl Native {
             }
             None => None,
         };
-        // 使用既有账号登录，主工作机绑定、离线供应商和对话分别按所选空间装配。
-        let nativeBot = cfg!(feature = "product-bot");
-        let mut protected = Vec::new();
-        let botSpace = if nativeBot {
-            Some(tauri::async_runtime::block_on(coda_runtime::BotSpace::open(
-                &mut roots.data, &mut roots.bots, account.as_deref(), &mut protected,
-            ))?)
-        } else {
-            None
-        };
-        let independent = botSpace.as_ref().is_some_and(|s| s.independent());
-        let vaultProfile = if independent {
-            coda_core::offlineProviders::deriveVaultProfile(&roots.data, true)
-                .map_err(io::Error::other)?
-        } else if cfg!(debug_assertions) {
-            if standaloneApp {
-                format!("{}.dev:{}", currentAppIdentifier(), roots.data.display())
-            } else {
-                format!("coda.dev:{}", roots.data.display())
-            }
-        } else if standaloneApp {
-            currentAppIdentifier()
-        } else {
-            "coda".into()
-        };
-        let isolatedVaultProfile = isolatedVaultProfile || independent;
         let providers = OfflineProviderStore::open(&roots.data, isolatedVaultProfile)
             .map_err(io::Error::other)?;
         let assets = if cfg!(debug_assertions) {
@@ -796,7 +781,7 @@ impl Native {
             crate::layout::user_home_dir()?
         };
         let mut homes = vec![roots.bots.clone()];
-        if !independent && home.join(".coda") != roots.bots {
+        if home.join(".coda") != roots.bots {
             homes.push(home.join(".coda"));
         }
         let model = account.as_ref().map(|a| {
@@ -815,7 +800,7 @@ impl Native {
             .prepareOnStartup()
             .map_err(|err| io::Error::other(err.message))?;
         let memory = coda_runtime::desktop::memory::open(&roots.data).map_err(io::Error::other)?;
-        protected.push(assets.clone());
+        let mut protected = vec![assets.clone()];
         if cfg!(debug_assertions) {
             protected.push(layout.install.join("packages"));
         }
@@ -1049,6 +1034,7 @@ impl Native {
             None => routes.clone(),
         };
         // N4-G2：Coda Bot 档由 Rust 原生接管 Bot 本体管理路由与例行任务调度器；独立 App 不启用。
+        let nativeBot = cfg!(feature = "product-bot");
         let controlCore = Control::new(
             roots.data.clone(),
             roots.bots.clone(),
@@ -1064,7 +1050,6 @@ impl Native {
             mobileLink.clone(),
             desktopHost.clone(),
             nativeBot,
-            botSpace,
         );
         controlCore.setTurns(routes.turns().clone());
         controlCore.setRemoteClient(remoteClient.clone());

@@ -273,7 +273,6 @@ pub struct Control {
     botRegistry: Arc<BotRegistryStore>,
     #[cfg_attr(not(feature = "bot"), allow(dead_code))]
     nativeBot: bool,
-    botSpace: Option<crate::BotSpace>,
     pageControl: std::sync::OnceLock<Arc<PageControl>>,
     mcpAccess: std::sync::OnceLock<Arc<Access>>,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -307,7 +306,6 @@ impl Control {
         mobileLink: Option<Arc<mobileLink::NativeLink>>,
         desktopHost: Arc<DesktopHost>,
         nativeBot: bool,
-        botSpace: Option<crate::BotSpace>,
     ) -> Arc<Self> {
         #[cfg(any(feature = "work", feature = "harness", feature = "science"))]
         workbench::activateStagedBundles(&data, shell.as_ref());
@@ -375,7 +373,6 @@ impl Control {
             desktopHost,
             botRegistry,
             nativeBot,
-            botSpace,
             pageControl: std::sync::OnceLock::new(),
             mcpAccess: std::sync::OnceLock::new(),
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -885,7 +882,6 @@ impl Route {
             "/api/desktop/account/status" if get => Self::Account(A::Status),
             "/api/desktop/account/me" if get => Self::Account(A::Me),
             "/api/desktop/account/entitlement" if get => Self::Account(A::Entitlement),
-            "/api/desktop/account/space" if post => Self::Account(A::Space),
             "/api/desktop/account/start" if post => Self::Account(A::Start),
             "/api/desktop/account/poll" if post => Self::Account(A::Poll),
             "/api/desktop/account/logout" if post => Self::Account(A::Logout),

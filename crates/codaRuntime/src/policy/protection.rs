@@ -34,7 +34,7 @@ pub(crate) fn collectProtectedPaths(
     settingsEditable: bool,
 ) -> Result<ProtectedSnapshot> {
     let data = ScopedFiles::openUnleased(dataRoot)?;
-    // 对话认领和启动选择只允许宿主写入，也保护尚未创建的独立空间。
+    // 设备绑定和同步记录只允许宿主写入，保留对旧版数据目录的写保护。
     let mut paths = BTreeSet::from([
         dataRoot.join("botContinuity"),
         dataRoot.join("botSpaces"),

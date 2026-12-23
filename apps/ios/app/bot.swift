@@ -457,27 +457,6 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
         return rows
     }
 
-    func showBindingError(_ error: Error) {
-        guard let failure = error as? ServiceError, failure.status == 403 else { return showError(error) }
-        let local: Bool
-        switch failure.details.object("data").text("code") {
-        case "BOT_PHONE_OWNER_MISMATCH": local = true
-        case "BOT_DESKTOP_OWNER_MISMATCH": local = false
-        default: return showError(error)
-        }
-        guard viewIfLoaded?.window != nil, presentedViewController == nil else { return }
-        let device = local ? (UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone") : "电脑"
-        let steps = local ? "打开本机设置，核对对话归属，再退出并用原渠道登录。" : "在电脑「设置 → 账号」核对对话归属，切回原账号。"
-        let message = steps + "两端都需登录同一账号。\n\n也可以在\(device)的账号设置中选择「使用独立空间」，完全退出并重新打开 Coda 后再绑定。原对话和附件会保留。"
-        let alert = UIAlertController(title: "\(device) 上的对话属于其他账号", message: message, preferredStyle: .alert)
-        if local {
-            alert.addAction(dialogAction(title: "查看本机账号", style: .default) { [weak self] _ in self?.settings() })
-        }
-        alert.addAction(dialogAction(title: "暂不绑定", style: .cancel))
-        TouchFeedback.play(.error, from: self)
-        present(alert, animated: true)
-    }
-
     private func settings() {
         guard let root else { return }
         sheet(SettingsPage(root))

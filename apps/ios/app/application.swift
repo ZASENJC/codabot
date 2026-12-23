@@ -458,7 +458,7 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
         continuity.stop()
     }
 
-    func bindBot(from page: BotPage) {
+    func bindBot(from page: UIViewController) {
         guard let api = remote else {
             selectComputer(from: page) { [weak self, weak page] in
                 guard let self, let page else { return }

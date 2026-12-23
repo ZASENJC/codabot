@@ -1,7 +1,7 @@
 //! iOS 主工作机。Swift 只选择设备与发起业务请求；绑定、签名、短期票据和合并均留在 Rust。
 use super::MobileHost;
 use crate::{
-    continuity::{self, Link, Side},
+    continuity::{self, Link},
     turn::TurnError,
 };
 use axum::{
@@ -11,7 +11,7 @@ use axum::{
     http::{Method, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use coda_core::{desktopAccount::DesktopAccountSnapshot, storage::WriteMode};
+use coda_core::desktopAccount::DesktopAccountSnapshot;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use std::{
@@ -106,19 +106,12 @@ impl Connection<'_> {
         if matches!(status.as_u16(), 401 | 403) {
             self.host.companion.clear();
         }
-        let error = to_bytes(response.into_body(), 128 * 1024)
+        let message = to_bytes(response.into_body(), 128 * 1024)
             .await
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-            .unwrap_or_default();
-        let message = error["message"].as_str().unwrap_or("主工作机暂时无法连接");
-        // 旧电脑只返回这句 403。仅在电脑响应处兼容，其他拒绝保持原样。
-        if status == StatusCode::FORBIDDEN
-            && (error["data"]["code"] == "BOT_DESKTOP_OWNER_MISMATCH"
-                || message == "本机对话已归属其他账号，请切回原账号后同步")
-        {
-            return Err(Side::Desktop.ownerMismatch());
-        }
+            .and_then(|e| e["message"].as_str().map(str::to_owned))
+            .unwrap_or_else(|| "主工作机暂时无法连接".into());
         Err(TurnError::new(status, message))
     }
 }
@@ -161,7 +154,7 @@ impl Link for Connection<'_> {
 
 /// 会话一览所见的主工作机状态。
 pub(super) enum Remote<'a> {
-    /// 未登录、未绑定或本机对话属于其他账号。
+    /// 未登录或当前账号未绑定。
     Unbound,
     /// 已绑定，本次运行还没取得票据（刚启动或刚回到前台）。
     Waiting { peer: String },
@@ -185,14 +178,8 @@ impl MobileHost {
             return Remote::Unbound;
         };
         let control = self.controlRoutes.control();
-        let Ok(store) = continuity::claim(control.dataDir(), &account, Side::Phone) else {
-            return Remote::Unbound;
-        };
-        let Some(device) = store
-            .read("primary", 1024)
-            .ok()
-            .and_then(|bytes| String::from_utf8(bytes).ok())
-            .filter(|d| !d.is_empty())
+        let Ok(Some(device)) = continuity::Binding::open(control.dataDir(), &account)
+            .and_then(|binding| binding.device())
         else {
             return Remote::Unbound;
         };
@@ -250,7 +237,7 @@ impl MobileHost {
             .and_then(|a| a.snapshot)
             .ok_or_else(|| TurnError::new(StatusCode::UNAUTHORIZED, "请先登录 Coda"))?;
         let control = self.controlRoutes.control();
-        let store = continuity::claim(control.dataDir(), &account, Side::Phone)?;
+        let binding = continuity::Binding::open(control.dataDir(), &account)?;
         let mut connection = Connection {
             host: self,
             target: target.to_owned(),
@@ -274,19 +261,13 @@ impl MobileHost {
         } else {
             connection.check().await?;
         }
-        let bound = match store.read("primary", 1024) {
-            Ok(bytes) => bytes == target.as_bytes(),
-            Err(err) if err.code() == "ENOENT" => false,
-            Err(err) => return Err(crate::turnError::turnError(err)),
-        };
+        let bound = binding.device()?.as_deref() == Some(target);
         if path == "/api/bot/relay/pair" {
             if forget {
                 if !bound {
                     return Err(changed());
                 }
-                store
-                    .remove("primary", false)
-                    .map_err(crate::turnError::turnError)?;
+                binding.forget()?;
                 self.companion.clear();
                 self.companion.cache.clear();
                 continuity::home::forget(
@@ -320,9 +301,7 @@ impl MobileHost {
                     .ok_or_else(unbound)?;
                 connection.check().await?;
                 if !bound {
-                    store
-                        .write("primary", target.as_bytes(), WriteMode::Atomic, None)
-                        .map_err(crate::turnError::turnError)?;
+                    binding.save(target)?;
                 }
                 *self.companion.session.lock() =
                     Some((connection.account, target.to_owned(), ticket));
