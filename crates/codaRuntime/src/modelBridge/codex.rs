@@ -40,6 +40,9 @@ use tokio::sync::{OwnedSemaphorePermit, mpsc};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+mod toolGroups;
+use toolGroups::ToolGroups;
+
 const maxRegistrations: usize = 64;
 const maxBound: usize = 16;
 const boundIdle: Duration = Duration::from_secs(30 * 60);
@@ -363,6 +366,7 @@ struct ToolOrigin {
 
 struct BuiltRequest {
     request: ModelRequest,
+    groups: ToolGroups,
     customTools: HashSet<String>,
     toolOrigins: HashMap<String, ToolOrigin>,
     modelName: String,
@@ -524,15 +528,12 @@ impl ToolCollector {
         Some(wireName)
     }
 
-    fn wireNameFor(&self, namespace: Option<&str>, rawName: &str) -> String {
+    fn wireNameFor(&self, namespace: Option<&str>, rawName: &str) -> Option<&String> {
         let nsKey = namespace
             .filter(|s| !s.is_empty() && *s != "functions")
             .unwrap_or("functions")
             .to_owned();
-        self.pairToWire
-            .get(&(nsKey, rawName.to_owned()))
-            .cloned()
-            .unwrap_or_else(|| rawName.to_owned())
+        self.pairToWire.get(&(nsKey, rawName.to_owned()))
     }
 }
 
@@ -734,6 +735,7 @@ fn buildRequest(
         }
     }
 
+    let groups = ToolGroups::pack(&mut collector, &body["input"])?;
     let mut messages = Vec::new();
     let mut pendingAssistant: Vec<Block> = Vec::new();
 
@@ -799,7 +801,7 @@ fn buildRequest(
                         });
                     }
                 }
-                "function_call" => {
+                "function_call" | "custom_tool_call" => {
                     let Some(rawId) = item["call_id"]
                         .as_str()
                         .or_else(|| item["id"].as_str())
@@ -810,32 +812,17 @@ fn buildRequest(
                     let Some(rawName) = item["name"].as_str().filter(|s| !s.is_empty()) else {
                         continue;
                     };
-                    let name = collector.wireNameFor(item["namespace"].as_str(), rawName);
-                    let id = wireId(rawId, anthropic);
-                    pendingAssistant.push(Block::ToolCall {
-                        call: ToolCall {
-                            id,
-                            name,
-                            args: parseArgsMap(item["arguments"].as_str()),
-                        },
-                    });
-                }
-                "custom_tool_call" => {
-                    let Some(rawId) = item["call_id"]
-                        .as_str()
-                        .or_else(|| item["id"].as_str())
-                        .filter(|s| !s.is_empty())
-                    else {
-                        continue;
+                    let mut args = if itemType == "custom_tool_call" {
+                        Map::from_iter([("input".into(), json!(item["input"].as_str().unwrap_or("")))])
+                    } else {
+                        parseArgsMap(item["arguments"].as_str())
                     };
-                    let Some(rawName) = item["name"].as_str().filter(|s| !s.is_empty()) else {
-                        continue;
+                    // 已下线的历史调用只按旧名回放，不借用其他命名空间的同名成员。
+                    let name = match collector.wireNameFor(item["namespace"].as_str(), rawName) {
+                        Some(wire) => groups.historyName(wire, &mut args),
+                        None => rawName.to_owned(),
                     };
-                    let name = collector.wireNameFor(item["namespace"].as_str(), rawName);
                     let id = wireId(rawId, anthropic);
-                    let rawInput = item["input"].as_str().unwrap_or("");
-                    let mut args = Map::new();
-                    args.insert("input".to_owned(), Value::String(rawInput.to_owned()));
                     pendingAssistant.push(Block::ToolCall {
                         call: ToolCall {
                             id,
@@ -884,6 +871,7 @@ fn buildRequest(
         .map_or(limit, |n| usize::try_from(n).unwrap_or(limit).min(limit));
 
     Ok(BuiltRequest {
+        groups,
         request: ModelRequest {
             purpose: RequestPurpose::Generation,
             session_id: safeSessionKey(body["prompt_cache_key"].as_str(), registration),
@@ -1599,7 +1587,7 @@ async fn runResponses(
         move |delta: ModelDelta| writer.lock().delta(delta)
     };
     let mut attempt = 0;
-    let reply = loop {
+    let mut reply = loop {
         match bound.complete(&built.request, &emit, cancel.clone()).await {
             Ok(reply) => break reply,
             Err(error) => {
@@ -1631,6 +1619,10 @@ async fn runResponses(
             }
         }
     };
+    if let Err(failure) = built.groups.unpack(&mut reply) {
+        writer.lock().fail(describe(failure, "还原工具调用"));
+        return;
+    }
     if let Err(err) = writer.lock().complete(&reply) {
         tracing::debug!(model = %modelId, error = %err, "codex 模型桥写出完成帧失败");
         return;
