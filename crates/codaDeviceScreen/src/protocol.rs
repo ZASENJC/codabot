@@ -144,6 +144,17 @@ pub struct State {
     pub message: Option<String>,
 }
 
+/// Windows 虚拟显示驱动的状态。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DriverStatus {
+    Ready,
+    Missing,
+    Outdated,
+    /// 此版本没有附带驱动，也没有安装
+    Unavailable,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ScreenInfo {
     pub id: u32,

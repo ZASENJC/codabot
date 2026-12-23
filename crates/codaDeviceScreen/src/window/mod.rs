@@ -1,6 +1,6 @@
 //! 列出、移动和还原其他应用的窗口。
-#[cfg(target_os = "macos")]
-#[path = "macos.rs"]
+#[cfg_attr(target_os = "macos", path = "macos.rs")]
+#[cfg_attr(windows, path = "windows.rs")]
 mod platform;
 
 pub use platform::*;

@@ -485,7 +485,7 @@ impl Session {
     fn bar(&self) -> f64 {
         match (&self.active, self.screen()) {
             (Some(active), Some(screen)) if active.device.touch => {
-                (barHeight * shortSide(screen) / designWidth).round()
+                (barHeight * shortSide(screen) / designWidth * display::unit).round()
             }
             _ => 0.0,
         }
@@ -513,7 +513,7 @@ impl Session {
         let target = match (&self.active, self.screen()) {
             (Some(active), Some(screen)) if active.device.touch => Some(gesture::Target {
                 bounds: display::bounds(screen.display.id),
-                scale: shortSide(screen) / designWidth,
+                scale: shortSide(screen) / designWidth * display::unit,
                 injector: self.observed.injector,
             }),
             _ => None,

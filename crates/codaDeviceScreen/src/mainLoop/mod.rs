@@ -1,6 +1,6 @@
 //! 主线程事件循环。虚拟屏与会话状态只在主线程上操作。
-#[cfg(target_os = "macos")]
-#[path = "macos.rs"]
+#[cfg_attr(target_os = "macos", path = "macos.rs")]
+#[cfg_attr(windows, path = "windows.rs")]
 mod platform;
 
 pub use platform::{post, run};

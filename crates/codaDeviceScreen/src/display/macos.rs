@@ -18,6 +18,8 @@ use objc2_foundation::{NSArray, NSNumber, NSString, ns_string};
 use serde::{Deserialize, Serialize};
 use std::{process::Command, time::Duration};
 
+/// 一个逻辑点对应的全局坐标长度。
+pub const unit: f64 = 1.0;
 const vendorId: u32 = 0x434f;
 const portraitProduct: u32 = 0x4453;
 const landscapeProduct: u32 = 0x4454;

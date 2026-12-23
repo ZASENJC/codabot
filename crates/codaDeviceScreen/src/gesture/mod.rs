@@ -1,6 +1,6 @@
 //! 把 UU 发来的单指鼠标操作翻译成触摸手势。只处理触摸模式屏内由 UU 注入的左键。
-#[cfg(target_os = "macos")]
-#[path = "macos.rs"]
+#[cfg_attr(target_os = "macos", path = "macos.rs")]
+#[cfg_attr(windows, path = "windows.rs")]
 mod platform;
 
 use crate::protocol::Rect;
@@ -28,6 +28,7 @@ pub struct Target {
     /// 当前档相对基准档的倍数，距离阈值随之放大
     pub scale: f64,
     /// 注入鼠标的进程，Windows 无法取得
+    #[cfg_attr(windows, allow(dead_code))]
     pub injector: Option<i32>,
 }
 
@@ -67,7 +68,8 @@ struct Touch {
     at: Instant,
 }
 
-/// 翻译后要注入的鼠标操作。
+/// 翻译后要注入的鼠标操作。Windows 自行判断连击，不用 `clicks`。
+#[cfg_attr(windows, allow(dead_code))]
 enum Output {
     MoveTo { x: f64, y: f64 },
     Press { x: f64, y: f64, clicks: u32 },

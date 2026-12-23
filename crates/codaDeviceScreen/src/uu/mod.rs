@@ -1,6 +1,6 @@
 //! 观测 UU 远程的连接状态。只读，不点击或修改 UU。
-#[cfg(target_os = "macos")]
-#[path = "macos.rs"]
+#[cfg_attr(target_os = "macos", path = "macos.rs")]
+#[cfg_attr(windows, path = "windows.rs")]
 mod platform;
 
 pub use platform::watch;
