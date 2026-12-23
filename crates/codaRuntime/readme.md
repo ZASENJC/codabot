@@ -194,7 +194,7 @@ Work 工具包只保存查询协作空间的回调。装配层弱持有当前宿
 
 ### 媒体动作
 
-[原生 FFmpeg](./src/builtinTools/ffmpeg.rs) 与 FFprobe、转写共用 [WorkspaceFiles](./src/files/paths.rs) 的相对路径解析，C1 挂载和执行器使用同一授权根。[执行器](./src/executors/ffmpeg/mod.rs)在创建截图目录和启动转码前核对写租约，释放写锁前检查文件输出。`outputs` 提供相对路径和字节数。序列汇总新增或大小、修改时间发生变化的匹配文件，`null` 复用器不计入文件输出。
+[原生 FFmpeg](./src/builtinTools/ffmpeg.rs) 与 FFprobe、转写共用 [WorkspaceFiles](./src/files/paths.rs) 的相对路径解析，C1 挂载和执行器使用同一授权根。滤镜输入别名映射仅随桌面[执行器](./src/executors/ffmpeg/mod.rs)编译。执行器在创建截图目录和启动转码前核对写租约，释放写锁前检查文件输出。`outputs` 提供相对路径和字节数。序列汇总新增或大小、修改时间发生变化的匹配文件，`null` 复用器不计入文件输出。
 
 [媒体执行](./src/media/tasks/execution.rs) 直接接管原任务预留，从中取得工作区、请求编号和取消令牌。恢复时核对原模型和上游编号，收到新编号后先登记再保存。素材写入和补偿仍共用同一批写入许可，任务结束或被取消时按原登记编号释放。
 

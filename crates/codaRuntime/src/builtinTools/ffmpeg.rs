@@ -291,6 +291,7 @@ struct MediaPaths<'a> {
     access: Option<&'a WorkspaceAccess>,
     root: Option<&'a Path>,
     policy: Option<FilePolicySnapshot>,
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     inputAliases: HashMap<String, String>,
 }
 
@@ -318,6 +319,7 @@ impl MediaPaths<'_> {
             return Err(badRequest("FFmpeg 不能跨工作区处理，请先将输入文件复制到当前绑定的工作区，再使用该工作区内的相对路径"));
         }
         self.root = Some(root);
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         if matches!(kind, MediaPath::Input) && path != relative {
             self.inputAliases.insert(crate::executors::normalize(&path, false)?, relative.clone());
         }
@@ -522,6 +524,7 @@ async fn executeFfmpeg(
         }
         steps.push(Value::Object(step));
     }
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     crate::executors::ffmpeg::mapFilterInputs(&mut steps, &paths.inputAliases)?;
 
     let mut operation = match args.get("operation") {
