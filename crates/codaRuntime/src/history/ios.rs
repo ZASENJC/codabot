@@ -15,15 +15,19 @@ fn comparableHome(home: &str) -> &str {
         .unwrap_or(home)
 }
 
-fn sameLayout(old: &Path, current: &Path) -> bool {
-    let suffix = Path::new("Library/Application Support/coda/.coda");
-    if !old.ends_with(suffix) || !current.ends_with(suffix) {
+fn sameLayout(old: &Path, current: &Path, space: Option<&str>) -> bool {
+    let base = Path::new("Library/Application Support/coda");
+    let suffix = match space {
+        Some(key) => base.join("data/botSpaces").join(key).join("bots"),
+        None => base.join(".coda"),
+    };
+    if !old.ends_with(&suffix) || !current.ends_with(&suffix) {
         return false;
     }
-    let Some(a) = old.ancestors().nth(4) else {
+    let Some(a) = old.ancestors().nth(suffix.components().count()) else {
         return false;
     };
-    let Some(b) = current.ancestors().nth(4) else {
+    let Some(b) = current.ancestors().nth(suffix.components().count()) else {
         return false;
     };
     a.parent() == b.parent()
@@ -34,7 +38,7 @@ fn sameLayout(old: &Path, current: &Path) -> bool {
         })
 }
 
-fn prepare(home: &Path) -> Result<()> {
+fn prepare(home: &Path, space: Option<&str>) -> Result<()> {
     // 只解析本次启动授予的目录，与 Bot 创建、读取会话时使用同一个工作区标识。
     let home = coda_core::path::canonicalizePath(home)?;
     let root = ScopedFiles::openUnleased(&home)?;
@@ -76,7 +80,7 @@ fn prepare(home: &Path) -> Result<()> {
             }
             let key = comparableHome(&stored);
             ensure!(
-                sameLayout(Path::new(key), Path::new(currentKey)),
+                sameLayout(Path::new(key), Path::new(currentKey), space),
                 "会话归属与本机不符"
             );
             // 首次从未保存容器标记的开发版升级时，只认可同一旧容器内已登记的角色。
@@ -122,7 +126,7 @@ fn prepare(home: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn restore(home: &Path) -> io::Result<()> {
-    prepare(home)
+pub(crate) fn restore(home: &Path, space: Option<&str>) -> io::Result<()> {
+    prepare(home, space)
         .map_err(|_| io::Error::other("本机数据容器发生变化，部分会话无法安全恢复，原文件已保留"))
 }

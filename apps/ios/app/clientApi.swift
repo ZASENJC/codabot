@@ -102,6 +102,7 @@ struct Endpoint {
     static let connectionDisconnect = Endpoint(method: "POST", path: "/api/connection/disconnect")
     static let desktopAccountLogout = Endpoint(method: "POST", path: "/api/desktop/account/logout")
     static let desktopAccountPoll = Endpoint(method: "POST", path: "/api/desktop/account/poll")
+    static let desktopAccountSpace = Endpoint(method: "POST", path: "/api/desktop/account/space")
     static let desktopAccountStart = Endpoint(method: "POST", path: "/api/desktop/account/start")
     static let desktopAccountStatus = Endpoint(method: "GET", path: "/api/desktop/account/status")
     static let desktopProvidersFetchModels = Endpoint(method: "POST", path: "/api/desktop/providers/fetchModels")
@@ -175,11 +176,22 @@ struct ClientBotOwnership: Codable {
     var usernameHint: String? = nil
 }
 
+struct ClientBotSpace: Codable {
+    var independent: Bool
+    var pending: Bool
+    var revision: String
+}
+
+struct ClientBotSpaceChange: Codable {
+    var revision: String
+}
+
 struct ClientLoginProgress: Codable {
     var state: String
     var completing: Bool? = nil
     var message: String? = nil
     var botOwnership: ClientBotOwnership? = nil
+    var botSpace: ClientBotSpace? = nil
 }
 
 struct ClientBotRevision: Codable {

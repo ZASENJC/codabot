@@ -31,7 +31,7 @@
 
 [聊天工具标签](./src/components/bot/botToolLabels.ts)区分 [Harness 工程查询](../../../docs/botLocalKernelsDesign.md#harness-本机工程)与 Work 工程操作。
 
-[账号面板](./src/components/settings/panels/account.vue)区分浏览器授权和[本机凭据处理](../../../docs/botContinuity.md#登录处理)，显示[本机对话归属](../../../docs/botContinuity.md#切换账号与对话归属)。面板关闭时收到的登录回调由[桌面协议](./src/lib/desktopProtocol.ts)继续轮询。
+[账号面板](./src/components/settings/panels/account.vue)区分浏览器授权和[本机凭据处理](../../../docs/botContinuity.md#登录处理)，可核对[本机对话归属并选择独立空间](../../../docs/botContinuity.md#切换账号与对话归属)。面板关闭时收到的登录回调由[桌面协议](./src/lib/desktopProtocol.ts)继续轮询。
 
 [工作台转接](./src/lib/botWorkbench.ts)承接本地 Bot 与签名手机回合的页面操作，参见[主工作机工作台](../../../docs/botContinuity.md#工作台操作)。
 

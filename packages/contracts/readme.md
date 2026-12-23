@@ -4,6 +4,8 @@
 
 ## 公开入口
 
+`ClientBotSpace` 是本机账号状态和登录结果中可选的空间选择状态。`desktopAccountSpace` 仅接收 `ClientBotSpaceChange` 中的版本摘要，目标目录和归属由宿主确定。
+
 `ClientBotOwnership` 是本机账号状态和登录成功结果中可选的 `botOwnership` 字段，供两端核对[对话归属](../../docs/botContinuity.md#切换账号与对话归属)。主工作机接力通过 `BOT_PHONE_OWNER_MISMATCH` 和 `BOT_DESKTOP_OWNER_MISMATCH` 区分冲突端。
 
 `ClientKernelQuery`、`ClientKernelModel` 与 `ClientKernelCatalog` 对应 [Bot 原生模型](../../docs/botLocalKernelsDesign.md#原生模型与对话)的桌面本机和可信设备入口。回合事件复用同一目录。

@@ -59,6 +59,12 @@
     "clientBotOwnership": {
       "$ref": "#/definitions/ClientBotOwnership"
     },
+    "clientBotSpace": {
+      "$ref": "#/definitions/ClientBotSpace"
+    },
+    "clientBotSpaceChange": {
+      "$ref": "#/definitions/ClientBotSpaceChange"
+    },
     "clientLoginProgress": {
       "$ref": "#/definitions/ClientLoginProgress"
     },
@@ -398,6 +404,8 @@
     "compactSession",
     "compactionResult",
     "clientBotOwnership",
+    "clientBotSpace",
+    "clientBotSpaceChange",
     "clientLoginProgress",
     "clientBotRevision",
     "clientBotSync",
@@ -4965,6 +4973,38 @@
       ],
       "additionalProperties": false
     },
+    "ClientBotSpace": {
+      "type": "object",
+      "properties": {
+        "independent": {
+          "type": "boolean"
+        },
+        "pending": {
+          "type": "boolean"
+        },
+        "revision": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "independent",
+        "pending",
+        "revision"
+      ],
+      "additionalProperties": false
+    },
+    "ClientBotSpaceChange": {
+      "type": "object",
+      "properties": {
+        "revision": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "revision"
+      ],
+      "additionalProperties": false
+    },
     "ClientLoginProgress": {
       "type": "object",
       "properties": {
@@ -4981,6 +5021,13 @@
           "allOf": [
             {
               "$ref": "#/definitions/ClientBotOwnership"
+            }
+          ]
+        },
+        "botSpace": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/ClientBotSpace"
             }
           ]
         }

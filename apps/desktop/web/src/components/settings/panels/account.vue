@@ -20,7 +20,13 @@
         <inlineAlert v-if="user && botOwnership && !botOwnership.matches" type="warning" showIcon
           :title="'本机对话属于' + ownerLabel">
           要同步这些对话，请用原登录渠道切回该账号，并在两端登录同一账号。新建角色不会改变归属。
-          要用当前账号独立同步，请换用从未登录过 Coda 的设备。原对话和附件会保留。
+          <template v-if="botSpace?.independent">要为其他账号开设独立空间，请先返回原空间。</template>
+        </inlineAlert>
+        <inlineAlert v-if="botSpace" showIcon :title="spaceTitle">
+          <p class="spaceDetail">{{ spaceDetail }}</p>
+          <actionButton variant="secondary" size="medium" compactTouch :disabled="busy" @click="changeSpace">
+            {{ spaceButton }}
+          </actionButton>
         </inlineAlert>
         <!-- 移动端专属排版 -->
         <template v-if="isMobile">
@@ -428,7 +434,9 @@ import {
   IconUpload,
 } from "@tabler/icons-vue";
 import { createIdentityClient, type IdentityUser } from "@coda/identity/client";
-import type { ClientBotOwnership, ClientLoginProgress } from "@coda/contracts/clientPolicy";
+import { clientApi } from "@coda/contracts/clientApi";
+import { confirmDialog } from "@/components/ui/confirmDialog";
+import type { ClientBotOwnership, ClientBotSpace, ClientBotSpaceChange, ClientLoginProgress } from "@coda/contracts/clientPolicy";
 import { tenantLabels, type SiteEntitlement, type TenantId } from "@coda/identity/types";
 import {
   clearBrokenAccountAvatar,
@@ -482,6 +490,21 @@ const siteId = ref<TenantId>("coda");
 const enabled = ref(false);
 const user = ref<IdentityUser>();
 const botOwnership = ref<ClientBotOwnership>();
+const botSpace = ref<ClientBotSpace>();
+const spaceTitle = computed(() => {
+  const space = botSpace.value;
+  if (space?.pending) return space.independent ? "下次启动将回到原空间" : "下次启动将进入独立空间";
+  return space?.independent ? "正在使用独立空间" : "在此设备上独立同步";
+});
+const spaceButton = computed(() => {
+  if (botSpace.value?.pending) return "取消切换";
+  return botSpace.value?.independent ? "返回原空间" : "使用独立空间";
+});
+const spaceDetail = computed(() => {
+  if (botSpace.value?.pending) return "请先保存工作，再完全退出并重新打开 Coda。切换后请核对账号，重新连接并绑定主工作机。";
+  if (botSpace.value?.independent) return "返回后将恢复原空间的对话和设置。独立空间的数据会保留，登录账号不变。";
+  return "当前账号将使用单独的对话、附件、设置和设备授权。首次使用需重新配置，原空间的数据会保留。";
+});
 const ownerLabel = computed(() => {
   const owner = botOwnership.value;
   if (!isValidSiteId(owner?.tenant)) return "最初在本机登录的账号（未保存账号提示）";
@@ -580,7 +603,7 @@ function siteName(id: TenantId) {
 }
 
 async function request<T>(path: string, post = false, body: unknown = {}): Promise<T> {
-  const response = await fetchRequest(`/api/desktop/account/${path}`, {
+  const response = await fetchRequest(path.startsWith("/") ? path : `/api/desktop/account/${path}`, {
     method: post ? "POST" : "GET",
     cache: "no-store",
     signal: AbortSignal.timeout(30000),
@@ -634,6 +657,7 @@ async function perform(run: (generation: number) => Promise<void>) {
 function clearSite() {
   user.value = undefined;
   botOwnership.value = undefined;
+  botSpace.value = undefined;
   entitlement.value = null;
   pending.value = null;
 }
@@ -672,6 +696,7 @@ async function readStatus(current: number) {
     signedIn?: boolean;
     user?: IdentityUser;
     botOwnership?: ClientBotOwnership;
+    botSpace?: ClientBotSpace;
     pending: Authorization | null;
   }>(`status?${new URLSearchParams({ siteId: siteId.value })}`);
   if (current !== generation || startScope !== currentAccountScopeKey()) return;
@@ -679,6 +704,7 @@ async function readStatus(current: number) {
   loaded.value = true;
   if (result.sites?.length) sites.value = result.sites;
   botOwnership.value = undefined;
+  botSpace.value = undefined;
   if (startRevision !== accountCacheRevision()) {
     const latest = peekDesktopAccount();
     if (latest?.signedIn && latest.user) {
@@ -711,6 +737,7 @@ async function readStatus(current: number) {
     }
     return;
   }
+  botSpace.value = result.botSpace;
   user.value = currentUser;
   if (currentUser) {
     botOwnership.value = result.botOwnership;
@@ -827,6 +854,7 @@ function poll() {
       retryPoll = false;
       user.value = result.user;
       botOwnership.value = result.botOwnership;
+      botSpace.value = result.botSpace;
       pending.value = null;
       notice.value = "客户端已登录";
       const tenant = syncAuthenticatedTenant(result.user);
@@ -870,6 +898,7 @@ function onWindowFocus() {
 function onAccountAuthenticated() {
   if (disposed || dispatchingOwnAuthEvent) return;
   botOwnership.value = undefined;
+  botSpace.value = undefined;
   const next = selectedSite();
   const hadUser = Boolean(user.value);
   generation += 1;
@@ -896,6 +925,7 @@ function onAccountInvalidated() {
 function onAccountReplaced() {
   if (disposed || dispatchingOwnAuthEvent) return;
   botOwnership.value = undefined;
+  botSpace.value = undefined;
   const latest = peekDesktopAccount();
   if (!latest?.signedIn || !latest.user) return;
   generation += 1;
@@ -914,13 +944,36 @@ function onAccountReplaced() {
   else void loadEntitlement(generation, tenant);
 }
 
+async function changeSpace() {
+  const space = botSpace.value;
+  if (!space || busy.value) return;
+  if (!space.pending) {
+    try {
+      await confirmDialog.confirm(spaceDetail.value + " 完全退出并重新打开 Coda 后生效。", spaceButton.value, {
+        confirmButtonText: "下次启动时切换", cancelButtonText: "取消",
+      });
+    } catch {
+      return;
+    }
+  }
+  if (space !== botSpace.value || currentAccountScopeKey() !== "local") return;
+  await perform(async current => {
+    const body: ClientBotSpaceChange = { revision: space.revision };
+    const result = await request<ClientBotSpace | null>(clientApi.desktopAccountSpace.path, true, body);
+    if (current === generation) botSpace.value = result ?? undefined;
+  });
+}
+
 function logout() {
   return perform(async current => {
     const result = await client.logout(actualTenant.value);
     if (current !== generation) return;
+    const reloadSpace = botSpace.value?.pending || botSpace.value?.independent;
     clearSite();
     selectSite(siteId.value);
     emitAccountAuthenticated();
+    if (reloadSpace) await readStatus(current);
+    if (current !== generation) return;
     if (!result.upstreamSignedOut) error.value = "本机已退出，云端暂未确认撤销设备授权";
   });
 }
@@ -962,6 +1015,10 @@ onBeforeUnmount(() => {
   gap: var(--uiSpace16);
   width: 100%;
   min-width: 0;
+
+  .spaceDetail {
+    margin: 0 0 var(--uiSpace8);
+  }
 
   .avatarFileInput {
     display: none;

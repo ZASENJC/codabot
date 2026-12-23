@@ -483,6 +483,20 @@ pub struct ClientBotRevision {
     pub file: ::std::string::String,
     pub revision: ::std::string::String,
 }
+#[doc = "`ClientBotSpace`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ClientBotSpace {
+    pub independent: bool,
+    pub pending: bool,
+    pub revision: ::std::string::String,
+}
+#[doc = "`ClientBotSpaceChange`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ClientBotSpaceChange {
+    pub revision: ::std::string::String,
+}
 #[doc = "`ClientBotSync`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -526,6 +540,10 @@ pub struct ClientContracts {
     pub client_bot_ownership: ClientBotOwnership,
     #[serde(rename = "clientBotRevision")]
     pub client_bot_revision: ClientBotRevision,
+    #[serde(rename = "clientBotSpace")]
+    pub client_bot_space: ClientBotSpace,
+    #[serde(rename = "clientBotSpaceChange")]
+    pub client_bot_space_change: ClientBotSpaceChange,
     #[serde(rename = "clientBotSync")]
     pub client_bot_sync: ClientBotSync,
     #[serde(rename = "clientCapabilities")]
@@ -848,6 +866,11 @@ pub struct ClientLoginProgress {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub bot_ownership: ::std::option::Option<ClientBotOwnership>,
+    #[serde(
+        rename = "botSpace",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub bot_space: ::std::option::Option<ClientBotSpace>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub completing: ::std::option::Option<bool>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]

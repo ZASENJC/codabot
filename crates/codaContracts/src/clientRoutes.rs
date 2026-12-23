@@ -63,6 +63,7 @@ pub fn channel(method: &str, path: &str) -> Option<Channel> {
         ("POST", "/api/connection/disconnect") => Some(Channel::Local),
         ("POST", "/api/desktop/account/logout") => Some(Channel::Local),
         ("POST", "/api/desktop/account/poll") => Some(Channel::Local),
+        ("POST", "/api/desktop/account/space") => Some(Channel::Local),
         ("POST", "/api/desktop/account/start") => Some(Channel::Local),
         ("GET", "/api/desktop/account/status") => Some(Channel::Local),
         ("POST", "/api/desktop/providers/fetchModels") => Some(Channel::Local),

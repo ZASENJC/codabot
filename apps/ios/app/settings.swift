@@ -72,6 +72,26 @@ final class SettingsPage: ListPage, SFSafariViewControllerDelegate {
         } else {
             account.append(Item("登录 Coda", symbol: "person.crop.circle") { [weak self] in self?.login(status) })
         }
+        if let value = status["botSpace"] as? Record,
+           let space = try? JSONDecoder().decode(ClientBotSpace.self, from: JSONSerialization.data(withJSONObject: value)) {
+            let title = space.pending ? "取消切换" : (space.independent ? "返回原空间" : "使用独立空间")
+            let target = space.independent ? "原空间" : "独立空间"
+            let detail = space.independent
+                ? "返回后恢复原空间的对话和设置。独立空间的数据会保留，登录账号不变。"
+                : "当前账号将使用单独的对话、附件、设置和设备授权。首次使用需重新配置，原空间的数据会保留。"
+            let pending = "下次启动将进入\(target)。请从多任务界面关闭 Coda 再打开，核对账号后重新连接并绑定主工作机。"
+            account.append(Item(title, space.pending ? pending : detail, symbol: "arrow.triangle.2.circlepath") { [weak self] in
+                let change: () -> Void = { [weak self] in
+                    self?.performTask {
+                        let body = try ClientBotSpaceChange(revision: space.revision).fields()
+                        _ = try await api.json(.desktopAccountSpace, body)
+                        self?.reload()
+                    }
+                }
+                if space.pending { change() }
+                else { self?.confirm(title, detail + " 关闭并重新打开 Coda 后生效。", button: "下次启动时切换") { change() } }
+            })
+        }
         let enabled = settings.object("memory").flag("enabled", true)
         let memory = Item("自动记忆", symbol: "brain",
                           accessory: enabled ? .checkmark : UITableViewCell.AccessoryType.none) { [weak self] in

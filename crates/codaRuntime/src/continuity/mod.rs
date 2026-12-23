@@ -34,11 +34,11 @@ impl Side {
         let (code, message) = match self {
             Self::Phone => (
                 "BOT_PHONE_OWNER_MISMATCH",
-                "本机对话属于其他账号。请在手机或平板的「设置 → 账号」核对归属，退出后用原渠道登录首次在本机登录的账号。",
+                "本机对话属于其他账号。请在手机或平板的「设置 → 账号」核对归属，切回原账号或选择独立空间。",
             ),
             Self::Desktop => (
                 "BOT_DESKTOP_OWNER_MISMATCH",
-                "所选电脑的对话属于其他账号。请在电脑「设置 → 账号」核对归属，切回最初在这台电脑登录的账号。",
+                "所选电脑的对话属于其他账号。请在电脑「设置 → 账号」核对归属，切回原账号或选择独立空间。",
             ),
         };
         TurnError {
@@ -152,6 +152,8 @@ pub(crate) fn loginOwnership(
 }
 
 mod document;
+mod space;
+pub use space::BotSpace;
 pub(crate) mod home;
 mod merge;
 mod store;

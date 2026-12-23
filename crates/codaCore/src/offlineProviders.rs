@@ -831,12 +831,25 @@ pub struct OfflineProviderStore {
 
 impl OfflineProviderStore {
     pub fn open(dataDir: &Path, isolated: bool) -> Result<Arc<Self>, OfflineProviderError> {
-        let profile = deriveVaultProfile(dataDir, isolated)?;
-        Ok(Arc::new(Self {
+        Ok(Self::withProfile(dataDir, deriveVaultProfile(dataDir, isolated)?))
+    }
+
+    /// 原生移动端覆盖安装会更换容器路径，凭据按已核对的独立空间隔离。
+    pub fn openMobileSpace(dataDir: &Path, key: &str) -> Result<Arc<Self>, OfflineProviderError> {
+        if key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit())
+            || !dataDir.ends_with(Path::new("botSpaces").join(key).join("data"))
+        {
+            return Err(OfflineProviderError::badRequest("本机空间目录无效"));
+        }
+        Ok(Self::withProfile(dataDir, format!("mobile-space:{key}")))
+    }
+
+    fn withProfile(dataDir: &Path, profile: String) -> Arc<Self> {
+        Arc::new(Self {
             dir: dataDir.join("offlineProviders"),
             profile,
             lock: Mutex::new(None),
-        }))
+        })
     }
 
     pub fn profile(&self) -> &str {

@@ -12,6 +12,7 @@ use std::sync::Arc;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Op {
     Status,
+    Space,
     Start,
     Poll,
     Me,
@@ -63,11 +64,27 @@ pub(super) async fn handle(
     shared: &Shared<'_>,
     input: &Map<String, Value>,
 ) -> Reply {
-    let hint = tenant(input)?;
     let account = authority(control)?;
+    let localOwner = !shared.context.agentOperation
+        && super::guard::strictLocalWith(shared.context, "仅本机主人可切换空间").is_ok();
+    let hint = if op == Op::Space { None } else { tenant(input)? };
     // 状态查询覆盖已有登录的升级场景，登录回调覆盖首次授权。认领失败不能覆盖旧归属。
     let mut data = match op {
         Op::Status => view(&account.status().await.map_err(fail)?)?,
+        Op::Space => {
+            let Some(space) = control.botSpace.as_ref().filter(|_| localOwner) else {
+                return Err(TurnError::forbidden("仅本机主人可切换空间").into());
+            };
+            strictObject(input, &["revision"])?;
+            let request: coda_contracts::ClientBotSpaceChange =
+                serde_json::from_value(Value::Object(input.clone())).map_err(|_| super::invalidField("revision"))?;
+            let current = account.currentAccount().await.map_err(fail)?;
+            let snapshot = current.snapshot.as_ref();
+            if space.state(snapshot, Some(&request.revision))?.is_none() {
+                return Err(TurnError::new(StatusCode::CONFLICT, "请重新打开账号设置后再选择空间").into());
+            }
+            return Ok((view(&space.state(snapshot, None)?)?, "成功"));
+        }
         Op::Start => view(&account.start(hint).await.map_err(fail)?)?,
         Op::Me => view(&account.me().await.map_err(fail)?)?,
         Op::Poll => {
@@ -78,6 +95,7 @@ pub(super) async fn handle(
                     completing: Some(completing),
                     message: None,
                     bot_ownership: None,
+                    bot_space: None,
                 };
                 return Ok((view(&progress)?, "成功"));
             }
@@ -123,19 +141,25 @@ pub(super) async fn handle(
         }
     };
     if control.nativeBot
-        && (matches!(op, Op::Status) && data["signedIn"] == true
-            || matches!(op, Op::Poll) && data["state"] == "authenticated")
+        && (op == Op::Status || op == Op::Poll && data["state"] == "authenticated")
         && let Ok(view) = account.currentAccount().await
-        && let Some(snapshot) = view.snapshot
-        && data["user"]["id"] == snapshot.userId
-        && data["user"]["tenant"] == snapshot.tenant.asStr()
     {
         // 账号状态也允许接力及配对设备读取。归属提示只给本机真人，且与这次返回的账号一致。
-        let localUser = view.user.as_ref().filter(|_| {
-            !shared.context.agentOperation && super::guard::strictLocal(shared.context).is_ok()
+        let snapshot = view.snapshot.as_ref().filter(|s| {
+            data["user"]["id"] == s.userId && data["user"]["tenant"] == s.tenant.asStr()
         });
-        if let Some(owner) = crate::continuity::loginOwnership(&control.data, &snapshot, localUser) {
+        if let Some(snapshot) = snapshot
+            && let Some(owner) = crate::continuity::loginOwnership(
+                &control.data, snapshot, view.user.as_ref().filter(|_| localOwner),
+            )
+        {
             data["botOwnership"] = serde_json::json!(owner);
+        }
+        if localOwner && (snapshot.is_some() || data["signedIn"] == false && !view.signedIn)
+            && let Some(space) = &control.botSpace
+            && let Ok(Some(state)) = space.state(snapshot, None)
+        {
+            data["botSpace"] = serde_json::json!(state);
         }
     }
     Ok((data, "成功"))
