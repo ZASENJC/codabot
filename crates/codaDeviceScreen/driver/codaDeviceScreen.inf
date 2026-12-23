@@ -1,0 +1,68 @@
+; 设备屏幕的虚拟显示驱动。DriverVer 由 packDeviceScreenDriver.ts 填入。
+
+[Version]
+Signature = "$Windows NT$"
+Class = Display
+ClassGuid = {4D36E968-E325-11CE-BFC1-08002BE10318}
+ClassVer = 2.0
+Provider = %provider%
+CatalogFile = codaDeviceScreen.cat
+DriverVer =
+PnpLockdown = 1
+
+[Manufacturer]
+%provider% = models, NTamd64.10.0...19041
+
+[models.NTamd64.10.0...19041]
+%device% = install, Root\CodaDeviceScreen
+
+[SourceDisksNames]
+1 = %disk%
+
+[SourceDisksFiles]
+codaDeviceScreen.dll = 1
+
+[DestinationDirs]
+driverFiles = 13
+
+[driverFiles]
+codaDeviceScreen.dll
+
+[install.NT]
+CopyFiles = driverFiles
+
+[install.NT.HW]
+AddReg = hardwareSettings
+
+[hardwareSettings]
+HKR,, "UpperFilters", 0x00010000, "IndirectKmd"
+HKR, "WUDF", "DeviceGroupId", 0x00000000, "CodaDeviceScreen"
+; 系统、管理员完全访问，已登录的本机用户可读写。
+HKR,, Security,, "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)"
+
+[install.NT.Services]
+AddService = WUDFRd, 0x000001fa, reflector
+
+[reflector]
+DisplayName = %reflector%
+ServiceType = 1
+StartType = 3
+ErrorControl = 1
+ServiceBinary = %12%\WUDFRd.sys
+
+[install.NT.Wdf]
+UmdfService = CodaDeviceScreen, umdf
+UmdfServiceOrder = CodaDeviceScreen
+UmdfKernelModeClientPolicy = AllowKernelModeClients
+UmdfHostProcessSharing = ProcessSharingDisabled
+
+[umdf]
+UmdfLibraryVersion = 2.31.0
+UmdfExtensions = IddCx0102
+ServiceBinary = %13%\codaDeviceScreen.dll
+
+[Strings]
+provider = "Coda"
+device = "Coda Device Screen"
+disk = "Coda Device Screen"
+reflector = "Windows Driver Foundation - User-mode Driver Framework Reflector"
