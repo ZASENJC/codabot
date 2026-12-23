@@ -63,7 +63,7 @@
 - [客户端诊断日志](./diagnosticLogDesign.md)：后端 `tracing` 落盘、请求编号与问题反馈附带日志。
 - [远控媒体与显示器升级](./remoteDesktopMediaDesign.md)（已合入 `dev`，待实机验收），覆盖动态尺寸、GPU 传递、Wayland、多编码协商、物理与虚拟显示器。
 - [Coda Bot 宿主机桌面远程控制](./remoteDesktopDesign.md)：常驻、局域网查看、虚拟指针，以及键鼠控制（RD1c）与自建 TURN 查看端中转（RD2a，已合入 `dev`，含 [`deploy/selfHostedTurn/`](../deploy/selfHostedTurn/readme.md)，待 Windows 跨网与多缩放实机验收）与规划中的官方有限中转节点（RD2c，`RD-D19`）。
-- [设备屏幕](./deviceScreenDesign.md)（验证中）：为 UU 远程的控制设备建立比例匹配的虚拟屏并铺满窗口，先 macOS、后 Windows。
+- [设备屏幕](./deviceScreenDesign.md)（验证中）：为 UU 远程的控制设备建立比例匹配的虚拟屏并铺满窗口，支持 macOS 与 Windows。
 - [Coda News](./newsDesign.md)：科技 / AI 资讯伴侣模块、`apps/news` 聚合与全局伴随抽屉。
 - [Bot 单聊本地内核](./botLocalKernelsDesign.md)（已合入，跨机待验）。电脑端内核选择、输入框左侧模型菜单、启动与续接、上下文交接、附件与模块授权。
 - [主工作机与对话同步](./botContinuity.md)。按设备绑定，追踪增量合并、附件补传、双向删除和授权恢复。
@@ -107,7 +107,7 @@
 | [codaNews](../crates/codaNews/readme.md) | Coda News 原生本地资讯与伴读引擎（SQLite `<data>/news/news.db`、RSS/Atom/OPML、防 SSRF 抓正文与云端离线镜像） |
 | [codaMobile](../crates/codaMobile/readme.md) | Android 移动端协议校验与服务桥，原生 iOS 直接接入 Runtime |
 | [codaRemoteDesktop](../crates/codaRemoteDesktop/readme.md) | 宿主机桌面远程控制独立媒体工作进程（Windows、macOS、Linux X11 / Wayland 采集、H.264 与可选 HEVC / AV1 编码、STUN 反射、键鼠注入、`str0m` WebRTC，仅桌面 `product-bot` 可选链接） |
-| [codaDeviceScreen](../crates/codaDeviceScreen/readme.md) | 设备屏幕工作进程，为 UU 远程的控制设备建虚拟屏、铺满窗口并翻译触摸手势（目前仅 macOS） |
+| [codaDeviceScreen](../crates/codaDeviceScreen/readme.md) | 设备屏幕工作进程，为 UU 远程的控制设备建虚拟屏、铺满窗口并翻译触摸手势 |
 | [codaRuntime](../crates/codaRuntime/readme.md) | 桌面、Android 与 iOS 全部原生业务：回合、审查、上下文与双库分层记忆、原生内置工具组与执行器、插件编译安装、内外部 MCP、媒体任务、宿主机远控控制面与前端登记路由 |
 
 ### 共享包（`packages/`）
