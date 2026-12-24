@@ -10,11 +10,11 @@ mod deploy;
 mod engine;
 mod session;
 
-pub(crate) use delta::{tryPulls, tryPushes};
-pub(crate) use engine::{hashViaHelper, scanViaHelper, statViaHelper, watchViaHelper};
+pub(crate) use delta::tryPulls;
+pub(crate) use engine::{hashViaHelper, scanViaHelper};
 pub use artifact::storeDir;
 pub(crate) use artifact::validVersion;
-pub(crate) use session::{HelperError, HelperEvent, HelperSession};
+pub(crate) use session::{HelperError, HelperSession};
 
 use super::api::{HelperArtifactInfo, HelperConsent, HelperConsentRequest, HelperState, HelperStatus};
 use super::{RemoteError, RemoteHub};

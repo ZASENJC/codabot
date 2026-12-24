@@ -47,7 +47,6 @@
 - [模块分屏与独立窗口](./moduleSplitDesign.md)：从左侧一级入口导航轨把模块拖到页面里左右 / 上下分屏（分区尺寸可调），或拖出窗口单独显示；仅桌面 Coda Bot（MS0–MS3 已合入 `dev`，Linux 虚拟显示已部分验证）。
 - [Coda Harness 远程 VPS 侧边栏](./harnessRemoteDesign.md)：真实 TUI 操控、文件与端口、工作树镜像同步。
 - [Coda Harness 远程工具包开放](./harnessRemoteToolkitDesign.md)：侧栏 VPS 能力做成工具，开放给 codacli、ACP 内核与对外 MCP。
-- [Harness 只按 Git 同步](./harnessGitSyncDesign.md)：立项稿，待确认，尚未实现。
 - [Coda Harness 远程联调](./harnessRemoteLinkDesign.md)：远端 Agent 读写本机同步工作区、请求本机命令。
 - [Coda Harness 远程终端会话视图](./harnessTermViewDesign.md)：中栏以对话形式查看并操作远程终端里的原生 TUI 会话。
 - [Coda Harness 外部 ACP 内核接入](./harnessAcpDesign.md) 与 [本机 DeepSeek Harness 内核](./harnessDshDesign.md)：`agy acp` 与 `dsh --profile acp` 两个本机 ACP 内核。

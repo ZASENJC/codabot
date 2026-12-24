@@ -6,7 +6,7 @@ use super::super::remoteShell::{cacheRootExpr, shellQuote};
 use super::super::syncApi::*;
 use super::super::{RemoteError, RemoteHub};
 use super::gitLocal;
-use super::remoteScan::{remoteHead, runSh};
+use super::remoteScan::runSh;
 use super::runtime::Runtime;
 use bytes::Bytes;
 use std::io::Write;
@@ -23,80 +23,6 @@ fn isHex(s: &str) -> bool {
 
 fn fail(message: &str) -> RemoteError {
     RemoteError::new(502, None, message)
-}
-
-pub(crate) async fn historyPull(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>) -> Result<SyncHistoryResult, RemoteError> {
-    let b = rt.binding();
-    let root = rt.root();
-    let Some(remote) = remoteHead(hub, &b.hostId, &b.remotePath).await else { return Err(RemoteError::bad("远端目录不是 git 仓库")) };
-    if !root.join(".git").exists() {
-        return Err(RemoteError::bad("本机目录还不是 git 仓库，请先在本机执行 git init 再取入历史"));
-    }
-    let refName = remote.branch.as_ref().map_or("HEAD".to_owned(), |br| format!("refs/heads/{br}"));
-    // 本机已有远端提交（例如之前取入过）：只把远程跟踪引用指过去，不再传输
-    let (r, commit, target) = (root.clone(), remote.commit.clone(), format!("refs/remotes/coda-remote/{}", remote.branch.as_deref().unwrap_or("HEAD")));
-    let present = tokio::task::spawn_blocking(move || {
-        gitLocal::hasCommit(&r, &commit) && gitLocal::git(&r).args(["update-ref", "-m", "coda: history pull", &target, &commit]).status().is_ok_and(|s| s.success())
-    })
-    .await
-    .unwrap_or(false);
-    if present {
-        return Ok(SyncHistoryResult { commits: 0, branch: remote.branch, followed: false, message: "本机已包含远端的全部提交".to_owned() });
-    }
-    let counted = fetchRemoteRef(hub, &b.hostId, &b.remotePath, &root, &refName, remote.branch.as_deref(), &rt.dir.join("history.bundle")).await?;
-    if counted == 0 {
-        return Ok(SyncHistoryResult { commits: 0, branch: remote.branch, followed: false, message: "本机已包含远端的全部提交".to_owned() });
-    }
-    let target = format!("refs/remotes/coda-remote/{}", remote.branch.as_deref().unwrap_or("HEAD"));
-    Ok(SyncHistoryResult { commits: counted, branch: remote.branch, followed: false, message: format!("已把 {counted} 个远端提交取入本机（{target}），工作区未改动") })
-}
-
-/// 拉取并跟上：先取入本机缺的远端提交；本机 `HEAD` 是远端 `HEAD` 的祖先（本机落后）时，再让本机分支与 `HEAD` 跟到远端提交、
-/// 暂存区换到该提交并保留主人暂存的内容（工作区文件早由同步落好，不碰）。本机有远端没有的提交、远端改写过历史，
-/// 或本机合并、变基进行到一半时只取入，说明原因。
-/// 调用方须持有 `rt.op`（避免对账在跟随途中把本机 `HEAD` 的移动当成切换分支而暂停）。
-pub(crate) async fn pullAndFollow(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>) -> Result<SyncHistoryResult, RemoteError> {
-    let fetched = historyPull(hub, rt).await?;
-    let b = rt.binding();
-    let root = rt.root();
-    let Some(remote) = remoteHead(hub, &b.hostId, &b.remotePath).await else { return Ok(fetched) };
-    let (r, target) = (root.clone(), remote.clone());
-    let (local, behind) = tokio::task::spawn_blocking(move || {
-        let local = gitLocal::localHead(&r);
-        let behind = local.as_ref().is_some_and(|l| l.commit != target.commit && gitLocal::isAncestor(&r, &l.commit, &target.commit));
-        (local, behind)
-    })
-    .await
-    .map_err(|_| fail("本机 git 查询异常"))?;
-    let Some(local) = local else { return Ok(fetched) };
-    let branchText = remote.branch.as_deref().unwrap_or("HEAD");
-    if local.commit == remote.commit {
-        return Ok(SyncHistoryResult { followed: true, message: format!("本机 git 已在远端提交 {}（{branchText}）", short(&remote.commit)), ..fetched });
-    }
-    if !behind {
-        let (r, reference, head) = (root.clone(), format!("refs/remotes/coda-remote/{branchText}"), local.commit.clone());
-        if tokio::task::spawn_blocking(move || gitLocal::wasTipOf(&r, &reference, &head)).await.unwrap_or(false) {
-            let message = format!("{}；远端改写过提交历史，本机还停在改写前的提交 {}，没有自动移动——确认不再需要它后，可在本机执行 git reset coda-remote/{branchText}", fetched.message, short(&local.commit));
-            return Ok(SyncHistoryResult { message, ..fetched });
-        }
-        let message = format!("{}；本机 git 有远端没有的提交，没有跟上——先把本机提交推到远端，或在本机自行合并 coda-remote/{branchText}", fetched.message);
-        return Ok(SyncHistoryResult { message, ..fetched });
-    }
-    let (r, head) = (root.clone(), remote.clone());
-    let git = tokio::task::spawn_blocking(move || gitLocal::followHead(&r, &head)).await.map_err(|_| fail("本机 git 跟随异常"))?;
-    // 本机 HEAD 是我们移动的：重新记下两端 HEAD，不当作切换分支暂停，并刷新「远端有新提交」
-    {
-        let mut st = rt.st.lock();
-        (st.remoteHead, st.localHead) = (None, None);
-    }
-    let _ = super::heads::checkHeads(hub, rt, &b.hostId, true).await;
-    let followed = !matches!(git.outcome, SyncGitFollowOutcome::Skipped);
-    let message = if fetched.commits > 0 { format!("已取入 {} 个远端提交；{}", fetched.commits, git.message) } else { git.message };
-    Ok(SyncHistoryResult { followed, message, ..fetched })
-}
-
-fn short(commit: &str) -> &str {
-    commit.get(..7).unwrap_or(commit)
 }
 
 /// 把远端 `dir` 里 `refName`（`refs/heads/<分支>` 或 `HEAD`）本机缺的提交经 `git bundle` 取入本机仓库 `root`，
@@ -151,58 +77,62 @@ async fn receiveBundle(hub: &RemoteHub, hostId: &str, script: &str, path: &std::
 /// 目标是 Coda 自己的远程跟踪引用，对端改写历史（amend、变基）后也要能更新，所以强制。
 async fn fetchBundle(root: &std::path::Path, bundle: &std::path::Path, refName: &str, target: &str) -> Result<(), RemoteError> {
     let (root, bundle, spec) = (root.to_path_buf(), bundle.to_path_buf(), format!("+{refName}:{target}"));
-    let ok = tokio::task::spawn_blocking(move || gitLocal::git(&root).arg("fetch").arg(&bundle).arg(&spec).status().is_ok_and(|s| s.success())).await.unwrap_or(false);
+    let target = target.to_owned();
+    let ok = tokio::task::spawn_blocking(move || {
+        gitLocal::clearRefConflicts(&root, "refs/remotes/coda-remote", &target);
+        gitLocal::git(&root).args(["fetch", "--no-recurse-submodules"]).arg(&bundle).arg(&spec).status().is_ok_and(|s| s.success())
+    })
+    .await
+    .unwrap_or(false);
     if ok { Ok(()) } else { Err(fail("本机取入提交失败")) }
 }
 
-pub(crate) async fn historyPush(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>) -> Result<SyncHistoryResult, RemoteError> {
+/// 把本机分支 `branch` 上远端缺的提交发到远端的 `refs/remotes/coda-local/<branch>`，返回提交数；远端工作区不动。
+pub(crate) async fn sendCommits(hub: &RemoteHub, rt: &Arc<Runtime>, local: &GitHead, branch: &str, remote: &GitHead) -> Result<u32, RemoteError> {
     let b = rt.binding();
     let root = rt.root();
-    let local = gitLocal::localHead(&root).ok_or_else(|| RemoteError::bad("本机目录不是 git 仓库"))?;
-    let refName = local.branch.as_ref().map_or("HEAD".to_owned(), |br| format!("refs/heads/{br}"));
+    let refName = format!("refs/heads/{branch}");
     if !safeRef(&refName) {
         return Err(RemoteError::bad("分支名含不支持的字符"));
     }
-    let remote = remoteHead(hub, &b.hostId, &b.remotePath).await;
-    let exclude = remote.as_ref().map(|r| r.commit.clone()).filter(|c| isHex(c) && gitLocal::hasCommit(&root, c));
-    let (r2, ref2, ex2) = (root.clone(), refName.clone(), exclude.clone());
+    let target = shellQuote(&format!("refs/remotes/coda-local/{branch}"));
     let bundle = rt.dir.join("history-push.bundle");
-    let (bundlePath, count) = {
-        let bundle = bundle.clone();
-        tokio::task::spawn_blocking(move || -> Option<(std::path::PathBuf, u32)> {
-            let mut args = vec!["rev-list".to_owned(), "--count".to_owned(), ref2.clone()];
-            if let Some(e) = &ex2 {
-                args.push(format!("^{e}"));
-            }
-            let n = gitLocal::output(&r2, &args.iter().map(String::as_str).collect::<Vec<_>>())?.parse().ok()?;
-            let mut make = gitLocal::git(&r2);
-            make.args(["bundle", "create"]).arg(&bundle).arg(&ref2);
-            if let Some(e) = &ex2 {
-                make.arg(format!("^{e}"));
-            }
-            make.status().ok()?.success().then_some((bundle, n))
-        })
-        .await
-        .ok()
-        .flatten()
-        .ok_or_else(|| fail("本机没有可推送的新提交"))?
-    };
+    let (made, commit) = (bundle.clone(), local.commit.clone());
+    let known = [remote.commit.clone(), format!("refs/remotes/coda-remote/{}", remote.branch.as_deref().unwrap_or("HEAD"))];
+    let count = tokio::task::spawn_blocking(move || -> Option<u32> {
+        // 远端认得的提交：它现在的，或上次从它取来的
+        let exclude: Vec<String> = known.iter().filter_map(|k| gitLocal::output(&root, &["rev-parse", "-q", "--verify", &format!("{k}^{{commit}}")])).map(|c| format!("^{c}")).collect();
+        let mut range = vec![commit.as_str()];
+        range.extend(exclude.iter().map(String::as_str));
+        let count = gitLocal::countCommits(&root, &range);
+        if count > 0 {
+            let ok = gitLocal::git(&root).args(["bundle", "create", "-q"]).arg(&made).arg(&refName).args(&exclude).stdout(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
+            return ok.then_some(count);
+        }
+        Some(0)
+    })
+    .await
+    .ok()
+    .flatten()
+    .ok_or_else(|| fail("本机打包提交失败"))?;
+    let repo = shellQuote(&b.remotePath);
+    // 与目标互为前缀的旧引用会挡住它
+    let clear = format!("git for-each-ref --format='%(refname)' refs/remotes/coda-local | while IFS= read -r o; do\ncase {target} in \"$o\"/*) git update-ref -d \"$o\";; esac\ncase \"$o\" in {target}/*) git update-ref -d \"$o\";; esac\ndone\n");
+    let commit = &local.commit;
     if count == 0 {
-        let _ = std::fs::remove_file(&bundlePath);
-        return Ok(SyncHistoryResult { commits: 0, branch: local.branch, followed: false, message: "远端已包含本机的全部提交".to_owned() });
+        // 远端早有这些提交，只差引用
+        runSh(hub, &b.hostId, &format!("cd -- {repo} || exit 3\n{clear}git update-ref {target} {commit}\n"), None, Duration::from_secs(30)).await?;
+        return Ok(0);
     }
-    let target = format!("refs/remotes/coda-local/{}", local.branch.as_deref().unwrap_or("HEAD"));
     let tmp = format!("\"{cacheRootExpr}/sync/{}/push.bundle\"", rt.id);
+    // 取到的必须正是主人确认过的那个提交
     let script = format!(
-        "T={tmp}\nmkdir -p \"$(dirname \"$T\")\"\ncat > \"$T\" || exit 4\ncd -- {} || exit 3\ngit -c core.hooksPath=/dev/null fetch \"$T\" +{}:{} >/dev/null 2>&1; rc=$?\nrm -f \"$T\"\nexit $rc\n",
-        shellQuote(&b.remotePath),
-        shellQuote(&refName),
-        shellQuote(&target)
+        "T={tmp}\nmkdir -p \"$(dirname \"$T\")\"\ncat > \"$T\" || exit 4\ncd -- {repo} || exit 3\ngit -c core.hooksPath=/dev/null fetch -q --no-recurse-submodules \"$T\" {src} >/dev/null 2>&1; rc=$?\nrm -f \"$T\"\n[ $rc -eq 0 ] || exit $rc\n{clear}git update-ref {target} {commit}\n",
+        src = shellQuote(&format!("refs/heads/{branch}")),
     );
-    let sent = sendBundle(hub, &b.hostId, &script, &bundlePath).await;
-    let _ = std::fs::remove_file(&bundlePath);
-    sent?;
-    Ok(SyncHistoryResult { commits: count, branch: local.branch, followed: false, message: format!("已把 {count} 个本机提交取入远端（{target}），远端工作区未改动") })
+    let sent = sendBundle(hub, &b.hostId, &script, &bundle).await;
+    let _ = std::fs::remove_file(&bundle);
+    sent.map(|()| count)
 }
 
 async fn sendBundle(hub: &RemoteHub, hostId: &str, script: &str, path: &std::path::Path) -> Result<(), RemoteError> {

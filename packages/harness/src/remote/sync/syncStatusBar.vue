@@ -10,10 +10,10 @@
         <span class="barText" :title="barTitle">
           <span v-if="stateText" class="stateText">{{ stateText }}</span>{{ barText }}
         </span>
-        <button v-if="status.counts.incoming" type="button" class="count" title="远端改动还没同步到本机；点击显示同步提示" @click="store.setRecord(store.hiddenIncoming, id, undefined)">远端改动 {{ status.counts.incoming }}</button>
+        <button v-if="commitText" type="button" class="count" :title="commitTitle" @click="store.setRecord(store.hiddenCommits, id, undefined)">{{ commitText }}</button>
+        <span v-if="changesText" class="barMeta" title="未提交的改动不会同步，提交后才会">{{ changesText }}</span>
         <button v-if="status.counts.conflicts" type="button" class="count attention" title="两端都改过、需要你选择保留哪一版" @click="store.openDetail(id, 'conflict')">冲突 {{ status.counts.conflicts }}</button>
         <button v-if="status.counts.pendingReview" type="button" class="count attention" :title="reviewTitle" @click="store.openDetail(id, 'review')">待审 {{ status.counts.pendingReview }}</button>
-        <button v-if="status.counts.pendingPush" type="button" class="count" title="本机改动还没推回远端" @click="store.openDetail(id, 'push')">待推回 {{ status.counts.pendingPush }}</button>
         <button v-if="link?.active" type="button" class="count linkChip" :class="{ attention: linkAttention }" :title="linkTitle" @click="linkStore.panelId.value = id">
           <icon-plug-connected :size="12" aria-hidden="true" />{{ linkText }}
         </button>
@@ -38,10 +38,10 @@
               </button>
             </div>
           </div>
-          <button v-if="paused" type="button" class="barIcon" aria-label="恢复同步" title="恢复同步：重新检测两端改动（同步仍要你手动点）" :disabled="Boolean(busy)" @click="resume">
+          <button v-if="paused" type="button" class="barIcon" aria-label="恢复同步" title="恢复同步：重新检测两端提交（同步仍要你手动点）" :disabled="Boolean(busy)" @click="resume">
             <icon-player-play :size="15" aria-hidden="true" />
           </button>
-          <button v-else type="button" class="barIcon" aria-label="停止同步" title="停止同步：不再检测两端改动，重启 Coda 或重新连接主机后仍保持停止" :disabled="Boolean(busy) || status.state === 'offline'" @click="pause">
+          <button v-else type="button" class="barIcon" aria-label="停止同步" title="停止同步：不再检测两端提交，重启 Coda 或重新连接主机后仍保持停止" :disabled="Boolean(busy) || status.state === 'offline'" @click="pause">
             <icon-player-pause :size="15" aria-hidden="true" />
           </button>
           <dropdownMenu placement="top-end" menuLabel="更多同步操作" @command="onMore">
@@ -87,7 +87,7 @@ import { pauseBinding, resumeBinding } from "./syncApi";
 import { useSyncAction } from "./syncActions";
 import syncAlerts from "./syncAlerts.vue";
 import { syncAndBuild } from "./syncBuild";
-import { baseName, normalizePath, pathWithin, stateLabel, syncTone, transferText } from "./syncFormat";
+import { baseName, headText, normalizePath, pathWithin, stateLabel, syncTone, transferText } from "./syncFormat";
 import { useSyncStore } from "./syncStore";
 import worktreeMenu from "./worktreeMenu.vue";
 
@@ -127,7 +127,7 @@ const linkTitle = computed(() => (link.value?.paused
   ? "连续 10 轮远端来信之间没有你的消息，已暂停自动来回：点开后选择「继续联调」"
   : linkStuck.value
     ? "有远端来信等着投到联调会话，但它不在当前工程或尚未打开：点开处理"
-    : `远程联调中：这台主机上的进程可以读本机同步工作区、请求在本机跑命令（${commandModeHint[link.value?.settings.commandMode ?? "ask"]}）。点开看命令、来信与审计`));
+    : `远程联调中：选中的终端可以读本机同步工作区、请求在本机跑命令（${commandModeHint[link.value?.settings.commandMode ?? "ask"]}）。点开看命令、来信与审计`));
 const commandModeHint = {
   ask: "每条需你批准",
   smart: "智能允许：规则与判断模型放行常规命令，其余需你批准",
@@ -157,8 +157,27 @@ const barText = computed(() => {
   return `${local} ⇄ ${current.hostAlias}:${baseName(current.binding.remotePath)}`;
 });
 const barTitle = computed(() => (status.value ? `${stateLabelText.value}\n本机 ${status.value.binding.localDirectory}${workspaceOpen.value ? "（当前工程）" : ""}\n远端 ${status.value.hostAlias}:${status.value.binding.remotePath}` : ""));
+// 两端提交不同时的计数；没有 Git 的目录写明只能靠联调传文件
+const commitText = computed(() => {
+  const git = status.value?.git;
+  if (!git) return "";
+  if (git.problem) return "无 Git";
+  if (git.relation === "otherBranch") return "分支不同";
+  return [git.behind ? `↓${git.behind}` : "", git.ahead ? `↑${git.ahead}` : ""].filter(Boolean).join(" ");
+});
+const commitTitle = computed(() => {
+  const current = status.value;
+  if (!current) return "";
+  if (current.git.problem) return `${current.git.problem}。开启联调后，选中的终端跑本机命令前仍会直接同步文件`;
+  return `本机 ${headText(current.localHead)}，远端 ${headText(current.remoteHead)}\n远端多 ${current.git.behind} 个提交，本机多 ${current.git.ahead} 个提交`;
+});
+const changesText = computed(() => {
+  const git = status.value?.git;
+  if (!git) return "";
+  return [git.localChanges ? `本机未提交 ${git.localChanges}` : "", git.remoteChanges ? `远端未提交 ${git.remoteChanges}` : ""].filter(Boolean).join(" · ");
+});
 const transferShort = computed(() => transfer.value.split(" · ").slice(0, 2).join(" · "));
-const buildTitle = computed(() => (status.value?.binding.buildPresets.length ? "同步并在本地构建：先把远端改动同步到本机，再让左侧 Harness 在本机构建" : "同步并在本地构建：尚未配置构建预设，点击前往设置"));
+const buildTitle = computed(() => (status.value?.binding.buildPresets.length ? "同步并在本地构建：先把远端提交同步到本机，再让左侧 Harness 在本机构建" : "同步并在本地构建：尚未配置构建预设，点击前往设置"));
 
 function openDialog() {
   const remotePath = host.value?.defaultRemoteDir ?? "";

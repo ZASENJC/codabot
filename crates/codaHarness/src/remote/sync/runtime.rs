@@ -1,15 +1,15 @@
-//! 单个绑定的运行时：状态机、脏路径集合、待同步的远端改动、状态快照与 `sync.status` 节流事件（每绑定 ≤ 4 次/秒）。
+//! 单个绑定的运行时：状态机、状态快照与 `sync.status` 节流事件（每绑定 ≤ 4 次/秒）。
 
 use super::super::api::Event;
+use super::super::link::Cancel;
 use super::super::stream::StreamRegistry;
 use super::super::syncApi::*;
 use super::db::Db;
 use super::pack::Progress;
-use super::remoteWatch::WatchMode;
 use super::rules::{RuleSet, TrustGate};
 use coda_core::lease::SyncBindingLock;
 use parking_lot::Mutex;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -18,30 +18,6 @@ use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
 const emitGap: Duration = Duration::from_millis(250);
-
-#[derive(Default)]
-pub(crate) struct Dirty {
-    pub local: HashSet<String>,
-    pub remote: HashSet<String>,
-    pub fullLocal: bool,
-    pub fullRemote: bool,
-    /// 需要立即检查两端 `HEAD`。
-    pub headCheck: bool,
-}
-
-/// 检测到、还没同步到本机的一项远端改动（大小为远端文件大小）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Incoming {
-    Added(u64),
-    Modified(u64),
-    Deleted,
-    /// 本机也改过：同步时先三方合并，合并不了进冲突。`listed` 为真表示本机这一侧早已在库里登记为待推回；
-    /// 否则它不入库，由待推回计数与清单从这里并入（合并结果随推回发往远端）。
-    Both { listed: bool },
-}
-
-/// 状态里列出的样本路径数。
-const incomingSamples: usize = 20;
 
 pub(crate) struct TransferInfo {
     pub direction: SyncDirection,
@@ -71,10 +47,10 @@ impl Drop for TransferGuard<'_> {
     }
 }
 
-/// 待审条目的版本标记：只取和远端内容有关的审阅类型、基准摘要与单调时间戳，确认请求据此绑定展示过的版本。
+/// 待审条目的版本标记：只取审阅类型与单调时间戳（远端每次写入都会推进），确认请求据此绑定展示过的版本。
 /// 不含本机 mtime / 大小：本机编辑器保存、格式化或切分支碰到文件时后台检测会改写它们，带上就会让已展示的卡片永远确认不了。
 pub(crate) fn reviewVersion(row: &super::db::FileRow) -> String {
-    format!("{}:{}:{}", row.reviewKind.as_deref().unwrap_or(""), row.baseSha.as_deref().unwrap_or(""), row.reviewAt.unwrap_or(0))
+    format!("{}:{}", row.reviewKind.as_deref().unwrap_or(""), row.reviewAt.unwrap_or(0))
 }
 
 pub(crate) struct RtState {
@@ -85,11 +61,8 @@ pub(crate) struct RtState {
     pub lastSyncAt: Option<i64>,
     pub localHead: Option<GitHead>,
     pub remoteHead: Option<GitHead>,
-    pub newRemoteCommits: u32,
-    /// 分支切换后的一次性偏好（`PreferRemote` / `PreferLocal`）。
-    pub prefer: Option<SyncSide>,
-    pub mode: Option<WatchMode>,
-    pub lastHeadCheck: Option<Instant>,
+    /// 两端按 Git 比较的结果（后台检测刷新）。
+    pub git: SyncGit,
     /// 主人手动停止（未持锁；持久化在状态库，重启与重连后保持）。
     pub userPaused: bool,
     pub handoffBusy: bool,
@@ -100,8 +73,6 @@ pub(crate) struct RtState {
     /// 自动合并计数与最近记录。
     pub mergeCount: u32,
     pub recentMerges: Vec<SyncMergeEntry>,
-    /// 检测到、还没同步到本机的远端改动（按路径；每轮检测按覆盖范围刷新）。
-    pub incoming: BTreeMap<String, Incoming>,
     /// 远端仓库的工作树（随 `HEAD` 检查刷新）与当前工作树的真实路径（`pwd -P`）。
     pub worktrees: Vec<super::worktree::RemoteWorktree>,
     pub remoteReal: Option<String>,
@@ -109,11 +80,6 @@ pub(crate) struct RtState {
     pub knownWorktrees: Option<HashSet<String>>,
     /// 本机扫描遇到的嵌套仓库或工作树（相对路径，gitignore 模式）。
     pub nestedLocal: Vec<String>,
-}
-
-pub(crate) struct Rules {
-    pub local: Option<Arc<RuleSet>>,
-    pub remote: Option<Arc<RuleSet>>,
 }
 
 pub(crate) struct Runtime {
@@ -126,13 +92,15 @@ pub(crate) struct Runtime {
     /// 同一绑定的扫描、传输、屏障与冲突处理互斥。
     pub op: tokio::sync::Mutex<()>,
     pub wake: Notify,
-    /// 立即检查一次远端（`vpsTerminalWait` / `vpsExec` 结束、适配器 `working → idle`）。
-    pub nudge: Notify,
-    pub dirty: Mutex<Dirty>,
+    /// 下一次检测连同未提交的改动数一起查。
+    pub recheck: Mutex<bool>,
+    /// 当前联调的停止标记，直接同步在落盘批次之间查看。
+    pub directStop: Mutex<Option<Cancel>>,
     pub lock: Mutex<Option<SyncBindingLock>>,
     pub tasks: Mutex<Vec<JoinHandle<()>>>,
     pub reviews: Mutex<Vec<SyncReviewItem>>,
-    pub rules: Mutex<Rules>,
+    /// 本机规则（联调期间由直接同步的扫描刷新），供联调判断文件是否参与同步。
+    pub rules: Mutex<Option<Arc<RuleSet>>>,
     pub trust: TrustGate,
     pub streams: Arc<StreamRegistry>,
     pub caseInsensitive: bool,
@@ -155,10 +123,7 @@ impl Runtime {
                 lastSyncAt: None,
                 localHead: None,
                 remoteHead: None,
-                newRemoteCommits: 0,
-                prefer: None,
-                mode: None,
-                lastHeadCheck: None,
+                git: SyncGit::default(),
                 userPaused: false,
                 handoffBusy: false,
                 heldBatch: Vec::new(),
@@ -166,7 +131,6 @@ impl Runtime {
                 emitScheduled: false,
                 mergeCount: 0,
                 recentMerges: Vec::new(),
-                incoming: BTreeMap::new(),
                 worktrees: Vec::new(),
                 remoteReal: None,
                 knownWorktrees: None,
@@ -174,12 +138,12 @@ impl Runtime {
             }),
             op: tokio::sync::Mutex::new(()),
             wake: Notify::new(),
-            nudge: Notify::new(),
-            dirty: Mutex::new(Dirty { fullLocal: true, fullRemote: true, headCheck: true, ..Dirty::default() }),
+            recheck: Mutex::new(true),
+            directStop: Mutex::new(None),
             lock: Mutex::new(None),
             tasks: Mutex::new(Vec::new()),
             reviews: Mutex::new(Vec::new()),
-            rules: Mutex::new(Rules { local: None, remote: None }),
+            rules: Mutex::new(None),
             trust: TrustGate::new(),
             streams,
         });
@@ -200,7 +164,7 @@ impl Runtime {
         self.emit();
     }
 
-    /// 暂停（熔断、分支切换、冲突需关注等）：保存原因并持久化。
+    /// 暂停（联调中的熔断、冲突需关注等）：保存原因并持久化。
     pub(crate) fn setPause(self: &Arc<Self>, pause: SyncPause) {
         {
             let mut st = self.st.lock();
@@ -235,23 +199,9 @@ impl Runtime {
         self.emit();
     }
 
-    pub(crate) fn markDirtyLocal(&self, paths: impl IntoIterator<Item = String>) {
-        self.dirty.lock().local.extend(paths);
-        self.wake.notify_one();
-    }
-
-    pub(crate) fn markDirtyRemote(&self, paths: impl IntoIterator<Item = String>) {
-        self.dirty.lock().remote.extend(paths);
-        self.wake.notify_one();
-    }
-
-    pub(crate) fn requestFull(&self) {
-        {
-            let mut d = self.dirty.lock();
-            d.fullLocal = true;
-            d.fullRemote = true;
-            d.headCheck = true;
-        }
+    /// 让后台尽快检测一次（含未提交的改动数）。
+    pub(crate) fn requestCheck(&self) {
+        *self.recheck.lock() = true;
         self.wake.notify_one();
     }
 
@@ -259,17 +209,6 @@ impl Runtime {
         for task in self.tasks.lock().drain(..) {
             task.abort();
         }
-    }
-
-    /// 用一轮检测的结果刷新待同步的远端改动：先清掉 `coverage` 范围内的旧记录（空串表示整树），再记下本轮发现的。
-    pub(crate) fn noteIncoming(&self, coverage: &[String], found: Vec<(String, Incoming)>) {
-        let mut st = self.st.lock();
-        if coverage.iter().any(String::is_empty) {
-            st.incoming.clear();
-        } else if !coverage.is_empty() {
-            st.incoming.retain(|rel, _| !super::classify::covered(coverage, rel));
-        }
-        st.incoming.extend(found);
     }
 
     /// 记录一次自动合并（保留最近 20 条）。
@@ -302,16 +241,11 @@ impl Runtime {
 
     pub(crate) fn snapshot(&self) -> SyncStatus {
         let binding = self.binding();
-        let mut counts = SyncCounts {
-            tracked: self.db.count("WHERE remoteMtime IS NOT NULL"),
-            pendingPush: self.db.count("WHERE pushState<>'none'"),
+        let counts = SyncCounts {
             pendingReview: self.db.count("WHERE reviewState='pending'"),
             conflicts: self.db.count("WHERE conflictState<>'none'"),
-            incoming: 0,
         };
         let st = self.st.lock();
-        counts.incoming = st.incoming.len() as u32;
-        counts.pendingPush += st.incoming.values().filter(|kind| matches!(kind, Incoming::Both { listed: false })).count() as u32;
         let transfer = st.transfer.as_ref().map(|t| {
             let done = t.progress.doneBytes.load(Ordering::Relaxed).min(t.bytes.max(1));
             let secs = t.started.elapsed().as_secs_f64().max(0.001);
@@ -330,9 +264,8 @@ impl Runtime {
             lastSyncAt: st.lastSyncAt,
             localHead: st.localHead.clone(),
             remoteHead: st.remoteHead.clone(),
-            newRemoteCommits: st.newRemoteCommits,
+            git: st.git.clone(),
             error: st.error.clone(),
-            incoming: incomingSummary(&st.incoming),
             merges: SyncMerges { count: st.mergeCount, recent: st.recentMerges.clone() },
             worktrees,
         }
@@ -379,22 +312,6 @@ impl Runtime {
             }
         }
     }
-}
-
-fn incomingSummary(items: &BTreeMap<String, Incoming>) -> SyncIncoming {
-    let mut out = SyncIncoming::default();
-    for (rel, item) in items {
-        match *item {
-            Incoming::Added(bytes) => (out.added, out.bytes) = (out.added + 1, out.bytes + bytes),
-            Incoming::Modified(bytes) => (out.modified, out.bytes) = (out.modified + 1, out.bytes + bytes),
-            Incoming::Deleted => out.deleted += 1,
-            Incoming::Both { .. } => out.both += 1,
-        }
-        if out.samples.len() < incomingSamples {
-            out.samples.push(rel.clone());
-        }
-    }
-    out
 }
 
 pub(crate) fn changeKind(text: Option<&str>) -> SyncChangeKind {

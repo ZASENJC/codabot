@@ -726,12 +726,12 @@ function followText(target: TerminalFollow | null) {
   const who = current ? `当前工程 ${name}` : `工程 ${name}`;
   const blocked = switchBlocked(status);
   if (blocked) return `${lead ? `${lead}；` : ""}${who} 暂不能改为同步该工作树：${blocked}`;
-  return `${lead ? `${lead}，并让它` : `点击让${who} `}改为同步该工作树（本机文件随之替换，被覆盖的移入回收目录）`;
+  return `${lead ? `${lead}，并让它` : `点击让${who} `}改为同步该工作树（本机仓库切到它的分支，未提交的改动会保留）`;
 }
 
 // 点标签：切到该终端。左侧工程与会话默认不动，只有终端所在的绑定开着联调、有联调会话时才跳到那个会话。
 // 终端不在侧边栏正在看的同步处时（虚线圈出），状态条改看它所在的绑定（目标见 `targetOf`）：工作树已开成工程的只改看、不改文件；
-// 还没开成工程的让对应绑定改为同步它（本机文件随之替换，被覆盖与删除的移入回收目录；有未推回、冲突或待审改动时不切，提示原因，
+// 还没开成工程的让对应绑定改为同步它（由 git 更新文件；会覆盖未提交的改动或有未决冲突时不切，提示原因，
 // 状态条下的提醒卡仍可处理）；对不上任何绑定的回到当前工程的绑定。拖动排序结束时的那次点击不算。
 async function onTabClick(item: HarnessRemoteTerminal) {
   if (performance.now() - dragEndedAt < 300) return;

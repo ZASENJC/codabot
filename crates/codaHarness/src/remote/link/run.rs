@@ -7,7 +7,7 @@
 use super::paths::{self, display};
 use super::{Ctx, LinkCommandReview, LinkFail, LinkReviewRequest, LinkRunOutcome, LinkRunRequest, exitData, exitTemp, nowMs};
 use crate::remote::linkApi::{LinkCommandMode, LinkRunState, LinkRunView};
-use crate::remote::syncApi::{SyncHandoffRequest, SyncSide};
+use crate::remote::sync::handoff::direct;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -283,7 +283,7 @@ fn clipLine(command: &str) -> String {
     if command.chars().count() > 80 { format!("{line}…") } else { line }
 }
 
-/// 同步屏障（与 `vpsSyncHandoff` `to: "local"` 同一实现）：保证本机跑的是远端刚写的代码。
+/// 同步屏障：把远端工作区的改动（含未提交的）直接同步到本机并核对，保证本机跑的是远端刚写的代码。
 async fn barrier(ctx: &Ctx, arrived: Instant) -> Result<(), LinkFail> {
     let mut last = ctx.link.barrier.last.lock().await;
     if let Some((started, result)) = last.as_ref()
@@ -292,14 +292,23 @@ async fn barrier(ctx: &Ctx, arrived: Instant) -> Result<(), LinkFail> {
         return result.clone();
     }
     let started = Instant::now();
-    let request = SyncHandoffRequest { to: Some(SyncSide::Local), timeoutMs: Some(barrierTimeout.as_millis() as u64) };
-    let result = match ctx.hub.handoff(&ctx.binding.bindingId, request).await {
+    let done = async {
+        let rt = ctx.hub.runtimeFor(&ctx.binding.bindingId)?;
+        direct(&ctx.hub.arcSelf()?, &rt, ctx.link.unaligned, ctx.link.cancel.clone(), barrierTimeout).await
+    };
+    let result = match done.await {
         Ok(r) if !r.conflicts.is_empty() => {
             let names: Vec<String> = r.conflicts.iter().take(5).map(|c| c.relPath.clone()).collect();
             Err(LinkFail::new(exitData, format!("同步有未决冲突（{}），未执行；请主人先在同步面板处理", names.join("、"))))
         }
-        Ok(r) if !r.verified => Err(LinkFail::new(exitData, "同步后两端核对不一致，未执行；请稍后重试")),
-        Ok(_) => Ok(()),
+        Ok(r) if !r.verified => Err(LinkFail::new(exitData, format!("同步后两端核对不一致，未执行：{}", r.error.as_deref().unwrap_or("请稍后重试")))),
+        Ok(r) => {
+            // 文件已一致；本机 git 跟不上远端提交只提示，不拦命令
+            if let Some(note) = r.note {
+                ctx.reply.note(&format!("本机 git 没有跟上远端提交：{note}")).await;
+            }
+            Ok(())
+        }
         Err(e) => Err(LinkFail::new(exitTemp, format!("同步屏障未完成：{}（未执行）", e.message))),
     };
     *last = Some((started, result.clone()));

@@ -336,20 +336,6 @@ pub struct SyncWorktreeOrigin {
     pub localGit: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum SyncInitial {
-    /// 以远端为准覆盖本机差异（被覆盖的本机版本先入回收目录）。
-    Remote,
-    /// 以本机为准覆盖远端差异（被覆盖的远端版本先入远端回收目录）。
-    Local,
-    /// 双向合并：只有一端有的补到另一端，两端不同的进入冲突列表。
-    Merge,
-    /// 按 git 对齐（远端同步目录是 git 工作树、或同一对目录留有旧绑定的同步记录时的默认）：按两端 git 与同步记录判断哪一端较新，
-    /// 本机的旧版本直接更新为远端版本，只有本机改动的留在「待推回」，两端都改了的才进入冲突；首次对齐不改动远端。
-    Git,
-}
-
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SyncBindingInput {
@@ -360,9 +346,6 @@ pub struct SyncBindingInput {
     pub filter: SyncFilter,
     #[serde(default)]
     pub limits: Option<SyncLimits>,
-    /// 预检 `needsChoice` 时必填；一方为空或两端一致时可省略（按单向补齐）。
-    #[serde(default)]
-    pub initial: Option<SyncInitial>,
     #[serde(default)]
     pub buildPresets: Vec<BuildPreset>,
 }
@@ -383,9 +366,9 @@ pub struct SyncBindingPatch {
 pub enum SyncState {
     /// 首次对齐进行中。
     Initializing,
-    /// 正在传输一批改动（主人点同步、推回或工具交接时）。
+    /// 正在同步（主人点同步、推送、工具交接，或联调执行命令前）。
     Syncing,
-    /// 正在检测两端改动：远端改动列在 `incoming`、本机改动列在「待推回」，都等主人手动同步。
+    /// 正在检测两端差几个提交（见 [`SyncStatus::git`]），等主人手动同步。
     Idle,
     Paused,
     /// 主机未连接。
@@ -396,10 +379,8 @@ pub enum SyncState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SyncPauseKind {
-    /// 熔断：一次同步要拉取的新增 / 变更或删除过多，先停下等主人确认。
+    /// 熔断：联调的一次直接同步要拉取的新增 / 变更或删除过多，先停下等主人确认。
     Burst,
-    /// 任一端 `.git/HEAD` 变化（切分支、改写历史），等主人选以哪一端为准。
-    Head,
     /// 主人手动停止：不再检测改动，重启 Coda 或重新连接主机后仍保持停止。
     User,
     /// 目录被其他 Coda App 的同步绑定占用。
@@ -438,50 +419,59 @@ pub struct GitHead {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SyncHeadChange {
-    pub side: SyncSide,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub from: Option<GitHead>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub to: Option<GitHead>,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct SyncPause {
     pub kind: SyncPauseKind,
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub burst: Option<SyncBurst>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub head: Option<SyncHeadChange>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncCounts {
-    pub tracked: u32,
-    /// 本机还没推回远端的改动数，含两端都改了的文件（同步时先合并，合并结果随推回发往远端）。
-    pub pendingPush: u32,
     pub pendingReview: u32,
+    /// 联调直接同步留下的未决冲突。
     pub conflicts: u32,
-    /// 检测到、还没同步到本机的远端改动数（明细见 [`SyncStatus::incoming`]）。
-    pub incoming: u32,
 }
 
-/// 检测到、还没同步到本机的远端改动（同步只由主人或工具手动发起，设计 §6.2）。
-#[derive(Clone, Debug, Default, Serialize)]
+/// 两端按 Git 比较的关系。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SyncIncoming {
-    pub added: u32,
-    pub modified: u32,
-    pub deleted: u32,
-    /// 本机也改过的文件：同步时先三方合并，合并不了进冲突。
-    pub both: u32,
-    /// 新增与变更文件的远端大小合计。
-    pub bytes: u64,
-    /// 样本路径（最多 20 条，按路径排序；远端文件名，不可信）。
-    pub samples: Vec<String>,
+pub enum SyncGitRelation {
+    /// 尚未查到，或有一端不是 Git 仓库（原因见 [`SyncGit::problem`]）。
+    #[default]
+    Unknown,
+    Same,
+    /// 只有远端有新提交。
+    Behind,
+    /// 只有本机有新提交。
+    Ahead,
+    /// 两端各有新提交，需要主人在本机合并。
+    Diverged,
+    /// 远端改写过历史，本机停在它改写前的提交上。
+    Rewritten,
+    /// 两端不在同一分支。
+    OtherBranch,
+}
+
+/// 两端的 Git 差异；平时的同步只传提交，未提交的改动只计数。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncGit {
+    pub relation: SyncGitRelation,
+    /// 本机多出的提交数。
+    pub ahead: u32,
+    /// 远端多出的提交数。
+    pub behind: u32,
+    /// 未提交的改动数（含未跟踪文件）。
+    pub localChanges: u32,
+    pub remoteChanges: u32,
+    /// 本机做到一半的合并、变基等。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub localOperation: Option<String>,
+    /// 不能按 Git 同步的原因；此时仍可开启联调直接同步文件。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -534,12 +524,9 @@ pub struct SyncStatus {
     pub localHead: Option<GitHead>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remoteHead: Option<GitHead>,
-    /// 远端有而本机没有的提交数（可经 `historyPull` 回流）。
-    pub newRemoteCommits: u32,
+    pub git: SyncGit,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-    /// 检测到、还没同步到本机的远端改动。
-    pub incoming: SyncIncoming,
     /// 两端同时改动且不重叠时的自动合并记录。
     pub merges: SyncMerges,
     /// 远端仓库的工作树（随 `HEAD` 检查刷新；非 git 目录或尚未检查时为空）。
@@ -597,7 +584,7 @@ pub enum SyncGitFollowOutcome {
     Skipped,
 }
 
-/// 切换后本机 git 的跟随结果：只移动 `HEAD`、分支引用与暂存区，从不改动工作区文件。
+/// 工作树工程在本机的检出方式。
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncGitFollow {
@@ -611,13 +598,11 @@ pub struct SyncGitFollow {
 #[serde(rename_all = "camelCase")]
 pub struct SyncWorktreeSwitchResult {
     pub status: SyncStatus,
-    /// 从新工作树落到本机（新增或覆盖）的文件数。
-    pub pulled: u32,
-    /// 新工作树里没有、已从本机移入回收目录的文件数。
-    pub deleted: u32,
-    /// 内容与本机一致、按远端摘要核对后无需传输的文件数。
-    pub unchanged: u32,
-    pub git: SyncGitFollow,
+    /// git 更新的本机文件数。
+    pub files: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    pub message: String,
 }
 
 /// `POST /sync/bindings/:bindingId/worktreeProject`：在新工作树中开发（`branch`），或把已有的远端工作树开成工程（`path`），二选一。
@@ -725,9 +710,6 @@ pub struct SidePreflight {
     pub head: Option<GitHead>,
     /// `git status` 中的改动文件数。
     pub dirtyFiles: u32,
-    /// 过滤后的文件数与字节数。
-    pub files: u32,
-    pub bytes: u64,
     /// `uname -s` / `uname -m`（远端）或本机平台。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub os: Option<String>,
@@ -737,80 +719,15 @@ pub struct SidePreflight {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub enum SyncRelation {
-    BothEmpty,
-    LocalEmpty,
-    RemoteEmpty,
-    Identical,
-    /// 两端是同一提交的 git 仓库，只有工作区改动不同。
-    SameCommit,
-    /// 两端是 git 仓库但 `HEAD` 不同：建议先经 `git bundle` 对齐历史。
-    DifferentCommit,
-    /// 两端非空且内容不同（非 git 或无法按提交比较）。
-    Diverged,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SyncDifferences {
-    pub onlyLocal: u32,
-    pub onlyRemote: u32,
-    pub differing: u32,
-    /// 样本路径（最多 20 条）。
-    pub samples: Vec<String>,
-    /// 内容不同的文件里属于本机未提交改动的：选「以远端为准」会覆盖它们（旧版本进回收目录）。
-    pub localDirty: SyncDirtyOverlap,
-    /// 内容不同的文件里属于远端未提交改动的：选「以本地为准」会覆盖它们（旧版本进远端回收目录）。
-    pub remoteDirty: SyncDirtyOverlap,
-}
-
-/// 按 git 对齐的预计结果（预检时算出；开启时按当时的两端重新判定）。
-#[derive(Clone, Debug, Default, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SyncGitAlign {
-    /// 本机是 git 仓库时的 `HEAD`。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub localHead: Option<GitHead>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub remoteHead: Option<GitHead>,
-    /// 对齐后本机 git 跟到远端提交（本机 `HEAD` 是远端 `HEAD` 的祖先且不同）。
-    pub follow: bool,
-    /// 本机 git 有远端没有的提交（或两端分叉）：本机 git 不跟随，这些提交改过的文件可能列为冲突。
-    pub localAhead: bool,
-    /// 两端一致的文件数。
-    pub same: u32,
-    /// 从远端更新：本机缺少或是远端历史里的旧版本。
-    pub pull: u32,
-    /// 远端已删除、本机仍是远端历史里的旧版本：删除本机文件（先进回收目录）。
-    pub delete: u32,
-    /// 只有本机改了（或只在本机）：保留本机版本，列入「待推回」。
-    pub keep: u32,
-    /// 两端都改了：先尝试三方自动合并，合并不了进入冲突列表（本机保留本机版本）。
-    pub conflict: u32,
-    /// 以上结果中按旧绑定留存的同步记录判断的文件数。
-    pub byRecord: u32,
-    /// 用到的同步记录留存时间（旧绑定删除时，毫秒）；没有记录为空。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub recordAt: Option<i64>,
-    pub samples: SyncGitAlignSamples,
-}
-
-/// 各类的样本路径（每类最多 6 条）。
-#[derive(Clone, Debug, Default, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SyncGitAlignSamples {
-    pub pull: Vec<String>,
-    pub delete: Vec<String>,
-    pub keep: Vec<String>,
-    pub conflict: Vec<String>,
-}
-
-#[derive(Clone, Debug, Default, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SyncDirtyOverlap {
-    pub count: u32,
-    /// 样本路径（最多 8 条）。
-    pub samples: Vec<String>,
+pub enum SyncPlan {
+    /// 本机是空目录：建仓库并检出远端当前提交。
+    Clone,
+    /// 本机已是同一仓库：不动文件。
+    Adopt,
+    /// 至少一端没有 Git：不能按提交同步，只能在联调时直接同步文件。
+    Files,
+    /// 不能开启，原因见 `problem`。
+    Blocked,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -818,14 +735,9 @@ pub struct SyncDirtyOverlap {
 pub struct SyncPreflight {
     pub local: SidePreflight,
     pub remote: SidePreflight,
-    pub relation: SyncRelation,
+    pub plan: SyncPlan,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub differences: Option<SyncDifferences>,
-    /// 两端非空且有差异、又不能按 git 对齐：必须三选一（`SyncInitial`）。
-    pub needsChoice: bool,
-    /// 远端是 git 工作树（本机不是 git 仓库，或与远端同源）：开启时按 git 对齐，这里是预计结果。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub gitAlign: Option<SyncGitAlign>,
+    pub problem: Option<String>,
     /// 目录已被另一个 Coda App 的同步绑定占用（App 名）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lockedBy: Option<String>,
@@ -852,10 +764,20 @@ pub enum SyncChangeKind {
 pub struct SyncChange {
     pub relPath: String,
     pub kind: SyncChangeKind,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub size: Option<u64>,
-    /// Unix 毫秒。
-    pub at: i64,
+}
+
+/// 推送前的清单：本机当前分支上远端没有的提交，以及它们改动的文件。
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncOutgoing {
+    /// 要推送的本机提交。
+    pub head: GitHead,
+    pub count: u32,
+    /// 最近的提交（最多 50 个）。
+    pub commits: Vec<SyncCommitRef>,
+    /// 改动的文件（最多 500 个）。
+    pub files: Vec<SyncChange>,
+    pub fileCount: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -881,25 +803,35 @@ pub struct SyncReviewItem {
     pub committed: Option<bool>,
 }
 
-/// 待推回（本机改动）与待审（远端改动命中信任门清单）。
+/// 待审（远端改动命中信任门清单）。
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncPending {
-    pub pushes: Vec<SyncChange>,
     pub reviews: Vec<SyncReviewItem>,
-    pub truncated: bool,
     /// 远端当前 `HEAD`（待审项按「已提交 / 未提交」分组时给出）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remoteHead: Option<GitHead>,
 }
 
+/// 主人确认后才允许的检出方式。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SyncAllow {
+    /// 本机切换到远端所在的分支。
+    SwitchBranch,
+    /// 远端改写过历史：本机分支改用远端的。
+    UseRemoteHistory,
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SyncHandoffRequest {
-    /// `local`：把远端改动同步到本机并核对一致（「同步到本机」「同步并在本地构建」）；
-    /// `remote`（默认）：同样先同步远端改动、检查冲突，再推回本机待推回的改动。
+    /// `local`：取入远端提交并更新本机工作区；`remote`（默认）：把本机提交推到远端。
     #[serde(default)]
     pub to: Option<SyncSide>,
+    /// 只对 `local` 有意义。
+    #[serde(default)]
+    pub allow: Option<SyncAllow>,
     #[serde(default)]
     pub timeoutMs: Option<u64>,
 }
@@ -907,7 +839,7 @@ pub struct SyncHandoffRequest {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SyncConflictReason {
-    /// 本机待推回的文件在远端也被改动。
+    /// 两端都改了同一文件。
     BothModified,
     /// 一端改动、另一端删除。
     ModifiedDeleted,
@@ -934,12 +866,15 @@ pub struct SyncConflict {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncHandoffResult {
-    pub pushed: u32,
-    pub pulled: u32,
-    /// 屏障后两端哈希核对一致。
-    pub verified: bool,
-    /// 存在未决冲突时不覆写，列出冲突。
-    pub conflicts: Vec<SyncConflict>,
+    /// 接收一端的工作区已更新（或本来就包含这些提交）；为假时提交只传到了引用上，见 `message`。
+    pub landed: bool,
+    pub commits: u32,
+    /// 本机更新的文件数。
+    pub files: u32,
+    pub message: String,
+    /// 主人确认后带上它重来即可继续。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub needs: Option<SyncAllow>,
     pub durationMs: u64,
 }
 
@@ -950,12 +885,8 @@ pub enum SyncPauseAction {
     Continue,
     /// 熔断：把 `rules` 加入排除规则后立即同步其余改动。
     Exclude,
-    /// 熔断：跳过这一批。远端新增不拉取（远端再改动时重新提示），远端删除在本机保留并记入待推回；随后继续检测。
+    /// 熔断：跳过这一批。远端新增不拉取（远端再改动时重新提示），远端删除在本机保留。
     Undo,
-    /// 分支切换：以远端为准立即同步。
-    PreferRemote,
-    /// 分支切换：以本机为准（本机差异进入待推回），立即对账一次。
-    PreferLocal,
     StayPaused,
 }
 
@@ -1009,7 +940,6 @@ pub struct SyncApproveResult {
 pub enum SyncDiffSource {
     Review,
     Conflict,
-    Push,
 }
 
 /// 查冲突两端的来历（至多 30 个路径）。
@@ -1117,23 +1047,6 @@ pub struct SyncRestoreRequest {
 #[serde(rename_all = "camelCase")]
 pub struct SyncRestoreResult {
     pub restored: u32,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct SyncHistoryRequest {
-    pub direction: SyncDirection,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SyncHistoryResult {
-    pub commits: u32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub branch: Option<String>,
-    /// 拉取后本机 git 已跟到远端提交（本机落后时）；本机有远端没有的提交时为 `false`，只取入不跟随。推回时恒为 `false`。
-    pub followed: bool,
-    pub message: String,
 }
 
 /// `files/cancel`：取消一次传输，`opId` 为文件栏操作的 `opId` 或终端上传的 `uploadId`。

@@ -10,17 +10,18 @@
 
       <div class="block">
         <span class="blockTitle">同步方式</span>
-        <p class="modeText">手动同步：两端改动只检测、不会自动同步。远端有改动时弹出提示，点「同步到本机」才拉取；本机改动列入「待推回」，点「推回远端」才推送。</p>
+        <p class="modeText">只按 Git 同步：两端只交换提交，点「同步到本机」或「推到远端」才进行，未提交的改动不会传输。</p>
         <p class="hint">在状态条停止同步后，重启 Coda 或重新连接主机仍保持停止，点「恢复同步」才重新检测。</p>
       </div>
 
       <div class="block">
-        <span class="blockTitle">同步范围</span>
+        <span class="blockTitle">联调直接同步的范围</span>
+        <p class="hint">联调期间，选中的终端跑本机命令前会把远端未提交的文件也直接同步过来；以下两项只用于这种情况。</p>
         <filterEditor v-model="filter" :platformMismatch="''" />
       </div>
 
       <div class="block">
-        <span class="blockTitle">熔断阈值</span>
+        <span class="blockTitle">联调直接同步的上限</span>
         <checkBox v-model="limits.enabled" class="checkRow">一次同步改动过多时先停下，等你确认</checkBox>
         <div v-if="limits.enabled" class="limitGrid">
           <label class="limitItem">新增或变更文件数<input v-model.number="limits.addFiles" class="fieldInput" type="number" min="1" aria-label="新增文件数上限" /></label>
@@ -28,7 +29,6 @@
           <label class="limitItem">删除文件数<input v-model.number="limits.deleteFiles" class="fieldInput" type="number" min="1" aria-label="删除文件数上限" /></label>
           <label class="limitItem">删除占比（%）<input v-model.number="deletePercent" class="fieldInput" type="number" min="1" max="100" aria-label="删除占比上限" /></label>
         </div>
-        <p class="hint">任一端切换分支或改写历史时总会先停下，让你选以哪一端为准，不受此开关影响。</p>
       </div>
 
       <div class="block">

@@ -1899,7 +1899,7 @@ function reviewVpsTool(name: string, args: Record<string, unknown>, mode: Permis
     return { allow: false, reason: `将接管远端终端，本回合内可连续发送消息与按键；目标：${text(args.goal, "未说明")}`, requireConfirmation: true };
   }
   if (name === vpsTools.terminalSend) return { allow: true };
-  // 交接：推回由执行器总是弹卡；拉齐并核对只是让同步引擎把远端改动落到本机镜像目录，按工作区写入同级（write、edit 任何模式放行，污点下须确认）。
+  // 同步：推送、切换分支与改用远端历史由执行器总是弹卡；其余只是取入远端提交并由 git 更新本机工作区，按工作区写入同级（write、edit 任何模式放行，污点下须确认）。
   if (name === vpsTools.syncHandoff) return { allow: true };
   // 工作树工程：执行器总是弹主人授权卡（说明远端与本机将新建什么），这里不重复弹卡。
   if (name === vpsTools.worktreeOpen) return { allow: true };

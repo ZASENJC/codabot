@@ -3,7 +3,7 @@ import type { HarnessRemoteEvent, HarnessSyncHandoffResult, HarnessSyncStatus } 
 import * as api from "./syncApi";
 import { normalizePath, pathWithin, samePath } from "./syncFormat";
 
-export type DetailTab = "push" | "review" | "conflict" | "trash";
+export type DetailTab = "review" | "conflict" | "trash";
 
 // 同步界面共用的响应式状态：由 `listBindings` 与事件流里的 `sync.status` / `sync.removed` 驱动；整页只有一份。
 const bindings = ref<Record<string, HarnessSyncStatus>>({});
@@ -39,12 +39,12 @@ const toolArchived = ref<Extract<HarnessRemoteEvent, { type: "sync.worktreeArchi
 // 左栏请求归档的工作树工程：归档对话框消费。
 const archiveRequest = ref<{ bindingId: string } | null>(null);
 
-// 最近一次「推回远端」的结果与「同步并在本地构建」的进度，按绑定保存。
-const lastHandoff = ref<Record<string, HarnessSyncHandoffResult>>({});
+// 最近一次没能更新接收一端工作区的同步结果与「同步并在本地构建」的进度，按绑定保存。
+// 附当时的两端指纹：主人在别处合并、推送后提交变了，旧提示不再显示。
+const lastHandoff = ref<Record<string, HarnessSyncHandoffResult & { key: string }>>({});
 const buildProgress = ref<Record<string, { phase: "syncing" | "sending" | "failed" | "done"; message: string }>>({});
-// 主人点「暂不同步」「暂不推回」收起的提示：记下收起时的改动指纹（见 syncFormat 的 incomingKey / pushKey），改动有变化时重新提示。
-const hiddenIncoming = ref<Record<string, string>>({});
-const hiddenPush = ref<Record<string, string>>({});
+// 主人收起的「两端提交不同」提示：记下收起时的指纹（见 syncFormat 的 commitKey），提交有变化时重新提示。
+const hiddenCommits = ref<Record<string, string>>({});
 
 // 页面注入的能力：切换左侧工作区、在左侧打开某个工程的会话、向左侧对话发送消息。
 const hooks = reactive({
@@ -69,8 +69,7 @@ function remove(bindingId: string) {
   bindings.value = rest;
   setRecord(lastHandoff, bindingId, undefined);
   setRecord(buildProgress, bindingId, undefined);
-  setRecord(hiddenIncoming, bindingId, undefined);
-  setRecord(hiddenPush, bindingId, undefined);
+  setRecord(hiddenCommits, bindingId, undefined);
   setRecord(linkSessions, bindingId, undefined);
   pinned.value = Object.fromEntries(Object.entries(pinned.value).filter(([, id]) => id !== bindingId));
   if (detail.value?.bindingId === bindingId) detail.value = null;
@@ -162,7 +161,7 @@ function openDetail(bindingId: string, tab: DetailTab) {
 
 export function useSyncStore() {
   return {
-    bindings, list, loaded, notReady, loadError, workspaceDirectory, projectDirectories, detail, settingsId, pendingConnectHostId, hooks, lastHandoff, buildProgress, hiddenIncoming, hiddenPush, worktreePick,
+    bindings, list, loaded, notReady, loadError, workspaceDirectory, projectDirectories, detail, settingsId, pendingConnectHostId, hooks, lastHandoff, buildProgress, hiddenCommits, worktreePick,
     terminalRequest, toolProject, toolArchived, archiveRequest, worktreeProjects, linkSessions,
     setRecord, apply, remove, load, handleEvent, forHost, forProject, projectFor, pickForHost, pinnedFor, shownForHost, pin, openDetail, boundAt,
     openSettings: (bindingId: string) => { settingsId.value = bindingId; },

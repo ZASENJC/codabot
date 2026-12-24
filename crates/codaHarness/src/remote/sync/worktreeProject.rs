@@ -1,27 +1,25 @@
 //! 工作树工程（设计 §3.4、`H-D22`）：一个工作树 = 一个本机文件夹 = 一个 Harness 工程 = 一条同步绑定。
 //! 新建：远端在主工作树旁的 `<目录名>.worktrees/<名称>/` 执行 `git worktree add`（或打开已有的远端工作树），
-//! 本机从主克隆检出同一提交到同名目录，再建立以远端为准的同步绑定（内容相同的文件按摘要跳过，不传输）。
-//! 归档：停止同步并删除本机工作树（会话并入主工程，没同步到远端的本机文件移入归档目录），两端归档时远端工作树一并删除。
+//! 本机从主克隆检出同一提交到同名目录，再建立同步绑定。
+//! 归档：停止同步并删除本机工作树（会话并入主工程，没有提交的本机文件（如被忽略的配置）移入归档目录），两端归档时远端工作树一并删除。
 //! 两种归档都保留两端的分支与提交。
 
 use super::super::api::Event;
 use super::super::remoteShell::shellQuote;
 use super::super::syncApi::*;
 use super::super::{RemoteError, RemoteHub};
-use super::cycle::{CycleOptions, runCycle};
-use super::db::FileRow;
 use super::gitLocal;
 use super::history::fetchRemoteRef;
-use super::localScan::entryOf;
 use super::model::nowMs;
-use super::preflight::remoteDirtyPaths;
+use super::gitSides::remoteSide;
+use super::rules::RuleSet;
 use super::remoteScan::runSh;
 use super::runtime::Runtime;
 use super::worktree::{self, RemoteWorktree};
 use coda_core::lease::Leases;
 use coda_core::path::isSymlinkMeta;
 use coda_core::storage::{LockKind, PathKey, ScopedFiles, WriteGuard, WriteQueue};
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -93,21 +91,15 @@ fn pathText(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-struct LocalMain {
-    main: PathBuf,
-    git: bool,
-}
-
-/// 本机一侧的主工作树：工作树工程沿用来历里记的；否则本机工程须是 git 仓库的根目录（或根本不是 git 仓库，按普通目录处理）。
-fn localMain(b: &SyncBinding) -> Result<LocalMain, RemoteError> {
-    if let Some(origin) = &b.worktreeOf {
-        return Ok(LocalMain { main: PathBuf::from(&origin.localMain), git: origin.localGit });
+/// 本机一侧的主工作树：工作树工程沿用来历里记的；否则本机工程须是 git 仓库的根目录。
+fn localMain(b: &SyncBinding) -> Result<PathBuf, RemoteError> {
+    if let Some(origin) = b.worktreeOf.as_ref().filter(|o| o.localGit) {
+        return Ok(PathBuf::from(&origin.localMain));
     }
     let root = PathBuf::from(&b.localDirectory);
     match gitLocal::worktreeRoot(&root) {
-        Some(true) => gitLocal::mainWorktree(&root).map(|main| LocalMain { main, git: true }).ok_or_else(|| RemoteError::conflict("LOCAL_NOT_SUPPORTED", "本机仓库是裸仓库，无法在旁边放工作树")),
-        Some(false) => Err(RemoteError::conflict("LOCAL_NOT_SUPPORTED", "本机同步目录是 git 仓库里的子目录，无法在它旁边放工作树；请从同步仓库根目录的工程新建")),
-        None => Ok(LocalMain { main: root, git: false }),
+        Some(true) => gitLocal::mainWorktree(&root).ok_or_else(|| RemoteError::conflict("LOCAL_NOT_SUPPORTED", "本机仓库是裸仓库，无法在旁边放工作树")),
+        _ => Err(RemoteError::conflict("LOCAL_NOT_SUPPORTED", "本机同步目录不是 git 仓库的根目录，无法在它旁边放工作树")),
     }
 }
 
@@ -197,7 +189,7 @@ pub(crate) async fn create(hub: &Arc<RemoteHub>, src: &Arc<Runtime>, request: Sy
     }
     let b = src.binding();
     let local = localMain(&b)?;
-    let localParent = localSibling(&local.main).ok_or_else(|| bad("本机主工作树路径无效"))?;
+    let localParent = localSibling(&local).ok_or_else(|| bad("本机主工作树路径无效"))?;
     worktree::refresh(hub, src).await?;
     let (list, current): (Vec<RemoteWorktree>, Option<RemoteWorktree>) = {
         let st = src.st.lock();
@@ -249,23 +241,20 @@ pub(crate) async fn create(hub: &Arc<RemoteHub>, src: &Arc<Runtime>, request: Sy
     if localTarget.exists() {
         return Err(partial(&remotePath, format!("本机目录 {} 已存在", pathText(&localTarget))));
     }
-    let git = if local.git {
-        let (m, c) = (local.main.clone(), created.commit.clone());
+    let git = {
+        let (m, c) = (local.clone(), created.commit.clone());
         let present = tokio::task::spawn_blocking(move || gitLocal::hasCommit(&m, &c)).await.unwrap_or(false);
         if !present {
             let refName = branch.as_ref().map_or("HEAD".to_owned(), |br| format!("refs/heads/{br}"));
-            fetchRemoteRef(hub, &b.hostId, &remotePath, &local.main, &refName, branch.as_deref(), &src.dir.join("worktree.bundle")).await.map_err(|e| partial(&remotePath, format!("本机取入提交失败（{}）", e.message)))?;
+            fetchRemoteRef(hub, &b.hostId, &remotePath, &local, &refName, branch.as_deref(), &src.dir.join("worktree.bundle")).await.map_err(|e| partial(&remotePath, format!("本机取入提交失败（{}）", e.message)))?;
         }
         std::fs::create_dir_all(&localParent).map_err(|_| partial(&remotePath, "本机无法创建工作树目录"))?;
         let head = GitHead { commit: created.commit.clone(), branch: branch.clone() };
-        let (m, t) = (local.main.clone(), localTarget.clone());
+        let (m, t) = (local.clone(), localTarget.clone());
         tokio::task::spawn_blocking(move || gitLocal::addWorktree(&m, &t, &head)).await.map_err(|_| partial(&remotePath, "本机 git worktree add 异常"))?.map_err(|e| partial(&remotePath, e))?
-    } else {
-        std::fs::create_dir_all(&localTarget).map_err(|_| partial(&remotePath, "本机无法创建工作树目录"))?;
-        SyncGitFollow { outcome: SyncGitFollowOutcome::Skipped, branch: None, message: "本机工程不是 git 仓库：新工程是普通目录，文件由同步落下".to_owned() }
     };
 
-    let origin = SyncWorktreeOrigin { localMain: pathText(&local.main), remoteMain: main.path.clone(), name, localGit: local.git };
+    let origin = SyncWorktreeOrigin { localMain: pathText(&local), remoteMain: main.path.clone(), name, localGit: true };
     let input = SyncBindingInput {
         hostId: b.hostId.clone(),
         remotePath: remotePath.clone(),
@@ -273,16 +262,14 @@ pub(crate) async fn create(hub: &Arc<RemoteHub>, src: &Arc<Runtime>, request: Sy
         landing: SyncLanding::Current,
         filter: b.filter.clone(),
         limits: Some(b.limits.clone()),
-        // 本机是刚检出的同一提交：以远端为准补齐远端未提交的改动，内容相同的文件只比摘要不传输
-        initial: Some(SyncInitial::Remote),
         buildPresets: b.buildPresets.clone(),
     };
     let status = match hub.createBindingWith(input, Some(origin)).await {
         Ok(status) => status,
         Err(error) => {
             // 刚建的本机工作树里还没有任何人的改动，撤掉它
-            let (m, t, isGit) = (local.main.clone(), localTarget.clone(), local.git);
-            let _ = tokio::task::spawn_blocking(move || if isGit { gitLocal::removeWorktree(&m, &t) } else { std::fs::remove_dir(&t).is_ok() }).await;
+            let (m, t) = (local.clone(), localTarget.clone());
+            let _ = tokio::task::spawn_blocking(move || gitLocal::removeWorktree(&m, &t)).await;
             return Err(partial(&remotePath, format!("建立同步失败：{}", error.message)));
         }
     };
@@ -293,36 +280,14 @@ pub(crate) async fn create(hub: &Arc<RemoteHub>, src: &Arc<Runtime>, request: Sy
 
 // ---------------------------------------------------------------- 归档
 
-fn archiveBlocked(counts: &SyncCounts) -> Option<String> {
-    let mut parts = Vec::new();
-    if counts.pendingPush > 0 {
-        parts.push(format!("{} 个本机改动未推回远端", counts.pendingPush));
-    }
-    if counts.conflicts > 0 {
-        parts.push(format!("{} 个冲突未解决", counts.conflicts));
-    }
-    if counts.pendingReview > 0 {
-        parts.push(format!("{} 个待审改动", counts.pendingReview));
-    }
-    (!parts.is_empty()).then(|| format!("还有{}，请先处理再归档", parts.join("、")))
-}
-
-/// 归档时要保留的本机文件：没有同步到远端（被忽略、被排除，或最近一次同步后又改过）且不在构建缓存目录里的。
+/// 归档时要保留的本机文件：没有提交（如被忽略的配置）且不在构建缓存目录里的。
 struct Keep {
     files: Vec<String>,
     bytes: u64,
     nested: Option<String>,
 }
 
-fn synced(row: Option<&FileRow>, meta: &std::fs::Metadata, abs: &Path, rel: &str) -> bool {
-    let Some(row) = row else { return false };
-    if row.baseSha.is_none() || row.pushState != "none" || row.conflictState != "none" {
-        return false;
-    }
-    entryOf(meta, abs, rel).is_ok_and(|e| row.localSize == Some(e.size as i64) && row.localMtime == Some(e.mtimeMs))
-}
-
-fn collectKeep(root: &Path, rows: &HashMap<String, FileRow>) -> io::Result<Keep> {
+fn collectKeep(root: &Path, committed: &HashSet<String>) -> io::Result<Keep> {
     let mut keep = Keep { files: Vec::new(), bytes: 0, nested: None };
     let mut stack = vec![(root.to_path_buf(), String::new())];
     while let Some((dir, prefix)) = stack.pop() {
@@ -348,7 +313,7 @@ fn collectKeep(root: &Path, rows: &HashMap<String, FileRow>) -> io::Result<Keep>
                 stack.push((entry.path(), rel));
                 continue;
             }
-            if name.starts_with(".codaSync-") || synced(rows.get(&rel), &meta, &entry.path(), &rel) {
+            if name.starts_with(".codaSync-") || committed.contains(&rel) {
                 continue;
             }
             keep.bytes += meta.len();
@@ -686,7 +651,7 @@ pub(crate) async fn archive(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, request: Sy
         return Err(RemoteError::conflict("NOT_WORKTREE_PROJECT", "本机目录与工作树工程的记录不符，不能自动归档"));
     }
     if hub.connections.epoch(&b.hostId).is_none() {
-        return Err(RemoteError::conflict("NOT_CONNECTED", "主机尚未连接：归档前要确认本机改动都已同步到远端"));
+        return Err(RemoteError::conflict("NOT_CONNECTED", "主机尚未连接：归档前要核对远端工作树"));
     }
     let alive = worktree::refresh(hub, rt).await?;
     let entry = {
@@ -700,22 +665,32 @@ pub(crate) async fn archive(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, request: Sy
         return Err(RemoteError::conflict("WORKTREE_LOCKED", "远端工作树已被锁定（git worktree lock），请先解锁"));
     }
 
-    let op = rt.op.lock().await;
-    {
-        if alive && !rt.isPaused() {
-            rt.dirty.lock().fullLocal = true;
-            runCycle(hub, rt, CycleOptions::default()).await?;
-        }
-        if let Some(pause) = rt.st.lock().pause.as_ref().filter(|p| p.kind != SyncPauseKind::Head) {
-            return Err(RemoteError::conflict("SYNC_PAUSED", format!("同步暂停中（{}），请先处理再归档", pause.message)));
-        }
-        if let Some(message) = archiveBlocked(&rt.snapshot().counts) {
-            return Err(RemoteError::conflict("ARCHIVE_BLOCKED", message));
-        }
+    if hub.link.find(&rt.id).is_some() {
+        return Err(RemoteError::conflict("LINK_ACTIVE", "联调进行中，请先停止联调再归档"));
     }
+    let op = rt.op.lock().await;
+    if rt.isPaused() {
+        return Err(super::handoff::syncPaused());
+    }
+    let reviews = rt.snapshot().counts.pendingReview;
+    if reviews > 0 {
+        return Err(RemoteError::conflict("ARCHIVE_BLOCKED", format!("还有 {reviews} 个待审改动，请先处理再归档")));
+    }
+    let rules = || RuleSet::new(&b.filter, Vec::new(), None);
+    let committed = if origin.localGit {
+        let (root, rules) = (local.clone(), rules());
+        let (committed, changed) = tokio::task::spawn_blocking(move || super::gitSync::committedFiles(&root, &rules)).await.map_err(|_| RemoteError::new(500, None, "本机 git 任务异常"))?.map_err(|m| RemoteError::conflict("ARCHIVE_BLOCKED", m))?;
+        if !changed.is_empty() {
+            return Err(RemoteError::conflict("ARCHIVE_BLOCKED", format!("本机工作树还有 {} 处未提交的改动（{}），请先提交或还原再归档", changed.len(), changed.iter().take(5).cloned().collect::<Vec<_>>().join("、"))));
+        }
+        committed
+    } else {
+        HashSet::new()
+    };
     let both = request.scope == SyncArchiveScope::Both && alive;
     if both && !request.stashRemote {
-        let dirty = remoteDirtyPaths(hub, &b.hostId, &b.remotePath).await;
+        let side = remoteSide(hub, &b, &rules()).await?.map_err(|m| RemoteError::conflict("ARCHIVE_BLOCKED", m))?;
+        let dirty: Vec<String> = side.changed.into_iter().collect();
         if !dirty.is_empty() {
             let samples = dirty.iter().take(5).cloned().collect::<Vec<_>>().join("、");
             let more = if dirty.len() > 5 { format!(" 等 {} 个", dirty.len()) } else { String::new() };
@@ -726,13 +701,12 @@ pub(crate) async fn archive(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, request: Sy
     hub.lockBinding(rt)?;
     let mainAgent = main.join(".agent");
     let archiveDir = mainAgent.join("archive").join("worktrees").join(format!("{}-{}", origin.name, stamp(nowMs())));
-    let rows = rt.db.all()?;
     let (scanRoot, scanMain, scanArchive) = (local.clone(), main.clone(), archiveDir.clone());
-    let (keep, rows, sourceGuard, targets) = tokio::task::spawn_blocking(move || -> io::Result<_> {
+    let (keep, committed, sourceGuard, targets) = tokio::task::spawn_blocking(move || -> io::Result<_> {
         let source = lockSource(&scanRoot)?;
-        let keep = collectKeep(&scanRoot, &rows)?;
+        let keep = collectKeep(&scanRoot, &committed)?;
         let targets = lockMerge(&scanRoot, &scanMain, &scanArchive)?;
-        Ok((keep, rows, source, targets))
+        Ok((keep, committed, source, targets))
     })
     .await
     .map_err(|_| RemoteError::new(500, None, "扫描本机文件异常"))?
@@ -742,10 +716,10 @@ pub(crate) async fn archive(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, request: Sy
     }
     if keep.bytes > keepMaxBytes || keep.files.len() > keepMaxFiles {
         let samples = keep.files.iter().take(5).cloned().collect::<Vec<_>>().join("、");
-        return Err(RemoteError::conflict("ARCHIVE_TOO_LARGE", format!("本机有 {} 个没同步到远端的文件（共 {} MiB，如 {samples}），超过归档保留上限：请先清理或移走再归档", keep.files.len(), keep.bytes >> 20)));
+        return Err(RemoteError::conflict("ARCHIVE_TOO_LARGE", format!("本机有 {} 个没有提交的文件（共 {} MiB，如 {samples}），超过归档保留上限：请先清理或移走再归档", keep.files.len(), keep.bytes >> 20)));
     }
 
-    // 先停同步，再动本机文件：否则搬走的文件会被当成本机删除推到远端
+    // 先停同步，再动本机文件
     rt.abortTasks();
     hub.deleteBindingLocal(rt)?;
     let binding = Arc::new(rt.lock.lock().take().ok_or_else(|| RemoteError::conflict("ARCHIVE_BUSY", "同步绑定锁已释放，未移动本机文件"))?);
@@ -780,7 +754,7 @@ pub(crate) async fn archive(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, request: Sy
     let removed = tokio::task::spawn_blocking(move || -> io::Result<bool> {
         let _binding = binding;
         let (_sourceGuard, lease) = lockSource(&target)?;
-        let remaining = collectKeep(&target, &rows)?;
+        let remaining = collectKeep(&target, &committed)?;
         if remaining.nested.is_some() || !remaining.files.is_empty() || archiveMeta(&target.join(".agent"))?.is_some() {
             return Err(io::Error::other("归档期间又有本机改动"));
         }

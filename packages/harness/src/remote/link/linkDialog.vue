@@ -10,8 +10,17 @@
         {{ binding.binding.localDirectory }} ↔ {{ binding.hostAlias }}:{{ binding.binding.remotePath }}
       </p>
       <p v-if="!active" class="hint">
-        开启后，这台主机上的进程可以用 <code>coda-local</code> 读本机同步工作区里的文件、按下面选的方式在本机跑命令，并向联调会话提问。
+        开启后，选中的终端可以用 <code>coda-local</code> 读本机工作区里的文件、按下面选的方式在本机跑命令，并向联调会话提问；远端改动不用提交，跑命令前会直接同步到本机。两边没有按 Git 对齐时会先问你要不要继续。
       </p>
+
+      <div class="block">
+        <span class="blockTitle">开启联调的终端</span>
+        <checkBox v-for="item in terminalOptions" :key="item.key" :modelValue="picked.includes(item.key)" class="checkRow" @update:modelValue="(value: boolean) => pick(item.key, value)">
+          {{ item.label }}<span v-if="item.hint" class="hint termHint">{{ item.hint }}</span>
+        </checkBox>
+        <p v-if="!terminalOptions.length" class="hint">这台主机上还没有打开的终端，请先打开一个。</p>
+        <p v-else class="hint">其他终端和进程不能使用联调。</p>
+      </div>
 
       <div class="block">
         <span class="blockTitle">联调会话</span>
@@ -42,7 +51,7 @@
         </template>
       </div>
 
-      <checkBox v-model="takeover" class="checkRow">联调期间主会话可持续接管这台主机上 Coda 打开的终端</checkBox>
+      <checkBox v-model="takeover" class="checkRow">联调期间主会话可持续接管上面选中的终端</checkBox>
       <p class="hint indent">第一次接管仍会请你确认，之后直到联调结束都不再逐次确认。</p>
 
       <div class="block">
@@ -65,20 +74,22 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
-import type { HarnessLinkCommandMode, HarnessLinkSettings } from "@coda/contracts/harnessRemote";
+import { computed, h, ref, watch } from "vue";
+import type { HarnessLinkCommandMode, HarnessLinkSettings, HarnessRemoteTerminal } from "@coda/contracts/harnessRemote";
 import { useHost } from "../../host";
 import { errorCode, errorMessage } from "../remoteApi";
+import { useRemoteSession } from "../remoteSession";
 import { pathWithin } from "../sync/syncFormat";
 import { useSyncStore } from "../sync/syncStore";
 import { enableLink, linkConfig, updateLink } from "./linkApi";
 import { rememberMode, rememberedMode } from "./linkMode";
 import { useLinkStore } from "./linkStore";
 
-// 开启远程联调与联调设置（设计 harnessRemoteLinkDesign §3、§16）：联调会话、本机命令授权模式、持续接管、追加排除与风险确认。
-const { toast, components: { modalDialog, actionButton, checkBox } } = useHost();
+// 开启远程联调与联调设置（设计 harnessRemoteLinkDesign §3、§16）：开启联调的终端、联调会话、本机命令授权模式、持续接管、追加排除与风险确认。
+const { toast, confirmDialog, components: { modalDialog, actionButton, checkBox } } = useHost();
 const store = useLinkStore();
 const syncStore = useSyncStore();
+const session = useRemoteSession();
 
 const binding = computed(() => (store.dialogId.value ? syncStore.bindings.value[store.dialogId.value] : undefined));
 const link = computed(() => (store.dialogId.value ? store.links.value[store.dialogId.value] : undefined));
@@ -87,8 +98,21 @@ const active = computed(() => Boolean(link.value?.active));
 type SessionChoice = "keep" | "current" | "none";
 const sessionChoice = ref<SessionChoice>("current");
 const takeover = ref(false);
+const picked = ref<string[]>([]);
 const excludeText = ref("");
 const riskAccepted = ref(false);
+// 终端标识与宿主一致：tmux 终端用会话名（重新接入后终端编号会变），普通终端用编号。
+const terminalKey = (item: HarnessRemoteTerminal) => (item.persistence === "tmux" && item.sessionName ? `tmux:${item.sessionName}` : item.terminalId);
+const terminalOptions = computed(() => session.terminals.value
+  .filter(item => item.hostId === binding.value?.binding.hostId && item.status !== "ended")
+  .map(item => ({ key: terminalKey(item), id: item.terminalId, label: item.title || "终端", hint: item.workDir ?? item.cwd ?? "" })));
+// 已关闭的终端不再算选中
+const pickedLive = computed(() => picked.value.filter(key => terminalOptions.value.some(item => item.key === key)));
+
+function pick(key: string, value: boolean) {
+  picked.value = value ? [...picked.value, key] : picked.value.filter(item => item !== key);
+}
+
 type FullDuration = "60" | "240" | "end";
 const commandMode = ref<HarnessLinkCommandMode>("ask");
 const fullDuration = ref<FullDuration>("240");
@@ -143,6 +167,8 @@ watch(() => store.dialogId.value, id => {
   current.value = store.hooks.currentSession?.() ?? null;
   const settings = store.links.value[id]?.active ? store.links.value[id]!.settings : undefined;
   takeover.value = settings?.takeover ?? false;
+  const active = terminalOptions.value.find(item => item.id === session.activeTerminalId.value);
+  picked.value = settings ? [...settings.terminals] : active ? [active.key] : [];
   excludeText.value = (settings?.excludes ?? []).join("\n");
   riskAccepted.value = false;
   fullRiskAccepted.value = false;
@@ -168,10 +194,10 @@ const modeProblem = computed(() => {
   if (commandMode.value === "full" && !wasFull.value && !fullRiskAccepted.value) return "选完全访问需要先勾选它的风险确认";
   return "";
 });
-const canSave = computed(() => Boolean(binding.value) && !saving.value && !excludeProblem.value && !modeProblem.value && (active.value || riskAccepted.value));
+const canSave = computed(() => Boolean(binding.value) && !saving.value && !excludeProblem.value && !modeProblem.value && pickedLive.value.length > 0 && (active.value || riskAccepted.value));
 
 function settings(): HarnessLinkSettings {
-  const base: HarnessLinkSettings = { takeover: takeover.value, excludes: excludes.value, commandMode: commandMode.value };
+  const base: HarnessLinkSettings = { terminals: pickedLive.value, takeover: takeover.value, excludes: excludes.value, commandMode: commandMode.value };
   if (commandMode.value === "full" && fullDuration.value !== "end") base.fullAccessMinutes = Number(fullDuration.value);
   if (sessionChoice.value === "keep" && existing.value) {
     return { ...base, sessionDirectory: existing.value.sessionDirectory, sessionFile: existing.value.sessionFile, sessionTitle: existing.value.sessionTitle };
@@ -186,6 +212,21 @@ function close() {
   store.dialogId.value = "";
 }
 
+/** 开启联调；两边没有按 Git 对齐时列出差异，由主人选择先不开还是仍然开启（选了先不开返回 null）。 */
+async function enableOrAsk(id: string) {
+  const request = { settings: settings(), riskAccepted: riskAccepted.value };
+  try {
+    return await enableLink(id, request);
+  } catch (failure) {
+    if (errorCode(failure) !== "LINK_NOT_ALIGNED") throw failure;
+    const text = `${errorMessage(failure, "两边没有按 Git 对齐")}\n\n仍然开启的话，跑命令前会用远端的文件更新本机：\n· 本机已提交、但与远端不同的文件会换成远端的内容（可从 Git 找回，旧版本也在回收站）\n· 本机未提交、远端也不同的文件算冲突，处理前命令不会执行\n· 只在本机的文件不受影响`;
+    const confirmed = await confirmDialog
+      .confirm(h("div", { style: "white-space: pre-wrap; overflow-wrap: anywhere" }, text), "两边没有按 Git 对齐", { type: "warning", confirmButtonText: "仍然开启", cancelButtonText: "先不开启", closeOnClickModal: false })
+      .catch(() => null);
+    return confirmed ? await enableLink(id, { ...request, allowUnaligned: true }) : null;
+  }
+}
+
 async function save() {
   const id = store.dialogId.value;
   if (!id || !canSave.value) return;
@@ -195,7 +236,8 @@ async function save() {
   // 写回状态后 `active` 就变了：提示按保存前是否已开启来定
   const wasActive = active.value;
   try {
-    const status = wasActive ? await updateLink(id, settings()) : await enableLink(id, { settings: settings(), riskAccepted: riskAccepted.value });
+    const status = wasActive ? await updateLink(id, settings()) : await enableOrAsk(id);
+    if (!status) return;
     store.links.value = { ...store.links.value, [id]: status };
     rememberMode(id, commandMode.value);
     toast.success(wasActive ? "联调设置已保存" : "远程联调已开启");
@@ -242,6 +284,7 @@ async function save() {
 .radioRow.inline { align-items: center; }
 .durationRow { display: flex; flex-wrap: wrap; align-items: center; gap: var(--uiSpace12); padding-left: var(--uiSpace20, 20px); }
 .linkForm .checkRow { color: var(--uiTextSecondary); font-size: var(--uiFontBodySm); }
+.termHint { margin-left: var(--uiSpace6); font-family: var(--uiFontMono); }
 .linkForm .risk { color: var(--uiTextPrimary); }
 .fieldArea {
   @include fieldInput;
@@ -250,5 +293,5 @@ async function save() {
   font-family: var(--uiFontMono);
   resize: vertical;
 }
-.notice { @include noticeBox("Danger"); margin: 0; }
+.notice { @include noticeBox("Danger"); margin: 0; white-space: pre-line; }
 </style>

@@ -1,7 +1,7 @@
-//! 三方对账（设计 §6.5 第 4 步）：把「远端当前状态、本机当前状态、上次一致的基准」归类为拉取、待推回、冲突等动作。
-//! H2a 为单向镜像：远端改动直接拉取，本机改动只进入「待推回」，双边都改按 §6.6 进入冲突。
+//! 三方对账（设计 §6.5 第 4 步）：把「远端当前状态、本机当前状态、上次一致的基准」归类为拉取、只有本机改了、冲突等动作。
+//! 只供联调的直接同步使用：远端改动拉取到本机，本机改动从不推送，双边都改按 §6.6 进入冲突。
 
-use super::super::syncApi::{SyncChangeKind, SyncConflictReason, SyncSide};
+use super::super::syncApi::{SyncChangeKind, SyncConflictReason};
 use super::db::FileRow;
 use super::localScan::{hashEntry, statLocal};
 use super::model::{Entry, EntryKind};
@@ -45,8 +45,8 @@ pub(crate) enum Decision {
     PullDelete(FileRow),
     /// 两端都改动：需要远端摘要才能判定。
     Both { rel: String, remote: Entry, local: Entry, row: Option<FileRow> },
-    /// 待推回；`remoteBaseline` 为 `Some` 表示「以本机为准」对齐时写入/清空远端基线，常规本机改动传 `None`。
-    Push { rel: String, kind: SyncChangeKind, local: Option<Entry>, remoteBaseline: Option<Option<Entry>>, row: Option<FileRow> },
+    /// 只有本机改了：记下来，不推送。
+    Push { rel: String, kind: SyncChangeKind, local: Option<Entry>, row: Option<FileRow> },
     Conflict { rel: String, reason: SyncConflictReason, row: Option<FileRow>, local: Option<Entry>, remote: Option<Entry> },
 }
 
@@ -57,7 +57,6 @@ pub(crate) struct Inputs<'a> {
     pub rows: &'a HashMap<String, FileRow>,
     pub localRules: &'a RuleSet,
     pub remoteRules: &'a RuleSet,
-    pub prefer: Option<SyncSide>,
     /// 嵌套的工作树与仓库（相对路径）：两端都不同步其中的内容。
     pub nested: &'a [String],
 }
@@ -124,7 +123,7 @@ pub(crate) fn decide(inputs: &Inputs<'_>, rel: &str) -> Decision {
         return Decision::Nothing;
     }
     let (lDiff, lHashed) = localDiff(inputs.root, rel, &local, row.as_ref());
-    route(inputs, rel, row, remote, local, rChanged, lDiff, lHashed)
+    route(rel, row, remote, local, rChanged, lDiff, lHashed)
 }
 
 /// 本机相对基准是否有改动；第二项为已知的本机摘要（只在为得出结论而算过时给出）。
@@ -144,48 +143,15 @@ fn localDiff(root: &Path, rel: &str, local: &Option<Entry>, row: Option<&FileRow
 }
 
 #[allow(clippy::too_many_arguments)]
-fn route(inputs: &Inputs<'_>, rel: &str, row: Option<FileRow>, remote: Option<Entry>, local: Option<Entry>, rChanged: bool, lDiff: bool, lHashed: Option<String>) -> Decision {
+fn route(rel: &str, row: Option<FileRow>, remote: Option<Entry>, local: Option<Entry>, rChanged: bool, lDiff: bool, lHashed: Option<String>) -> Decision {
     let rel = rel.to_owned();
-    let prefer = inputs.prefer;
-    if prefer == Some(SyncSide::Remote)
-        && (rChanged || (lDiff && inputs.remote.isFull()))
-        && let Some(e) = remote.clone()
-    {
-        // 首次对齐（还没有记录）时两端大小相同的文件先比摘要：相同的只记基准、不传输，不同的再强制拉取（见 `resolveBoths`）
-        if row.is_none()
-            && e.kind == EntryKind::File
-            && let Some(l) = local.clone().filter(|l| l.kind == EntryKind::File && l.size == e.size)
-        {
-            return Decision::Both { rel, remote: e, local: l, row };
-        }
-        return Decision::Pull(PullItem { rel, entry: e, row, force: true });
-    }
-    if prefer == Some(SyncSide::Local) && rChanged {
-        match (local.clone(), remote.clone()) {
-            (None, None) => return if row.is_some() { Decision::Forget } else { Decision::Nothing },
-            (Some(l), Some(r)) => {
-                // 两端都有且类型与大小/目标一致时先比摘要：内容相同直接收敛不产生冲突，不同则以本机版本覆盖远端并记录本轮远端基线
-                if l.kind == r.kind && ((l.kind == EntryKind::File && l.size == r.size) || (l.kind == EntryKind::Link && l.linkTarget == r.linkTarget)) {
-                    return Decision::Both { rel, remote: r, local: l, row };
-                }
-                return Decision::Push { rel, kind: SyncChangeKind::Modified, local: Some(l), remoteBaseline: Some(Some(r)), row };
-            }
-            (None, Some(r)) if row.is_some() => {
-                return Decision::Push { rel, kind: SyncChangeKind::Deleted, local: None, remoteBaseline: Some(Some(r)), row };
-            }
-            (Some(l), None) => {
-                return Decision::Push { rel, kind: SyncChangeKind::Added, local: Some(l), remoteBaseline: Some(None), row };
-            }
-            (None, Some(_)) => {}
-        }
-    }
-    // 本机新建、还没推到远端就又删掉：两端都没有，直接忘掉，不留一条空的「删除」待推回（否则会挡住交接与切换工作树）
+    // 本机新建后又删掉、远端从未有过：直接忘掉
     if local.is_none() && remote.is_none() && row.as_ref().is_some_and(|r| r.baseSha.is_none() && r.remoteMtime.is_none()) {
         return Decision::Forget;
     }
     match (rChanged, lDiff) {
         (false, false) => touch(row, &local, lHashed),
-        (false, true) => Decision::Push { rel, kind: pushKind(local.as_ref(), row.as_ref()), local, remoteBaseline: None, row },
+        (false, true) => Decision::Push { rel, kind: pushKind(local.as_ref(), row.as_ref()), local, row },
         (true, false) => match remote {
             Some(entry) => Decision::Pull(PullItem { rel, entry, row, force: false }),
             None => row.map_or(Decision::Nothing, Decision::PullDelete),

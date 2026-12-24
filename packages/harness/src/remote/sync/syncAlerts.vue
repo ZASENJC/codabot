@@ -23,17 +23,6 @@
       </template>
     </alertBlock>
 
-    <alertBlock
-      v-else-if="status.pause?.kind === 'head'"
-      tone="warn"
-      :icon="IconGitBranch"
-      :title="headText"
-      tip="分支切换或历史改写会让两端内容大幅变化，先选以哪一端为准：以远端为准会立即把远端内容同步到本机（本机被覆盖的版本进回收站）；以本机为准会把本机的差异列入待推回，不改动远端"
-      urgent>
-      <button type="button" class="chip primary" :disabled="Boolean(busy)" @click="resolve('preferRemote')">{{ busy === "preferRemote" ? "同步中…" : "以远端为准同步" }}</button>
-      <button type="button" class="chip" :disabled="Boolean(busy)" @click="resolve('preferLocal')">以本机为准</button>
-    </alertBlock>
-
     <alertBlock v-else-if="status.pause && status.pause.kind !== 'user'" tone="warn" :icon="IconPlayerPause" title="同步已暂停" :meta="status.pause.message">
       <button v-if="status.pause.kind === 'attention'" type="button" class="chip" @click="store.openDetail(id, status.counts.conflicts ? 'conflict' : 'review')">查看</button>
     </alertBlock>
@@ -47,15 +36,17 @@
       :closeLabel="build.phase === 'done' || build.phase === 'failed' ? '关闭' : ''"
       @close="store.setRecord(store.buildProgress, id, undefined)" />
 
+    <!-- 提交已传到、但接收一端的工作区没更新：说明原因，需要确认的给出继续的办法 -->
     <alertBlock
       v-if="handoffResult"
-      :tone="handoffResult.conflicts.length ? 'warn' : 'info'"
+      tone="warn"
       :icon="IconArrowsExchange"
-      :title="handoffTitle"
-      :meta="`推送 ${handoffResult.pushed} · 拉取 ${handoffResult.pulled} · ${formatDuration(handoffResult.durationMs)}`"
+      title="工作区没有更新"
+      :meta="handoffResult.message"
+      :tip="handoffResult.message"
       closeLabel="关闭"
       @close="store.setRecord(store.lastHandoff, id, undefined)">
-      <button v-if="handoffResult.conflicts.length" type="button" class="chip primary" @click="store.openDetail(id, 'conflict')">处理冲突</button>
+      <button v-if="handoffResult.needs" type="button" class="chip primary" :disabled="Boolean(busy)" @click="syncIn(handoffResult.needs)">{{ allowTexts[handoffResult.needs] }}</button>
     </alertBlock>
 
     <!-- 正在看的终端不在当前工程同步的工作树里：说清两边各在哪，给出跟过去的办法。文案写工程名，不用「本工程」「左侧」 -->
@@ -89,48 +80,38 @@
       <button v-else type="button" class="chip primary" @click="store.pickWorktree(id)">选择…</button>
     </alertBlock>
 
-    <!-- 两端改动只检测、不自动同步：远端有改动或新提交时提示，由主人点「同步到本机」 -->
+    <!-- 两端提交不同时提示，由主人点按钮同步 -->
     <alertBlock
-      v-if="showIncoming"
-      :icon="IconCloudDownload"
-      :title="incomingTitle"
-      :tip="incomingTip"
-      :meta="incomingMeta"
+      v-if="showCommits"
+      :icon="canPull ? IconCloudDownload : IconCloudUpload"
+      :title="commitsTitle"
+      :tip="commitsTip"
+      :meta="commitsMeta"
       closeLabel="暂不同步"
-      @close="store.setRecord(store.hiddenIncoming, id, incomingKey(status))">
-      <button type="button" class="chip primary" :disabled="Boolean(busy)" :title="syncInTip" @click="syncIn">{{ busy === "syncIn" || busy === "history" ? "同步中…" : "同步到本机" }}</button>
-    </alertBlock>
-
-    <alertBlock
-      v-if="showPush"
-      :icon="IconCloudUpload"
-      :title="`本机 ${status.counts.pendingPush} 处改动未推回`"
-      tip="本机改动不会自动推到远端。推回时先把远端改动同步到本机、检查冲突，再推回"
-      closeLabel="暂不推回"
-      @close="store.setRecord(store.hiddenPush, id, pushKey(status))">
-      <button type="button" class="chip" @click="store.openDetail(id, 'push')">查看</button>
-      <button type="button" class="chip primary" :disabled="Boolean(busy)" @click="pushOut">{{ busy === "push" ? "推回中…" : "推回远端" }}</button>
+      @close="store.setRecord(store.hiddenCommits, id, commitKey(status))">
+      <button v-if="canPull" type="button" class="chip primary" :disabled="Boolean(busy)" :title="pullTip" @click="syncIn()">{{ busy === "syncIn" ? "同步中…" : pullText }}</button>
+      <button v-if="canPush" type="button" class="chip" :class="{ primary: !canPull }" :disabled="Boolean(busy)" title="先列出要推送的提交，确认后才推" @click="pushOut">{{ busy === "push" ? "推送中…" : "推到远端…" }}</button>
     </alertBlock>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, h, ref } from "vue";
 import { IconAlertCircle, IconArrowsExchange, IconCloudDownload, IconCloudUpload, IconGitBranch, IconHammer, IconPlayerPause, IconTerminal2 } from "@tabler/icons-vue";
-import type { HarnessSyncBurst, HarnessSyncPauseAction, HarnessSyncStatus } from "@coda/contracts/harnessRemote";
+import type { HarnessSyncAllow, HarnessSyncBurst, HarnessSyncPauseAction, HarnessSyncStatus } from "@coda/contracts/harnessRemote";
 import { useHost } from "../../host";
 import alertBlock from "./alertBlock.vue";
-import { handoff, pullHistory, resolvePause } from "./syncApi";
+import { getOutgoing, handoff, resolvePause } from "./syncApi";
 import { useSyncAction } from "./syncActions";
 import { useRemoteSession } from "../remoteSession";
 import { useTerminalTrees } from "../terminalTree";
-import { baseName, formatBytes, formatDuration, incomingKey, pathWithin, pushKey, samePath, worktreeName } from "./syncFormat";
+import { baseName, commitKey, formatBytes, headText, headsKey, pathWithin, samePath, worktreeName } from "./syncFormat";
 import { useSyncStore } from "./syncStore";
 import { useWorktreeProject } from "./worktreeProject";
 import { useWorktreeSwitch } from "./worktreeSwitch";
 
 const props = defineProps<{ status: HarnessSyncStatus }>();
-const { toast } = useHost();
+const { toast, confirmDialog } = useHost();
 const store = useSyncStore();
 const { busy, run } = useSyncAction();
 const { busy: worktreeBusy, dismiss } = useWorktreeSwitch();
@@ -140,7 +121,10 @@ const trees = useTerminalTrees();
 
 const id = computed(() => props.status.binding.bindingId);
 const build = computed(() => store.buildProgress.value[id.value]);
-const handoffResult = computed(() => store.lastHandoff.value[id.value]);
+const handoffResult = computed(() => {
+  const last = store.lastHandoff.value[id.value];
+  return last?.key === headsKey(props.status) ? last : undefined;
+});
 const excluding = ref(false);
 const excludeRule = ref("");
 // 已在别的工程中打开的工作树不再提示
@@ -189,42 +173,38 @@ async function enterOwn() {
   if (own) await enter(own.binding.localDirectory, own.binding.hostId);
 }
 
-// 检测在跑时才提示待同步的改动：停止、暂停或未连接时不提示（停下来的原因由别的提示或状态条说明）
+// 检测在跑时才提示：停止、暂停或未连接时不提示（停下来的原因由别的提示或状态条说明）
 const watching = computed(() => !["paused", "offline", "initializing"].includes(props.status.state));
-const showIncoming = computed(() => watching.value
-  && Boolean(props.status.counts.incoming || props.status.newRemoteCommits)
-  && store.hiddenIncoming.value[id.value] !== incomingKey(props.status));
-const showPush = computed(() => watching.value && props.status.counts.pendingPush > 0 && store.hiddenPush.value[id.value] !== pushKey(props.status));
+const showCommits = computed(() => watching.value
+  && !["same", "unknown"].includes(props.status.git.relation)
+  && !handoffResult.value
+  && store.hiddenCommits.value[id.value] !== commitKey(props.status));
+const canPull = computed(() => props.status.git.relation !== "ahead");
+const canPush = computed(() => props.status.git.relation === "ahead");
 
-const incomingTitle = computed(() => {
-  const { counts, newRemoteCommits } = props.status;
-  const parts = [counts.incoming ? `${counts.incoming} 处改动` : "", newRemoteCommits ? `${newRemoteCommits} 个新提交` : ""].filter(Boolean);
-  return `远端有 ${parts.join("、")}`;
+const allowTexts: Record<HarnessSyncAllow, string> = { switchBranch: "切到远端的分支", useRemoteHistory: "改用远端历史" };
+const pullText = computed(() => ({ otherBranch: "切到远端的分支…", rewritten: "改用远端历史…", diverged: "取入远端提交" } as Partial<Record<string, string>>)[props.status.git.relation] ?? "同步到本机");
+const commitsTitle = computed(() => {
+  const { relation, ahead, behind } = props.status.git;
+  if (relation === "otherBranch") return "两端不在同一分支";
+  if (relation === "rewritten") return "远端改写过提交历史";
+  if (relation === "diverged") return `两端都有新提交（远端 ${behind}，本机 ${ahead}）`;
+  return relation === "ahead" ? `本机有 ${ahead} 个新提交` : `远端有 ${behind} 个新提交`;
 });
-// 第二行：远端在哪个提交上，改动按类别计数
-const incomingMeta = computed(() => {
-  const { incoming, remoteHead } = props.status;
-  const head = remoteHead ? `${remoteHead.branch ?? "分离 HEAD"}@${remoteHead.commit.slice(0, 7)}` : "";
-  const kinds = [[incoming.added, "新增"], [incoming.modified, "修改"], [incoming.deleted, "删除"], [incoming.both, "两端都改"]] as const;
-  return [head, ...kinds.filter(([count]) => count).map(([count, label]) => `${label} ${count}`)].filter(Boolean).join(" · ");
-});
-const incomingTip = computed(() => {
-  const { incoming, counts, newRemoteCommits } = props.status;
-  const lines = ["两端改动不会自动同步，点「同步到本机」才拉取。"];
-  if (counts.incoming) lines.push(`远端改动 ${counts.incoming} 处${incoming.bytes ? `（${formatBytes(incoming.bytes)}）` : ""}${incoming.both ? `，其中 ${incoming.both} 处本机也改过，同步时先自动合并，合并不了进冲突` : ""}`);
-  if (newRemoteCommits) lines.push(`远端有 ${newRemoteCommits} 个提交本机 git 还没跟上，同步后本机 git 一并跟到远端提交（工作区不动）`);
-  if (incoming.samples.length) lines.push("", ...incoming.samples.slice(0, 8));
-  if (counts.incoming > 8) lines.push("…");
+const commitsMeta = computed(() => `本机 ${headText(props.status.localHead)} · 远端 ${headText(props.status.remoteHead)}`);
+const commitsTip = computed(() => {
+  const { localChanges, remoteChanges } = props.status.git;
+  const lines = ["同步只传提交，由 Git 更新文件，不会自动进行。"];
+  if (remoteChanges) lines.push(`远端还有 ${remoteChanges} 处未提交的改动，不会传过来`);
+  if (localChanges) lines.push(`本机有 ${localChanges} 处未提交的改动，会保留；会被覆盖时不同步并列出文件`);
   return lines.join("\n");
 });
-const syncInTip = computed(() => (props.status.counts.incoming
-  ? "把远端改动同步到本机并核对两端一致；被覆盖的本机版本先进回收站，两端都改了的先自动合并，合并不了进冲突"
-  : "取入远端提交；本机落后时让本机 git 跟到远端提交（工作区不动）"));
+const pullTip = computed(() => (props.status.git.relation === "diverged" ? "只取入远端提交，不动本机工作区；之后由你在本机合并或变基" : "取入远端提交，由 Git 更新本机工作区"));
 
 const hasAny = computed(() => {
   const status = props.status;
   const pausedCard = status.pause && status.pause.kind !== "user";
-  return Boolean(away.value || status.state === "error" || status.error || pausedCard || newWorktrees.value.length || showIncoming.value || showPush.value || build.value || handoffResult.value);
+  return Boolean(away.value || status.state === "error" || status.error || pausedCard || newWorktrees.value.length || showCommits.value || build.value || handoffResult.value);
 });
 
 // 标题只写做了什么、多少个文件；大小、目录与示例放悬停提示
@@ -243,44 +223,41 @@ const burstTip = computed(() => {
 
 const buildTitles = { syncing: "构建前同步中", sending: "正在发送构建", done: "构建已发送", failed: "构建已停止" } as const;
 
-const handoffTitle = computed(() => {
-  const result = handoffResult.value;
-  if (!result) return "";
-  if (result.conflicts.length) return `${result.conflicts.length} 个冲突待处理`;
-  return result.verified ? "两端已核对一致" : "两端尚未核对一致";
-});
-
 function burstText(burst: HarnessSyncBurst) {
   const action = burst.kind === "add" ? "新增或变更" : "删除";
   return `远端 ${burst.dir ? `${burst.dir} ` : ""}${action} ${burst.files} 个文件（${formatBytes(burst.bytes)}）`;
 }
 
-const headText = computed(() => {
-  const head = props.status.pause?.head;
-  if (!head) return props.status.pause?.message ?? "";
-  const side = head.side === "remote" ? "远端" : "本机";
-  const target = head.to?.branch ?? head.to?.commit.slice(0, 7) ?? "新的提交";
-  return `${side}切换到 ${target}`;
-});
-
-/** 同步到本机：先把远端改动落到本机并核对一致，再让本机 git 跟上远端提交（有冲突时先不动 git，等冲突处理完）。 */
-async function syncIn() {
-  const files = props.status.counts.incoming;
-  if (files) {
-    const result = await run("syncIn", () => handoff(id.value, { to: "local" }), "同步到本机失败");
-    if (!result) return;
-    store.setRecord(store.lastHandoff, id.value, result);
-    if (result.conflicts.length) return;
+/** 同步到本机；切换分支、改用远端历史先确认。 */
+async function syncIn(allow?: HarnessSyncAllow) {
+  const { relation } = props.status.git;
+  const needed = allow ?? (relation === "otherBranch" ? "switchBranch" : relation === "rewritten" ? "useRemoteHistory" : undefined);
+  if (needed) {
+    const message = needed === "switchBranch"
+      ? `本机仓库会从 ${headText(props.status.localHead)} 切换到 ${headText(props.status.remoteHead)}。未提交的改动会保留；会被覆盖时不切换。`
+      : `本机分支会从 ${headText(props.status.localHead)} 改到远端的 ${headText(props.status.remoteHead)}。原来的提交只能从 git reflog 找回；未提交的改动会保留。`;
+    const confirmed = await confirmDialog.confirm(message, needed === "switchBranch" ? "切到远端的分支" : "改用远端历史", { confirmButtonText: allowTexts[needed], cancelButtonText: "取消" }).catch(() => null);
+    if (!confirmed) return;
   }
-  if (props.status.newRemoteCommits > 0) await pullCommits();
+  const result = await run("syncIn", () => handoff(id.value, { to: "local", allow: needed }), "同步到本机失败");
+  if (!result) return;
+  store.setRecord(store.lastHandoff, id.value, result.landed ? undefined : { ...result, key: headsKey(props.status) });
+  if (result.landed) toast.success(result.message);
 }
 
+/** 推到远端：先列出提交，确认后才推。 */
 async function pushOut() {
-  const result = await run("push", () => handoff(id.value, { to: "remote" }), "推回远端失败");
+  const list = await run("push", () => getOutgoing(id.value), "读取要推送的提交失败");
+  if (!list) return;
+  const shown = list.commits.slice(0, 8).map(item => `${item.commit.slice(0, 7)} ${item.subject}`);
+  if (list.count > shown.length) shown.push(`…另有 ${list.count - shown.length} 个提交`);
+  const lines = [`推送 ${list.count} 个提交、${list.fileCount} 个文件的改动到 ${props.status.hostAlias}：`, ...shown];
+  const confirmed = await confirmDialog.confirm(h("div", { style: "white-space: pre-wrap; overflow-wrap: anywhere" }, lines.join("\n")), "推到远端", { confirmButtonText: "推送", cancelButtonText: "取消" }).catch(() => null);
+  if (!confirmed) return;
+  const result = await run("push", () => handoff(id.value, { to: "remote" }), "推到远端失败");
   if (!result) return;
-  store.setRecord(store.lastHandoff, id.value, result);
-  if (result.conflicts.length) store.openDetail(id.value, "conflict");
-  else toast.success(`已推回 ${result.pushed} 个文件${result.verified ? "，两端已核对一致" : ""}`);
+  store.setRecord(store.lastHandoff, id.value, result.landed ? undefined : { ...result, key: headsKey(props.status) });
+  if (result.landed) toast.success(result.message);
 }
 
 function startExclude() {
@@ -290,7 +267,7 @@ function startExclude() {
 
 // 这批改动还没落到本机，跳过不动任何文件，只是这批不同步
 const undoTip = computed(() => (props.status.pause?.burst?.kind === "delete"
-  ? "不同步这批删除：本机保留这些文件并记入待推回"
+  ? "不同步这批删除：本机保留这些文件"
   : "不拉取这批改动，远端再改动时重新提示"));
 
 async function resolve(action: HarnessSyncPauseAction, rules?: string[]) {
@@ -299,19 +276,12 @@ async function resolve(action: HarnessSyncPauseAction, rules?: string[]) {
   if (!result) return;
   store.apply(result);
   excluding.value = false;
-  if (action === "undo") toast.success(burst?.kind === "delete" ? `已跳过：远端删除的 ${burst.files} 个文件在本机保留，记入待推回` : "已跳过这批，远端再改动时重新提示");
+  if (action === "undo") toast.success(burst?.kind === "delete" ? `已跳过：远端删除的 ${burst.files} 个文件在本机保留` : "已跳过这批，远端再改动时重新提示");
   else if (!result.pause) toast.success(result.counts.conflicts ? `已同步，${result.counts.conflicts} 个冲突待处理` : "已同步到本机");
 }
 
 function exclude() {
   return resolve("exclude", [excludeRule.value]);
-}
-
-async function pullCommits() {
-  const result = await run("history", () => pullHistory(id.value, { direction: "pull" }), "拉取提交失败");
-  if (!result) return;
-  if (result.followed) toast.success(result.message || `已拉取 ${result.commits} 个提交并跟上`);
-  else toast.warning(result.message);
 }
 </script>
 

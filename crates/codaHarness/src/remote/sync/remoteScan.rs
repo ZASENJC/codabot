@@ -3,7 +3,7 @@
 
 use super::super::remoteExec::ExecOptions;
 use super::super::remoteShell::shellQuote;
-use super::super::syncApi::{GitHead, SyncFilter, SyncFilterMode};
+use super::super::syncApi::{SyncFilter, SyncFilterMode};
 use super::super::{RemoteError, RemoteHub};
 use super::model::{Entry, EntryKind};
 use super::rules::RuleSet;
@@ -19,9 +19,6 @@ const outputMax: usize = 192 << 20;
 pub(crate) struct RemoteScan {
     pub entries: HashMap<String, Entry>,
     pub rules: RuleSet,
-    /// 被忽略的目录（用于 `inotifywait --exclude`）。
-    pub ignoredDirs: Vec<String>,
-    pub isGit: bool,
 }
 
 /// 在远端以 `/bin/sh -c` 执行脚本，标准输入可选；返回标准输出（退出码非零且无输出时报错）。
@@ -144,7 +141,7 @@ pub(crate) async fn scanRemote(hub: &RemoteHub, hostId: &str, root: &str, filter
     let gitMode = filter.mode == SyncFilterMode::Gitignore;
     let raw = runSh(hub, hostId, &listScript(root, gitMode && isGit), None, listTimeout).await?;
     let (all, _, _) = parseListing(&raw);
-    let (gitignores, info, ignoredDirs) = if gitMode { fetchRules(hub, hostId, root, &all, isGit).await? } else { (Vec::new(), None, Vec::new()) };
+    let (gitignores, info) = if gitMode { fetchRules(hub, hostId, root, &all).await? } else { (Vec::new(), None) };
     let mut rules = RuleSet::new(filter, gitignores, None);
     if let Some(info) = info {
         rules.setInfo(&info);
@@ -159,20 +156,17 @@ pub(crate) async fn scanRemote(hub: &RemoteHub, hostId: &str, root: &str, filter
             }
         }
     }
-    Ok(RemoteScan { entries, rules, ignoredDirs, isGit })
+    Ok(RemoteScan { entries, rules })
 }
 
-type RuleFiles = (Vec<(String, String)>, Option<String>, Vec<String>);
+type RuleFiles = (Vec<(String, String)>, Option<String>);
 
 /// 取回规则文件内容与被忽略目录。
-pub(crate) async fn fetchRules(hub: &RemoteHub, hostId: &str, root: &str, listing: &HashMap<String, Entry>, git: bool) -> Result<RuleFiles, RemoteError> {
+pub(crate) async fn fetchRules(hub: &RemoteHub, hostId: &str, root: &str, listing: &HashMap<String, Entry>) -> Result<RuleFiles, RemoteError> {
     let paths: Vec<String> = listing.keys().filter(|p| p.rsplit('/').next() == Some(".gitignore")).cloned().collect();
     let mut script = format!("cd -- {} || exit 3\n", shellQuote(root));
     if !paths.is_empty() {
         script.push_str("xargs -0 -r sh -c 'for f; do printf \"G\\0%s\\0%s\\0\" \"$f\" \"$(wc -c < \"$f\")\"; cat \"$f\"; printf \"\\0\"; done' sh\n");
-    }
-    if git {
-        script.push_str("git -c core.excludesFile=/dev/null ls-files -z --others --ignored --exclude-standard --directory 2>/dev/null | xargs -0 -r sh -c 'for d; do case \"$d\" in */) printf \"D\\0%s\\0\" \"$d\";; esac; done' sh\n");
     }
     script.push_str("[ -f .git/info/exclude ] && { printf 'G\\0.git/info/exclude\\0%s\\0' \"$(wc -c < .git/info/exclude)\"; cat .git/info/exclude; printf '\\0'; }\nexit 0\n");
     let out = runSh(hub, hostId, &script, Some(nulList(&paths)), Duration::from_secs(60)).await?;
@@ -182,7 +176,6 @@ pub(crate) async fn fetchRules(hub: &RemoteHub, hostId: &str, root: &str, listin
 fn parseRules(data: &[u8]) -> RuleFiles {
     let mut gitignores = Vec::new();
     let mut info = None;
-    let mut dirs = Vec::new();
     let mut pos = 0usize;
     let nextField = |pos: &mut usize| -> Option<&[u8]> {
         let rest = data.get(*pos..)?;
@@ -192,44 +185,22 @@ fn parseRules(data: &[u8]) -> RuleFiles {
     };
     while pos < data.len() {
         let Some(tag) = nextField(&mut pos) else { break };
-        match tag {
-            b"D" => {
-                if let Some(d) = nextField(&mut pos).and_then(text) {
-                    dirs.push(d.trim_start_matches("./").to_owned());
-                }
-            }
-            b"G" => {
-                let (Some(path), Some(len)) = (nextField(&mut pos).and_then(text), nextField(&mut pos).and_then(text).and_then(|l| l.trim().parse::<usize>().ok())) else { break };
-                let Some(body) = data.get(pos..pos + len) else { break };
-                pos += len + 1;
-                let content = String::from_utf8_lossy(body).into_owned();
-                let rel = path.trim_start_matches("./");
-                if rel == ".git/info/exclude" {
-                    info = Some(content);
-                } else {
-                    let dir = rel.strip_suffix(".gitignore").unwrap_or("").trim_end_matches('/').to_owned();
-                    gitignores.push((dir, content));
-                }
-            }
-            _ => {}
+        if tag != b"G" {
+            continue;
+        }
+        let (Some(path), Some(len)) = (nextField(&mut pos).and_then(text), nextField(&mut pos).and_then(text).and_then(|l| l.trim().parse::<usize>().ok())) else { break };
+        let Some(body) = data.get(pos..pos + len) else { break };
+        pos += len + 1;
+        let content = String::from_utf8_lossy(body).into_owned();
+        let rel = path.trim_start_matches("./");
+        if rel == ".git/info/exclude" {
+            info = Some(content);
+        } else {
+            let dir = rel.strip_suffix(".gitignore").unwrap_or("").trim_end_matches('/').to_owned();
+            gitignores.push((dir, content));
         }
     }
-    (gitignores, info, dirs)
-}
-
-/// 按路径批量取状态（目录会递归展开）；返回（存在的条目，已不存在的路径）。
-pub(crate) async fn statPaths(hub: &RemoteHub, hostId: &str, root: &str, paths: &[String]) -> Result<(HashMap<String, Entry>, Vec<String>, Vec<(String, &'static str)>), RemoteError> {
-    if let Some((entries, gone)) = super::super::helper::statViaHelper(hub, hostId, root, paths).await {
-        return Ok((entries, gone, Vec::new()));
-    }
-    let script = format!(
-        "cd -- {} || exit 3\nxargs -0 -r sh -c 'for p; do if [ -e \"$p\" ] || [ -L \"$p\" ]; then find \"$p\" -name .git -prune -o -not -type d -printf \"{}\"; else printf \"X\\0%s\\0\" \"$p\"; fi; done' sh\nexit 0\n",
-        shellQuote(root),
-        findFormat
-    );
-    let out = runSh(hub, hostId, &script, Some(nulList(paths)), Duration::from_secs(120)).await?;
-    let (entries, skipped, gone) = parseListing(&out);
-    Ok((entries, gone, skipped))
+    (gitignores, info)
 }
 
 /// 批量取远端文件摘要；符号链接按目标文本在本地推算，不在此处理。
@@ -253,14 +224,4 @@ pub(crate) async fn hashPaths(hub: &RemoteHub, hostId: &str, root: &str, paths: 
         }
     }
     Ok(out)
-}
-
-/// 远端 `HEAD`：提交与分支名；非 git 目录返回 `None`。
-pub(crate) async fn remoteHead(hub: &RemoteHub, hostId: &str, root: &str) -> Option<GitHead> {
-    let script = format!("cd -- {} 2>/dev/null || exit 0\n[ -e .git ] || exit 0\ngit rev-parse HEAD 2>/dev/null\ngit symbolic-ref -q --short HEAD 2>/dev/null\nexit 0\n", shellQuote(root));
-    let out = runSh(hub, hostId, &script, None, Duration::from_secs(20)).await.ok()?;
-    let text = String::from_utf8_lossy(&out).into_owned();
-    let mut lines = text.lines();
-    let commit = lines.next()?.trim().to_owned();
-    (commit.len() >= 7).then(|| GitHead { commit, branch: lines.next().map(|b| b.trim().to_owned()).filter(|b| !b.is_empty()) })
 }

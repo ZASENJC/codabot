@@ -4,7 +4,7 @@
 //! 发起 Work 回合；运行时经 [`RemoteHub::linkTurnStarted`] 按编号取出原文（不信任页面传来的正文，一个编号只消费一次），
 //! 以带污点的初始护栏开回合；回合结束经 [`RemoteHub::linkTurnFinished`] 交回回复，过外传闸门后经通道回传。
 
-use super::{Ctx, LinkFail, LinkState, exitTemp, nowMs};
+use super::{Ctx, LinkFail, LinkState, exitTemp, nowMs, terminalKey};
 use crate::remote::api::Event;
 use crate::remote::linkApi::{LinkMessageState, LinkMessageView};
 use crate::remote::toolkit::ApprovalAsk;
@@ -439,8 +439,8 @@ impl RemoteHub {
     /// 回合交还控制权时（`releaseRun`）：属于联调会话的回合把本主机上的接管转回联调持有，不交给真人。
     pub(crate) fn linkRunReleasing(&self, runId: &str) {
         let Some(run) = self.link.turnRuns.lock().get(runId).cloned() else { return };
-        if self.link.find(&run.bindingId).is_some_and(|l| l.settings.lock().takeover) {
-            self.terminals.rekeyRunOnHost(runId, &linkKey(&run.bindingId), &run.hostId);
+        if let Some(link) = self.link.find(&run.bindingId).filter(|l| l.settings.lock().takeover) {
+            self.terminals.rekeyRunWhere(runId, &linkKey(&run.bindingId), |t| t.hostId() == run.hostId && link.allows(&terminalKey(t)));
         }
     }
 
@@ -449,7 +449,7 @@ impl RemoteHub {
         let Some(run) = self.link.turnRuns.lock().remove(runId) else { return };
         let Some(link) = self.link.find(&run.bindingId) else { return };
         if link.settings.lock().takeover {
-            self.terminals.rekeyRunOnHost(runId, &linkKey(&link.bindingId), &link.hostId);
+            self.terminals.rekeyRunWhere(runId, &linkKey(&link.bindingId), |t| t.hostId() == link.hostId && link.allows(&terminalKey(t)));
         }
         let Some(messageId) = run.messageId else { return };
         let hub = self.clone();
@@ -534,9 +534,16 @@ impl RemoteHub {
         self.link.links.lock().values().any(|l| l.hostId == hostId)
     }
 
-    /// 主会话发往远端终端的消息送不进时放进该终端的收件箱（设计 §9.4）；该主机没有开启中的联调时返回 `false`。
+    /// 该终端是否开启了联调。
+    pub fn linkActiveOnTerminal(&self, hostId: &str, terminalId: &str) -> bool {
+        let Some(key) = self.terminals.find(terminalId).map(|t| terminalKey(&t)) else { return false };
+        self.link.links.lock().values().any(|l| l.hostId == hostId && l.allows(&key))
+    }
+
+    /// 主会话发往远端终端的消息送不进时放进该终端的收件箱（设计 §9.4）；该终端没有开启联调时返回 `false`。
     pub fn linkInboxPut(&self, hostId: &str, terminalId: &str, text: &str) -> bool {
-        let link = self.link.links.lock().values().find(|l| l.hostId == hostId).cloned();
+        let key = self.terminals.find(terminalId).map_or_else(|| terminalId.to_owned(), |t| terminalKey(&t));
+        let link = self.link.links.lock().values().find(|l| l.hostId == hostId && l.allows(&key)).cloned();
         let Some(link) = link else { return false };
         let mut inbox = link.talk.inbox.lock();
         let items = inbox.entry(terminalId.to_owned()).or_default();

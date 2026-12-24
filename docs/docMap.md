@@ -40,7 +40,7 @@
 | Science | [科研设计](./scienceDesign.md)、[前端](../packages/science/readme.md)、[后端](../crates/codaScience/readme.md) |
 | News | [资讯设计](./newsDesign.md)（桌面已合入）、[官方推送](./newsOfficialFeedDesign.md)、[前端](../packages/news/readme.md)、[后端](../crates/codaNews/readme.md)、[云端](../apps/news/readme.md) |
 | Harness | [前端](../packages/harness/readme.md)、[后端](../crates/codaHarness/readme.md)、[内核](../crates/codaKernel/readme.md)、[会话指令](./harnessSlashCommandsDesign.md)、[修复计划](./harnessFixPlan.md)（已合入）、[ACP](./harnessAcpDesign.md)、[dsh](./harnessDshDesign.md)、[Codex 会话、目标与计划模式](./harnessCodexDesign.md)（HC4 部分完成，跨平台待验） |
-| Harness 远程 | [VPS](./harnessRemoteDesign.md)、[工具包](./harnessRemoteToolkitDesign.md)、[联调](./harnessRemoteLinkDesign.md)、[只按 Git 同步立项](./harnessGitSyncDesign.md)、[终端会话](./harnessTermViewDesign.md)（含远程 Codex，真实 VPS 待验，涉及内核补读 ACP） |
+| Harness 远程 | [VPS](./harnessRemoteDesign.md)、[工具包](./harnessRemoteToolkitDesign.md)、[联调](./harnessRemoteLinkDesign.md)、[终端会话](./harnessTermViewDesign.md)（含远程 Codex，真实 VPS 待验，涉及内核补读 ACP） |
 | Android | [移动客户端](./mobileCodaDesign.md)（联机待验）、[打包](../apps/desktop/mobile/readme.md)、[宿主](../crates/codaMobile/readme.md)和 Runtime |
 | 线上 Web、接力、账号 | 模块边界、[跨端交接](./crossDeviceHandoff.md)、[云端](./cloudRuntime.md)、[OIDC](../packages/identity/readme.md) |
 | 远控 | 跨端交接、[远控进程](../crates/codaRemoteDesktop/readme.md)、[自建中转](../deploy/selfHostedTurn/readme.md)、[桌面控制](./remoteDesktopDesign.md)（官方中转待做）、[媒体与多屏](./remoteDesktopMediaDesign.md)（待验）、[设备屏幕](./deviceScreenDesign.md)（UU 远程适配，验证中） |

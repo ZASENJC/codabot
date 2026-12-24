@@ -1,5 +1,5 @@
-//! 本机 git 调用：`HEAD`、祖先判断、历史回流用的 `bundle` 与 `fetch`，以及切换工作树后的 `HEAD` 跟随。
-//! 一律禁用钩子（`core.hooksPath` 指向空设备）、不读用户交互、不触碰工作区文件；只有跟随会移动分支引用、`HEAD` 与暂存区。
+//! 本机 git 调用：`HEAD`、祖先判断、提交差异与检出。一律禁用钩子（`core.hooksPath` 指向空设备）、不读用户交互；
+//! 只有 [`checkout`] 会改动分支、`HEAD`、暂存区与工作区，且从不覆盖未提交的改动。
 
 use super::super::syncApi::{GitHead, SyncGitFollow, SyncGitFollowOutcome};
 use std::path::Path;
@@ -45,10 +45,6 @@ pub(crate) fn hasCommit(root: &Path, commit: &str) -> bool {
     git(root).args(["cat-file", "-e", &format!("{commit}^{{commit}}")]).status().is_ok_and(|s| s.success())
 }
 
-pub(crate) fn dirtyCount(root: &Path) -> u32 {
-    output(root, &["status", "--porcelain", "-uall"]).map(|t| t.lines().count() as u32).unwrap_or(0)
-}
-
 /// 解析 `git status --porcelain=v1 -z`：返回改动与未跟踪的路径（相对仓库根；重命名、复制只取新路径）。
 pub(crate) fn parseStatusZ(raw: &[u8]) -> Vec<String> {
     let mut out = Vec::new();
@@ -67,24 +63,11 @@ pub(crate) fn parseStatusZ(raw: &[u8]) -> Vec<String> {
     out
 }
 
-/// 把相对仓库根的路径换成相对同步根（`prefix` 为 `git rev-parse --show-prefix`），同步根之外的丢弃。
-pub(crate) fn underPrefix(prefix: &str, paths: Vec<String>) -> Vec<String> {
-    paths.into_iter().filter_map(|p| p.strip_prefix(prefix).filter(|rest| !rest.is_empty()).map(str::to_owned)).collect()
-}
-
-/// 本机同步根之下未提交的改动路径（含未跟踪文件），相对同步根；同步根可以是仓库的子目录。
-pub(crate) fn dirtyPaths(root: &Path) -> Vec<String> {
-    let Some(prefix) = git(root).args(["rev-parse", "--show-prefix"]).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim_end_matches(['\n', '\r']).to_owned()) else {
-        return Vec::new();
-    };
-    git(root).args(["status", "--porcelain=v1", "-z", "-uall", "--", "."]).output().ok().filter(|o| o.status.success()).map(|o| underPrefix(&prefix, parseStatusZ(&o.stdout))).unwrap_or_default()
-}
-
 fn run(root: &Path, args: &[&str]) -> bool {
     git(root).args(args).stdout(Stdio::null()).status().is_ok_and(|s| s.success())
 }
 
-const followReason: &str = "coda: follow remote worktree";
+const moveReason: &str = "coda: sync";
 
 /// 该分支是否已在本机的另一个工作树里检出（那时移动它会改到别人的工作树）。
 fn checkedOutElsewhere(root: &Path, refName: &str) -> bool {
@@ -126,8 +109,7 @@ pub(crate) fn worktreeRoot(root: &Path) -> Option<bool> {
     Some(canon(Path::new(&top)).is_some_and(|t| Some(t) == canon(root)))
 }
 
-/// 从本机仓库新建工作树到 `target`，检出远端工作树的同一提交（提交须已在本机）。分支规则与 [`followHead`] 一致：
-/// 同名分支不存在就新建；落后且没在任何工作树检出就快进后检出；否则分离在该提交上，不动本机分支。
+/// 从本机仓库新建工作树到 `target`，检出远端工作树的同一提交（提交须已在本机）。同名分支不存在就新建；落后且没在任何工作树检出就快进后检出；否则分离在该提交上，不动本机分支。
 pub(crate) fn addWorktree(main: &Path, target: &Path, head: &GitHead) -> Result<SyncGitFollow, String> {
     let commit = head.commit.as_str();
     if !commit.bytes().all(|b| b.is_ascii_hexdigit()) || !hasCommit(main, commit) {
@@ -144,7 +126,7 @@ pub(crate) fn addWorktree(main: &Path, target: &Path, head: &GitHead) -> Result<
                 return Ok(SyncGitFollow { outcome: SyncGitFollowOutcome::Branch, branch: Some(branch.to_owned()), message: format!("本机新建分支 {branch}（{}）并检出到新工作树", short(commit)) });
             }
             Some(c) if (c == commit || isAncestor(main, c, commit)) && !checkedOutExcept(main, &refName, None) => {
-                let moved = c == commit || run(main, &["update-ref", "-m", followReason, &refName, commit, c]);
+                let moved = c == commit || run(main, &["update-ref", "-m", moveReason, &refName, commit, c]);
                 if moved && add(&[&path, branch]) {
                     let how = if c == commit { "检出本机分支" } else { "把本机分支快进后检出" };
                     return Ok(SyncGitFollow { outcome: SyncGitFollowOutcome::Branch, branch: Some(branch.to_owned()), message: format!("本机{how} {branch}（{}）", short(commit)) });
@@ -179,87 +161,275 @@ fn short(commit: &str) -> &str {
     commit.get(..8).unwrap_or(commit)
 }
 
-/// 让本机 `HEAD` 跟到远端工作树的提交（提交须已在本机）：同名分支不存在就新建，落后就快进，再把 `HEAD` 指过去；
-/// 本机同名分支有远端没有的提交（或在本机别的工作树检出）时不动它，`HEAD` 分离在远端提交上。
-/// 暂存区从旧 `HEAD` 换到新提交，主人自己暂存的内容保留；工作区文件由同步负责，这里不改。
-/// 合并、变基等操作进行到一半，或暂存的文件在远端提交里也改过时，什么都不动并说明原因。
-pub(crate) fn followHead(root: &Path, head: &GitHead) -> SyncGitFollow {
-    let commit = head.commit.as_str();
-    let fail = |message: &str| SyncGitFollow { outcome: SyncGitFollowOutcome::Skipped, branch: None, message: message.to_owned() };
-    if !commit.bytes().all(|b| b.is_ascii_hexdigit()) || !hasCommit(root, commit) {
-        return fail("本机没有远端工作树的提交，git 没有跟随");
-    }
-    if let Some(operation) = operationInProgress(root) {
-        return fail(&format!("本机正在{operation}，git 没有跟随；请先完成或中止它再同步"));
-    }
-    let Some(old) = output(root, &["rev-parse", "-q", "--verify", "HEAD^{commit}"]) else { return fail("读不到本机 HEAD，git 没有跟随") };
-    if !moveIndex(root, &old, commit, true) {
-        return fail("暂存区里有文件在远端提交中也改过（或本机 git 正被占用），git 没有跟随；请先提交或取消暂存再同步");
-    }
-    if let Some(branch) = head.branch.as_deref().filter(|b| run(root, &["check-ref-format", "--branch", b])) {
-        let refName = format!("refs/heads/{branch}");
-        let current = output(root, &["rev-parse", "-q", "--verify", &format!("{refName}^{{commit}}")]);
-        let movable = match current.as_deref() {
-            None => true,
-            Some(c) => c == commit || isAncestor(root, c, commit),
-        };
-        if movable && !checkedOutElsewhere(root, &refName) {
-            let moved = match current.as_deref() {
-                Some(c) if c == commit => true,
-                Some(c) => run(root, &["update-ref", "-m", followReason, &refName, commit, c]),
-                None => run(root, &["update-ref", "-m", followReason, &refName, commit, ""]),
-            };
-            if !moved || !run(root, &["symbolic-ref", "-m", followReason, "HEAD", &refName]) || !moveIndex(root, &old, commit, false) {
-                return fail("本机 git 跟随失败（移动分支或 HEAD 时出错）");
-            }
-            let how = match current.as_deref() {
-                None => "新建了本机分支",
-                Some(c) if c == commit => "切到本机分支",
-                Some(_) => "把本机分支快进后切到",
-            };
-            return SyncGitFollow { outcome: SyncGitFollowOutcome::Branch, branch: Some(branch.to_owned()), message: format!("本机 git {how} {branch}（{}）", short(commit)) };
-        }
-        if !detach(root, &old, commit) {
-            return fail("本机 git 跟随失败（分离 HEAD 时出错）");
-        }
-        return SyncGitFollow {
-            outcome: SyncGitFollowOutcome::Detached,
-            branch: Some(branch.to_owned()),
-            message: format!("本机分支 {branch} 与远端不一致（有远端没有的提交，或已在本机别的工作树检出），没有改动它；本机 HEAD 暂时分离在远端提交 {} 上", short(commit)),
-        };
-    }
-    if !detach(root, &old, commit) {
-        return fail("本机 git 跟随失败（分离 HEAD 时出错）");
-    }
-    SyncGitFollow { outcome: SyncGitFollowOutcome::Detached, branch: None, message: format!("远端工作树处于分离状态，本机 HEAD 也分离在 {} 上", short(commit)) }
+/// 没做完的 git 操作留下的标记（相对 git 目录）与名称。
+pub(crate) const operations: [(&str, &str); 5] = [("MERGE_HEAD", "合并"), ("rebase-merge", "变基"), ("rebase-apply", "变基"), ("CHERRY_PICK_HEAD", "拣选提交"), ("REVERT_HEAD", "还原提交")];
+
+/// 分支当前的提交；分支不存在为 `None`。
+pub(crate) fn branchTip(root: &Path, branch: &str) -> Option<String> {
+    output(root, &["rev-parse", "-q", "--verify", &format!("refs/heads/{branch}^{{commit}}")])
 }
 
-fn detach(root: &Path, old: &str, commit: &str) -> bool {
-    run(root, &["update-ref", "--no-deref", "-m", followReason, "HEAD", commit]) && moveIndex(root, old, commit, false)
+pub(crate) fn validBranch(root: &Path, branch: &str) -> bool {
+    !branch.starts_with('-') && run(root, &["check-ref-format", "--branch", branch])
+}
+
+/// 分支是否已在本机的另一个工作树里检出。
+pub(crate) fn branchElsewhere(root: &Path, branch: &str) -> bool {
+    checkedOutElsewhere(root, &format!("refs/heads/{branch}"))
+}
+
+/// 该提交是否能从某个引用到达（离开分离的 `HEAD` 前确认不会丢掉提交）。
+pub(crate) fn reachable(root: &Path, commit: &str) -> bool {
+    output(root, &["for-each-ref", "--contains", commit, "--count=1", "--format=%(refname)"]).is_some_and(|o| !o.is_empty())
+}
+
+/// `range` 里的提交数。
+pub(crate) fn countCommits(root: &Path, range: &[&str]) -> u32 {
+    let mut args = vec!["rev-list", "--count"];
+    args.extend(range);
+    output(root, &args).and_then(|n| n.parse().ok()).unwrap_or(0)
 }
 
 /// 本机没做完的 git 操作（合并、变基等）；这时移动 `HEAD` 或暂存区会毁掉它的状态。
 pub(crate) fn operationInProgress(root: &Path) -> Option<&'static str> {
-    [("MERGE_HEAD", "合并"), ("rebase-merge", "变基"), ("rebase-apply", "变基"), ("CHERRY_PICK_HEAD", "拣选提交"), ("REVERT_HEAD", "还原提交")]
+    operations
         .into_iter()
         .find(|(name, _)| output(root, &["rev-parse", "--git-path", name]).is_some_and(|path| root.join(path).exists()))
         .map(|(_, text)| text)
 }
 
-/// 暂存区从提交 `old` 换到 `new`（两树合并，只动暂存区）：主人暂存的内容保留；暂存的文件在两个提交间也变了时失败、不改动。
-/// `dryRun` 只检查能否成功。
-fn moveIndex(root: &Path, old: &str, new: &str, dryRun: bool) -> bool {
-    let mut args = vec!["read-tree", "-i", "-m"];
-    if dryRun {
-        args.push("-n");
+const gitlinkMode: &str = "160000";
+
+/// 两个提交间的一处文件差异；`entry` 为新提交里的模式与对象名，删除时为 `None`。
+#[derive(Clone, Debug)]
+pub(crate) struct TreeChange {
+    pub path: String,
+    pub added: bool,
+    pub oldOid: String,
+    /// 旧一侧、新一侧是否为子模块（只记提交号，内容由子模块自己管）。
+    pub gitlink: (bool, bool),
+    pub entry: Option<(String, String)>,
+}
+
+/// 空树：还没有提交的仓库按它比较（git 内置认得，不必写入对象库）。
+fn emptyTree(root: &Path) -> Option<String> {
+    piped(root, &["hash-object", "-t", "tree", "--stdin"], Vec::new()).map(|o| String::from_utf8_lossy(&o).trim().to_owned())
+}
+
+/// `old` 到 `new` 的全部文件差异；`old` 为 `None` 表示从空开始。
+pub(crate) fn treeChanges(root: &Path, old: Option<&str>, new: &str) -> Option<Vec<TreeChange>> {
+    let base = match old {
+        Some(c) => c.to_owned(),
+        None => emptyTree(root)?,
+    };
+    let out = git(root).args(["diff-tree", "-r", "-z", "--raw", "--no-abbrev", "--no-renames", &base, new]).output().ok().filter(|o| o.status.success())?;
+    let mut fields = out.stdout.split(|b| *b == 0);
+    let mut list = Vec::new();
+    while let Some(header) = fields.next().filter(|h| !h.is_empty()) {
+        let path = String::from_utf8(fields.next()?.to_vec()).ok()?;
+        let header = String::from_utf8_lossy(header).into_owned();
+        let parts: Vec<&str> = header.trim_start_matches(':').split(' ').collect();
+        let [oldMode, mode, oldOid, oid, status] = parts[..] else { return None };
+        list.push(TreeChange { path, added: status == "A", oldOid: oldOid.to_owned(), gitlink: (oldMode == gitlinkMode, mode == gitlinkMode), entry: (status != "D").then(|| (mode.to_owned(), oid.to_owned())) });
     }
-    args.extend([old, new]);
-    let moved = run(root, &args);
-    if moved && !dryRun {
-        // 只刷新文件状态缓存；工作区有未提交改动时它以非零退出，属正常
-        let _ = run(root, &["update-index", "-q", "--refresh"]);
+    Some(list)
+}
+
+/// `git diff` 列出的路径；失败为 `None`。
+fn diffNames(root: &Path, index: Option<&Path>, args: &[&str]) -> Option<std::collections::HashSet<String>> {
+    let mut cmd = git(root);
+    if let Some(index) = index {
+        cmd.env("GIT_INDEX_FILE", index);
     }
-    moved
+    let out = cmd.args(["diff", "--no-ext-diff", "--no-renames", "--name-only", "-z"]).args(args).output().ok().filter(|o| o.status.success())?;
+    Some(out.stdout.split(|b| *b == 0).filter(|p| !p.is_empty()).map(|p| String::from_utf8_lossy(p).into_owned()).collect())
+}
+
+/// 工作区（含已删除）相对某提交有改动的已跟踪路径，按 git 的规则比较（换行转换等过滤器生效）。
+pub(crate) fn changedSince(root: &Path, commit: &str) -> Option<std::collections::HashSet<String>> {
+    let mut changed = diffNames(root, None, &[commit, "--"])?;
+    changed.extend(hiddenChanges(root, commit)?);
+    Some(changed)
+}
+
+/// 标了 `skip-worktree` 或 `assume-unchanged`、内容却与 `commit` 不同的路径：`git diff` 不报它们，但仍是主人没提交的改动。
+/// 稀疏检出中本来就不在工作区的不算。
+pub(crate) fn hiddenChanges(root: &Path, commit: &str) -> Option<Vec<String>> {
+    let out = git(root).args(["ls-files", "-v", "-z"]).output().ok().filter(|o| o.status.success())?;
+    let marked: Vec<(bool, String)> = out
+        .stdout
+        .split(|b| *b == 0)
+        .filter(|r| r.len() > 2 && (r[0] == b'S' || r[0].is_ascii_lowercase()))
+        .map(|r| (r[0].eq_ignore_ascii_case(&b's'), String::from_utf8_lossy(&r[2..]).into_owned()))
+        .collect();
+    if marked.is_empty() {
+        return Some(Vec::new());
+    }
+    let tree = lsTree(root, commit)?;
+    let mut changed = Vec::new();
+    let mut files = Vec::new();
+    for (skipped, path) in marked {
+        match std::fs::symlink_metadata(root.join(&path)) {
+            Ok(m) if m.is_file() && !path.contains('\n') => files.push(path),
+            Ok(m) if m.is_dir() => {}
+            Err(_) if skipped => {}
+            _ => changed.push(path),
+        }
+    }
+    if !files.is_empty() {
+        // 按路径套用换行转换等过滤器后再比
+        let input: Vec<u8> = files.iter().flat_map(|p| format!("{p}\n").into_bytes()).collect();
+        let raw = piped(root, &["hash-object", "--stdin-paths"], input)?;
+        let text = String::from_utf8_lossy(&raw).into_owned();
+        let oids: Vec<&str> = text.lines().collect();
+        if oids.len() != files.len() {
+            return None;
+        }
+        changed.extend(files.into_iter().zip(oids).filter(|(p, oid)| tree.get(p).is_none_or(|t| t.oid != *oid)).map(|(p, _)| p));
+    }
+    Some(changed)
+}
+
+/// 把这些路径在暂存区里的条目换成新提交里的（删除的去掉）。
+fn stageEntries(root: &Path, index: Option<&Path>, items: &[&TreeChange]) -> bool {
+    let zero = "0".repeat(items.first().map_or(40, |c| c.oldOid.len()));
+    let mut input = Vec::new();
+    for c in items {
+        match &c.entry {
+            Some((mode, oid)) => input.extend(format!("{mode} {oid}\t{}\0", c.path).into_bytes()),
+            None => input.extend(format!("0 {zero}\t{}\0", c.path).into_bytes()),
+        }
+    }
+    let mut cmd = git(root);
+    if let Some(index) = index {
+        cmd.env("GIT_INDEX_FILE", index);
+    }
+    let Ok(mut child) = cmd.args(["update-index", "-z", "--index-info"]).stdin(Stdio::piped()).stdout(Stdio::null()).spawn() else { return false };
+    let written = child.stdin.take().is_some_and(|mut stdin| {
+        use std::io::Write;
+        stdin.write_all(&input).is_ok()
+    });
+    child.wait().is_ok_and(|s| s.success()) && written
+}
+
+/// 是否为还有内容的目录。
+fn occupied(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) && std::fs::read_dir(path).map_or(true, |mut d| d.next().is_some())
+}
+
+/// 两个路径是否为同一个文件。
+fn sameFile(a: &Path, b: &Path) -> bool {
+    let (Ok(x), Ok(y)) = (std::fs::symlink_metadata(a), std::fs::symlink_metadata(b)) else { return false };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        (x.dev(), x.ino()) == (y.dev(), y.ino())
+    }
+    #[cfg(not(unix))]
+    {
+        x.len() == y.len() && x.modified().ok() == y.modified().ok()
+    }
+}
+
+/// 清掉 `prefix` 下与 `target` 互为前缀、会让它建不出来的引用（对端先有 `feat`，删掉后又建了 `feat/x`）。
+pub(crate) fn clearRefConflicts(root: &Path, prefix: &str, target: &str) {
+    for old in output(root, &["for-each-ref", "--format=%(refname)", prefix]).unwrap_or_default().lines() {
+        if target.starts_with(&format!("{old}/")) || old.starts_with(&format!("{target}/")) {
+            let _ = run(root, &["update-ref", "-d", old]);
+        }
+    }
+}
+
+/// 检出失败的原因。
+pub(crate) enum CheckoutError {
+    /// 这些文件有未提交的改动，检出会覆盖它们；什么都没动。
+    Blocked(Vec<String>),
+    Failed(String),
+}
+
+/// 检出要去的位置。
+pub(crate) enum CheckoutTo<'a> {
+    /// 分支指到该提交并检出（分支不存在就新建）；调用方须先确认不会丢掉分支自己的提交。
+    Branch(&'a str),
+    Detached,
+}
+
+/// 检出结果：由 git 写入工作区的改动（原本就已是新内容的不算）。
+pub(crate) struct Checkout {
+    pub written: Vec<TreeChange>,
+}
+
+/// 工作区从 `old` 换到提交 `new`。与新提交无关的未提交改动和暂存内容原样保留；会被覆盖时拒绝并列出文件，什么都不动。
+/// 工作区里已经是新提交内容的文件（联调时直接传过来的）先写进暂存区再检出，不当作会被覆盖的改动；
+/// `carry` 认定的文件保留工作区内容，只让 git 记到新提交上。
+pub(crate) fn checkout(root: &Path, old: Option<&str>, new: &str, to: &CheckoutTo<'_>, temp: &Path, carry: &dyn Fn(&str) -> bool) -> Result<Checkout, CheckoutError> {
+    let failed = |m: &str| CheckoutError::Failed(m.to_owned());
+    let changes = treeChanges(root, old, new).ok_or_else(|| failed("读不到两个提交之间的差异"))?;
+    let (dirty, staged) = match old {
+        Some(c) => (changedSince(root, c).ok_or_else(|| failed("读不到本机未提交的改动"))?, diffNames(root, None, &["--cached", c, "--"]).ok_or_else(|| failed("读不到本机暂存区"))?),
+        None => Default::default(),
+    };
+    let exists = |p: &str| std::fs::symlink_metadata(root.join(p)).is_ok();
+    // 只改大小写或 Unicode 形式的改名：不区分的文件系统上新名字已经“存在”，其实就是要删的旧文件，交给 git 处理
+    let removed: std::collections::HashMap<String, &str> = changes.iter().filter(|c| c.entry.is_none()).map(|c| (super::names::caseKey(&c.path, true), c.path.as_str())).collect();
+    let renamed = |p: &str| removed.get(&super::names::caseKey(p, true)).is_some_and(|old| sameFile(&root.join(old), &root.join(p)));
+    let touched: Vec<&TreeChange> =
+        changes.iter().filter(|c| c.gitlink == (false, false) && (dirty.contains(&c.path) || staged.contains(&c.path) || (c.added && exists(&c.path) && !renamed(&c.path)))).collect();
+    let mut ready: Vec<&TreeChange> = Vec::new();
+    // 子模块换成同名文件或链接时 git 会连目录一起删掉，里面可能有主人的内容
+    let mut blocked: Vec<String> = changes.iter().filter(|c| c.gitlink == (true, false) && c.entry.is_some() && occupied(&root.join(&c.path))).map(|c| c.path.clone()).collect();
+    if !touched.is_empty() {
+        // 用一份只含这些条目的临时暂存区比较工作区与新提交，换行转换等过滤规则照常生效
+        let present: Vec<&TreeChange> = touched.iter().copied().filter(|c| c.entry.is_some()).collect();
+        let _ = std::fs::remove_file(temp);
+        let differing = if present.is_empty() {
+            Some(Default::default())
+        } else {
+            stageEntries(root, Some(temp), &present).then(|| diffNames(root, Some(temp), &["--"])).flatten()
+        };
+        let _ = std::fs::remove_file(temp);
+        let differing = differing.ok_or_else(|| failed("核对本机文件失败"))?;
+        // 主人另外暂存过、又与新提交不同的内容只存在于暂存区，不能替他换掉
+        let stagedOther = if staged.is_empty() { Default::default() } else { diffNames(root, None, &["--cached", new, "--"]).ok_or_else(|| failed("读不到本机暂存区"))? };
+        for c in touched {
+            let same = if c.entry.is_some() { !differing.contains(&c.path) } else { !exists(&c.path) };
+            if (same || carry(&c.path)) && !(staged.contains(&c.path) && stagedOther.contains(&c.path)) {
+                ready.push(c);
+            } else {
+                blocked.push(c.path.clone());
+            }
+        }
+    }
+    if !blocked.is_empty() {
+        return Err(CheckoutError::Blocked(blocked));
+    }
+    let index = output(root, &["rev-parse", "--git-path", "index"]).map(|p| root.join(p));
+    let backup = if ready.is_empty() { None } else { index.as_ref().map(|p| (p.clone(), std::fs::read(p).ok())) };
+    if !ready.is_empty() && !stageEntries(root, None, &ready) {
+        return Err(failed("本机暂存区正被占用，请稍后重试"));
+    }
+    let mut args = vec!["-c", "submodule.recurse=false", "checkout", "-q", "--no-overwrite-ignore"];
+    match to {
+        CheckoutTo::Branch(branch) => args.extend(["-B", branch, new, "--"]),
+        CheckoutTo::Detached => args.extend(["--detach", new, "--"]),
+    }
+    let result = git(root).env("LC_ALL", "C").args(&args).stdout(Stdio::null()).stderr(Stdio::piped()).output();
+    let error = match result {
+        Ok(out) if out.status.success() => {
+            let _ = run(root, &["update-index", "-q", "--refresh"]);
+            let kept: std::collections::HashSet<String> = ready.iter().map(|c| c.path.clone()).collect();
+            return Ok(Checkout { written: changes.into_iter().filter(|c| !kept.contains(&c.path)).collect() });
+        }
+        Ok(out) => String::from_utf8_lossy(&out.stderr).lines().take(4).map(str::trim).collect::<Vec<_>>().join(" "),
+        Err(e) => e.to_string(),
+    };
+    if let Some((path, content)) = backup {
+        let _ = match content {
+            Some(content) => std::fs::write(path, content),
+            None => std::fs::remove_file(path),
+        };
+    }
+    Err(CheckoutError::Failed(format!("git 没有完成检出：{}", error.chars().take(400).collect::<String>())))
 }
 
 /// 本机 `HEAD` 是否曾是 `reference` 指向过的提交（按引用日志）：是则说明对端改写了历史，而不是本机另有提交。
@@ -267,7 +437,7 @@ pub(crate) fn wasTipOf(root: &Path, reference: &str, head: &str) -> bool {
     output(root, &["merge-base", "--fork-point", reference, head]).is_some_and(|c| c == head)
 }
 
-// ---- 按 git 对齐与信任门用的批量查询（只读：不改引用、暂存区与工作区） ----
+// ---- 联调起点与信任门用的批量查询（只读：不改引用、暂存区与工作区） ----
 
 /// 运行 git 并把 `input` 写入标准输入（另起线程写，避免输出塞满管道时互相等待），返回标准输出；失败为 `None`。
 pub(crate) fn piped(root: &Path, args: &[&str], input: Vec<u8>) -> Option<Vec<u8>> {
@@ -287,12 +457,6 @@ pub(crate) fn piped(root: &Path, args: &[&str], input: Vec<u8>) -> Option<Vec<u8
 pub(crate) struct TreeItem {
     pub mode: u32,
     pub oid: String,
-}
-
-impl TreeItem {
-    pub(crate) fn isLink(&self) -> bool {
-        self.mode == 0o120000
-    }
 }
 
 /// 解析 `git ls-tree -r -z`：`<模式> <类型> <对象>\t<路径>`，只取文件与符号链接（子模块等跳过）。
@@ -315,12 +479,6 @@ pub(crate) fn parseLsTree(raw: &[u8]) -> std::collections::HashMap<String, TreeI
 pub(crate) fn lsTree(root: &Path, commit: &str) -> Option<std::collections::HashMap<String, TreeItem>> {
     let out = git(root).args(["ls-tree", "-r", "-z", "--full-tree", commit]).output().ok()?;
     out.status.success().then(|| parseLsTree(&out.stdout))
-}
-
-/// 工作区（含已删除）相对某提交有改动的已跟踪路径；未跟踪文件不在其中。按 git 的规则比较（换行转换等过滤器生效）。
-pub(crate) fn changedSince(root: &Path, commit: &str) -> Option<std::collections::HashSet<String>> {
-    let out = git(root).args(["diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", commit, "--"]).output().ok()?;
-    out.status.success().then(|| out.stdout.split(|b| *b == 0).filter_map(|p| std::str::from_utf8(p).ok()).filter(|p| !p.is_empty()).map(str::to_owned).collect())
 }
 
 /// 批量读出对象内容（`git cat-file --batch`）；超过 `maxEach` 字节或读不到的对象不返回。

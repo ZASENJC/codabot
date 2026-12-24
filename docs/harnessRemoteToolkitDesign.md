@@ -40,7 +40,7 @@
 
 ### 2.1 原有 11 个（不改语义）
 
-`vpsListSessions`、`vpsTerminalOpen`、`vpsTerminalTakeover`、`vpsTerminalSnapshot`、`vpsTerminalSend`、`vpsTerminalWait`、`vpsAgentTranscript`、`vpsExec`、`vpsSyncStatus`、`vpsSyncHandoff`、`vpsWorktreeOpen`（契约见 [`harnessRemoteDesign.md`](./harnessRemoteDesign.md) §8.2；`vpsSyncHandoff` 推回时把主人确认时的完整未截断待推回指纹清单带入同步屏障核对，预览为空时传空清单防对账后偷跑外传，不符返回 `SYNC_PENDING_CHANGED` 并最多重弹一次）。
+`vpsListSessions`、`vpsTerminalOpen`、`vpsTerminalTakeover`、`vpsTerminalSnapshot`、`vpsTerminalSend`、`vpsTerminalWait`、`vpsAgentTranscript`、`vpsExec`、`vpsSyncStatus`、`vpsSyncHandoff`、`vpsWorktreeOpen`（契约见 [`harnessRemoteDesign.md`](./harnessRemoteDesign.md) §8.2；`vpsSyncHandoff` 只传提交，推送批准绑定当时的本机提交，期间又有新提交则返回 `SYNC_PENDING_CHANGED`）。
 
 ### 2.2 新增 13 个
 
@@ -57,8 +57,8 @@
 | `vpsPortsList` | 端口转发弹层：发现监听端口 | `hostId` | 只读；返回远端监听端口与本机当前转发；进程名与目录为污点源 |
 | `vpsPortForward` | 端口转发：开 / 关 | `hostId`、`action: "open" \| "close"`；开 `remotePort` + `remoteHost?` + `localPort?`，关 `forwardId` | **每次弹卡**；只做本机 `127.0.0.1` 正向转发，不替主人打开浏览器（`H-D17`） |
 | `vpsGitReview` | 远端 Git 审阅视图 | `hostId`、`path`；带 `file` 时取该文件差异（`origPath?`、`staged?`、`untracked?`），否则取状态 | 只读；污点源 |
-| `vpsSyncDetail` | 同步面板：冲突 / 待推回 / 回收目录 / 工作树列表 / 差异 | `bindingId` 或 `directory`；`view: "conflicts" \| "pending" \| "trash" \| "worktrees" \| "diff"`；`diff` 另带 `relPath` 与 `source: "review" \| "conflict" \| "push"` | 只读；污点源 |
-| `vpsSyncControl` | 同步状态条：停止 / 恢复同步检测 / 拉取并跟上 / 推送提交历史 / 切换工作树 | `bindingId` 或 `directory`；`action: "pause" \| "resume" \| "historyPull" \| "historyPush" \| "switchWorktree"`；`switchWorktree` 带 `path` | 停止与恢复自动放行；其余**每次弹卡**（会改本机仓库、把本机提交发往远端或覆盖本机文件） |
+| `vpsSyncDetail` | 同步面板：冲突 / 待推送的提交与待审 / 回收目录 / 工作树列表 / 差异 | `bindingId` 或 `directory`；`view: "conflicts" \| "pending" \| "trash" \| "worktrees" \| "diff"`；`diff` 另带 `relPath` 与 `source: "review" \| "conflict"` | 只读；污点源 |
+| `vpsSyncControl` | 同步状态条：停止 / 恢复同步检测 / 切换工作树 | `bindingId` 或 `directory`；`action: "pause" \| "resume" \| "switchWorktree"`；`switchWorktree` 带 `path` | 停止与恢复自动放行；其余**每次弹卡**（会改本机仓库检出的分支与文件） |
 | `vpsSyncResolve` | 冲突页、熔断页、回收目录恢复 | `bindingId` 或 `directory`；`action`：`keepLocal` / `takeRemote` / `resolved`（带 `relPath`）、`restoreTrash`（带 `batchId`）、`resolvePause`（带 `pauseAction`，`exclude` 时带 `rules`） | **每次弹卡**（卡片附差异摘要） |
 | `vpsWorktreeArchive` | 工作树工程归档 | `bindingId` 或 `directory`；`scope: "local" \| "both"`；`stashRemote?` | **每次弹卡**；调用方所在的工程不能归档（`ARCHIVE_SELF`）；完成后广播 `sync.worktreeArchived`（`source: "tool"`），界面据此把工程移出左侧列表 |
 
@@ -73,7 +73,7 @@
 | 批准信任门待审（远端改动的可执行配置与 Agent 指令文件） | 待审本身就是防模型被远端诱导执行；让模型批准等于自己批准自己 |
 | 同意 tmux 持久化配置、远端助手安装 | `H-D4`、`H-D16` 要求真人确认参数与上传 |
 | kill 远端会话 | `H-D18`：Harness 不能结束远端会话 |
-| 删除同步绑定 | 会丢弃同步基准与待推回状态 |
+| 删除同步绑定 | 会丢弃同步设置与待审状态 |
 | OSC 52、清理远端痕迹 | 剪贴板边界与远端清理由主人决定 |
 
 ---
@@ -169,7 +169,7 @@
 | 接管与借用 | 随回合 | 随 ACP 会话 | 随 MCP 会话 |
 | 开新终端、申请接管、远端命令（`vpsExec`） | `reviewToolCall` 审查：开新终端与申请接管每次弹卡，远端命令按权限模式 | 不经 `reviewToolCall`，执行器（`harnessRemoteTerminal.rs`，`RemoteCaller::isExternal`）补弹：开新终端与申请接管每次弹卡（只有允许 / 拒绝）；远端命令每次弹卡，可选「本会话都允许」（按主机记在 `RemoteHub`，随会话交还）；命中密钥特征时只弹不可豁免的外传卡 | 同左 |
 | 外传闸门 | 回合读取账本 | 本机路径限 `cwd` + 密钥特征扫描 | 本机路径限工程目录 + 密钥特征扫描 |
-| 推回、上传、删除、归档、冲突处理 | 每次主人卡 | 每次主人卡 | 每次主人卡 |
+| 推送、上传、删除、归档、冲突处理 | 每次主人卡 | 每次主人卡 | 每次主人卡 |
 | 回合污点护栏（读远端后本机高危操作） | Coda 审查 | `agy` 授权卡标注并去掉「总是允许」 | **剩余风险**：外部 Agent 自己的本机工具不归 Coda 管，签发时告知并须主人确认 |
 | 信任门（同步来的可执行配置与指令文件） | Coda 审查拦截 | 横幅提醒（`A-D9` 原有） | 不覆盖：外部 Agent 自行读写本机文件；签发说明里写明 |
 | 凭据 | 不出 Rust | 同左 | 同左 |

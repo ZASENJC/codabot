@@ -28,7 +28,10 @@ pub struct LinkSettings {
     /// 联调会话的标题（展示用）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sessionTitle: Option<String>,
-    /// 联调期间主会话可持续接管本绑定所在主机上 Coda 打开的终端（`L-D10`）。
+    /// 开启联调的终端（`L-D14`）：tmux 终端为 `tmux:<会话名>`，普通终端为终端编号；其他终端的请求一律拒绝。
+    #[serde(default)]
+    pub terminals: Vec<String>,
+    /// 联调期间主会话可持续接管开启联调的终端（`L-D10`）。
     #[serde(default)]
     pub takeover: bool,
     /// 在内置排除清单之外追加的读取排除（`.gitignore` 语法）。
@@ -61,6 +64,9 @@ pub struct LinkEnableRequest {
     pub settings: LinkSettings,
     /// 主人已勾选风险说明（批准的命令以主人身份在本机运行、远端写的代码会在本机执行）。
     pub riskAccepted: bool,
+    /// 主人看过没有按 Git 对齐的说明，仍要开启（`LINK_NOT_ALIGNED` 之后带上重来）。
+    #[serde(default)]
+    pub allowUnaligned: bool,
 }
 
 /// 运行中或排队中的远端触发命令。

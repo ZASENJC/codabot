@@ -29,9 +29,6 @@ pub(crate) struct Entry {
 }
 
 impl Entry {
-    pub(crate) fn exec(&self) -> bool {
-        self.mode & 0o111 != 0
-    }
 }
 
 pub(crate) fn nowMs() -> i64 {

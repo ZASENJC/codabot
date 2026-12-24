@@ -477,7 +477,7 @@ async fn terminalSend(
     let summary = c.raced(c.hub.terminalSummary(&terminalId)).await?;
     c.checkHost(&summary.hostId)?;
     let mut actions = actions;
-    let linked = c.hub.linkActiveOnHost(&summary.hostId);
+    let linked = c.hub.linkActiveOnTerminal(&summary.hostId, &terminalId);
     if linked && summary.agent.adapter != Adapter::Generic {
         // 远程联调期间让远端 Agent 分清这不是真人说的（harnessRemoteLinkDesign §9.4）；普通 shell 的消息是粘贴加回车直接执行，不加前缀
         for action in &mut actions {

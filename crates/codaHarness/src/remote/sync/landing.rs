@@ -41,7 +41,7 @@ pub(crate) struct Landed {
 pub(crate) struct Merged {
     /// 合并后的本机内容。
     pub landed: Landed,
-    /// 被合入的远端版本摘要（合并后的新基准，直到本机内容推回）。
+    /// 被合入的远端版本摘要（合并后的新基准）。
     pub remoteSha: String,
     pub added: u32,
     pub removed: u32,
@@ -52,7 +52,7 @@ pub(crate) enum Outcome {
     Landed(Landed),
     /// 内容与本机相同，未写入（只更新记录）。
     Same(Landed),
-    /// 两端改动不重叠，已自动合并落盘（待推回远端）。
+    /// 两端改动不重叠，已自动合并落盘。
     Merged(Merged),
     Conflict(SyncConflictReason),
     Skipped,
@@ -102,7 +102,7 @@ fn ensureParents(root: &Path, rel: &str) -> Result<(), Outcome> {
         cur.push(part);
         match std::fs::symlink_metadata(&cur) {
             Ok(m) if m.is_dir() => {}
-            Ok(_) => return Err(Outcome::Skipped),
+            Ok(_) => return Err(failed(format!("本机的 {part} 不是目录，放不下 {rel}"))),
             Err(_) => makeDir(&cur)?,
         }
     }
@@ -116,6 +116,12 @@ fn makeDir(path: &Path) -> Result<(), Outcome> {
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) => Ok(()),
         Err(_) => Err(failed("无法创建本机目录")),
     }
+}
+
+/// 删掉只含空目录的目录；有任何文件时原样保留并返回假。
+fn removeEmpty(dir: &Path) -> bool {
+    let Ok(list) = std::fs::read_dir(dir) else { return false };
+    list.flatten().all(|e| e.file_type().is_ok_and(|t| t.is_dir()) && removeEmpty(&e.path())) && std::fs::remove_dir(dir).is_ok()
 }
 
 fn siblingNames(abs: &Path) -> Vec<String> {
@@ -152,9 +158,14 @@ impl LandCtx {
             Err(_) => return Ok(None),
         };
         if meta.is_dir() {
-            return Err(Outcome::Skipped);
+            // 远端把目录换成了同名文件：里面的文件已随删除移走，只剩空目录时让位
+            return if removeEmpty(&abs) { Ok(None) } else { Err(failed(format!("本机的 {rel} 是还有内容的目录，没有替换"))) };
         }
-        let Ok(entry) = entryOf(&meta, &abs, rel) else { return Err(Outcome::Skipped) };
+        let Ok(entry) = entryOf(&meta, &abs, rel) else {
+            // 硬链接不参与对账：内容已与远端相同就放过，不同才算没能落盘
+            let same = meta.is_file() && super::localScan::sha256File(&abs).is_ok_and(|(sha, _)| Some(sha.as_str()) == incomingSha);
+            return Err(if same { Outcome::Skipped } else { failed(format!("本机的 {rel} 是硬链接或特殊文件，没有替换")) });
+        };
         let sha = super::localScan::hashEntry(&self.root, rel, &entry);
         let unchanged = match row {
             Some(r) if r.pushState == "none" => {

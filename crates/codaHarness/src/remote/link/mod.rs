@@ -5,6 +5,7 @@
 //! `link` 事件转过来；本机按本模块的规则处理，经 `linkSend` 把输出逐帧送回。不实现 `-R`，本机不转发到任何本机端口。
 //! 能做什么全部在这里判定：工作区边界与排除清单（[`paths`]）、文件读写（[`files`]）、命令（[`run`]）、来信（[`talk`]）。
 
+mod align;
 mod files;
 pub mod host;
 mod paths;
@@ -20,6 +21,7 @@ use super::linkApi::{LinkAuditEntry, LinkCommandMode, LinkConfig, LinkEnableRequ
 use super::remoteShell::{cacheRootExpr, shellQuote};
 use super::sync::remoteScan::runSh;
 use super::syncApi::SyncBinding;
+use super::terminal::Terminal;
 use super::toolkit::ApprovalAsk;
 use super::{RemoteError, RemoteHub};
 use parking_lot::{Mutex, RwLock};
@@ -44,6 +46,8 @@ const maxRuns: usize = 4;
 const maxCards: usize = 5;
 /// 审计只留最近 200 条。
 const auditMax: usize = 200;
+/// 一个联调最多选中的终端数。
+const terminalMax: usize = 64;
 /// 判断模型设置（§16.4），与主机配置同目录。
 const linkConfigFile: &str = "linkConfig.json";
 /// 单帧载荷（助手侧上限 8 MiB）。
@@ -154,6 +158,8 @@ pub(crate) struct LinkState {
     pub(crate) cancel: Cancel,
     pub(crate) talk: talk::TalkState,
     pub(crate) barrier: run::BarrierSlot,
+    /// 主人在两端没有按 Git 对齐时仍然开启：直接同步不要求两端在同一分支。
+    pub(crate) unaligned: bool,
 }
 
 struct Stopped {
@@ -279,6 +285,13 @@ impl Ctx {
     }
 }
 
+impl LinkState {
+    /// 主人是否为这个终端开启了联调（`key` 见 [`terminalKey`]）。
+    pub(crate) fn allows(&self, key: &str) -> bool {
+        !key.is_empty() && self.settings.lock().terminals.iter().any(|t| t == key)
+    }
+}
+
 impl LinkHub {
     pub(crate) fn find(&self, bindingId: &str) -> Option<Arc<LinkState>> {
         self.links.lock().get(bindingId).cloned()
@@ -310,6 +323,19 @@ impl LinkHub {
 /// 读写所需的绑定信息。
 fn bindingRoot(binding: &SyncBinding) -> Result<PathBuf, LinkFail> {
     dunce::canonicalize(&binding.localDirectory).map_err(|_| LinkFail::unavailable("本机工作区目录不存在"))
+}
+
+/// 联调只对主人选中的终端开放，至少要选一个。
+fn checkTerminals(settings: &LinkSettings) -> Result<(), RemoteError> {
+    if settings.terminals.is_empty() || settings.terminals.len() > terminalMax || settings.terminals.iter().any(|t| t.is_empty() || t.len() > 200) {
+        return Err(RemoteError::bad("请选择要开启联调的终端"));
+    }
+    Ok(())
+}
+
+/// 终端在联调里的稳定标识，与终端环境里的 `CODA_LINK_TERMINAL` 一致：tmux 终端用会话名（重新接入后终端编号会变）。
+pub(crate) fn terminalKey(terminal: &Terminal) -> String {
+    terminal.tmux().map_or_else(|| terminal.terminalId().to_owned(), |b| format!("tmux:{}", b.sessionName))
 }
 
 fn wrapperScript(version: &str) -> String {
@@ -375,6 +401,7 @@ impl RemoteHub {
         if !request.riskAccepted {
             return Err(RemoteError::bad("开启联调前需要确认风险说明"));
         }
+        checkTerminals(&request.settings)?;
         if let Some(line) = paths::invalidExclude(&request.settings.excludes) {
             return Err(RemoteError::bad(format!("排除规则无效：{line}")));
         }
@@ -394,6 +421,12 @@ impl RemoteHub {
         if self.connections.epoch(&hostId).is_none() {
             return Err(RemoteError::unavailable("HOST_NOT_CONNECTED", "主机未连接"));
         }
+        let problems = align::problems(self, &binding).await?;
+        if !problems.is_empty() && !request.allowUnaligned {
+            return Err(RemoteError::conflict("LINK_NOT_ALIGNED", format!("两边没有按 Git 对齐：\n· {}", problems.join("\n· "))));
+        }
+        let rt = self.runtimeFor(bindingId)?;
+        crate::remote::sync::handoff::startDirect(&hub, &rt).await?;
         let existing = self.link.hosts.lock().get(&hostId).cloned().filter(|h| h.session.alive());
         if existing.is_none() {
             self.openHostLink(&hub, &hostId).await?;
@@ -413,6 +446,7 @@ impl RemoteHub {
             cancel: Cancel::new(),
             talk: talk::TalkState::default(),
             barrier: run::BarrierSlot::default(),
+            unaligned: !problems.is_empty(),
         });
         self.link.stopped.lock().remove(bindingId);
         self.link.links.lock().insert(bindingId.to_owned(), link.clone());
@@ -428,6 +462,7 @@ impl RemoteHub {
         if let Some(line) = paths::invalidExclude(&settings.excludes) {
             return Err(RemoteError::bad(format!("排除规则无效：{line}")));
         }
+        checkTerminals(&settings)?;
         let mut settings = settings;
         self.checkCommandMode(&mut settings).await?;
         let link = self.link.find(bindingId).ok_or_else(|| RemoteError::notFound("LINK_NOT_ACTIVE", "联调未开启"))?;
@@ -437,7 +472,11 @@ impl RemoteHub {
 
     fn applySettings(&self, link: &Arc<LinkState>, settings: LinkSettings) {
         *link.exclusions.lock() = Arc::new(paths::Exclusions::new(&settings.excludes));
-        let takeoverOff = link.settings.lock().takeover && !settings.takeover;
+        // 换了联调终端时一并交还接管，之后按新的终端重新确认
+        let takeoverOff = {
+            let current = link.settings.lock();
+            current.takeover && (!settings.takeover || current.terminals != settings.terminals)
+        };
         self.applyCommandMode(link, &settings);
         *link.settings.lock() = settings;
         if takeoverOff {
@@ -574,6 +613,13 @@ impl RemoteHub {
         link.talk.close(self, &link);
         self.link.turnRuns.lock().retain(|_, r| r.bindingId != bindingId);
         self.linkReleaseTakeover(bindingId);
+        // 进行中的那次同步不再写剩下的文件，收尾后清掉逐文件记录；这里等不到时由那次同步自己清
+        if let Some(rt) = self.sync.runtime(bindingId)
+            && let Ok(_op) = tokio::time::timeout(Duration::from_secs(5), rt.op.lock()).await
+        {
+            let _ = crate::remote::sync::handoff::clearDirect(&rt);
+            crate::remote::sync::handoff::settleState(self, &rt);
+        }
         let hostId = link.hostId.clone();
         let hostLink = self.link.hosts.lock().get(&hostId).cloned();
         if let Some(hostLink) = &hostLink {
@@ -691,11 +737,15 @@ impl RemoteHub {
         }
     }
 
-    /// 按调用方的远端目录找到开启联调的绑定：远端绑定目录包含 `cwd` 的优先（最长匹配）；都不包含且主机上只有一个联调时用它。
-    fn linkFor(&self, hostId: &str, cwd: &str) -> Result<(Arc<LinkState>, SyncBinding), LinkFail> {
+    /// 只在为来源终端开启的联调里找。再按调用方的远端目录找到绑定：远端绑定目录包含 `cwd` 的优先（最长匹配）；都不包含且主机上只有一个联调时用它。
+    fn linkFor(&self, hostId: &str, cwd: &str, terminal: &str) -> Result<(Arc<LinkState>, SyncBinding), LinkFail> {
         let links: Vec<Arc<LinkState>> = self.link.links.lock().values().filter(|l| l.hostId == hostId).cloned().collect();
         if links.is_empty() {
             return Err(LinkFail::unavailable("联调未开启：请主人在 Coda 的同步状态条里开启「联调」"));
+        }
+        let links: Vec<Arc<LinkState>> = links.into_iter().filter(|l| l.allows(terminal)).collect();
+        if links.is_empty() {
+            return Err(LinkFail::unavailable("这个终端没有开启联调：请主人在 Coda 的「远程联调设置」里勾选它"));
         }
         let mut best: Option<(usize, Arc<LinkState>, SyncBinding)> = None;
         let mut only = None;
@@ -778,7 +828,7 @@ impl Drop for Inflight<'_> {
 async fn handle(hub: Arc<RemoteHub>, hostId: String, hostLink: Arc<HostLink>, raw: LinkRaw, cancel: Cancel) {
     let _inflight = Inflight(&hostLink, raw.reqId);
     let reply = Reply { session: hostLink.session.clone(), reqId: raw.reqId, bytes: AtomicU64::new(0) };
-    let (link, binding) = match hub.linkFor(&hostId, &raw.cwd) {
+    let (link, binding) = match hub.linkFor(&hostId, &raw.cwd, &raw.terminal) {
         Ok(found) => found,
         Err(fail) => return reply.end(fail.code, &fail.message).await,
     };

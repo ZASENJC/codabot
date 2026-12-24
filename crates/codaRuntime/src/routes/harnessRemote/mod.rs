@@ -32,7 +32,7 @@ use coda_harness::remote::{
         FileCancelRequest, FileDeleteRequest, FileDownloadRequest, FileListRequest, FileMkdirRequest,
         FilePreviewRequest, FileStageRequest, FileStatRequest, FileUploadRequest, SyncApproveRequest,
         SyncBindingInput, SyncBindingPatch, SyncConflictOriginsRequest, SyncDiffRequest, SyncHandoffRequest,
-        SyncHistoryRequest, SyncPreflightRequest, SyncResolveConflictRequest,
+        SyncPreflightRequest, SyncResolveConflictRequest,
         SyncResolvePauseRequest, SyncRestoreRequest, SyncWorktreeDismissRequest,
         SyncWorktreeSwitchRequest, SyncWorktreeProjectRequest, SyncWorktreeProjectSource,
         SyncArchiveRequest,
@@ -123,7 +123,7 @@ pub(super) enum Op {
     BindingPending,
     BindingDiff,
     BindingConflictOrigins,
-    BindingHistoryPull,
+    BindingOutgoing,
     BindingWorktrees,
     BindingSwitchWorktree,
     BindingDismissWorktrees,
@@ -271,6 +271,7 @@ impl Op {
             "conflicts" => Self::BindingConflicts,
             "trash" => Self::BindingTrash,
             "pending" => Self::BindingPending,
+            "outgoing" => Self::BindingOutgoing,
             "worktrees" => Self::BindingWorktrees,
             "link" => Self::LinkStatus,
             "linkaudit" => Self::LinkAudit,
@@ -290,7 +291,6 @@ impl Op {
             "restore" => Self::BindingRestore,
             "diff" => Self::BindingDiff,
             "conflictorigins" => Self::BindingConflictOrigins,
-            "historypull" => Self::BindingHistoryPull,
             "switchworktree" => Self::BindingSwitchWorktree,
             "dismissworktrees" => Self::BindingDismissWorktrees,
             "worktreeproject" => Self::BindingWorktreeProject,
@@ -900,10 +900,7 @@ async fn handleBinding(
             let request: SyncConflictOriginsRequest = required(op, parts, body).await?;
             data(&hub.conflictOrigins(id, request).await.map_err(fail)?)
         }
-        Op::BindingHistoryPull => {
-            let request: SyncHistoryRequest = required(op, parts, body).await?;
-            data(&hub.historyPull(id, request).await.map_err(fail)?)
-        }
+        Op::BindingOutgoing => data(&hub.outgoing(id).await.map_err(fail)?),
         Op::BindingWorktrees => data(&hub.listWorktrees(id).await.map_err(fail)?),
         Op::BindingSwitchWorktree => {
             let request: SyncWorktreeSwitchRequest = required(op, parts, body).await?;

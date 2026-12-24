@@ -6,7 +6,7 @@
 
 - Harness 远程 VPS 侧边栏（`crates/codaHarness/src/remote/`、`packages/harness/src/remote/`，设计见 `docs/harnessRemoteDesign.md`）：`/api/harness/remote/*` 全部路由（含 GET 与事件流）经 `routes/guard.rs` 的 `strictLocal` 严格本机守卫，接力与配对设备一律 `403`，不进对外 `/mcp`；连接层显式拒绝服务端发起的转发、agent 与 X11 通道，不实现 `-A` / `-R`；指纹变更硬阻断。
   原生工具组 `harnessRemote`（`vps*` 工具）对本机主人的页面对话回合展开，另经作用域授权开放给 agy 会话与主人签发的对外 MCP 客户端（见[工具化与 MCP](./tools.md)）；开新终端、申请接管、借用主人正在控制的终端、代答远端权限类对话框一律弹主人授权卡（自动与完全放行模式也不免），真人在接管期间按任意键立即收回且该键不发往远端；读过远端终端或命令输出的回合启用污点护栏（本机高风险操作逐次确认；完全访问模式下只对远程联调来信回合生效）与本机内容外传闸门。
-  工作树镜像的信任门：镜像目录内有主人尚未确认的远端可执行配置或 Agent 指令文件改动时，本机 `bash` 运行前必弹 diff 卡（不受权限模式与「本轮都允许」豁免，拒绝或无提问通道即拒绝执行，模型不得绕过），「变更」页的提交会运行仓库钩子，有待审项时同样拒绝（不弹卡，回同步面板审阅），根目录 `AGENTS.md` 待审时本回合不载入；`vpsSyncHandoff` 的 `to=remote` 只要有待推回内容就弹主人卡，`vpsWorktreeOpen`（新建工作树工程）每次弹主人卡。
+  工作树镜像的信任门：镜像目录内有主人尚未确认的远端可执行配置或 Agent 指令文件改动时，本机 `bash` 运行前必弹 diff 卡（不受权限模式与「本轮都允许」豁免，拒绝或无提问通道即拒绝执行，模型不得绕过），「变更」页的提交会运行仓库钩子，有待审项时同样拒绝（不弹卡，回同步面板审阅），根目录 `AGENTS.md` 待审时本回合不载入；`vpsSyncHandoff` 的 `to=remote` 每次弹主人卡并列出要推送的提交，`to=local` 切换分支或改用远端历史时同样弹卡，`vpsWorktreeOpen`（新建工作树工程）每次弹主人卡。
   可选远端助手只在主人按主机明确同意后才下载、上传与运行（缺省不使用），仅经 SSH `exec` 通道 stdio 运行、随会话退出、不常驻、不开端口，且每次上传与启动前核对签名包的 SHA-256。远程联调（`docs/harnessRemoteLinkDesign.md`）默认关闭、由主人按同步绑定开启：通道由本机经助手发起（助手只在远端 `run/` 下监听本账号可连的 Unix 套接字），不实现 `-R`；远端只能读写该绑定的本机工作区（`.git/`、硬排除与密钥类文件除外，信任门清单不可写），本机命令默认逐条弹主人卡且主人不在即拒绝，主人可按绑定改为「智能允许」（规则先判、其余交给主人选定的判断模型，模型出错或超时一律弹卡）或有时限的「完全访问」（到期降级），硬性禁止、删除目标不确定、待审项与隐藏字符在任何模式下都不免（`L-D13`），来信回合从第一步起带污点、只能操作来信所在主机，回复过外传闸门；联调状态只在内存，断线、停止、绑定删除或退出即失效。
 
 ## ACP 和本地内核
@@ -22,4 +22,4 @@
 ## SSH 凭据与同步
 
 - **Harness 远程 SSH 凭据**：私钥正文、密码与口令只存系统钥匙串作用域 `harnessSsh`（`coda_core::credentials::Vault::harnessSsh`），磁盘只留不透明句柄（`<data>/harness/sshHosts.json`）与服务器指纹（`knownHosts.json`）；同步元数据在 `<data>/harness/syncBindings/`（绑定索引、状态库、基准内容、冲突版本与本机回收目录，均在项目目录之外，不同步 `.git`），删除绑定时留存的同步记录在 `<data>/harness/syncRecords/`（30 天），对外 MCP 授权在 `<data>/harness/toolkitGrants.json`（只存令牌摘要），拖出暂存在 `<data>/harness/dragCache/`，可选远端助手包在 `<data>/harnessAgent/`，跨 App 同步绑定锁在用户级共享状态目录的 `coda-shared/syncBindingLocks/`（不在任何产品数据目录或项目目录内）；钥匙串不可用时直接报错，不降级为明文。
-  `~/.ssh/config` 与 `~/.ssh/known_hosts` 只读参考，绝不写入。远端写入范围仅限 `${XDG_CACHE_HOME:-~/.cache}/coda-harness/`（含上传、同步暂存区、远端回收目录与助手目录）、受管 tmux socket 与主人授权的镜像目录推回（经暂存区改名就位）（`tmux -L coda-harness -f /dev/null`），不读取或修改用户的 `~/.tmux.conf` 与其他远端文件。
+  `~/.ssh/config` 与 `~/.ssh/known_hosts` 只读参考，绝不写入。远端写入范围仅限 `${XDG_CACHE_HOME:-~/.cache}/coda-harness/`（含上传、同步暂存区、远端回收目录与助手目录）、受管 tmux socket （`tmux -L coda-harness -f /dev/null`）与主人授权的推送（写进同步仓库的 `coda-local/*`，能快进时更新其工作区），不读取或修改用户的 `~/.tmux.conf` 与其他远端文件。

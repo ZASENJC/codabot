@@ -106,9 +106,8 @@
         <p class="confirmTitle">让 {{ localName }} 改为同步 {{ worktreeName(pending) }}？</p>
         <p class="confirmPath" dir="ltr">{{ pending.path }}</p>
         <ul class="confirmList">
-          <li>本机文件夹 {{ localName }} 的内容换成该工作树（含未提交的改动），内容相同的文件不重新传输</li>
-          <li>被覆盖或删除的本机文件移入回收目录，可在「回收站」恢复；被忽略的构建缓存（如 target/、node_modules/）保留</li>
-          <li>本机 git 跟到同一分支与提交：只移动 HEAD，不改工作区文件</li>
+          <li>本机仓库 {{ localName }} 切换到该工作树的分支，由 Git 更新文件；远端未提交的改动不会带过来</li>
+          <li>本机未提交的改动会保留；会被覆盖时不切换，并列出是哪些文件</li>
           <li>之后新开的远端终端默认进入该工作树</li>
         </ul>
         <p v-if="blockedText" class="notice" role="status">{{ blockedText }}</p>
@@ -164,7 +163,7 @@
         <p v-if="!worktrees.length" class="emptyText">没有列出工作树</p>
       </div>
 
-      <p class="footNote">点一行：让当前工程 {{ localName }} 改为同步那个工作树（同一个本机文件夹，文件随之替换）。「开成新工程」：本机另建文件夹，与 {{ localName }} 互不影响。</p>
+      <p class="footNote">点一行：让当前工程 {{ localName }} 改为同步那个工作树（同一个本机文件夹，由 Git 更新文件）。「开成新工程」：本机另建文件夹，与 {{ localName }} 互不影响。</p>
     </div>
   </popoverPanel>
 </template>
@@ -229,7 +228,7 @@ const blockedText = computed(() => switchBlocked(props.status));
 function rowTitle(item: HarnessSyncWorktree) {
   if (item.prunable) return "该工作树的目录已不存在";
   if (item.current) return `当前工程 ${localName.value} 正在同步它\n${item.path}`;
-  return `点击：让当前工程 ${localName.value} 改为同步它（本机文件随之替换，先确认）\n${item.path}`;
+  return `点击：让当前工程 ${localName.value} 改为同步它（由 Git 更新本机文件，先确认）\n${item.path}`;
 }
 
 // 本机打开的终端各在哪个工作树（按 Agent 报的目录、会话目录或起始目录判断）

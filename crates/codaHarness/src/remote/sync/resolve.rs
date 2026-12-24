@@ -1,14 +1,14 @@
-//! 暂停、冲突与待审的处理动作，回收目录的列出与恢复，待推回与差异查看（设计 §6.4、§6.6、§6.8）。
+//! 暂停、冲突与待审的处理动作，回收目录的列出与恢复，待审与差异查看（设计 §6.4、§6.6、§6.8）。
 
 use super::super::syncApi::*;
 use super::super::{RemoteError, RemoteHub};
-use super::cycle::{CycleOptions, Held, kindFrom, runCycle};
+use super::cycle::{Held, runCycle};
 use super::db::FileRow;
 use super::landing::{LandCtx, Outcome};
 use super::localScan::{hashEntry, statLocal};
 use super::model::nowMs;
 use super::push::{listRemoteTrash, restoreRemoteBatch};
-use super::runtime::{Incoming, Runtime};
+use super::runtime::Runtime;
 use super::trash::{LocalTrash, findBatch, latestVersion, listLocal};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -22,13 +22,12 @@ fn notFound(what: &str) -> RemoteError {
 
 // ---- 暂停 ----
 
-/// 处理熔断与分支切换的停顿。同步只由主人发起：「继续同步」「排除后继续」「以远端 / 本机为准」都在这里立即同步一次，
-/// 「跳过这批」只记下不拉取的路径、恢复检测。
+/// 处理联调直接同步留下的停顿：「继续同步」「排除后继续」立即同步一次，「跳过这批」只记下不拉取的路径。
 pub(crate) async fn resolvePause(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, request: SyncResolvePauseRequest) -> Result<(), RemoteError> {
     let _op = rt.op.lock().await;
     // 只答复等主人确认的停顿；主人停止与目录占用要在状态条「恢复同步」，不能借这里绕过去同步
     let kind = match rt.st.lock().pause.as_ref().map(|p| p.kind) {
-        Some(kind @ (SyncPauseKind::Burst | SyncPauseKind::Head | SyncPauseKind::Attention)) => kind,
+        Some(kind @ (SyncPauseKind::Burst | SyncPauseKind::Attention)) => kind,
         Some(SyncPauseKind::User | SyncPauseKind::Lock) => return Err(RemoteError::conflict("NOT_PAUSED", "同步已停止或目录不可用，请先恢复同步")),
         None => return Err(RemoteError::conflict("NOT_PAUSED", "这条同步当前没有等待确认的停顿")),
     };
@@ -41,31 +40,17 @@ pub(crate) async fn resolvePause(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, reques
         }
         undoHeld(rt)?;
         rt.clearPause();
-        if hub.connections.epoch(&rt.binding().hostId).is_none() {
-            rt.setState(SyncState::Offline);
-        }
-        rt.requestFull();
         return Ok(());
     }
-    // 其余动作都要立即同步一次：先确认连着主机，再改规则与停顿，免得离线时卡片被清掉却什么也没同步
-    if hub.connections.epoch(&rt.binding().hostId).is_none() {
-        return Err(RemoteError::conflict("NOT_CONNECTED", "主机尚未连接"));
+    // 其余动作都要立即同步一次：直接传文件只在联调期间允许
+    if hub.link.find(&rt.id).is_none() {
+        return Err(RemoteError::conflict("LINK_NOT_ACTIVE", "联调已停止，不再直接同步文件"));
     }
-    let ignoreBurst = match request.action {
-        SyncPauseAction::Exclude => {
-            addExcludes(hub, rt, &request.rules)?;
-            false
-        }
-        SyncPauseAction::PreferRemote | SyncPauseAction::PreferLocal => {
-            rt.st.lock().prefer = Some(if request.action == SyncPauseAction::PreferRemote { SyncSide::Remote } else { SyncSide::Local });
-            // 分支切换卡就是这一批的确认，不再二次熔断
-            true
-        }
-        _ => kind == SyncPauseKind::Burst,
-    };
+    if request.action == SyncPauseAction::Exclude {
+        addExcludes(hub, rt, &request.rules)?;
+    }
     rt.clearPause();
-    rt.requestFull();
-    runCycle(hub, rt, CycleOptions::landing(ignoreBurst)).await?;
+    runCycle(hub, rt, kind == SyncPauseKind::Burst && request.action == SyncPauseAction::Continue).await?;
     Ok(())
 }
 
@@ -84,13 +69,11 @@ fn addExcludes(hub: &RemoteHub, rt: &Arc<Runtime>, rules: &[String]) -> Result<(
     }
     hub.sync.store.put(binding.clone())?;
     *rt.binding.lock() = binding;
-    let mut cache = rt.rules.lock();
-    (cache.local, cache.remote) = (None, None);
     Ok(())
 }
 
 /// 「跳过这批」：被搁置的批次整批不同步。远端新增的版本记为已拒绝（远端再变化前不再提示），
-/// 远端删除的文件在本机保留并进入「待推回」（可经推回在远端恢复）。
+/// 远端删除的文件在本机保留，记为只在本机。
 fn undoHeld(rt: &Arc<Runtime>) -> Result<(), RemoteError> {
     let held: Vec<Held> = std::mem::take(&mut rt.st.lock().heldBatch);
     if held.is_empty() {
@@ -129,7 +112,6 @@ pub(crate) async fn resolveConflict(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, req
     }
     let _ = std::fs::remove_file(&conflictFile);
     rt.emit();
-    rt.wake.notify_one();
     Ok(())
 }
 
@@ -231,6 +213,7 @@ pub(crate) async fn approve(rt: &Arc<Runtime>, request: SyncApproveRequest) -> R
         if !approved.is_empty() {
             dbRt.db.putMany(&update)?;
             dbRt.db.removeMany(&remove)?;
+            super::gitSync::dropReviewBases(&dbRt, &approved);
             dbRt.reloadReviews();
         }
         Ok((approved, stale))
@@ -269,13 +252,13 @@ pub(crate) async fn restoreTrash(hub: &RemoteHub, rt: &Arc<Runtime>, batchId: &s
     if let Some((dir, meta)) = findBatch(&rt.dir, batchId) {
         let n = restoreLocal(rt, &dir, &meta)?;
         let _ = std::fs::remove_dir_all(&dir);
-        rt.requestFull();
+        rt.requestCheck();
         return Ok(n);
     }
     let b = rt.binding();
     // 部分恢复失败时已有文件落回原位，同样要对账。
     let restored = restoreRemoteBatch(hub, &b.hostId, &b.remotePath, &rt.id, batchId).await;
-    rt.requestFull();
+    rt.requestCheck();
     restored
 }
 
@@ -329,34 +312,17 @@ fn restoredRow(rt: &Runtime, rel: &str) -> FileRow {
     row
 }
 
-// ---- 待推回与差异 ----
+// ---- 待审与差异 ----
 
 const pendingMax: usize = 500;
 
+/// 待审清单。版本标记要和确认时按库现算的一致，先按库刷新内存列表（同信任门卡片）。
 pub(crate) fn pending(rt: &Runtime) -> SyncPending {
-    // 界面拿到的待审版本标记要和确认时按库现算的一致，先按库刷新内存列表（同信任门卡片）
     rt.reloadReviews();
-    let rows = rt.db.pushes().unwrap_or_default();
-    let listed: HashSet<String> = rows.iter().map(|r| r.relPath.clone()).collect();
-    let mut pushes: Vec<SyncChange> = rows
-        .into_iter()
-        .take(pendingMax)
-        .map(|r| SyncChange { size: (r.pushState != "deleted").then_some(r.localSize.unwrap_or(0).max(0) as u64), kind: kindFrom(Some(&r.pushState)), at: r.pushAt.unwrap_or(0), relPath: r.relPath })
-        .collect();
-    let mut truncated = listed.len() > pendingMax;
-    // 两端都改了的文件不入库，等同步时合并；合并结果随推回发往远端，所以本机这一侧同样列为待推回（推回授权卡据此列出）
-    let boths: Vec<String> = rt.st.lock().incoming.iter().filter(|(rel, kind)| matches!(kind, Incoming::Both { .. }) && !listed.contains(*rel)).map(|(rel, _)| rel.clone()).collect();
-    truncated |= pushes.len() + boths.len() > pendingMax;
-    let root = rt.root();
-    for rel in boths.into_iter().take(pendingMax.saturating_sub(pushes.len())) {
-        let local = statLocal(&root, &rel).ok().flatten();
-        let kind = if local.is_some() { SyncChangeKind::Modified } else { SyncChangeKind::Deleted };
-        pushes.push(SyncChange { size: local.as_ref().map(|e| e.size), kind, at: local.map_or(0, |e| e.mtimeMs), relPath: rel });
-    }
-    SyncPending { pushes, reviews: rt.reviews.lock().clone(), truncated, remoteHead: None }
+    SyncPending { reviews: rt.reviews.lock().clone(), remoteHead: None }
 }
 
-/// 列出待推回与待审，并给待审项标出远端是否已提交（远端工作区与 `HEAD` 一致、内容仍是落地时的版本），
+/// 列出待审，并标出远端是否已提交（远端工作区与 `HEAD` 一致、内容仍是落地时的版本），
 /// 供界面把「远端已提交」与「远端未提交」分开确认。主机未连接或远端不是 git 工作树时不标。
 pub(crate) async fn pendingWithOrigins(hub: &RemoteHub, rt: &Arc<Runtime>) -> SyncPending {
     let mut out = pending(rt);
@@ -383,7 +349,7 @@ pub(crate) async fn pendingWithOrigins(hub: &RemoteHub, rt: &Arc<Runtime>) -> Sy
     let clean: Vec<String> = out.reviews.iter().filter(|r| r.kind != SyncChangeKind::Deleted && paths.contains(&r.relPath) && !dirty.contains(&r.relPath)).map(|r| r.relPath.clone()).collect();
     let remote = super::remoteScan::hashPaths(hub, &b.hostId, &b.remotePath, &clean).await.unwrap_or_default();
     for item in out.reviews.iter_mut().filter(|r| paths.contains(&r.relPath)) {
-        item.committed = Some(!dirty.contains(&item.relPath) && (item.kind == SyncChangeKind::Deleted || remote.get(&item.relPath).is_some_and(|sha| shas.get(&item.relPath).is_some_and(|s| s.as_deref() == Some(sha.as_str())))));
+        item.committed = Some(!dirty.contains(&item.relPath) && (item.kind == SyncChangeKind::Deleted || shas.get(&item.relPath).is_none_or(|s| s.is_none() || (s.is_some() && s.as_ref() == remote.get(&item.relPath)))));
     }
     out
 }
@@ -401,7 +367,7 @@ fn textOf(bytes: &[u8]) -> (Option<String>, bool, bool) {
     }
 }
 
-pub(crate) async fn diff(hub: &RemoteHub, rt: &Arc<Runtime>, request: SyncDiffRequest) -> Result<SyncDiff, RemoteError> {
+pub(crate) fn diff(rt: &Arc<Runtime>, request: SyncDiffRequest) -> Result<SyncDiff, RemoteError> {
     if !super::names::validRelPath(&request.relPath) {
         return Err(RemoteError::bad("路径无效"));
     }
@@ -409,15 +375,7 @@ pub(crate) async fn diff(hub: &RemoteHub, rt: &Arc<Runtime>, request: SyncDiffRe
     let local = std::fs::read(rt.root().join(rel)).ok();
     let (beforeLabel, afterLabel, before, after) = match request.source {
         SyncDiffSource::Conflict => ("本机版本", "远端版本", local, std::fs::read(rt.dir.join("conflicts").join(rel)).ok()),
-        SyncDiffSource::Review => ("同步前的本机版本", "同步后的当前版本", latestVersion(&rt.dir, rel).and_then(|p| std::fs::read(p).ok()), local),
-        SyncDiffSource::Push => {
-            let b = rt.binding();
-            let remote = match hub.sftpLink(&b.hostId).await {
-                Ok(link) => super::pack::readRemoteFile(&link, &format!("{}/{}", b.remotePath.trim_end_matches('/'), rel), diffMax as u64 + 1).await.ok(),
-                Err(_) => None,
-            };
-            ("远端当前版本", "本机待推回版本", remote, local)
-        }
+        SyncDiffSource::Review => ("同步前的本机版本", "同步后的当前版本", super::gitSync::reviewBefore(rt, rel, diffMax as u64 + 1).or_else(|| latestVersion(&rt.dir, rel).and_then(|p| std::fs::read(p).ok())), local),
     };
     let (beforeText, binB, trB) = before.as_deref().map_or((None, false, false), textOf);
     let (afterText, binA, trA) = after.as_deref().map_or((None, false, false), textOf);

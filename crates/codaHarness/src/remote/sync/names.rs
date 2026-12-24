@@ -38,7 +38,7 @@ pub(crate) fn localInvalid(rel: &str, windows: bool) -> bool {
     !validRelPath(rel) || (windows && rel.split('/').any(windowsInvalidName))
 }
 
-fn caseKey(rel: &str, caseInsensitive: bool) -> String {
+pub(crate) fn caseKey(rel: &str, caseInsensitive: bool) -> String {
     let nfc: String = rel.nfc().collect();
     if caseInsensitive { nfc.to_lowercase() } else { nfc }
 }

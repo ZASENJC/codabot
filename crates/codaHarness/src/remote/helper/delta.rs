@@ -3,15 +3,13 @@
 //! - 拉取：对比助手算出的远端分块摘要与本机分块摘要，只 `read` 变化的块，其余块取自本机现有文件，
 //!   拼成完整内容后走既有落盘路径（`landFile`，含冲突检查与旧版本回收）；拼出的内容必须与远端整文件摘要一致，
 //!   不一致（读取期间远端又变了）就放弃差分，由调用方走无代理的整文件拉取。
-//! - 推回：助手按「复制远端现有块 / 字面字节」拼出临时文件，核对期望摘要后原子改名，旧版本入远端回收目录。
 //!
 //! 只在文件不小于 [`deltaMin`] 且已有可比对的基础版本时才会尝试；任何一步不满足就返回「不处理」，由原路径接手。
 
 use super::super::sync::landing::Outcome;
-use super::super::sync::model::{EntryKind, dateDir, nowMs};
+use super::super::sync::model::EntryKind;
 use super::super::sync::pack::{PullEnv, PullItem};
-use super::super::sync::push::{PushEnv, PushItem, openRegularNoFollow};
-use super::super::sync::trash::reasonText;
+use super::super::sync::push::openRegularNoFollow;
 use super::artifact::hex;
 use super::session::HelperSession;
 use serde_json::{Value, json};
@@ -33,7 +31,6 @@ const worthwhilePercent: u64 = 80;
 const fetchedMax: u64 = 128 << 20;
 /// 每次 `read` / `write` 请求携带的数据量。
 const batchBytes: u64 = 16 << 20;
-const writeBatch: u64 = 4 << 20;
 const callTimeout: Duration = Duration::from_secs(300);
 
 /// 按文件大小选块：约 2048 块以内，限制在 1–8 MiB。
@@ -41,15 +38,10 @@ fn blockSizeFor(size: u64) -> u64 {
     (size / 2048).next_power_of_two().clamp(blockMin, blockMax)
 }
 
-struct LocalBlocks {
-    hashes: Vec<String>,
-    sha: String,
-}
-
 /// 本机文件的分块摘要与整文件摘要（统一经 `openRegularNoFollow` 打开，只读取普通文件，不跟随符号链接或目录联接）。
-fn hashLocal(localRoot: &Path, rel: &str, blockSize: u64) -> std::io::Result<LocalBlocks> {
+fn hashLocal(localRoot: &Path, rel: &str, blockSize: u64) -> std::io::Result<Vec<String>> {
     let mut file = openRegularNoFollow(localRoot, rel)?;
-    let (mut hashes, mut whole) = (Vec::new(), Sha256::new());
+    let mut hashes = Vec::new();
     let mut buf = vec![0u8; blockSize as usize];
     loop {
         let mut filled = 0;
@@ -63,13 +55,12 @@ fn hashLocal(localRoot: &Path, rel: &str, blockSize: u64) -> std::io::Result<Loc
         if filled == 0 {
             break;
         }
-        whole.update(&buf[..filled]);
         hashes.push(hex(&Sha256::digest(&buf[..filled])));
         if filled < buf.len() {
             break;
         }
     }
-    Ok(LocalBlocks { hashes, sha: hex(&whole.finalize()) })
+    Ok(hashes)
 }
 
 /// 读取本机普通文件指定分块（经 `openRegularNoFollow` 校验中间目录与句柄元数据，防止双阶段窗口内软链替换）。
@@ -89,7 +80,6 @@ fn blockLen(index: u64, blockSize: u64, size: u64) -> u64 {
 
 struct RemoteBlocks {
     size: u64,
-    mtimeNs: i128,
     sha: String,
     hashes: Vec<String>,
 }
@@ -99,7 +89,6 @@ async fn remoteBlocks(session: &HelperSession, root: &str, rel: &str, blockSize:
     let f = &reply.fields;
     Some(RemoteBlocks {
         size: f.get("size")?.as_u64()?,
-        mtimeNs: f.get("mtimeNs")?.as_str()?.parse().ok()?,
         sha: f.get("sha256")?.as_str()?.to_owned(),
         hashes: f.get("blocks")?.as_array()?.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect(),
     })
@@ -190,7 +179,7 @@ async fn pullOne(env: &PullEnv<'_>, session: &HelperSession, item: &PullItem) ->
     if remote.size != size || remote.hashes.len() as u64 != size.div_ceil(blockSize) {
         return None;
     }
-    let changed: Vec<u64> = (0..remote.hashes.len() as u64).filter(|i| local.hashes.get(*i as usize) != remote.hashes.get(*i as usize)).collect();
+    let changed: Vec<u64> = (0..remote.hashes.len() as u64).filter(|i| local.get(*i as usize) != remote.hashes.get(*i as usize)).collect();
     let changedBytes: u64 = changed.iter().map(|i| blockLen(*i, blockSize, size)).sum();
     if changedBytes > fetchedMax || changedBytes * 100 > size * worthwhilePercent {
         return None;
@@ -234,85 +223,4 @@ pub(crate) async fn tryPulls(env: &PullEnv<'_>, files: Vec<PullItem>) -> (Vec<Pu
         }
     }
     (rest, results)
-}
-
-/// 一次写入请求要携带的步骤与字面载荷。
-#[derive(Default)]
-struct Chunk {
-    steps: Vec<Value>,
-    payload: Vec<u8>,
-}
-
-fn pushStep(chunk: &mut Chunk, step: Value) {
-    chunk.steps.push(step);
-}
-
-/// 一个文件的差分推回；返回是否已由助手写入完成。
-async fn pushOne(env: &PushEnv<'_>, session: &HelperSession, batch: &str, item: &PushItem) -> bool {
-    let size = item.entry.size;
-    let blockSize = blockSizeFor(size);
-    let (hashRoot, hashRel) = (env.localRoot.clone(), item.rel.clone());
-    let Some(local) = tokio::task::spawn_blocking(move || hashLocal(&hashRoot, &hashRel, blockSize)).await.ok().and_then(Result::ok) else { return false };
-    let Some(remote) = remoteBlocks(session, env.root, &item.rel, blockSize).await else { return false };
-    let literalBytes: u64 = (0..local.hashes.len() as u64).filter(|i| remote.hashes.get(*i as usize) != local.hashes.get(*i as usize)).map(|i| blockLen(i, blockSize, size)).sum();
-    if literalBytes * 100 > size * worthwhilePercent {
-        return false;
-    }
-    let trash = json!({"bindingId": env.bindingId, "date": dateDir(nowMs()), "batch": batch, "reason": reasonText(env.reason)});
-    let head = json!({"op": "write", "root": env.root, "path": item.rel, "blockSize": blockSize, "baseSize": remote.size, "baseMtimeNs": remote.mtimeNs, "mode": if item.exec { 0o755 } else { 0o644 }, "expectSha": local.sha, "trash": trash});
-    let count = local.hashes.len() as u64;
-    let mut chunk = Chunk::default();
-    let mut first = true;
-    for index in 0..count {
-        let same = remote.hashes.get(index as usize) == local.hashes.get(index as usize);
-        if same {
-            pushStep(&mut chunk, json!({"c": index}));
-        } else {
-            let (root, rel, bs, sz) = (env.localRoot.clone(), item.rel.clone(), blockSize, size);
-            let Ok(Ok(block)) = tokio::task::spawn_blocking(move || readLocalBlock(&root, &rel, index, bs, sz)).await else { return false };
-            pushStep(&mut chunk, json!({"l": block.len()}));
-            chunk.payload.extend_from_slice(&block);
-        }
-        if chunk.payload.len() as u64 >= writeBatch && index + 1 < count && !sendChunk(session, &head, std::mem::take(&mut chunk), false, &mut first).await {
-            return false;
-        }
-    }
-    sendChunk(session, &head, chunk, true, &mut first).await
-}
-
-async fn sendChunk(session: &HelperSession, head: &Value, chunk: Chunk, finish: bool, first: &mut bool) -> bool {
-    let mut request = head.clone();
-    if let Some(map) = request.as_object_mut() {
-        map.insert("ops".into(), Value::Array(chunk.steps));
-        map.insert("final".into(), finish.into());
-        if !*first {
-            // 续写请求只需路径与步骤；基础校验与回收参数只在首个请求里使用
-            for key in ["baseSize", "baseMtimeNs"] {
-                map.remove(key);
-            }
-        }
-    }
-    *first = false;
-    session.call(request, chunk.payload, callTimeout).await.is_ok()
-}
-
-/// 尝试对大文件做差分推回；返回仍需走原路径（暂存区 + 提交脚本）的条目。
-pub(crate) async fn tryPushes(env: &PushEnv<'_>, batch: &str, files: Vec<PushItem>) -> Vec<PushItem> {
-    let qualifies = |f: &PushItem| f.entry.kind == EntryKind::File && f.entry.size >= deltaMin;
-    if !files.iter().any(qualifies) {
-        return files;
-    }
-    let Some(session) = env.hub.helperSession(env.hostId).await else { return files };
-    let mut rest = Vec::new();
-    for item in files {
-        if qualifies(&item) && pushOne(env, &session, batch, &item).await {
-            env.progress.doneBytes.fetch_add(item.entry.size, Ordering::Relaxed);
-        } else {
-            if !session.alive() {
-                env.hub.helperFail(env.hostId, "助手会话中断");
-            }
-            rest.push(item);
-        }
-    }
-    rest
 }

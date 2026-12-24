@@ -14,7 +14,6 @@ filetime = "0.2"
 # `.gitignore` 规则解析（同步过滤，两端对称：不读全局忽略文件）。
 ignore = "0.4"
 # 本机工作树变化监听（同步引擎）。
-notify = "9"
 parking_lot = "0.12"
 regex = "1"
 # 同步状态库（`syncBindings/<bindingId>/state.db`）。

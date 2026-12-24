@@ -1171,9 +1171,9 @@ impl TerminalRegistry {
         }
     }
 
-    /// 同上，只限一台主机上的终端。
-    pub(crate) fn rekeyRunOnHost(&self, from: &str, to: &str, hostId: &str) {
-        let terms: Vec<Arc<Terminal>> = self.terminals.lock().values().filter(|t| t.hostId() == hostId).cloned().collect();
+    /// 同上，只限符合条件的终端。
+    pub(crate) fn rekeyRunWhere(&self, from: &str, to: &str, keep: impl Fn(&Terminal) -> bool) {
+        let terms: Vec<Arc<Terminal>> = self.terminals.lock().values().filter(|t| keep(t)).cloned().collect();
         for term in terms {
             term.rekeyControl(from, to);
         }

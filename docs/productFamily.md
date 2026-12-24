@@ -230,7 +230,7 @@ flowchart TB
 | W0–W1 | Coda for Work 协作空间立项与首期 MVP | 用户拍板 `W-D1`～`W-D11` | 已落地并完成本地实测；连接真实 Cloudflare 账号的一键部署待验收（7.9） |
 | WT0–WT4 | Coda for Work 协作空间工具包（35 个原生工具，开放给内嵌 codacli、外部 ACP 内核与本机 / 远端 MCP） | W1 完成 | 已合入并通过本机静态验证；实机验收待做（[`workWorkspaceToolkitDesign.md`](./workWorkspaceToolkitDesign.md) §11） |
 | R0–R5 | 内置工具全量原生化与客户端构建链去 Bun | 用户拍板 `R-D1`～`R-D5` | R1–R3 已完成；R4–R5（`crates/codaTask`）未开工（7.10） |
-| H0–H3 | Coda Harness 远程 VPS 侧边栏、真实 TUI 操控与工作树镜像 | 用户拍板 `H-D1`～`H-D23` | 已合入并默认开放；两端改动全部手动同步（已移除实时双向与写者令牌）；真实线路、外壳拖出、aarch64 远端助手与跨服务器跳板链等待实机验收（7.11） |
+| H0–H3 | Coda Harness 远程 VPS 侧边栏、真实 TUI 操控与工作树镜像 | 用户拍板 `H-D1`～`H-D23` | 已合入并默认开放；同步全手动且只传 Git 提交，联调期间选中的终端可直接同步文件；真实线路、外壳拖出、aarch64 远端助手与跨服务器跳板链等待实机验收（7.11） |
 | T0–T4 | Coda Harness 远程工具包开放 | 用户拍板 `T-D1`～`T-D10` | 已合入；首轮 macOS / Windows 实机验收发现的 7 项缺陷已修复、待复验（[`harnessRemoteToolkitDesign.md`](./harnessRemoteToolkitDesign.md) §11） |
 | L0–L4 | Coda Harness 远程联调 | H2b 完成 | 已合入并默认开放（含 `L-D13` 三种本机命令授权模式）；双平台实机验收待做（[`harnessRemoteLinkDesign.md`](./harnessRemoteLinkDesign.md)） |
 | TV0–TV6 | Coda Harness 远程终端会话视图（中栏远程 Claude Code、Codex 与 Antigravity 内核） | H1b 完成 | TV0–TV5 已合入；TV6（Codex）已接线，实机验收待做（[`harnessTermViewDesign.md`](./harnessTermViewDesign.md)） |
@@ -314,9 +314,9 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 唯一以 [`nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md) 为准：内置工具后端全部在 `crates/codaRuntime/src/builtinTools/` 原生实现，专属 `.vue` 视图在 `apps/desktop/web/src/components/builtinTools/` 按需懒加载，QuickJS 沙箱只给用户自定义 `.tool.js` 插件；`build.rs` 经纯 Rust `crates/codaBundler` 转译打包（R1–R3 已完成）；R4–R5 计划以 `crates/codaTask`（`cargo xtask`）接管客户端开发、打包、签名与发布脚本并移除客户端构建链对 Bun 的依赖。
 
-### 7.11 H0：Coda Harness 远程 VPS 侧边栏、真实 TUI 操控与本地双向镜像立项摘要
+### 7.11 H0：Coda Harness 远程 VPS 侧边栏、真实 TUI 操控与本地工作树镜像立项摘要
 
-唯一以 [`harnessRemoteDesign.md`](./harnessRemoteDesign.md) 为准。要点：仅桌面端（Coda Bot 的 Harness 模块与独立 App 共用）；`crates/codaHarness` 以 `russh`（仅 `ring`）+ `russh-sftp` 构建单连接多路复用栈，独立 `tmux -L coda-harness -f /dev/null` 持久化；本地 Harness 只经远端 CLI 的原生交互 TUI 操控（参照 Magpie 以 Rust 重写适配器），信任、登录与权限类对话框只由真人或主人授权卡作答，真人随时立即收回控制权；零驱动工作树镜像（`.git/` 两端独立，两端改动只检测、全部手动同步，三方自动合并、熔断、回收目录与信任门），多工作树按“一个工作树 = 一个本机文件夹 = 一个工程”组织；不实现并显式拒绝 `-A` / `-R` / X11，回合污点护栏与外传闸门默认开启，`harnessRemote` 工具全部经 `reviewToolCall()` 审查，`/api/harness/remote/*` 经严格本机守卫。
+唯一以 [`harnessRemoteDesign.md`](./harnessRemoteDesign.md) 为准。要点：仅桌面端（Coda Bot 的 Harness 模块与独立 App 共用）；`crates/codaHarness` 以 `russh`（仅 `ring`）+ `russh-sftp` 构建单连接多路复用栈，独立 `tmux -L coda-harness -f /dev/null` 持久化；本地 Harness 只经远端 CLI 的原生交互 TUI 操控（参照 Magpie 以 Rust 重写适配器），信任、登录与权限类对话框只由真人或主人授权卡作答，真人随时立即收回控制权；零驱动工作树镜像（两端各有仓库、手动交换提交，未提交的改动只在联调中直接同步；熔断、回收目录与信任门），多工作树按“一个工作树 = 一个本机文件夹 = 一个工程”组织；不实现并显式拒绝 `-A` / `-R` / X11，回合污点护栏与外传闸门默认开启，`harnessRemote` 工具全部经 `reviewToolCall()` 审查，`/api/harness/remote/*` 经严格本机守卫。
 
 ### 7.12 A0：Coda Harness 外部 ACP 内核接入（首期 Antigravity / `agy`）立项摘要
 

@@ -1,16 +1,11 @@
 //! 工作树跟随（设计 §6.1、`H-D21`）：同步绑定的 `remotePath` 始终是当前同步的工作树，`repoRoot` 记主工作树。
-//! `HEAD` 检查时顺带列出远端仓库的工作树（同一条 `exec`），绑定后新出现的标为「新」；切换时先确认本机没有未推回的改动，
-//! 再改路径、按远端摘要把内容相同的文件记为已一致（不传输），跑一轮以远端为准的对账，最后让本机 git 的 `HEAD` 跟到同一提交。
+//! 检测两端 `HEAD` 时顺带列出远端仓库的工作树（同一条 `exec`），绑定后新出现的标为「新」；
+//! 切换时本机检出跟到那个工作树的分支，由 git 更新文件。
 
 use super::super::remoteShell::shellQuote;
 use super::super::syncApi::*;
 use super::super::{RemoteError, RemoteHub};
-use super::cycle::{CycleOptions, runCycle};
-use super::db::FileRow;
-use super::gitLocal;
-use super::heads::checkHeads;
-use super::model::EntryKind;
-use super::remoteScan::{hashPaths, remoteHead, runSh, scanRemote};
+use super::remoteScan::runSh;
 use super::runtime::{RtState, Runtime};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -75,12 +70,12 @@ pub(crate) fn parsePorcelain(text: &str) -> Vec<RemoteWorktree> {
 }
 
 /// 在 `dir` 里探测：不是 git 工作树（或目录不存在）时为 `None`。
-pub(crate) async fn probe(hub: &RemoteHub, hostId: &str, dir: &str) -> Option<Probe> {
+pub(crate) async fn probe(hub: &RemoteHub, hostId: &str, dir: &str) -> Result<Option<Probe>, RemoteError> {
     let script = format!(
         "cd -- {} 2>/dev/null || exit 0\n[ -e .git ] || exit 0\nprintf 'P\\t%s\\n' \"$(pwd -P)\"\nprintf 'H\\t%s\\n' \"$(git rev-parse HEAD 2>/dev/null)\"\nprintf 'B\\t%s\\n' \"$(git symbolic-ref -q --short HEAD 2>/dev/null)\"\nprintf 'W\\n'\ngit worktree list --porcelain 2>/dev/null\nexit 0\n",
         shellQuote(dir)
     );
-    let out = runSh(hub, hostId, &script, None, Duration::from_secs(20)).await.ok()?;
+    let out = runSh(hub, hostId, &script, None, Duration::from_secs(20)).await?;
     let text = String::from_utf8_lossy(&out).into_owned();
     let (head, list) = text.split_once("\nW\n").unwrap_or((text.as_str(), ""));
     let mut real = None;
@@ -94,7 +89,7 @@ pub(crate) async fn probe(hub: &RemoteHub, hostId: &str, dir: &str) -> Option<Pr
             _ => {}
         }
     }
-    Some(Probe { real: real?, head: commit.map(|commit| GitHead { commit, branch }), worktrees: parsePorcelain(list) })
+    Ok(real.map(|real| Probe { real, head: commit.map(|commit| GitHead { commit, branch }), worktrees: parsePorcelain(list) }))
 }
 
 /// 启动时载入已见过的工作树。
@@ -195,12 +190,12 @@ pub(crate) async fn refresh(hub: &RemoteHub, rt: &Arc<Runtime>) -> Result<bool, 
     if hub.connections.epoch(&b.hostId).is_none() {
         return Err(notConnected());
     }
-    if let Some(p) = probe(hub, &b.hostId, &b.remotePath).await {
+    if let Some(p) = probe(hub, &b.hostId, &b.remotePath).await? {
         note(rt, Some(p.real), p.worktrees);
         return Ok(true);
     }
     if let Some(root) = b.repoRoot.as_deref()
-        && let Some(p) = probe(hub, &b.hostId, root).await
+        && let Some(p) = probe(hub, &b.hostId, root).await?
     {
         note(rt, None, p.worktrees);
         return Ok(false);
@@ -229,39 +224,21 @@ pub(crate) fn dismiss(rt: &Arc<Runtime>, paths: &[String]) {
     rt.emit();
 }
 
-fn blocked(counts: &SyncCounts) -> Option<String> {
-    let mut parts = Vec::new();
-    if counts.pendingPush > 0 {
-        parts.push(format!("{} 个本机改动未推回远端", counts.pendingPush));
-    }
-    if counts.conflicts > 0 {
-        parts.push(format!("{} 个冲突未解决", counts.conflicts));
-    }
-    if counts.pendingReview > 0 {
-        parts.push(format!("{} 个待审改动", counts.pendingReview));
-    }
-    (!parts.is_empty()).then(|| format!("还有{}，请先处理再切换工作树（切换会把本机工程改成新工作树的内容）", parts.join("、")))
-}
-
-/// `POST /sync/bindings/:bindingId/switchWorktree`。
+/// `POST /sync/bindings/:bindingId/switchWorktree`：本机检出跟到另一个远端工作树的分支。会覆盖本机未提交的改动、
+/// 或本机同名分支另有提交时拒绝，仍同步原来的工作树。
 pub(crate) async fn switch(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, request: SyncWorktreeSwitchRequest) -> Result<SyncWorktreeSwitchResult, RemoteError> {
     let target = cleanPath(request.path.trim()).ok_or_else(|| RemoteError::bad("工作树路径必须是远端绝对路径"))?;
-    let hostId = rt.binding().hostId;
-    {
-        let st = rt.st.lock();
-        if st.userPaused {
-            return Err(RemoteError::conflict("SYNC_PAUSED", "同步已停止，请先恢复同步再切换工作树"));
-        }
-        // 分支切换暂停可以直接切换工作树（切换本身就以远端为准重新对齐）；熔断、占用等须先处理
-        if let Some(pause) = st.pause.as_ref().filter(|p| p.kind != SyncPauseKind::Head) {
-            return Err(RemoteError::conflict("SYNC_PAUSED", format!("同步暂停中（{}），请先处理再切换工作树", pause.message)));
-        }
-        if st.handoffBusy {
-            return Err(RemoteError::conflict("SYNC_BUSY", "另一次同步交接正在进行"));
-        }
+    if hub.link.find(&rt.id).is_some() {
+        return Err(RemoteError::conflict("LINK_ACTIVE", "联调进行中，请先停止联调再切换工作树"));
     }
-    // 当前工作树已被删除时没有地方可推，也就不拦未推回的改动（被新工作树覆盖的本机文件照常进回收目录）
-    let alive = refresh(hub, rt).await?;
+    if rt.isPaused() {
+        return Err(super::handoff::syncPaused());
+    }
+    if rt.st.lock().handoffBusy {
+        return Err(super::handoff::syncBusy());
+    }
+    refresh(hub, rt).await?;
+    let _op = rt.op.lock().await;
     let remotePath = rt.binding().remotePath;
     let (entry, main) = {
         let st = rt.st.lock();
@@ -275,136 +252,19 @@ pub(crate) async fn switch(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, request: Syn
     if entry.prunable {
         return Err(RemoteError::conflict("WORKTREE_MISSING", "该工作树的目录已不存在"));
     }
-
-    let guard = rt.op.lock().await;
-    // 先在旧工作树上把本机刚做、监听还没报上来的改动登记出来，免得被当成新工作树的改动推过去
-    if alive && !rt.isPaused() {
-        rt.dirty.lock().fullLocal = true;
-        runCycle(hub, rt, CycleOptions::default()).await?;
-    }
-    if let Some(pause) = rt.st.lock().pause.as_ref().filter(|p| p.kind != SyncPauseKind::Head) {
-        return Err(RemoteError::conflict("SYNC_PAUSED", format!("同步暂停中（{}），请先处理再切换工作树", pause.message)));
-    }
-    if alive && let Some(message) = blocked(&rt.snapshot().counts) {
-        return Err(RemoteError::conflict("WORKTREE_BLOCKED", message));
-    }
-    let root = rt.root();
-    if let Some(operation) = tokio::task::spawn_blocking(move || gitLocal::operationInProgress(&root)).await.unwrap_or(None) {
-        return Err(RemoteError::conflict("WORKTREE_BLOCKED", format!("本机正在{operation}，请先完成或中止它再切换工作树")));
+    let landing = super::gitSync::land(hub, rt, &entry.path, Some(SyncAllow::SwitchBranch), false).await?;
+    if !landing.landed {
+        return Err(RemoteError::conflict("WORKTREE_BLOCKED", landing.message));
     }
     let mut binding = rt.binding();
     binding.remotePath = entry.path.clone();
     if binding.repoRoot.is_none() {
         binding.repoRoot = main;
     }
-    // 先写索引：写失败时什么都还没变，后台循环照常运行
     hub.sync.store.put(binding.clone())?;
-    rt.abortTasks();
     *rt.binding.lock() = binding;
-    {
-        let mut rules = rt.rules.lock();
-        (rules.local, rules.remote) = (None, None);
-    }
-    {
-        // 路径变了，两端 HEAD 必然不同：清掉旧记录，避免被当成分支切换而暂停
-        let mut st = rt.st.lock();
-        (st.remoteHead, st.localHead, st.remoteReal) = (None, None, None);
-        st.prefer = None;
-        st.heldBatch.clear();
-    }
-    if rt.isPaused() {
-        rt.clearPause();
-    }
-    let outcome = land(hub, rt, &hostId, &entry.path).await;
-    let result = match outcome {
-        Ok((report, unchanged)) => {
-            let git = follow(hub, rt).await;
-            {
-                let mut st = rt.st.lock();
-                (st.remoteHead, st.localHead) = (None, None);
-            }
-            let _ = checkHeads(hub, rt, &hostId, true).await;
-            dismiss(rt, std::slice::from_ref(&entry.path));
-            if !rt.isPaused() {
-                rt.setState(SyncState::Idle);
-            }
-            Ok((report, unchanged, git))
-        }
-        Err(error) => {
-            rt.setError(format!("已切到工作树 {}，但首轮同步未完成：{}", entry.path, error.message));
-            Err(error)
-        }
-    };
-    drop(guard);
-    super::loops::start(hub, rt);
-    let (report, unchanged, git) = result?;
-    Ok(SyncWorktreeSwitchResult { status: rt.snapshot(), pulled: report.pulled, deleted: report.deleted, unchanged, git })
-}
-
-/// 落地新工作树：先按远端摘要认出内容相同的文件（只刷新远端状态，不传输），再强制跑一轮以远端为准的对账（不触发熔断）。
-async fn land(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, hostId: &str, root: &str) -> Result<(super::cycle::CycleReport, u32), RemoteError> {
-    let unchanged = rebaseline(hub, rt, hostId, root).await?;
-    rt.requestFull();
-    let report = runCycle(hub, rt, CycleOptions::landing(true)).await?;
-    Ok((report, unchanged))
-}
-
-/// 已知路径里远端状态变了但大小一致的文件，批量取远端摘要与基准比对，相同的直接记为远端已一致。
-async fn rebaseline(hub: &RemoteHub, rt: &Arc<Runtime>, hostId: &str, root: &str) -> Result<u32, RemoteError> {
-    let scan = scanRemote(hub, hostId, root, &rt.binding().filter).await?;
-    let rows = rt.db.all()?;
-    let mut same: Vec<FileRow> = Vec::new();
-    let mut candidates: Vec<String> = Vec::new();
-    for (rel, row) in &rows {
-        let Some(entry) = scan.entries.get(rel) else { continue };
-        if row.remoteMtime == Some(entry.mtimeMs) && row.remoteSize == Some(entry.size as i64) {
-            continue;
-        }
-        match entry.kind {
-            EntryKind::Link if row.kind == "link" && row.linkTarget == entry.linkTarget => same.push(refreshed(row, entry)),
-            EntryKind::File if row.kind == "file" && row.baseSha.is_some() && row.size == entry.size as i64 && (row.mode & 0o111 != 0) == entry.exec() => candidates.push(rel.clone()),
-            _ => {}
-        }
-    }
-    if !candidates.is_empty() {
-        let hashes = hashPaths(hub, hostId, root, &candidates).await?;
-        for rel in &candidates {
-            if let (Some(row), Some(entry)) = (rows.get(rel), scan.entries.get(rel))
-                && hashes.get(rel).is_some_and(|sha| row.baseSha.as_deref() == Some(sha.as_str()))
-            {
-                same.push(refreshed(row, entry));
-            }
-        }
-    }
-    rt.db.putMany(&same)?;
-    Ok(same.len() as u32)
-}
-
-fn refreshed(row: &FileRow, entry: &super::model::Entry) -> FileRow {
-    let mut row = row.clone();
-    row.remoteMtime = Some(entry.mtimeMs);
-    row.remoteSize = Some(entry.size as i64);
-    row
-}
-
-fn skipped(message: impl Into<String>) -> SyncGitFollow {
-    SyncGitFollow { outcome: SyncGitFollowOutcome::Skipped, branch: None, message: message.into() }
-}
-
-/// 本机 git 跟到远端工作树的提交：缺的提交经 `git bundle` 取入（只写 `refs/remotes/coda-remote/*`），
-/// 再移动分支引用与 `HEAD` 并把暂存区换到该提交（主人暂存的内容保留）；工作区文件已由同步落好，这里不碰。
-pub(crate) async fn follow(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>) -> SyncGitFollow {
-    let root = rt.root();
-    if std::fs::symlink_metadata(root.join(".git")).is_err() {
-        return skipped("本机工程不是 git 仓库，没有跟随分支");
-    }
-    let b = rt.binding();
-    let Some(head) = remoteHead(hub, &b.hostId, &b.remotePath).await else { return skipped("读不到远端工作树的 HEAD，本机 git 没有跟随") };
-    let (r, c) = (root.clone(), head.commit.clone());
-    let present = tokio::task::spawn_blocking(move || gitLocal::hasCommit(&r, &c)).await.unwrap_or(false);
-    if !present && let Err(error) = super::history::historyPull(hub, rt).await {
-        return skipped(format!("取入远端提交失败（{}），本机 git 没有跟随", error.message));
-    }
-    let followed = tokio::task::spawn_blocking(move || gitLocal::followHead(&root, &head)).await;
-    followed.unwrap_or_else(|_| skipped("本机 git 跟随失败"))
+    rt.st.lock().remoteReal = None;
+    dismiss(rt, std::slice::from_ref(&entry.path));
+    let _ = super::gitSync::detect(hub, rt, true).await;
+    Ok(SyncWorktreeSwitchResult { status: rt.snapshot(), files: landing.files, branch: landing.branch, message: landing.message })
 }
