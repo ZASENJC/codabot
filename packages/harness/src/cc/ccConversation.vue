@@ -227,8 +227,8 @@
       <div class="harnessCardShell">
         <div v-if="draggingAttachments" class="attachmentDropHint" role="status">
           <icon-paperclip :size="20" aria-hidden="true" />
-          <span>松开添加图片</span>
-          <small>支持常见图片格式</small>
+          <span>松开添加文件</span>
+          <small>发送时上传到服务器</small>
         </div>
 
         <quoteTray
@@ -242,7 +242,7 @@
 
         <div v-if="attachments.length" class="ccDraftAttachments">
           <span v-for="(file, index) in attachments" :key="index" class="ccDraftChip">
-            <icon-photo :size="12" aria-hidden="true" />
+            <component :is="isImageAttachment(file) ? IconPhoto : IconPaperclip" :size="12" aria-hidden="true" />
             <span>{{ file.name || "图片" }}</span>
             <button type="button" class="ccChipRemove" aria-label="移除附件" @click="attachments.splice(index, 1)">×</button>
           </span>
@@ -282,12 +282,12 @@
                     menuClass="harnessPlusMenu"
                     menuLabel="添加附件与功能"
                     @command="onPlusCommand">
-                    <actionButton class="harnessPlusButton" iconOnly compactTouch :disabled="inputDisabled" aria-label="更多功能" title="添加图片、去终端">
+                    <actionButton class="harnessPlusButton" iconOnly compactTouch :disabled="inputDisabled" aria-label="更多功能" title="添加文件、去终端">
                       <icon-plus :size="16" aria-hidden="true" />
                     </actionButton>
                     <template #dropdown>
-                      <dropdownItem command="image" :icon="IconPhoto">
-                        <span class="harnessPlusItemLabel">添加图片</span>
+                      <dropdownItem command="file" :icon="IconPaperclip">
+                        <span class="harnessPlusItemLabel">添加文件</span>
                       </dropdownItem>
                       <dropdownItem v-if="session && !ended" command="terminal" :icon="IconTerminal2">
                         <span class="harnessPlusItemLabel">去终端</span>
@@ -440,7 +440,7 @@
           </div>
         </div>
 
-        <input ref="imageInputRef" type="file" accept="image/*" multiple class="ccHiddenInput" @change="onPickImages" />
+        <input ref="fileInputRef" type="file" multiple class="ccHiddenInput" @change="onPickFiles" />
       </div>
     </div>
 
@@ -500,7 +500,7 @@ import {
   type HarnessConvLiveDialogAction,
   type HarnessConvLiveTask,
 } from "@coda/contracts/harnessRemote";
-import { useHost, type HarnessQuoteItem } from "../host";
+import { useHost, type HarnessFileDropEvent, type HarnessQuoteItem } from "../host";
 import backToLatest from "../backToLatest.vue";
 import sessionStart from "../sessionStart.vue";
 import antigravityLogo from "../acp/antigravityLogo.svg";
@@ -535,6 +535,7 @@ import {
   rememberModelEfforts,
   rememberModels,
   sessionAdapter,
+  type CcAttachment,
   type CcLaunchChoice,
   type CcDraft,
   type CcSendResult,
@@ -571,6 +572,7 @@ const emit = defineEmits<{
 
 const {
   toast,
+  remote: remoteBridge,
   components: { spinnerIcon, glowField, dropdownMenu, dropdownItem, actionButton, popoverPanel, thinkingSlider, modelIcon },
 } = useHost();
 const remote = useRemoteSession();
@@ -581,11 +583,11 @@ const scrollRef = ref<HTMLElement>();
 const messageListRef = ref<HTMLElement>();
 const composerRef = ref<HTMLElement>();
 const textareaRef = ref<HTMLTextAreaElement>();
-const imageInputRef = ref<HTMLInputElement>();
+const fileInputRef = ref<HTMLInputElement>();
 const text = ref("");
 const composing = ref(false);
 const dismissedSuggestion = ref("");
-const attachments = ref<File[]>([]);
+const attachments = ref<CcAttachment[]>([]);
 const draftQuotes = ref<HarnessQuoteItem[]>([]);
 const draggingAttachments = ref(false);
 let attachmentDragDepth = 0;
@@ -602,7 +604,7 @@ interface CcOutgoing {
   text: string;
   rawText: string;
   quotes?: HarnessQuoteItem[];
-  files: File[];
+  files: CcAttachment[];
   terminalId: string;
   uploaded?: string[];
 }
@@ -1371,13 +1373,30 @@ function formatTime(ms: number) {
 
 // —— 发送 ——
 
-async function uploadAll(terminalId: string, files: File[]): Promise<string[]> {
-  if (!files.length) return [];
-  const total = files.reduce((sum, file) => sum + file.size, 0);
-  if (total > blobUploadLimitBytes) throw new Error("附件合计超过 25 MiB");
-  const blobs = await Promise.all(files.map(async (file, index) => ({ name: file.name || `image-${Date.now()}-${index + 1}.png`, data: await readBase64(file) })));
-  const result = await uploadFiles(terminalId, { blobs, paste: false });
-  return result.files.map(item => item.remotePath);
+const maxAttachments = 20;
+// 与后端单终端上传配额一致：超过后，后传的文件会把同一条消息里先传的淘汰掉
+const attachmentTotalLimitBytes = 1024 * 1024 * 1024;
+
+// 逐个上传：选择或粘贴的文件经内存传，拖入的按本机路径流式传；返回顺序与附件一致
+async function uploadAll(terminalId: string, files: CcAttachment[]): Promise<string[]> {
+  const uploaded: string[] = [];
+  let total = 0;
+  for (const [index, file] of files.entries()) {
+    const source = file instanceof File
+      ? { blobs: [{ name: file.name || `image-${Date.now()}-${index + 1}.png`, data: await readBase64(file) }] }
+      : { paths: [file.path] };
+    const result = await uploadFiles(terminalId, { ...source, paste: false });
+    for (const item of result.files) {
+      total += item.size;
+      uploaded.push(item.remotePath);
+    }
+    if (total > attachmentTotalLimitBytes) throw new Error("附件合计超过 1 GiB");
+  }
+  return uploaded;
+}
+
+function isImageAttachment(file: CcAttachment) {
+  return !file.name || /\.(png|jpe?g|gif|webp)$/i.test(file.name);
 }
 
 function readBase64(file: File) {
@@ -1514,7 +1533,7 @@ function leaveDraft(key: string) {
   if (conflict.value) queueDraft(key, editableDraft(conflict.value));
 }
 
-async function createAndSend(message: string, rawText: string, quotes: HarnessQuoteItem[], files: File[]) {
+async function createAndSend(message: string, rawText: string, quotes: HarnessQuoteItem[], files: CcAttachment[]) {
   if (!draftReady.value) return;
   const sessionKey = draftSlotKey.value;
   rememberLocation();
@@ -1537,7 +1556,7 @@ async function createAndSend(message: string, rawText: string, quotes: HarnessQu
 }
 
 /** 续接已结束的会话（§6.2）：在原主机与目录续接，带上当前选的模型与思考强度；原会话还在远端运行时由 store 改为接回。有消息就在就绪后发出。 */
-async function resumeNow(message = "", rawText = message, quotes: HarnessQuoteItem[] = [], files: File[] = []) {
+async function resumeNow(message = "", rawText = message, quotes: HarnessQuoteItem[] = [], files: CcAttachment[] = []) {
   const current = session.value;
   if (!current || !hostConnected(current.hostId)) return;
   const sessionKey = draftSlotKey.value;
@@ -1643,10 +1662,14 @@ function onKeydown(event: KeyboardEvent) {
   }
 }
 
-function addFiles(files: File[]) {
-  const images = files.filter(file => file.type.startsWith("image/"));
-  if (images.length < files.length) toast.warning("中栏只能附加图片；其他文件请拖进右栏终端上传");
-  attachments.value = [...attachments.value, ...images];
+function addFiles(files: CcAttachment[]) {
+  const accepted = files.filter(file => !(file instanceof File) || file.size <= blobUploadLimitBytes);
+  if (accepted.length < files.length) {
+    toast.warning("选择或粘贴的单个文件不能超过 25 MiB；桌面应用中可把更大的文件拖进输入框（至多 200 MiB）");
+  }
+  const room = Math.max(0, maxAttachments - attachments.value.length);
+  if (accepted.length > room) toast.warning(`单条消息至多附加 ${maxAttachments} 个文件`);
+  attachments.value = [...attachments.value, ...accepted.slice(0, room)];
 }
 
 function onPaste(event: ClipboardEvent) {
@@ -1691,9 +1714,20 @@ function onDropFiles(event: DragEvent) {
   expandComposer(true);
 }
 
+// 桌面外壳接管系统拖放，页面收不到 HTML5 drop：按转发的物理像素坐标判断是否落在输入框上
+function onShellFileDrop(event: HarnessFileDropEvent) {
+  const ratio = window.devicePixelRatio || 1;
+  const target = event.phase === "leave" ? null : document.elementFromPoint(event.x / ratio, event.y / ratio);
+  const inside = Boolean(target && composerRef.value?.contains(target)) && !inputDisabled.value;
+  draggingAttachments.value = inside && event.phase !== "drop";
+  if (!inside || event.phase !== "drop" || !event.paths.length) return;
+  addFiles(event.paths.map(path => ({ name: path.split(/[\\/]/).pop() || path, path })));
+  expandComposer(true);
+}
+
 function onPlusCommand(command: string | number) {
   expandComposer(false);
-  if (command === "image") imageInputRef.value?.click();
+  if (command === "file") fileInputRef.value?.click();
   else if (command === "terminal") openTerminal();
   else if (command === "resumeTerminal") void resumeInTerminal();
   else if (command === "resume") void resumeNow();
@@ -1731,7 +1765,7 @@ const {
   disabled: () => inputDisabled.value,
 });
 
-function onPickImages(event: Event) {
+function onPickFiles(event: Event) {
   const input = event.target as HTMLInputElement;
   addFiles([...(input.files ?? [])]);
   input.value = "";
@@ -1925,10 +1959,14 @@ onMounted(() => {
     loadDraft(saved);
   }
   autoGrow();
+  stopShellFileDrop = remoteBridge.onFileDrop?.(onShellFileDrop);
 });
+
+let stopShellFileDrop: (() => void) | undefined;
 
 onBeforeUnmount(() => {
   unmounted = true;
+  stopShellFileDrop?.();
   props.store.cancelPendingSelect();
   leaveDraft(draftSlotKey.value);
 });
