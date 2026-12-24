@@ -220,6 +220,11 @@ impl Surroundings {
         Self(others)
     }
 
+    /// 独立输出只有 macOS 才有。
+    pub fn hidden(&self) -> bool {
+        false
+    }
+
     /// 把仍接着、且被改动过的屏幕设回记录时的样子，之后接入的排在它们右侧。
     pub fn restore(&self) -> Result<(), String> {
         let now = active()?;

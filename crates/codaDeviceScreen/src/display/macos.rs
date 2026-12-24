@@ -85,7 +85,7 @@ impl VirtualDisplay {
         let (wide, high) = (width as usize, ladder.height(width) as usize);
         let mode = Mode { id: None, width: wide, height: high, pixelWidth: wide * 2, pixelHeight: high * 2, refreshRate: 60.0 };
         if Mode::current(self.id).is_none_or(|current| !current.same(&mode)) {
-            applyLayouts(&[Layout { id: self.id, mode: Some(mode.clone()), origin: None }])?;
+            applyLayouts(&[Layout { id: self.id, mode: Some(mode.clone()), origin: None, reveal: false }])?;
         }
         // 界面层认到新尺寸后，可用区域才是对的；没等到时由会话稍后重新铺放。
         waitUntil(Duration::from_secs(2), || {
@@ -178,11 +178,13 @@ impl Mode {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct Layout {
     id: u32,
     mode: Option<Mode>,
     origin: Option<(i32, i32)>,
+    /// 取消独立输出，见 `Surroundings::hidden`
+    reveal: bool,
 }
 
 /// 其他屏幕的模式与排列。
@@ -194,14 +196,48 @@ impl Surroundings {
         let layouts = online().unwrap_or_default().into_iter().filter(|id| !own.contains(id));
         let layouts: Vec<_> = layouts
             .filter(|&id| CGDisplayMirrorsDisplay(id) == 0)
-            .map(|id| Layout { id, mode: Mode::current(id), origin: Some(originOf(id)) })
+            .map(|id| Layout { id, mode: Mode::current(id), origin: Some(originOf(id)), reveal: false })
             .collect();
         tracing::info!(?layouts, "记录其他屏幕的原样");
         Self(layouts)
     }
 
-    /// 把仍在线的屏幕中被改动过的部分设回原样，没变的不碰：重设物理屏的模式会让它闪黑。
+    /// 有物理屏被系统改成了独立输出。加虚拟屏或 UU 抓屏时，系统会对电视这样做：换掉它的显示模式，
+    /// 并把它移出屏幕列表，有的电视随之绿屏。系统还会记住，下次加同一块虚拟屏时照旧。
+    pub fn hidden(&self) -> bool {
+        online().is_ok_and(|online| self.concealed(&online).next().is_some())
+    }
+
+    /// 不在列表里但仍读得到显示模式的屏幕；拔掉的读不到。
+    fn concealed<'a>(&'a self, online: &'a [u32]) -> impl Iterator<Item = &'a Layout> {
+        self.0.iter().filter(|layout| {
+            !online.contains(&layout.id)
+                && layout.mode.as_ref().is_some_and(|mode| findMode(layout.id, mode).is_ok())
+        })
+    }
+
+    /// 取消独立输出，模式和位置一并设回原样，虚拟屏依次排到最左边。
+    fn reveal(&self) -> Result<(), String> {
+        let online = online()?;
+        let mut layouts: Vec<_> =
+            self.concealed(&online).map(|layout| Layout { reveal: true, ..layout.clone() }).collect();
+        if layouts.is_empty() {
+            return Ok(());
+        }
+        tracing::info!(?layouts, "屏幕被系统改为独立输出，设回原样");
+        let mut left = self.0.iter().filter_map(|layout| layout.origin).map(|(x, _)| x).min().unwrap_or(0);
+        for id in online.into_iter().filter(|id| self.0.iter().all(|layout| layout.id != *id)) {
+            left -= bounds(id).width as i32;
+            layouts.push(Layout { id, mode: None, origin: Some((left, 0)), reveal: false });
+        }
+        applyLayouts(&layouts)?;
+        let back = || layouts.iter().all(|layout| isOnline(layout.id));
+        waitUntil(Duration::from_secs(3), back).then_some(()).ok_or_else(|| "电脑屏幕没有恢复".into())
+    }
+
+    /// 把屏幕中被改动过的部分设回原样，没变的不碰：重设物理屏的模式会让它闪黑。
     pub fn restore(&self) -> Result<(), String> {
+        self.reveal()?;
         let changed: Vec<_> = self
             .0
             .iter()
@@ -213,7 +249,7 @@ impl Surroundings {
                 if mode.is_some() || origin.is_some() {
                     tracing::info!(id = layout.id, ?now, ?mode, ?origin, "屏幕被改动，设回原样");
                 }
-                (mode.is_some() || origin.is_some()).then_some(Layout { id: layout.id, mode, origin })
+                (mode.is_some() || origin.is_some()).then_some(Layout { id: layout.id, mode, origin, reveal: false })
             })
             .collect();
         if changed.is_empty() { Ok(()) } else { applyLayouts(&changed) }
@@ -228,7 +264,7 @@ pub fn setMain(id: u32) -> Result<(), String> {
         .filter(|&id| CGDisplayMirrorsDisplay(id) == 0)
         .map(|id| {
             let origin = originOf(id);
-            Layout { id, mode: None, origin: Some((origin.0 - x, origin.1 - y)) }
+            Layout { id, mode: None, origin: Some((origin.0 - x, origin.1 - y)), reveal: false }
         })
         .collect();
     if (x, y) == (0, 0) { Ok(()) } else { applyLayouts(&layouts) }
@@ -298,6 +334,10 @@ fn configure(layouts: &[Layout]) -> Result<(), String> {
     unsafe {
         check(CGBeginDisplayConfiguration(&mut config))?;
         let staged = layouts.iter().zip(&modes).try_for_each(|(layout, mode)| {
+            if layout.reveal {
+                let set = independentOutput().ok_or("系统未提供独立输出接口")?;
+                check(set(config, layout.id, false))?;
+            }
             if let Some(mode) = mode {
                 check(CGConfigureDisplayWithDisplayMode(config, layout.id, Some(mode), None))?;
             }
@@ -311,6 +351,17 @@ fn configure(layouts: &[Layout]) -> Result<(), String> {
             return staged;
         }
         check(CGCompleteDisplayConfiguration(config, CGConfigureOption::ForSession))
+    }
+}
+
+type SetIndependentOutput = unsafe extern "C" fn(CGDisplayConfigRef, u32, bool) -> CGError;
+
+/// 非公开接口，没有时返回空。
+fn independentOutput() -> Option<SetIndependentOutput> {
+    // SAFETY: 该库随 CoreGraphics 常驻，符号的参数与返回值已在真机上核对。
+    unsafe {
+        let symbol = libc::dlsym(libc::RTLD_DEFAULT, c"SLSConfigureDisplayIndependentOutput".as_ptr());
+        (!symbol.is_null()).then(|| std::mem::transmute::<*mut libc::c_void, SetIndependentOutput>(symbol))
     }
 }
 
