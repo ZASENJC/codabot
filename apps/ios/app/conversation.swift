@@ -5,6 +5,7 @@ struct Line {
         case entry(String)
         case reply(String)
     }
+    var toolCount = 1
     var removal: Removal?
     var kernel: String?
     var id: String
@@ -52,13 +53,27 @@ struct Line {
                                    avatar: portraits[speaker.text("file")] ?? speaker.text("avatar").nilIfEmpty))
                 result[result.count - 1].kernel = message.text("kernel").nilIfEmpty
             }
-            for part in parts where part.text("type") == "tool" {
+            var consecutive = 0
+            for part in parts {
+                guard part.text("type") == "tool" else { consecutive = 0; continue }
                 let tool = part.object("tool")
                 let q = tool.object("question")
                 if !q.isEmpty && !q.flag("answered") && tool.text("status") == "running" {
+                    consecutive = 0
                     result.append(.prompt(q))
                 } else if !tool.text("name").isEmpty {
-                    result.append(Line(tool.text("title", tool.text("name")), role: "tool", note: tool.text("status")))
+                    let title = toolTitle(tool)
+                    let status = tool.text("status")
+                    if status == "success", q.isEmpty, consecutive > 0, let last = result.last,
+                       last.name == tool.text("name"), last.text == title {
+                        consecutive += 1
+                        result[result.count - 1].toolCount = consecutive
+                    } else {
+                        consecutive = status == "success" && q.isEmpty ? 1 : 0
+                        result.append(Line(title, role: "tool", name: tool.text("name"), note: status))
+                    }
+                } else {
+                    consecutive = 0
                 }
             }
             for (index, file) in message.rows("attachments").enumerated() {
@@ -92,6 +107,61 @@ private extension Line {
         guard question == nil, file == nil, !text.isEmpty,
               ["user", "assistant", "text", "member"].contains(role) else { return nil }
         return text
+    }
+}
+
+private func toolTitle(_ tool: Record) -> String {
+    let name = tool.text("name")
+    let title = tool.text("title", name)
+    guard title == name else { return title }
+    return ["web_fetch": "读取网页", "web_search": "搜索网页", "read": "读取文件",
+            "write": "写入文件", "edit": "编辑文件", "ls": "列出目录",
+            "grep": "搜索内容", "glob": "查找文件", "bash": "运行命令"][name] ?? name
+}
+
+private final class ToolStatusCell: UITableViewCell {
+    private let icon = UIImageView()
+    private let title = UILabel()
+
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        backgroundColor = .clear
+        selectionStyle = .none
+        title.font = .preferredFont(forTextStyle: .footnote)
+        title.adjustsFontForContentSizeCategory = true
+        title.numberOfLines = 0
+        title.textColor = .secondaryLabel
+        icon.preferredSymbolConfiguration = .init(textStyle: .footnote)
+        icon.adjustsImageSizeForAccessibilityContentSizeCategory = true
+        icon.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let stack = UIStackView(arrangedSubviews: [icon, title])
+        stack.alignment = .center
+        stack.spacing = 6
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
+            stack.leadingAnchor.constraint(greaterThanOrEqualTo: contentView.leadingAnchor, constant: 20),
+            stack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 5),
+            stack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -5)
+        ])
+        isAccessibilityElement = true
+    }
+    required init?(coder: NSCoder) { nil }
+
+    func apply(_ line: Line) {
+        let (symbol, color, status): (String, UIColor, String) = switch line.note {
+        case "success": ("checkmark.circle.fill", .systemGreen, "已完成")
+        case "running": ("clock", .systemBlue, "进行中")
+        case "error": ("exclamationmark.circle.fill", .systemRed, "失败")
+        case "interrupted": ("stop.circle", .secondaryLabel, "已中断")
+        default: ("wrench", .secondaryLabel, "工具调用")
+        }
+        icon.image = UIImage(systemName: symbol)
+        icon.tintColor = color
+        let count = line.toolCount > 1 ? " \(line.toolCount) 次" : ""
+        title.text = "\(line.text)\(count) · \(status)"
+        accessibilityLabel = title.text
     }
 }
 
@@ -203,7 +273,7 @@ private final class Bubble: UITableViewCell, UITextViewDelegate {
     func apply(_ line: Line, defaultAvatar: String, portraits: BotPortraits?, restriction: String?) {
         let mine = line.role == "user"
         let action = (line.question != nil && restriction == nil) || line.file != nil
-        let secondary = line.role == "tool" || line.role == "thinking"
+        let secondary = line.role == "thinking"
         let error = line.role == "error"
         if position != mine {
             position = mine
@@ -332,6 +402,7 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         table.keyboardDismissMode = .interactive
         table.rowHeight = UITableView.automaticDimension
         table.estimatedRowHeight = 76
+        table.register(ToolStatusCell.self, forCellReuseIdentifier: "toolStatus")
         table.register(Bubble.self, forCellReuseIdentifier: "bubble")
         field.backgroundColor = .clear
         field.textContainer.lineFragmentPadding = 0
@@ -564,10 +635,10 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         displayed = lines
         let sameAvatar = displayedAvatar == avatar
         displayedAvatar = avatar
-        if !toBottom && previous.count == displayed.count && sameAvatar {
+        if !toBottom && sameAvatar && previous.elementsEqual(displayed, by: { ($0.role == "tool") == ($1.role == "tool") }) {
             let changed = displayed.indices.compactMap { i -> IndexPath? in
                 let a = previous[i], b = displayed[i]
-                if a.id == b.id && a.text == b.text && a.role == b.role && a.note == b.note &&
+                if a.id == b.id && a.text == b.text && a.role == b.role && a.note == b.note && a.toolCount == b.toolCount &&
                     a.name == b.name && a.avatar == b.avatar && a.reference == b.reference && a.removal == b.removal &&
                     a.question.flatMap(questionRestriction) == b.question.flatMap(questionRestriction) {
                     return nil
@@ -641,7 +712,7 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
                 } else if name.range(of: "write|edit|draft|create|save|update|patch|append|compose|generate|post|send", options: [.regularExpression, .caseInsensitive]) != nil {
                     phase = .writing
                 } else { phase = .running }
-                setStatus(tool.text("title", name.nilIfEmpty ?? "正在处理…"), phase)
+                setStatus(toolTitle(tool).nilIfEmpty ?? "正在处理…", phase)
             }
         case "error":
             lines.append(Line(event.text("message", "本轮未完成") + (event.flag("noCharge") ? "（本次未扣费）" : ""), role: "error"))
@@ -658,9 +729,13 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
 
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { displayed.count }
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        guard displayed.indices.contains(indexPath.row),
-              let cell = tableView.dequeueReusableCell(withIdentifier: "bubble", for: indexPath) as? Bubble else { return UITableViewCell() }
+        guard displayed.indices.contains(indexPath.row) else { return UITableViewCell() }
         let line = displayed[indexPath.row]
+        if line.role == "tool", let cell = tableView.dequeueReusableCell(withIdentifier: "toolStatus", for: indexPath) as? ToolStatusCell {
+            cell.apply(line)
+            return cell
+        }
+        guard let cell = tableView.dequeueReusableCell(withIdentifier: "bubble", for: indexPath) as? Bubble else { return UITableViewCell() }
         cell.removeMessage = removalAction(for: line)
         cell.showReference = line.reference?.nilIfEmpty.map { reference in
             { [weak self] in self?.locateReference(reference) }
