@@ -52,7 +52,8 @@ pub(crate) async fn historyPull(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>) -> Resu
 }
 
 /// 拉取并跟上：先取入本机缺的远端提交；本机 `HEAD` 是远端 `HEAD` 的祖先（本机落后）时，再让本机分支与 `HEAD` 跟到远端提交、
-/// 暂存区重置到该提交（工作区文件早由同步落好，不碰），两端 `git status` 一致。本机有远端没有的提交时只取入，说明原因。
+/// 暂存区换到该提交并保留主人暂存的内容（工作区文件早由同步落好，不碰）。本机有远端没有的提交、远端改写过历史，
+/// 或本机合并、变基进行到一半时只取入，说明原因。
 /// 调用方须持有 `rt.op`（避免对账在跟随途中把本机 `HEAD` 的移动当成切换分支而暂停）。
 pub(crate) async fn pullAndFollow(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>) -> Result<SyncHistoryResult, RemoteError> {
     let fetched = historyPull(hub, rt).await?;
@@ -73,6 +74,11 @@ pub(crate) async fn pullAndFollow(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>) -> Re
         return Ok(SyncHistoryResult { followed: true, message: format!("本机 git 已在远端提交 {}（{branchText}）", short(&remote.commit)), ..fetched });
     }
     if !behind {
+        let (r, reference, head) = (root.clone(), format!("refs/remotes/coda-remote/{branchText}"), local.commit.clone());
+        if tokio::task::spawn_blocking(move || gitLocal::wasTipOf(&r, &reference, &head)).await.unwrap_or(false) {
+            let message = format!("{}；远端改写过提交历史，本机还停在改写前的提交 {}，没有自动移动——确认不再需要它后，可在本机执行 git reset coda-remote/{branchText}", fetched.message, short(&local.commit));
+            return Ok(SyncHistoryResult { message, ..fetched });
+        }
         let message = format!("{}；本机 git 有远端没有的提交，没有跟上——先把本机提交推到远端，或在本机自行合并 coda-remote/{branchText}", fetched.message);
         return Ok(SyncHistoryResult { message, ..fetched });
     }
@@ -142,8 +148,9 @@ async fn receiveBundle(hub: &RemoteHub, hostId: &str, script: &str, path: &std::
     Ok(())
 }
 
+/// 目标是 Coda 自己的远程跟踪引用，对端改写历史（amend、变基）后也要能更新，所以强制。
 async fn fetchBundle(root: &std::path::Path, bundle: &std::path::Path, refName: &str, target: &str) -> Result<(), RemoteError> {
-    let (root, bundle, spec) = (root.to_path_buf(), bundle.to_path_buf(), format!("{refName}:{target}"));
+    let (root, bundle, spec) = (root.to_path_buf(), bundle.to_path_buf(), format!("+{refName}:{target}"));
     let ok = tokio::task::spawn_blocking(move || gitLocal::git(&root).arg("fetch").arg(&bundle).arg(&spec).status().is_ok_and(|s| s.success())).await.unwrap_or(false);
     if ok { Ok(()) } else { Err(fail("本机取入提交失败")) }
 }
@@ -187,7 +194,7 @@ pub(crate) async fn historyPush(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>) -> Resu
     let target = format!("refs/remotes/coda-local/{}", local.branch.as_deref().unwrap_or("HEAD"));
     let tmp = format!("\"{cacheRootExpr}/sync/{}/push.bundle\"", rt.id);
     let script = format!(
-        "T={tmp}\nmkdir -p \"$(dirname \"$T\")\"\ncat > \"$T\" || exit 4\ncd -- {} || exit 3\ngit -c core.hooksPath=/dev/null fetch \"$T\" {}:{} >/dev/null 2>&1; rc=$?\nrm -f \"$T\"\nexit $rc\n",
+        "T={tmp}\nmkdir -p \"$(dirname \"$T\")\"\ncat > \"$T\" || exit 4\ncd -- {} || exit 3\ngit -c core.hooksPath=/dev/null fetch \"$T\" +{}:{} >/dev/null 2>&1; rc=$?\nrm -f \"$T\"\nexit $rc\n",
         shellQuote(&b.remotePath),
         shellQuote(&refName),
         shellQuote(&target)

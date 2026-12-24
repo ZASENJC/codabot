@@ -288,6 +288,10 @@ pub(crate) async fn switch(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, request: Syn
     if alive && let Some(message) = blocked(&rt.snapshot().counts) {
         return Err(RemoteError::conflict("WORKTREE_BLOCKED", message));
     }
+    let root = rt.root();
+    if let Some(operation) = tokio::task::spawn_blocking(move || gitLocal::operationInProgress(&root)).await.unwrap_or(None) {
+        return Err(RemoteError::conflict("WORKTREE_BLOCKED", format!("本机正在{operation}，请先完成或中止它再切换工作树")));
+    }
     let mut binding = rt.binding();
     binding.remotePath = entry.path.clone();
     if binding.repoRoot.is_none() {
@@ -388,7 +392,7 @@ fn skipped(message: impl Into<String>) -> SyncGitFollow {
 }
 
 /// 本机 git 跟到远端工作树的提交：缺的提交经 `git bundle` 取入（只写 `refs/remotes/coda-remote/*`），
-/// 再移动分支引用与 `HEAD` 并把暂存区重置到该提交；工作区文件已由同步落好，这里不碰。
+/// 再移动分支引用与 `HEAD` 并把暂存区换到该提交（主人暂存的内容保留）；工作区文件已由同步落好，这里不碰。
 pub(crate) async fn follow(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>) -> SyncGitFollow {
     let root = rt.root();
     if std::fs::symlink_metadata(root.join(".git")).is_err() {

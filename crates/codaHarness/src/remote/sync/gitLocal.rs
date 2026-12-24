@@ -181,12 +181,20 @@ fn short(commit: &str) -> &str {
 
 /// 让本机 `HEAD` 跟到远端工作树的提交（提交须已在本机）：同名分支不存在就新建，落后就快进，再把 `HEAD` 指过去；
 /// 本机同名分支有远端没有的提交（或在本机别的工作树检出）时不动它，`HEAD` 分离在远端提交上。
-/// 最后 `git reset`（mixed）让暂存区与 `HEAD` 一致；工作区文件由同步负责，这里不改。
+/// 暂存区从旧 `HEAD` 换到新提交，主人自己暂存的内容保留；工作区文件由同步负责，这里不改。
+/// 合并、变基等操作进行到一半，或暂存的文件在远端提交里也改过时，什么都不动并说明原因。
 pub(crate) fn followHead(root: &Path, head: &GitHead) -> SyncGitFollow {
     let commit = head.commit.as_str();
     let fail = |message: &str| SyncGitFollow { outcome: SyncGitFollowOutcome::Skipped, branch: None, message: message.to_owned() };
     if !commit.bytes().all(|b| b.is_ascii_hexdigit()) || !hasCommit(root, commit) {
         return fail("本机没有远端工作树的提交，git 没有跟随");
+    }
+    if let Some(operation) = operationInProgress(root) {
+        return fail(&format!("本机正在{operation}，git 没有跟随；请先完成或中止它再同步"));
+    }
+    let Some(old) = output(root, &["rev-parse", "-q", "--verify", "HEAD^{commit}"]) else { return fail("读不到本机 HEAD，git 没有跟随") };
+    if !moveIndex(root, &old, commit, true) {
+        return fail("暂存区里有文件在远端提交中也改过（或本机 git 正被占用），git 没有跟随；请先提交或取消暂存再同步");
     }
     if let Some(branch) = head.branch.as_deref().filter(|b| run(root, &["check-ref-format", "--branch", b])) {
         let refName = format!("refs/heads/{branch}");
@@ -201,7 +209,7 @@ pub(crate) fn followHead(root: &Path, head: &GitHead) -> SyncGitFollow {
                 Some(c) => run(root, &["update-ref", "-m", followReason, &refName, commit, c]),
                 None => run(root, &["update-ref", "-m", followReason, &refName, commit, ""]),
             };
-            if !moved || !run(root, &["symbolic-ref", "-m", followReason, "HEAD", &refName]) || !run(root, &["reset", "-q"]) {
+            if !moved || !run(root, &["symbolic-ref", "-m", followReason, "HEAD", &refName]) || !moveIndex(root, &old, commit, false) {
                 return fail("本机 git 跟随失败（移动分支或 HEAD 时出错）");
             }
             let how = match current.as_deref() {
@@ -211,7 +219,7 @@ pub(crate) fn followHead(root: &Path, head: &GitHead) -> SyncGitFollow {
             };
             return SyncGitFollow { outcome: SyncGitFollowOutcome::Branch, branch: Some(branch.to_owned()), message: format!("本机 git {how} {branch}（{}）", short(commit)) };
         }
-        if !detach(root, commit) {
+        if !detach(root, &old, commit) {
             return fail("本机 git 跟随失败（分离 HEAD 时出错）");
         }
         return SyncGitFollow {
@@ -220,14 +228,43 @@ pub(crate) fn followHead(root: &Path, head: &GitHead) -> SyncGitFollow {
             message: format!("本机分支 {branch} 与远端不一致（有远端没有的提交，或已在本机别的工作树检出），没有改动它；本机 HEAD 暂时分离在远端提交 {} 上", short(commit)),
         };
     }
-    if !detach(root, commit) {
+    if !detach(root, &old, commit) {
         return fail("本机 git 跟随失败（分离 HEAD 时出错）");
     }
     SyncGitFollow { outcome: SyncGitFollowOutcome::Detached, branch: None, message: format!("远端工作树处于分离状态，本机 HEAD 也分离在 {} 上", short(commit)) }
 }
 
-fn detach(root: &Path, commit: &str) -> bool {
-    run(root, &["update-ref", "--no-deref", "-m", followReason, "HEAD", commit]) && run(root, &["reset", "-q"])
+fn detach(root: &Path, old: &str, commit: &str) -> bool {
+    run(root, &["update-ref", "--no-deref", "-m", followReason, "HEAD", commit]) && moveIndex(root, old, commit, false)
+}
+
+/// 本机没做完的 git 操作（合并、变基等）；这时移动 `HEAD` 或暂存区会毁掉它的状态。
+pub(crate) fn operationInProgress(root: &Path) -> Option<&'static str> {
+    [("MERGE_HEAD", "合并"), ("rebase-merge", "变基"), ("rebase-apply", "变基"), ("CHERRY_PICK_HEAD", "拣选提交"), ("REVERT_HEAD", "还原提交")]
+        .into_iter()
+        .find(|(name, _)| output(root, &["rev-parse", "--git-path", name]).is_some_and(|path| root.join(path).exists()))
+        .map(|(_, text)| text)
+}
+
+/// 暂存区从提交 `old` 换到 `new`（两树合并，只动暂存区）：主人暂存的内容保留；暂存的文件在两个提交间也变了时失败、不改动。
+/// `dryRun` 只检查能否成功。
+fn moveIndex(root: &Path, old: &str, new: &str, dryRun: bool) -> bool {
+    let mut args = vec!["read-tree", "-i", "-m"];
+    if dryRun {
+        args.push("-n");
+    }
+    args.extend([old, new]);
+    let moved = run(root, &args);
+    if moved && !dryRun {
+        // 只刷新文件状态缓存；工作区有未提交改动时它以非零退出，属正常
+        let _ = run(root, &["update-index", "-q", "--refresh"]);
+    }
+    moved
+}
+
+/// 本机 `HEAD` 是否曾是 `reference` 指向过的提交（按引用日志）：是则说明对端改写了历史，而不是本机另有提交。
+pub(crate) fn wasTipOf(root: &Path, reference: &str, head: &str) -> bool {
+    output(root, &["merge-base", "--fork-point", reference, head]).is_some_and(|c| c == head)
 }
 
 // ---- 按 git 对齐与信任门用的批量查询（只读：不改引用、暂存区与工作区） ----
