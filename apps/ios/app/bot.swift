@@ -27,7 +27,6 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
     private var restoring: Task<Void, Never>?
     private let location = UIButton(type: .system)
     private let speech = SpeechInput()
-    private var kernelButton: UIButton?
     private var nativeMenu: [String: NativeMenu] = [:]
     private var native: Bool { kernel == "codex" || kernel == "agy" }
     private var menuKey: String { kernelKey + "." + kernel }
@@ -49,8 +48,8 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
         }
     }
 
-    private let kernels = [("codacli", "Coda", "sparkles"), ("codex", "Codex", "terminal"),
-                           ("codexCoda", "Codex · Coda 模型", "point.3.connected.trianglepath.dotted"), ("agy", "Antigravity", "orbit")]
+    private let kernels = [("codacli", "Coda", "moduleBot"), ("codex", "Codex", "kernelCodex"),
+                           ("codexCoda", "Codex · Coda 模型", "kernelCodex"), ("agy", "Antigravity", "modelAntigravity")]
     private var kernelKey: String { "botLocalKernel." + (api.device ?? "") + "." + currentFile }
     /// 远端单聊的内核与原生模型以电脑为准，随会话一览和快照下发，手机不另存。
     private var remoteKernel: [String: String] = [:]
@@ -118,14 +117,8 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
             page.updatePrompt()
             if page.welcome != nil { page.showWelcome() }
         }
-        tools.removeArrangedSubview(modelButton)
-        tools.insertArrangedSubview(modelButton, at: 0)
-        paperclip = addTool("plus", "附件") {}
+        paperclip = addTool("plus", "附件", leading: true) {}
         paperclip.enableTouchMenu()
-        if api.device != nil {
-            kernelButton = addTool("cpu", "主工作机内核") {}
-            kernelButton?.enableTouchMenu()
-        }
         composer.insertArrangedSubview(attachmentStrip, at: 0)
         attachmentStrip.preview = { [weak self] path in
             guard let self, let file = files.first(where: { $0.path == path }) else { return }
@@ -236,54 +229,82 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
         reload(fromSync: true)
     }
 
-    private func configureKernel() {
-        guard let button = kernelButton else { return }
-        button.isHidden = room
-        let context = generation, key = kernelKey
-        let selected = kernels.first { $0.0 == kernel } ?? kernels[0]
-        button.setImage(icon(selected.2) ?? icon("cpu"), for: .normal)
-        button.accessibilityValue = selected.1
-        button.menu = UIMenu(title: "主工作机内核", children: kernels.map { entry in
-            UIAction(title: entry.1, image: icon(entry.2), state: selected.0 == entry.0 ? .on : .off) { [weak self] _ in
-                guard let self, generation == context, kernelKey == key, !busy, !posting, !room, !importing,
-                      attachmentPicker == nil, presentedViewController == nil, entry.0 != kernel else { return }
-                guard root?.continuity.signedChannel(for: api) == true else {
+    private func kernelActions() -> [UIMenuElement] {
+        let context = modelContext, token = generation, key = kernelKey
+        let signed = root?.continuity.signedChannel(for: api) == true
+        return kernels.map { entry in
+            let selected = entry.0 == kernel
+            return UIAction(title: entry.1, image: fittedImage(UIImage(named: entry.2), 22),
+                            attributes: selected || signed ? .keepsMenuPresented : [],
+                            state: selected ? .on : .off) { [weak self] _ in
+                guard let self, modelContext == context, modelButton.isEnabled, !room,
+                      attachmentPicker == nil, presentedViewController == nil else { return }
+                if !selected && (!signed || root?.continuity.signedChannel(for: api) != true) {
+                    modelMenu.contextMenuInteraction?.dismissMenu()
                     if root?.continuity.bound == true { showError(ServiceError("主工作机连接中，稍后再切换")) }
                     else { root?.bindBot(from: self) }
                     return
                 }
                 TouchFeedback.play(.selection)
-                // 写回电脑，两端看到同一个内核；电脑仍在回复时会拒绝切换。
-                let file = currentFile, api = api
-                performTask { [weak self] in
-                    let result = try await api.json(.botRelayKernel, ["sessionFile": file, "kernel": entry.0])
-                    guard let self, generation == context, currentFile == file else { return }
-                    remoteKernel[file] = result.text("kernel", entry.0)
-                    updateLocation()
-                    root?.reloadSessions()
+                modelMenu.contextMenuInteraction?.updateVisibleMenu { _ in
+                    UIMenu(title: entry.1, children: [ModelMenu.deferred { [weak self] in
+                        guard let self, modelContext == context, modelButton.isEnabled, !room else { return [] }
+                        if !selected {
+                            guard root?.continuity.signedChannel(for: api) == true else { throw ServiceError("主工作机未连接") }
+                            try await switchKernel(entry.0)
+                            guard generation == token, kernelKey == key, kernel == entry.0, modelButton.isEnabled else { return [] }
+                        }
+                        return try await currentModelActions()
+                    }])
                 }
             }
-        })
-        showModelName()
-        configureAttachmentMenu()
+        }
+    }
+
+    private func setRemoteKernel(_ id: String?, for file: String) {
+        guard remoteKernel[file] != id else { return }
+        inheritedModel[file] = nil
+        remoteKernel[file] = id
+    }
+
+    private func switchKernel(_ id: String) async throws {
+        let file = currentFile, context = modelContext
+        changingModel = true
+        updateActions()
+        defer { changingModel = false; updateActions() }
+        let result = try await api.json(.botRelayKernel, ["sessionFile": file, "kernel": id])
+        guard modelContext == context else { return }
+        setRemoteKernel(result.text("kernel", id), for: file)
+        updateLocation()
+        root?.reloadSessions()
     }
 
     private func showModelName() {
         if room {
             showModel("", title: "群成员", symbol: "person.2.fill")
-        } else if native {
+            return
+        }
+        let entry = kernels.first { $0.0 == kernel } ?? kernels[0]
+        let title: String
+        let image: UIImage?
+        if native {
             let menu = nativeMenu[menuKey] ?? NativeMenu()
             let level = menu.levels.first { $0.key == menu.effort }?.name
             // 未另选模型时显示电脑上这段对话最近用的原生模型。
             let inherited = menu.model.isEmpty ? inheritedModel[currentFile].map { id in
                 menu.catalog?.models.first { $0.key == id }?.name ?? id
             } : nil
-            let title = (inherited ?? menu.title) + (level.map { " · " + $0 } ?? "")
-            showModel(menu.selected?.name ?? inherited ?? "", title: title, symbol: menu.model == "ask" ? "questionmark" : nil)
-            modelButton.accessibilityLabel = "原生模型，" + title
+            title = (inherited ?? menu.title) + (level.map { " · " + $0 } ?? "")
+            image = ModelIcon.image(for: menu.model.isEmpty ? inheritedModel[currentFile] ?? "" : menu.model)
+                ?? ModelIcon.image(for: menu.selected?.name ?? inherited ?? "")
         } else {
-            showModel(modelId)
+            title = modelId.isEmpty ? "选择模型" : modelName(modelId)
+            image = ModelIcon.image(for: modelId) ?? ModelIcon.image(for: title)
         }
+        let label = api.device == nil ? title : entry.1 + "，" + title
+        modelButton.configuration?.image = fittedImage(image ?? UIImage(named: entry.2), 22)
+        modelButton.accessibilityLabel = label
+        modelButton.toolTip = label
     }
 
     private func nativeActions() async throws -> [UIMenuElement] {
@@ -347,7 +368,7 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
             rows.append(UIMenu(title: kernel == "agy" ? "Antigravity" : "Codex", options: .displayInline,
                                children: models.map { model in
                 let choice = option(model.name, model.key)
-                choice.image = ModelIcon.image(for: model.name)
+                choice.image = ModelIcon.image(for: model.key) ?? ModelIcon.image(for: model.name)
                 switch (model.image, model.audio) {
                 case (true, true): choice.subtitle = "图片、音频和文本文件"
                 case (true, _): choice.subtitle = "图片和文本文件"
@@ -364,7 +385,8 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
         guard isViewLoaded else { return }
         let local = api.device == nil
         let device = root?.computer ?? [:]
-        configureKernel()
+        showModelName()
+        configureAttachmentMenu()
         var config = UIButton.Configuration.plain()
         config.title = current.text("name", "Coda")
         config.subtitle = local ? "本机" : "\(device.text("name", "电脑")) · \(device.flag("online", true) ? device.text("transport") == "lan" ? "内网" : "接力" : "离线")"
@@ -768,9 +790,10 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
         let initial = lines.isEmpty
         if api.device != nil, !room {
             let kernelChanged = session.text("kernel").nilIfEmpty.map { $0 != remoteKernel[currentFile] } ?? false
-            if let id = session.text("kernel").nilIfEmpty { remoteKernel[currentFile] = id }
+            if let id = session.text("kernel").nilIfEmpty { setRemoteKernel(id, for: currentFile) }
             if let model = session.text("kernelModel").nilIfEmpty { inheritedModel[currentFile] = model }
             if kernelChanged { updateLocation() }
+            else if native { showModelName() }
         }
         let history = session.rows("messages")
         lines = Line.history(history, portraits: portraits?.byMember ?? [:])
@@ -854,7 +877,10 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
         loadViewIfNeeded()
         guard (try? api.validate()) != nil else { return }
         if let card, api.device != nil {
-            if let kernel = card.text("kernel").nilIfEmpty { remoteKernel[file] = kernel }
+            if let kernel = card.text("kernel").nilIfEmpty, kernel != remoteKernel[file] {
+                setRemoteKernel(kernel, for: file)
+                if file == currentFile { updateLocation() }
+            }
             if let folder, !folder.isEmpty { directory = folder }
         }
         if file == currentFile {
@@ -1094,7 +1120,7 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
         draft.removeValue(forKey: file)
         nativeMenu = nativeMenu.filter { !$0.key.hasPrefix("botLocalKernel." + (api.device ?? "") + "." + file + ".") }
         root?.continuity.afterTurn()
-        remoteKernel[file] = nil
+        setRemoteKernel(nil, for: file)
         remoteMessages[file] = nil
         guard token == generation && file == currentFile else { root?.reloadSessions(); return }
         TouchFeedback.play(.success, from: self)
@@ -1112,7 +1138,13 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
     }
 
     override var conversationContext: String { generation.uuidString }
+    override var modelContext: String { conversationContext + menuKey }
     override func modelActions() async throws -> [UIMenuElement] {
+        if api.device != nil && !room { return kernelActions() }
+        return try await currentModelActions()
+    }
+
+    private func currentModelActions() async throws -> [UIMenuElement] {
         if native { return try await nativeActions() }
         guard room else { return try await super.modelActions() }
         let members = current["members"] as? [String] ?? []
@@ -1131,11 +1163,11 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
     override func selectModel(_ id: String) async throws {
         let file = currentFile
         _ = try await api.json(.botModelSave, ["file": file, "modelId": id])
-        if currentFile == file { try await super.selectModel(id) }
+        if currentFile == file { modelId = id; showModelName() }
     }
 
     override func submit() {
-        guard hasInput, !currentFile.isEmpty, attachmentPicker == nil else { return }
+        guard !changingModel, hasInput, !currentFile.isEmpty, attachmentPicker == nil else { return }
         let selected = kernel
         let menu = native ? nativeMenu[menuKey] : nil
         let catalogKey = menuKey
@@ -1342,7 +1374,6 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
             send.isEnabled = false
         }
         modelButton.isEnabled = modelButton.isEnabled && !removing && !posting && !importing && dictation == nil
-        kernelButton?.isEnabled = modelButton.isEnabled
         paperclip?.isEnabled = canWrite && !removing && !posting && !importing && dictation == nil && files.count < Attachment.countLimit
         field.accessibilityHint = field.text.isEmpty ? "长按可语音输入" : nil
     }
@@ -1439,7 +1470,7 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
 
     private func configureAttachmentMenu() {
         let remaining = max(0, Attachment.countLimit - files.count)
-        paperclip.menu = attachmentMenu(remaining: remaining, computer: api.device != nil && !room, audio: supportsAudio)
+        paperclip?.menu = attachmentMenu(remaining: remaining, computer: api.device != nil && !room, audio: supportsAudio)
     }
 
     private func configureAttachments() {

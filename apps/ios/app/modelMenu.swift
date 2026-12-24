@@ -81,7 +81,8 @@ enum ModelMenu {
         let groups = Dictionary(grouping: models, by: \.providerLabel)
         func action(_ model: ClientModel, subtitle: Bool) -> UIAction {
             let item = touchAction(.selection, title: model.label.nilIfEmpty ?? model.modelId,
-                                image: ModelIcon.image(for: model.modelId), state: model.modelId == selected ? .on : .off) { _ in choose(model.modelId) }
+                                image: ModelIcon.image(for: model.modelId) ?? ModelIcon.image(for: model.label),
+                                state: model.modelId == selected ? .on : .off) { _ in choose(model.modelId) }
             if subtitle { item.subtitle = model.providerLabel.nilIfEmpty }
             return item
         }

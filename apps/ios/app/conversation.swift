@@ -476,7 +476,7 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
     let send = UIButton(configuration: .filled())
     let stop = UIButton(type: .system)
     let modelButton = UIButton(type: .system)
-    private let modelMenu = ModelPicker()
+    let modelMenu = ModelPicker()
     lazy var surface = ComposerSurface(input: composer)
     var lines: [Line] = []
     private var displayed: [Line] = []
@@ -487,7 +487,7 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
     var portraits: BotPortraits?
     var avatar = "codaAvatar"
     var modelId = ""
-    private var changingModel = false
+    var changingModel = false
     private var answering: Set<String> = []
     private weak var questionPanel: UIViewController?
     private var openedQuestion: (card: Record, context: String)?
@@ -699,7 +699,6 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         button.accessibilityLabel = title
         button.setImage(icon(symbol), for: .normal)
         button.addAction(UIAction { _ in action() }, for: .touchUpInside)
-        // 隐藏群聊不使用的内核按钮时，让 UIStackView 能收起它的宽度。
         let width = button.widthAnchor.constraint(equalToConstant: 40)
         width.priority = UILayoutPriority(999)
         width.isActive = true
@@ -752,21 +751,22 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         TouchFeedback.play(.tap)
         modelMenu.reveal()
     }
+    var modelContext: String { conversationContext }
     func modelActions() async throws -> [UIMenuElement] {
-        let context = conversationContext
+        let context = modelContext
         let models = try await api.models()
-        guard context == conversationContext, canWrite, !busy else { return [] }
+        guard context == modelContext, canWrite, !busy else { return [] }
         guard !models.isEmpty else {
             throw ServiceError(api.device == nil ? "暂无可用模型，请先登录或添加供应商" : "电脑账号没有可用模型")
         }
         catalog = models
         return ModelMenu.choices(models, selected: modelId) { [weak self] id in
-            guard let self, context == conversationContext, !changingModel, !busy, canWrite, id != modelId else { return }
+            guard let self, context == modelContext, !changingModel, !busy, canWrite, id != modelId else { return }
             changingModel = true
             updateActions()
             performTask {
                 defer { self.changingModel = false; self.updateActions() }
-                guard context == self.conversationContext, self.canWrite, !self.busy else { return }
+                guard context == self.modelContext, self.canWrite, !self.busy else { return }
                 try await self.selectModel(id)
             }
         }
