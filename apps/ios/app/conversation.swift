@@ -125,7 +125,27 @@ private final class ToolValue: UITextView {
     private var measuredWidth: CGFloat = 0
     private lazy var height = heightAnchor.constraint(equalToConstant: 22)
 
-    init(_ value: Any?) {
+    private static func formatted(_ value: Any) -> String? {
+        guard let data = try? JSONSerialization.data(withJSONObject: value, options: [
+            .prettyPrinted, .sortedKeys, .withoutEscapingSlashes, .fragmentsAllowed
+        ]) else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    private static func resultText(_ text: String, tool: String) -> String {
+        // 网页读取在正文前附加来源、状态和外部内容提示，原样保留这部分。
+        var start = text.startIndex
+        if tool == "web_fetch", text.hasPrefix("URL: "), let separator = text.range(of: "\n\n") {
+            start = separator.upperBound
+        }
+        let body = text[start...]
+        guard let first = body.first(where: { !$0.isWhitespace }), first == "{" || first == "[",
+              let object = try? JSONSerialization.jsonObject(with: Data(body.utf8)),
+              let pretty = formatted(object) else { return text }
+        return String(text[..<start]) + pretty
+    }
+
+    init(_ value: Any?, resultTool: String?) {
         super.init(frame: .zero, textContainer: nil)
         isEditable = false
         backgroundColor = .clear
@@ -134,11 +154,10 @@ private final class ToolValue: UITextView {
         font = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: .monospacedSystemFont(ofSize: 13, weight: .regular))
         adjustsFontForContentSizeCategory = true
         if let string = value as? String {
-            text = string.isEmpty ? "\"\"" : string
-        } else if let value, let data = try? JSONSerialization.data(withJSONObject: value, options: [
-            .prettyPrinted, .sortedKeys, .withoutEscapingSlashes, .fragmentsAllowed
-        ]) {
-            text = String(decoding: data, as: UTF8.self)
+            let content = resultTool.map { Self.resultText(string, tool: $0) } ?? string
+            text = content.isEmpty ? "\"\"" : content
+        } else if let value, let pretty = Self.formatted(value) {
+            text = pretty
         } else {
             text = "未提供"
             textColor = .secondaryLabel
@@ -254,7 +273,7 @@ private final class ToolStatusCell: UITableViewCell {
                 label.textColor = .secondaryLabel
                 label.text = caption
                 card.addArrangedSubview(label)
-                let value = ToolValue(call[key])
+                let value = ToolValue(call[key], resultTool: key == "result" ? line.name : nil)
                 values.append(value)
                 card.addArrangedSubview(value)
             }
@@ -876,10 +895,15 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
                 let id = displayed[path.row].id
                 let opening = expandedTools.insert(id).inserted
                 if !opening { expandedTools.remove(id) }
-                UIView.performWithoutAnimation {
-                    self.table.reconfigureRows(at: [path])
-                    self.table.layoutIfNeeded()
-                    if opening { self.table.scrollToRow(at: path, at: .top, animated: false) }
+                if UIAccessibility.isReduceMotionEnabled {
+                    UIView.performWithoutAnimation {
+                        self.table.reconfigureRows(at: [path])
+                        self.table.layoutIfNeeded()
+                        if opening { self.table.scrollToRow(at: path, at: .top, animated: false) }
+                    }
+                } else {
+                    table.reloadRows(at: [path], with: .fade)
+                    if opening { table.scrollToRow(at: path, at: .top, animated: true) }
                 }
                 updateLatest()
             }
