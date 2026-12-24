@@ -26,6 +26,7 @@ pub fn watch(report: impl Fn(Observation) + Send + 'static) -> Option<Child> {
         .ok();
     std::thread::spawn(move || {
         let mut slow = Observation::default();
+        let mut signals = (false, false, false);
         for tick in (0..4u8).cycle() {
             let observation = autoreleasepool(|_| {
                 // 遍历应用和界面较慢，每 2 秒一次。
@@ -37,11 +38,14 @@ pub fn watch(report: impl Fn(Observation) + Send + 'static) -> Option<Child> {
                         main.and_then(readTree).map(|tree| controllerNames(&tree)).unwrap_or_default();
                 }
                 let mut streams = streams.lock().unwrap_or_else(|e| e.into_inner());
-                streams.retainProcess(slow.injector);
+                streams.dropDead();
+                let now = (overlayVisible(), !slow.controllers.is_empty(), !streams.active.is_empty());
+                if now != signals {
+                    signals = now;
+                    tracing::info!("UU 连入信号：提示窗口 {}，控制设备 {}，推流 {}", now.0, now.1, now.2);
+                }
                 Observation {
-                    present: !slow.controllers.is_empty()
-                        || !streams.active.is_empty()
-                        || overlayVisible(),
+                    present: now.0 || now.1 || now.2,
                     streaming: streams.current(),
                     ..slow.clone()
                 }
@@ -88,7 +92,12 @@ fn overlayVisible() -> bool {
 }
 
 fn readTree(pid: i32) -> Option<Vec<Node>> {
-    let windows = Element::application(pid).elements("AXWindows").ok()?;
+    let app = Element::application(pid);
+    let mut windows = app.elements("AXWindows").ok()?;
+    // 别的应用占着全屏桌面时窗口列表为空，主窗口仍读得到。
+    if windows.is_empty() {
+        windows.extend(app.element("AXMainWindow").ok()?);
+    }
     let mut budget = maxNodes;
     let mut path = Vec::new();
     let nodes: Result<Vec<_>, _> =
@@ -159,8 +168,15 @@ impl Streams {
     }
 
     /// 后台进程崩溃时不留停流日志，进程不在了就全部清空。
-    fn retainProcess(&mut self, process: Option<i32>) {
-        if self.process.is_some() && process != self.process {
+    ///
+    /// 直接问系统内核：应用列表更新较慢，会把刚启动的进程当成不在，丢掉只出现一次的开流日志。
+    fn dropDead(&mut self) {
+        let dead = |pid| {
+            // SAFETY: 信号 0 只查询进程是否存在。
+            let failed = unsafe { libc::kill(pid, 0) } != 0;
+            failed && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+        };
+        if self.process.is_some_and(dead) {
             self.process = None;
             self.active.clear();
         }

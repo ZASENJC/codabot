@@ -126,6 +126,8 @@ pub struct State {
     pub connected: bool,
     /// 从 UU 读到的控制设备名称
     pub controller: Option<String>,
+    /// 有人连入，但读不到名称也没有设备配置，等宿主建一份默认的
+    pub unnamed: bool,
     /// 正在使用的设备配置
     pub device: Option<String>,
     /// 设备未经识别，沿用了上次的配置

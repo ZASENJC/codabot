@@ -19,13 +19,15 @@ const lostTime: Duration = Duration::from_millis(1500);
 const quietTime: Duration = Duration::from_secs(5);
 /// 断开后保留屏幕等待重连。
 const graceTime: Duration = Duration::from_secs(15);
-/// 连入后等待读到设备名称的时间，过后沿用上次的设备。
-const nameTime: Duration = Duration::from_secs(5);
+/// 连入后等待读到设备名称的时间，过后沿用上次的设备。名称每 2 秒读一次。
+const nameTime: Duration = Duration::from_secs(3);
 /// 底部横条在 540 点短边上的高度。
 const barHeight: f64 = 28.0;
 const designWidth: f64 = 540.0;
 /// 实际大小超出可用区域不到此值，视为已铺满。
 const fitTolerance: f64 = 2.0;
+/// 窗口左上角允许偏出虚拟屏的距离。
+const positionTolerance: f64 = 10.0;
 
 struct Screen {
     display: VirtualDisplay,
@@ -169,6 +171,7 @@ impl Session {
             self.link.connected = false;
             self.link.lostAt = Some(now);
             self.held = false;
+            self.message = None;
             if let Some(active) = &mut self.active {
                 active.manual = false;
             }
@@ -185,6 +188,21 @@ impl Session {
 
     fn device(&self, name: &str) -> Option<&Device> {
         self.settings.devices.iter().find(|device| device.name == name)
+    }
+
+    /// 读不到名称时使用的设备：上次用的，没有则取第一台。
+    fn fallback(&self) -> Option<&Device> {
+        let last = self.settings.lastDevice.as_deref().and_then(|name| self.device(name));
+        last.or(self.settings.devices.first())
+    }
+
+    /// 有人连入，但既读不到名称，也没有任何设备配置可用。
+    fn unnamed(&self) -> bool {
+        self.link.connected
+            && !self.held
+            && self.settings.devices.is_empty()
+            && self.observed.controllers.is_empty()
+            && self.link.connectedAt.is_some_and(|at| at.elapsed() >= nameTime)
     }
 
     /// 接管时列表可能短暂列出多台，正在用的那台仍在就不换。
@@ -212,7 +230,6 @@ impl Session {
             return;
         }
         let controller = self.controller().map(str::to_owned);
-        let last = self.settings.lastDevice.as_deref();
         let (name, assumed) = match (&self.active, controller) {
             // 手动选定的，或沿用上次而后读到别的名称的，由用户决定换不换。
             (Some(active), read) if active.manual || active.assumed => {
@@ -225,12 +242,10 @@ impl Session {
             {
                 return;
             }
-            (None, None) => match last {
-                Some(name) => (name.to_owned(), true),
-                None => {
-                    self.message = Some("没有读到控制设备的名称，请在设置中选择设备".into());
-                    return;
-                }
+            (None, None) => match self.fallback() {
+                Some(device) => (device.name.clone(), true),
+                // 连入时由宿主建一份默认配置后重新下发，见 `State::unnamed`。
+                None => return,
             },
         };
         // 新设备由宿主按名称生成配置后重新下发；配置被删除时撤屏。
@@ -240,6 +255,11 @@ impl Session {
             }
             return;
         };
+        // 用户补上权限或退出 Snug 后自动继续，不必重新连接。
+        if self.active.is_none() && let Some(message) = blocked() {
+            self.message = Some(message.into());
+            return;
+        }
         let manual = self.active.as_ref().is_some_and(|active| active.manual);
         if let Err(message) = self.begin(device, assumed, manual) {
             tracing::warn!("准备虚拟屏失败：{message}");
@@ -256,11 +276,8 @@ impl Session {
                 return Ok(());
             }
         }
-        if !window::permitted() {
-            return Err("没有辅助功能权限，请在系统设置中允许 Coda Bot".into());
-        }
-        if window::conflicting() {
-            return Err("Snug 正在运行，两者不能同时使用，请先退出 Snug".into());
+        if let Some(message) = blocked() {
+            return Err(message.into());
         }
         self.releaseScreens();
         // 新旧两块屏可能共用编号或身份，等旧屏下线再建。
@@ -379,6 +396,19 @@ impl Session {
         }
     }
 
+    /// 没能放上虚拟屏的窗口当场放回原位，放不回的留到撤屏时再试。
+    fn putBack(&mut self, id: u32) {
+        let Some(index) = self.moved.iter().position(|original| original.window == id) else { return };
+        if let Err(message) = window::restore(&self.moved[index]) {
+            tracing::warn!("窗口没有放回原位：{message}");
+            return;
+        }
+        self.moved.remove(index);
+        if let Err(e) = self.saveMoved() {
+            tracing::warn!("无法更新窗口记录：{e}");
+        }
+    }
+
     /// 退出前同步收尾。
     pub fn shutdown(&mut self) {
         self.end();
@@ -412,24 +442,49 @@ impl Session {
                 return Err(format!("无法记录窗口原位，未移动窗口：{e}"));
             }
         }
-        window.unfold()?;
         self.placed = None;
-        self.resize(self.baseWidth())?;
-        let mut area = self.area();
-        window.setFrame(area);
-        // 应用不允许缩到这么小时，换到装得下的一档再铺一次。
-        let factor = window.frame().map_or(1.0, |frame| excess(frame, area));
-        if factor > 1.0 {
-            self.resize(self.widthFor(factor))?;
-            area = self.area();
-            window.setFrame(area);
-        }
+        self.listVisible = true;
+        let area = match self.fill(&window) {
+            Ok(area) => area,
+            Err(message) => {
+                self.putBack(window.info.id);
+                return Err(message);
+            }
+        };
         window.activate();
         self.placed = Some(Placed { window, width: self.width(), area });
         self.listVisible = false;
         self.message = None;
         self.updateGesture();
         Ok(())
+    }
+
+    /// 把窗口铺满当前屏，返回所占区域。
+    fn fill(&mut self, window: &Window) -> Result<Rect, String> {
+        window.unfold()?;
+        self.resize(self.baseWidth())?;
+        let area = self.area();
+        let factor = excess(self.moveTo(window, area)?, area);
+        if factor <= 1.0 {
+            return Ok(area);
+        }
+        // 应用不允许缩到这么小时，换到装得下的一档再铺一次。
+        self.resize(self.widthFor(factor))?;
+        let area = self.area();
+        self.moveTo(window, area)?;
+        Ok(area)
+    }
+
+    /// 移动后核对窗口确实到了当前屏。
+    fn moveTo(&self, window: &Window, area: Rect) -> Result<Rect, String> {
+        let bounds = self.screen().map(|s| display::bounds(s.display.id)).unwrap_or_default();
+        let frame = window.setFrame(area).ok_or("应用没有响应，窗口没有移动")?;
+        let slack = positionTolerance * display::unit;
+        if bounds.contains(frame.x + slack, frame.y + slack) {
+            return Ok(frame);
+        }
+        tracing::warn!(?bounds, ?area, ?frame, "窗口没有移到虚拟屏");
+        Err("窗口没有移到虚拟屏，请再试一次".into())
     }
 
     fn saveMoved(&self) -> std::io::Result<()> {
@@ -545,6 +600,7 @@ impl Session {
             uuRunning: self.observed.running,
             connected: self.link.connected,
             controller: self.controller().map(str::to_owned),
+            unnamed: self.unnamed(),
             device: self.active.as_ref().map(|active| active.device.name.clone()),
             assumed: self.active.as_ref().is_some_and(|active| active.assumed),
             screens: screens
@@ -564,6 +620,14 @@ impl Session {
             message: self.message.clone(),
         }
     }
+}
+
+/// 暂时不能建屏的原因。
+fn blocked() -> Option<&'static str> {
+    if !window::permitted() {
+        return Some("没有辅助功能权限，请在系统设置中允许 Coda Bot");
+    }
+    window::conflicting().then_some("Snug 正在运行，两者不能同时使用，请先退出 Snug")
 }
 
 const notActive: &str = "还没有准备好屏幕";

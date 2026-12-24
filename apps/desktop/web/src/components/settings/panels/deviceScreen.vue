@@ -5,7 +5,7 @@
     <div class="settingRow">
       <div class="settingRowText">
         <div :id="enabledId" class="settingRowTitle">启用设备屏幕</div>
-        <div class="settingRowDesc">用 UU 远程连入本机时，按对方设备的屏幕建一块虚拟屏，并让窗口铺满。连入后请在 UU 中切换到这块屏幕，UU 的多屏功能可能需要会员。</div>
+        <div class="settingRowDesc">用 UU 远程连入本机时，自动按对方设备的屏幕建一块虚拟屏，并让窗口铺满。连入后请在 UU 中切换到这块屏幕，UU 的多屏功能可能需要会员。</div>
       </div>
       <div class="settingRowControl">
         <toggleSwitch
@@ -89,6 +89,15 @@
         <formField label="类型">
           <segmentedRadio :modelValue="draft.kind" :options="kinds" block aria-label="设备类型" @change="changeKind" />
         </formField>
+        <formField label="常见设备" :forId="presetId">
+          <selectBox :id="presetId" :modelValue="preset" placeholder="自定义尺寸" filterable ariaLabel="常见设备" @update:modelValue="value => applyPreset(String(value))">
+            <selectGroup v-for="group in devicePresets[draft.kind]" :key="group.label" :label="group.label">
+              <selectOption v-for="item in group.items" :key="sizeKey(item)" :value="sizeKey(item)" :label="item.label">
+                <span class="presetOption"><span>{{ item.label }}</span><small>{{ sizeKey(item) }}</small></span>
+              </selectOption>
+            </selectGroup>
+          </selectBox>
+        </formField>
         <formField :label="draft.kind === 'computer' ? '屏幕分辨率' : '竖拿时的屏幕尺寸（点）'">
           <div class="sizeFields">
             <numberInput v-model="draft.width" :min="200" :max="8000" :precision="0" controlsPosition="right" aria-label="宽" />
@@ -117,6 +126,7 @@
 import { computed, ref, useId } from "vue";
 import { IconPencil, IconPlus, IconTrash } from "@tabler/icons-vue";
 import { changeDriver, runDeviceScreen, saveDeviceScreen, useDeviceScreen, type Device, type DeviceKind, type DeviceScreenAction, type DeviceScreenPatch } from "@/components/deviceScreen/deviceScreenApi";
+import { devicePresets } from "@/components/deviceScreen/devicePresets";
 import { openRemoteDesktopPrivacy } from "@/components/remoteDesktop/remoteDesktopApi";
 import actionButton from "@/components/ui/actionButton.vue";
 import { confirmDialog } from "@/components/ui/confirmDialog";
@@ -125,6 +135,9 @@ import inlineAlert from "@/components/ui/inlineAlert.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
 import numberInput from "@/components/ui/numberInput.vue";
 import segmentedRadio from "@/components/ui/segmentedRadio.vue";
+import selectBox from "@/components/ui/selectBox.vue";
+import selectGroup from "@/components/ui/selectGroup.vue";
+import selectOption from "@/components/ui/selectOption.vue";
 import textInput from "@/components/ui/textInput.vue";
 import { toast } from "@/components/ui/toast";
 import toggleSwitch from "@/components/ui/toggleSwitch.vue";
@@ -151,6 +164,7 @@ const props = defineProps<{ visible?: boolean }>();
 const enabledId = useId();
 const mainId = useId();
 const nameId = useId();
+const presetId = useId();
 const { view, error, accept, refresh } = useDeviceScreen(() => Boolean(props.visible));
 const settings = computed(() => view.value?.settings);
 const state = computed(() => view.value?.state);
@@ -269,6 +283,18 @@ function changeKind(kind: DeviceKind) {
   draft.value = { ...draft.value, kind, ...defaults[kind] };
 }
 
+const sizeKey = (size: { width: number; height: number }) => `${size.width}×${size.height}`;
+/** 尺寸与某个常见设备一致时选中它，手动改过则显示为自定义。 */
+const preset = computed(() => {
+  const key = sizeKey(draft.value);
+  return devicePresets[draft.value.kind].some(group => group.items.some(item => sizeKey(item) === key)) ? key : null;
+});
+
+function applyPreset(key: string) {
+  const item = devicePresets[draft.value.kind].flatMap(group => group.items).find(candidate => sizeKey(candidate) === key);
+  if (item) draft.value = { ...draft.value, width: item.width, height: item.height };
+}
+
 async function saveDevice() {
   const next = { ...draft.value, name: draft.value.name.trim() };
   const devices = settings.value?.devices ?? [];
@@ -294,6 +320,18 @@ async function remove(device: Device) {
   display: flex;
   flex-direction: column;
   gap: var(--uiSpace16);
+}
+
+.presetOption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--uiSpace16);
+
+  small {
+    color: var(--uiTextTertiary);
+    font-size: var(--uiFontLabel);
+  }
 }
 
 .sizeFields,
