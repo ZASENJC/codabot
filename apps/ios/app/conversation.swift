@@ -488,7 +488,7 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
     let status = ProgressLine()
     let tools = UIStackView()
     let send = UIButton(configuration: .filled())
-    let stop = UIButton(type: .system)
+    let stop = UIButton(configuration: .filled())
     let modelButton = UIButton(type: .system)
     let modelMenu = ModelPicker()
     lazy var surface = ComposerSurface(input: composer)
@@ -585,22 +585,19 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         showModel("")
         modelButton.addAction(UIAction { [weak self] _ in self?.pickModel() }, for: .primaryActionTriggered)
         tools.addArrangedSubview(modelButton)
-        stop.setImage(icon("stop.circle.fill"), for: .normal)
         stop.accessibilityLabel = "停止"
         stop.addAction(touchAction(.stop) { [weak self] _ in self?.stopTurn() }, for: .touchUpInside)
-        send.configurationUpdateHandler = { button in
+        send.accessibilityLabel = "发送"
+        send.addAction(UIAction { [weak self] _ in self?.submit() }, for: .touchUpInside)
+        for (button, symbol) in [(stop, "stop.fill"), (send, "arrow.up")] {
             var style = UIButton.Configuration.filled()
-            style.image = icon("arrow.up")
+            style.image = icon(symbol)
             style.preferredSymbolConfigurationForImage = .init(pointSize: 19, weight: .semibold)
             style.cornerStyle = .capsule
             style.contentInsets = .zero
             style.baseBackgroundColor = .label
             style.baseForegroundColor = .systemBackground
             button.configuration = style
-        }
-        send.accessibilityLabel = "发送"
-        send.addAction(UIAction { [weak self] _ in self?.submit() }, for: .touchUpInside)
-        for button in [stop, send] {
             tools.addArrangedSubview(button)
             let width = button.widthAnchor.constraint(equalToConstant: 40)
             width.priority = UILayoutPriority(999)
