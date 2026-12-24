@@ -18,6 +18,9 @@ use std::{
 const serverProcess: &str = "UURemoteServer";
 const logPredicate: &str = r#"process == "UURemoteServer" AND (eventMessage CONTAINS "SCDisplay initWithDict:" OR eventMessage CONTAINS "CaptureWithCompletionHandler:]" OR eventMessage CONTAINS "addStreamOutput:type:" OR eventMessage CONTAINS "SCStream dealloc]")"#;
 
+/// 只剩推流一路信号时，隔这么久用系统保存的日志复核一次。
+const recheckTime: Duration = Duration::from_secs(10);
+
 /// 开始观测，每 0.5 秒回调一次。返回读取系统日志的子进程，退出前须由调用方结束。
 pub fn watch(report: impl Fn(Observation) + Send + 'static) -> Option<Child> {
     let streams = Arc::new(Mutex::new(Streams::default()));
@@ -40,6 +43,7 @@ pub fn watch(report: impl Fn(Observation) + Send + 'static) -> Option<Child> {
                 let mut streams = streams.lock().unwrap_or_else(|e| e.into_inner());
                 streams.dropDead();
                 let now = (overlayVisible(), !slow.controllers.is_empty(), !streams.active.is_empty());
+                streams.alone = now == (false, false, true);
                 if now != signals {
                     signals = now;
                     tracing::info!("UU 连入信号：提示窗口 {}，控制设备 {}，推流 {}", now.0, now.1, now.2);
@@ -144,12 +148,18 @@ struct Streams {
     /// 最近描述过的屏幕：开推前最后描述的就是要推的那块
     described: Option<u32>,
     started: u64,
-    /// 已处理到的日志时间，回看与实时读取重叠时据此去重
-    until: String,
+    /// 最近处理的日志时间
+    latest: String,
+    /// 回看到此为止，实时读取中更早的已经处理过
+    replayed: String,
+    /// 有流开着，但没有其他连入信号佐证
+    alone: bool,
 }
 
 struct Stream {
     order: u64,
+    /// 开流的日志时间
+    since: String,
     display: Option<u32>,
     /// 声音另开一路并固定挂在主屏，不代表用户在看的屏
     sound: bool,
@@ -185,14 +195,14 @@ impl Streams {
     fn apply(&mut self, line: &str) {
         // 首行是过滤条件的说明，不是 JSON。
         let Ok(entry) = serde_json::from_str::<LogEntry>(line) else { return };
-        if entry.timestamp < self.until {
+        if entry.timestamp < self.replayed {
             return;
         }
         if self.process != Some(entry.processID) {
             self.active.clear();
             self.process = Some(entry.processID);
         }
-        self.until = entry.timestamp;
+        self.latest = entry.timestamp;
         let message = &entry.eventMessage;
         if message.contains("SCDisplay initWithDict:") {
             self.described = after(message, "displayID=", |c| c.is_ascii_digit())
@@ -203,11 +213,10 @@ impl Streams {
         if message.contains("startCaptureWithCompletionHandler:]:") {
             self.started += 1;
             let sound = self.withSound.remove(&stream);
-            let entry = Stream { order: self.started, display: self.described, sound };
+            let since = self.latest.clone();
+            let entry = Stream { order: self.started, since, display: self.described, sound };
             self.active.insert(stream, entry);
-        } else if message.contains("stopCaptureWithCompletionHandler:]:")
-            || message.contains("SCStream dealloc]:")
-        {
+        } else if isStop(message) {
             self.active.remove(&stream);
         } else if message.contains("addStreamOutput:type:")
             && after(message, " type=", |c| c.is_ascii_digit()).is_some_and(|kind| kind != "0")
@@ -215,12 +224,38 @@ impl Streams {
             self.withSound.insert(stream);
         }
     }
+
+    /// 实时读取可能漏掉停流日志，用系统保存的日志补上。只认停流，不会重新开流。
+    fn recheck(&mut self, line: &str) {
+        let Ok(entry) = serde_json::from_str::<LogEntry>(line) else { return };
+        if self.process != Some(entry.processID) || !isStop(&entry.eventMessage) {
+            return;
+        }
+        let Some(stream) = after(&entry.eventMessage, " 0x", |c| c.is_ascii_hexdigit()) else { return };
+        if self.active.get(&stream).is_some_and(|known| known.since <= entry.timestamp) {
+            tracing::info!("实时日志漏掉了 UU 停止推流，已补上");
+            self.active.remove(&stream);
+        }
+    }
+}
+
+fn isStop(message: &str) -> bool {
+    message.contains("stopCaptureWithCompletionHandler:]:") || message.contains("SCStream dealloc]:")
 }
 
 fn after(message: &str, key: &str, keep: fn(char) -> bool) -> Option<String> {
     let rest = message.split_once(key)?.1;
     let value: String = rest.chars().take_while(|&c| keep(c)).collect();
     (!value.is_empty()).then_some(value)
+}
+
+/// 系统保存的最近一段日志。
+fn readLog(last: &str) -> std::io::Result<String> {
+    let output = Command::new("/usr/bin/log")
+        .args(["show", "--last", last, "--style", "ndjson", "--predicate", logPredicate])
+        .stdin(Stdio::null())
+        .output()?;
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 /// 先开始实时读取，再回看近几小时的日志：一次连接可能只在开头推流一次。
@@ -232,15 +267,29 @@ fn followLog(streams: Arc<Mutex<Streams>>) -> Result<Child, String> {
         .spawn()
         .map_err(|e| e.to_string())?;
     let stdout = child.stdout.take().ok_or("没有输出")?;
+    let rechecked = streams.clone();
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(recheckTime);
+            if !rechecked.lock().unwrap_or_else(|e| e.into_inner()).alone {
+                continue;
+            }
+            if let Ok(text) = readLog("1m") {
+                let mut streams = rechecked.lock().unwrap_or_else(|e| e.into_inner());
+                text.lines().for_each(|line| streams.recheck(line));
+            }
+        }
+    });
     std::thread::spawn(move || {
         let apply = |line: &str| streams.lock().unwrap_or_else(|e| e.into_inner()).apply(line);
-        let history = Command::new("/usr/bin/log")
-            .args(["show", "--last", "4h", "--style", "ndjson", "--predicate", logPredicate])
-            .stdin(Stdio::null())
-            .output();
-        match history {
-            Ok(output) => String::from_utf8_lossy(&output.stdout).lines().for_each(apply),
+        match readLog("4h") {
+            Ok(text) => text.lines().for_each(apply),
             Err(e) => tracing::warn!("无法回看 UU 推流日志：{e}"),
+        }
+        {
+            // 只在这里划一次界。实时日志不保证先后，逐条按时间去重会丢掉停流。
+            let mut streams = streams.lock().unwrap_or_else(|e| e.into_inner());
+            streams.replayed = streams.latest.clone();
         }
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
             apply(&line);
