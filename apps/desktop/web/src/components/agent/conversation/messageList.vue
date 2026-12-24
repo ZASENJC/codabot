@@ -1,5 +1,5 @@
 <template>
-  <div class="messageViewport" :class="{ hasLocator: showLocator, locatorAside: showLocator && Boolean(locatorHost) }" :style="{ marginBottom: `${-(bottomInset ?? 0)}px`, '--bottomInset': `${bottomInset ?? 0}px` }">
+  <div class="messageViewport" :class="{ hasLocator: showLocator, locatorAside: showLocator && Boolean(locatorHost) }" :style="{ marginBottom: `${-(bottomInset ?? 0)}px`, '--bottomInset': `${bottomInset ?? 0}px` }" @wheel.capture="handleViewportWheel">
     <div ref="messageList" class="messageList" role="region" aria-label="对话消息" :aria-busy="!messageListInitialized" :data-harness-quote-root="scope.surface === 'harness' ? '1' : undefined" tabindex="0">
       <div v-if="!messages.length && !disabled" class="chatEntry assistant">
         <section v-if="scope.kind === 'bot'" class="botIntro" aria-label="开始对话" :aria-busy="intro?.loading || undefined">
@@ -323,6 +323,7 @@ import attachmentList from "../attachmentList.vue";
 import mentionContent from "../mentionContent.vue";
 import { mentionPlainText } from "../mentionText";
 import toolMessage from "../toolMessage.vue";
+import { isAmapMapsToolName } from "@/components/builtinTools/amapMaps/amapMapsMeta";
 import type { AgentIntro, AgentMessage, AgentMessagePart } from "../types";
 import { useAgentScope } from "../scope";
 import { kernelLabels } from "@/components/bot/kernelMenu";
@@ -391,8 +392,13 @@ function isActiveStreamingTextPart(message: AgentMessage, partId: string) {
   if (!message.streaming || message.cancelled || message.error || !message.parts?.length) return false;
   return finalTexts(message).at(-1)?.id === partId;
 }
+function hasSuccessfulAmapResult(tool: AgentToolCall) {
+  if (tool.status !== "success" || tool.result === undefined || tool.result === null) return false;
+  return typeof tool.result !== "string" || tool.result.trim().length > 0;
+}
 function hasVisibleBotText(message: AgentMessage, part: AgentMessagePart) {
   if (part.type !== "text" || !part.content || !shownText(message, part.id)) return false;
+  if (message.parts?.some(item => item.type === "tool" && hasSuccessfulAmapResult(item.tool) && isAmapMapsToolName(item.tool.name, item.tool.result))) return false;
   if (scope.kind !== "bot" || message.role !== "assistant" || message.report) return true;
   return splitBotReplyBubbles(part.content, isActiveStreamingTextPart(message, part.id)).length > 0;
 }
@@ -623,6 +629,7 @@ function isCenteredNoticePart(part: AgentMessagePart, todoAnchorPartId?: string)
   if (tool.name === botTools.plan && part.id === todoAnchorPartId) return false;
   const hasCardQuestion = Boolean(tool.question && !(tool.question.botChoice && tool.question.answered && !tool.question.skipped));
   if (tool.name === "subAgent" || isBrowserTool(tool) || hasCardQuestion || isActiveImageGenTool(tool)) return false;
+  if (isAmapMapsToolName(tool.name, tool.result)) return false;
   if (!isMobile && (tool.name === harnessTools.open || customCardTools.value.has(tool.name))) return false;
   if (isGroupMemberReplyTool(tool)) return false;
   return true;
@@ -717,6 +724,7 @@ function buildVisibleBlocks(message: AgentMessage): VisibleMessageBlock[] {
   const todoState = extractMessageTodoPlan(message);
   const messageStreaming = Boolean(message.streaming && !message.cancelled && !message.error);
   const hasBrowserPreview = browserMessages.value.tools.has(message.id);
+  const hasAmapMapTool = parts.some(part => part.type === "tool" && hasSuccessfulAmapResult(part.tool) && isAmapMapsToolName(part.tool.name, part.tool.result));
   let browserEmitted = false;
 
   const flushNotices = () => {
@@ -840,6 +848,7 @@ function buildVisibleBlocks(message: AgentMessage): VisibleMessageBlock[] {
       continue;
     }
     if (part.type === "text") {
+      if (hasAmapMapTool && scope.kind === "bot" && message.role === "assistant") continue;
       if (part.content && shownText(message, part.id)) {
         if (scope.kind === "bot" && message.role === "assistant" && !message.report) {
           const textSlot = seenTextSlots;
@@ -1159,6 +1168,16 @@ let messageScrollOffset = 0;
 const locatorOffset = ref(0);
 let syncBottomScroll: ((rectHeight?: number) => boolean) | undefined;
 let syncViewportHeightScroll: (() => boolean) | undefined;
+
+function handleViewportWheel(event: WheelEvent) {
+  const list = messageList.value;
+  const target = event.target;
+  if (!list || !event.deltaY) return;
+  if (target instanceof Element && target.closest(".contentRail, .amapSdkCanvas, .mapShell, .composerDock, input, textarea, [contenteditable='true']")) return;
+  if (list.scrollHeight <= list.clientHeight || !event.deltaY) return;
+  event.preventDefault();
+  list.scrollTop += event.deltaY;
+}
 const messageKeys = computed(() => displayedMessages.value.map(item => item.id));
 // ACT: 只常驻当前轮的实时画面，历史浏览器消息仍按需挂载，避免长对话累积连接和 DOM。
 const retainedMessages = computed(() => displayedMessages.value.flatMap((item, index) => item.streaming || item.id === props.editingId || item.id === browserMessages.value.liveMessageId ? [index] : []));
@@ -1264,7 +1283,7 @@ function searchMessages(): AgentMessage[] {
     id: item.id, role: item.role, kernel: item.kernel, content: copyText(item), attachments: item.attachments,
   }));
 }
-defineExpose({ scrollToBottom: scrollToLatest, locateResult, searchMessages });
+defineExpose({ scrollToBottom: scrollToLatest, locateResult, searchMessages, getScrollElement: () => messageList.value });
 
 // bot 对话里用户本人发出超过三条时，右缘显示定位条；窄屏与触屏没有悬停，不显示。
 // 每条用户消息一条刻度；预览气泡的正文取它之后、下一条用户消息之前 Coda 第一段最终回复（去掉 Markdown 标记）。

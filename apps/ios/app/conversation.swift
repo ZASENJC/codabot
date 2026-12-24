@@ -1,4 +1,430 @@
 import UIKit
+import MapKit
+
+private struct AmapCoordinate {
+    let longitude: CLLocationDegrees
+    let latitude: CLLocationDegrees
+    var location: CLLocationCoordinate2D { CLLocationCoordinate2D(latitude: latitude, longitude: longitude) }
+}
+
+private struct AmapPlace {
+    let id: String
+    let name: String
+    let address: String
+    let detail: String
+    let coordinate: AmapCoordinate?
+    let photos: [URL]
+}
+
+private struct AmapForecast {
+    let day: String
+    let weather: String
+    let temperature: String
+}
+
+private struct AmapToolModel {
+    enum Kind { case place, route, weather }
+
+    let kind: Kind
+    let title: String
+    let badge: String
+    let places: [AmapPlace]
+    let route: [AmapCoordinate]
+    let origin: String
+    let destination: String
+    let distance: String
+    let duration: String
+    let weather: String
+    let weatherPlace: String
+    let forecasts: [AmapForecast]
+
+    private static func object(_ value: Any?) -> Record? {
+        if let value = value as? Record { return value }
+        if let value = value as? NSDictionary {
+            var result: Record = [:]
+            value.forEach { key, value in
+                if let key = key as? String { result[key] = value }
+            }
+            return result
+        }
+        return nil
+    }
+
+    private static func array(_ value: Any?) -> [Any] {
+        if let value = value as? [Any] { return value }
+        if let value = value as? NSArray { return value.map { $0 } }
+        return []
+    }
+
+    private static func parse(_ value: Any?, depth: Int = 0) -> Any? {
+        guard depth < 6, let value else { return value }
+        guard let string = value as? String, let data = string.data(using: .utf8) else { return value }
+        return (try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])).map { parse($0, depth: depth + 1) } ?? value
+    }
+
+    private static func payload(_ value: Any?, depth: Int = 0) -> Record? {
+        guard depth < 6 else { return nil }
+        let value = parse(value, depth: depth)
+        if let record = object(value) {
+            if let text = record["text"], let nested = payload(text, depth: depth + 1) { return nested }
+            if let data = record["data"], let nested = payload(data, depth: depth + 1) { return nested }
+            if let content = record["content"], let nested = payload(content, depth: depth + 1) { return nested }
+            if let structured = record["structuredContent"], let nested = payload(structured, depth: depth + 1) { return nested }
+            return record
+        }
+        for item in array(value) {
+            if let nested = payload(item, depth: depth + 1) { return nested }
+        }
+        return nil
+    }
+
+    private static func text(_ value: Any?) -> String {
+        if let value = value as? String { return value.trimmed }
+        if let value = value as? NSNumber { return value.stringValue }
+        return ""
+    }
+
+    private static func first(_ values: Any?...) -> String { values.map(text).first { !$0.isEmpty } ?? "" }
+
+    private static func number(_ value: Any?) -> Double? {
+        if let value = value as? NSNumber { return value.doubleValue }
+        return Double(text(value))
+    }
+
+    private static func coordinate(_ value: Any?) -> AmapCoordinate? {
+        if let string = value as? String {
+            let parts = string.split { ",;| \t".contains($0) }.compactMap { Double($0) }
+            if parts.count >= 2 { return valid(AmapCoordinate(longitude: parts[0], latitude: parts[1])) }
+        }
+        guard let record = object(value) else { return nil }
+        let longitude = number(record["lng"] ?? record["lon"] ?? record["longitude"])
+        let latitude = number(record["lat"] ?? record["latitude"])
+        guard let longitude, let latitude else { return nil }
+        return valid(AmapCoordinate(longitude: longitude, latitude: latitude))
+    }
+
+    private static func valid(_ coordinate: AmapCoordinate) -> AmapCoordinate? {
+        guard (70...140).contains(coordinate.longitude), (0...60).contains(coordinate.latitude) else { return nil }
+        return coordinate
+    }
+
+    private static func findCoordinate(_ value: Any?, depth: Int = 0) -> AmapCoordinate? {
+        guard depth < 6 else { return nil }
+        if let coordinate = coordinate(value) { return coordinate }
+        let parsed = parse(value, depth: depth)
+        for key in ["location", "center", "origin", "destination", "coordinate", "polyline"] {
+            if let found = findCoordinate(object(parsed)?[key], depth: depth + 1) { return found }
+        }
+        if let record = object(parsed) {
+            for value in record.values {
+                if let found = findCoordinate(value, depth: depth + 1) { return found }
+            }
+        } else {
+            for value in array(parsed) {
+                if let found = findCoordinate(value, depth: depth + 1) { return found }
+            }
+        }
+        return nil
+    }
+
+    private static func photoURLs(_ value: Any?, depth: Int = 0) -> [URL] {
+        guard depth < 5 else { return [] }
+        if let string = value as? String, let url = URL(string: string.trimmed), url.scheme?.hasPrefix("http") == true { return [url] }
+        if !array(value).isEmpty { return array(value).flatMap { photoURLs($0, depth: depth + 1) } }
+        guard let record = object(value) else { return [] }
+        let direct = ["url", "urlM", "urlL", "image", "imageUrl", "src", "originUrl"].compactMap { key -> URL? in
+            let text = Self.text(record[key])
+            guard let url = URL(string: text), !text.isEmpty, url.scheme?.hasPrefix("http") == true else { return nil }
+            return url
+        }
+        let nested = ["photos", "photo", "images", "picture", "pictures", "business"].flatMap { photoURLs(record[$0], depth: depth + 1) }
+        return Array(Set(direct + nested))
+    }
+
+    private static func formatDistance(_ value: Any?) -> String {
+        guard let raw = number(value) else { return text(value) }
+        return raw >= 1000 ? String(format: raw >= 10000 ? "%.0f 公里" : "%.1f 公里", raw / 1000) : String(format: "%.0f 米", raw)
+    }
+
+    private static func formatDuration(_ value: Any?) -> String {
+        guard let raw = number(value) else { return text(value) }
+        let minutes = Int((raw / 60).rounded())
+        return minutes >= 60 ? "\(minutes / 60) 小时 \(minutes % 60) 分钟" : "\(minutes) 分钟"
+    }
+
+    static func supports(_ tool: Record) -> Bool {
+        let name = tool.text("name")
+        if name.hasPrefix("mcp_maps_") { return true }
+        let result = payload(tool["result"]) ?? [:]
+        return text(object(result["details"])?["toolName"]).hasPrefix("maps_")
+    }
+
+    init?(_ tool: Record) {
+        guard Self.supports(tool) else { return nil }
+        let name = tool.text("name")
+        let raw = Self.payload(tool["result"]) ?? [:]
+        let details = Self.object(raw["details"]) ?? raw
+        let source = Self.payload(raw) ?? raw
+        let toolName = Self.first(name, details["toolName"])
+
+        if toolName.contains("weather") {
+            let rows = Self.array(source["forecasts"] ?? source["casts"] ?? source["weather"]).compactMap { row -> AmapForecast? in
+                let record = Self.object(row) ?? [:]
+                let day = Self.first(record["date"], record["week"], record["day"])
+                let weather = Self.first(record["dayweather"], record["weather"], record["dayWeather"])
+                let temperature = Self.first(record["daytemp"], record["temperature"], record["nighttemp"])
+                return day.isEmpty && weather.isEmpty && temperature.isEmpty ? nil : AmapForecast(day: day, weather: weather, temperature: temperature)
+            }
+            kind = .weather; title = "天气概览"; badge = Self.first(source["city"], source["province"])
+            places = []; route = []; origin = ""; destination = ""; distance = ""; duration = ""
+            weather = Self.first(source["weather"], source["temperature"], source["report"])
+            weatherPlace = Self.first(source["city"], source["province"], source["adcode"])
+            forecasts = Array(rows.prefix(5)); return
+        }
+
+        if toolName.contains("direction_") || toolName.contains("distance") {
+            let routeSource = Self.object(source["route"]) ?? source
+            let paths = Self.array(routeSource["paths"] ?? routeSource["transits"] ?? source["paths"])
+            let firstPath = Self.object(paths.first) ?? routeSource
+            let originPair = Self.coordinate(routeSource["origin"] ?? source["origin"] ?? Self.object(tool["args"])?["origin"])
+            let destinationPair = Self.coordinate(routeSource["destination"] ?? source["destination"] ?? Self.object(tool["args"])?["destination"])
+            let polyline = Self.first(firstPath["polyline"], routeSource["polyline"])
+            let polylinePoints = polyline.split { ";|".contains($0) }.compactMap { Self.coordinate(String($0)) }
+            let points = polylinePoints.count >= 2 ? polylinePoints : [originPair, destinationPair].compactMap { $0 }
+            kind = .route; title = "路线规划"
+            badge = toolName.contains("transit") ? "公共交通" : toolName.contains("walking") ? "步行" : toolName.contains("bicycling") ? "骑行" : "驾车"
+            places = []; route = points
+            origin = Self.first(routeSource["origin"], source["origin"], Self.object(tool["args"])?["origin"]).nilIfEmpty ?? "起点"
+            destination = Self.first(routeSource["destination"], source["destination"], Self.object(tool["args"])?["destination"]).nilIfEmpty ?? "终点"
+            distance = Self.formatDistance(firstPath["distance"] ?? routeSource["distance"])
+            duration = Self.formatDuration(firstPath["duration"] ?? routeSource["duration"])
+            weather = ""; weatherPlace = ""; forecasts = []; return
+        }
+
+        let rows = Self.array(source["pois"] ?? source["results"] ?? source["data"])
+        let detail = Self.object(source["poi"]) ?? ((source["name"] != nil || source["formatted_address"] != nil || source["location"] != nil) ? source : nil)
+        let sourceRows = rows.isEmpty ? (detail.map { [$0] } ?? []) : rows
+        places = Array(sourceRows.enumerated().prefix(8)).map { index, value in
+            let row = Self.object(value) ?? [:]
+            let location = Self.coordinate(row["location"] ?? row["coordinate"] ?? row)
+            return AmapPlace(id: Self.first(row["id"]).nilIfEmpty ?? String(index),
+                             name: Self.first(row["name"], row["title"], row["address"]).nilIfEmpty ?? "地点",
+                             address: Self.first(row["address"], row["formatted_address"], row["pname"], row["city"]),
+                             detail: Self.first(row["type"], row["tel"], row["business_area"], row["category"]),
+                             coordinate: location, photos: Self.photoURLs(row))
+        }
+        kind = .place; title = places.count > 1 ? "地点推荐" : (toolName.contains("geocode") ? "地址解析" : "地点详情")
+        badge = places.isEmpty ? "已定位" : "\(places.count) 个结果"
+        route = []; origin = ""; destination = ""; distance = ""; duration = ""
+        weather = ""; weatherPlace = ""; forecasts = []
+    }
+}
+
+private final class AmapAnnotation: NSObject, MKAnnotation {
+    let index: Int
+    let titleText: String
+    let coordinate: CLLocationCoordinate2D
+    var title: String? { titleText }
+    init(index: Int, title: String, coordinate: CLLocationCoordinate2D) {
+        self.index = index; self.titleText = title; self.coordinate = coordinate
+    }
+}
+
+private enum AmapImageLoader {
+    private static let cache: NSCache<NSURL, UIImage> = {
+        let cache = NSCache<NSURL, UIImage>()
+        cache.countLimit = 80
+        cache.totalCostLimit = 24 * 1024 * 1024
+        return cache
+    }()
+    private static let session: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = URLCache(memoryCapacity: 24 * 1024 * 1024, diskCapacity: 0, diskPath: nil)
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.timeoutIntervalForRequest = 15
+        configuration.timeoutIntervalForResource = 30
+        return URLSession(configuration: configuration)
+    }()
+
+    static func load(_ url: URL, completion: @escaping (UIImage) -> Void) -> URLSessionDataTask? {
+        let key = url as NSURL
+        if let image = cache.object(forKey: key) {
+            DispatchQueue.main.async { completion(image) }
+            return nil
+        }
+        var request = URLRequest(url: url)
+        // 首次展示直接向高德图片地址请求，缓存只保存在内存，避免给会话目录写入图片文件。
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        let task = session.dataTask(with: request) { data, response, _ in
+            guard let data, let response = response as? HTTPURLResponse,
+                  (200...299).contains(response.statusCode), let image = UIImage(data: data) else { return }
+            cache.setObject(image, forKey: key, cost: data.count)
+            DispatchQueue.main.async { completion(image) }
+        }
+        task.resume()
+        return task
+    }
+}
+
+private final class AmapToolCard: UIView, MKMapViewDelegate {
+    private let model: AmapToolModel
+    private let stack = UIStackView()
+    private let map = MKMapView()
+    private let focus = UILabel()
+    private let rail = UIScrollView()
+    private let railStack = UIStackView()
+    private var cards: [UIButton] = []
+    private var images: [UIImageView] = []
+    private var selected = 0
+    private var imageTasks: [URLSessionDataTask] = []
+
+    init?(tool: Record) {
+        guard let model = AmapToolModel(tool) else { return nil }
+        self.model = model
+        super.init(frame: .zero)
+        setup()
+    }
+    required init?(coder: NSCoder) { nil }
+    deinit { imageTasks.forEach { $0.cancel() } }
+
+    private func setup() {
+        backgroundColor = .secondarySystemBackground
+        layer.cornerRadius = 16
+        clipsToBounds = true
+        stack.axis = .vertical; stack.spacing = 10; stack.isLayoutMarginsRelativeArrangement = true
+        stack.directionalLayoutMargins = .init(top: 14, leading: 14, bottom: 14, trailing: 14)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor), stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+            stack.topAnchor.constraint(equalTo: topAnchor), stack.bottomAnchor.constraint(equalTo: bottomAnchor)
+        ])
+        let header = UIStackView(); header.alignment = .center; header.spacing = 8
+        let symbol = UIImageView(image: UIImage(systemName: model.kind == .route ? "point.topleft.down.to.point.bottomright.curvepath" : model.kind == .weather ? "cloud.sun" : "mappin.and.ellipse"))
+        symbol.tintColor = .systemBlue; symbol.setContentHuggingPriority(.required, for: .horizontal)
+        let title = UILabel(); title.text = model.title; title.font = .preferredFont(forTextStyle: .headline); title.adjustsFontForContentSizeCategory = true
+        let badge = UILabel(); badge.text = model.badge; badge.textColor = .secondaryLabel; badge.font = .preferredFont(forTextStyle: .caption1); badge.textAlignment = .right
+        header.addArrangedSubview(symbol); header.addArrangedSubview(title); header.addArrangedSubview(UIView()); header.addArrangedSubview(badge)
+        stack.addArrangedSubview(header)
+        switch model.kind {
+        case .place: setupPlaces()
+        case .route: setupRoute()
+        case .weather: setupWeather()
+        }
+    }
+
+    private func setupMap(_ coordinates: [AmapCoordinate], indices: [Int]? = nil) {
+        guard !coordinates.isEmpty else { return }
+        map.delegate = self; map.mapType = .standard; map.showsCompass = true; map.showsScale = true
+        map.isRotateEnabled = false; map.isPitchEnabled = false; map.layer.cornerRadius = 14; map.clipsToBounds = true
+        map.heightAnchor.constraint(equalToConstant: 220).isActive = true
+        stack.addArrangedSubview(map)
+        let annotations = coordinates.enumerated().map { offset, coordinate in
+            let index = indices.flatMap { $0.indices.contains(offset) ? $0[offset] : nil } ?? offset
+            let title = model.kind == .route ? (offset == 0 ? "起点" : (offset == coordinates.count - 1 ? "终点" : "地点 \(offset + 1)")) : "地点 \(index + 1)"
+            return AmapAnnotation(index: index, title: title, coordinate: coordinate.location)
+        }
+        map.addAnnotations(annotations)
+        if model.kind == .route, coordinates.count >= 2 {
+            var values = coordinates.map(\.location)
+            map.addOverlay(MKPolyline(coordinates: &values, count: values.count))
+        }
+        map.showAnnotations(annotations, animated: false)
+    }
+
+    private func setupPlaces() {
+        let mapped = model.places.enumerated().compactMap { index, place in place.coordinate.map { (index: index, coordinate: $0) } }
+        setupMap(mapped.map(\.coordinate), indices: mapped.map(\.index))
+        let coordinates = mapped.map(\.coordinate)
+        if coordinates.isEmpty {
+            let empty = UILabel(); empty.text = "暂无可定位坐标"; empty.textColor = .secondaryLabel; empty.textAlignment = .center; empty.heightAnchor.constraint(equalToConstant: 54).isActive = true; stack.addArrangedSubview(empty)
+        }
+        focus.numberOfLines = 2; focus.font = .preferredFont(forTextStyle: .subheadline); focus.adjustsFontForContentSizeCategory = true; focus.textColor = .label
+        stack.addArrangedSubview(focus)
+        if !model.places.isEmpty {
+            let label = UILabel(); label.text = model.places.contains { !$0.photos.isEmpty } ? "店铺图片" : "地点"; label.font = .preferredFont(forTextStyle: .caption1); label.textColor = .secondaryLabel; stack.addArrangedSubview(label)
+            rail.showsHorizontalScrollIndicator = false; rail.alwaysBounceHorizontal = true; rail.heightAnchor.constraint(equalToConstant: 148).isActive = true
+            railStack.axis = .horizontal; railStack.spacing = 10; railStack.translatesAutoresizingMaskIntoConstraints = false; rail.addSubview(railStack)
+            NSLayoutConstraint.activate([railStack.leadingAnchor.constraint(equalTo: rail.contentLayoutGuide.leadingAnchor), railStack.trailingAnchor.constraint(equalTo: rail.contentLayoutGuide.trailingAnchor), railStack.topAnchor.constraint(equalTo: rail.contentLayoutGuide.topAnchor), railStack.bottomAnchor.constraint(equalTo: rail.contentLayoutGuide.bottomAnchor), railStack.heightAnchor.constraint(equalTo: rail.frameLayoutGuide.heightAnchor)])
+            stack.addArrangedSubview(rail)
+            for (index, place) in model.places.enumerated() { addPlaceCard(place, index: index) }
+            selectPlace(0, animated: false)
+        }
+    }
+
+    private func addPlaceCard(_ place: AmapPlace, index: Int) {
+        let button = UIButton(type: .system); button.backgroundColor = .tertiarySystemBackground; button.layer.cornerRadius = 12; button.clipsToBounds = true
+        button.accessibilityLabel = [place.name, place.address].filter { !$0.isEmpty }.joined(separator: "，"); button.accessibilityHint = "点击将地图移动到此地点"
+        button.addAction(UIAction { [weak self] _ in self?.selectPlace(index, animated: true) }, for: .touchUpInside)
+        button.translatesAutoresizingMaskIntoConstraints = false; button.widthAnchor.constraint(equalToConstant: 156).isActive = true
+        let image = UIImageView(image: UIImage(systemName: "photo")); image.tintColor = .secondaryLabel; image.contentMode = .scaleAspectFill; image.backgroundColor = .systemGray5; image.clipsToBounds = true; image.translatesAutoresizingMaskIntoConstraints = false
+        let title = UILabel(); title.text = place.name; title.font = .preferredFont(forTextStyle: .footnote); title.numberOfLines = 2; title.adjustsFontForContentSizeCategory = true; title.translatesAutoresizingMaskIntoConstraints = false
+        let address = UILabel(); address.text = place.address; address.font = .preferredFont(forTextStyle: .caption1); address.textColor = .secondaryLabel; address.numberOfLines = 2; address.translatesAutoresizingMaskIntoConstraints = false
+        button.addSubview(image); button.addSubview(title); button.addSubview(address)
+        NSLayoutConstraint.activate([image.leadingAnchor.constraint(equalTo: button.leadingAnchor), image.trailingAnchor.constraint(equalTo: button.trailingAnchor), image.topAnchor.constraint(equalTo: button.topAnchor), image.heightAnchor.constraint(equalToConstant: 78), title.leadingAnchor.constraint(equalTo: button.leadingAnchor, constant: 8), title.trailingAnchor.constraint(equalTo: button.trailingAnchor, constant: -8), title.topAnchor.constraint(equalTo: image.bottomAnchor, constant: 6), address.leadingAnchor.constraint(equalTo: title.leadingAnchor), address.trailingAnchor.constraint(equalTo: title.trailingAnchor), address.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 2), address.bottomAnchor.constraint(lessThanOrEqualTo: button.bottomAnchor, constant: -6)])
+        railStack.addArrangedSubview(button); cards.append(button); images.append(image)
+        guard let url = place.photos.first else { return }
+        if let task = AmapImageLoader.load(url, completion: { [weak image] loaded in image?.image = loaded }) {
+            imageTasks.append(task)
+        }
+    }
+
+    private func selectPlace(_ index: Int, animated: Bool) {
+        guard model.places.indices.contains(index) else { return }
+        selected = index
+        let place = model.places[index]
+        focus.text = ["\(index + 1)  ·  \(place.name)", place.address].filter { !$0.isEmpty }.joined(separator: "\n")
+        for (offset, card) in cards.enumerated() { card.layer.borderWidth = offset == index ? 2 : 0; card.layer.borderColor = UIColor.systemBlue.cgColor }
+        if let coordinate = place.coordinate {
+            map.setCenter(coordinate.location, animated: animated)
+            if let annotation = map.annotations.compactMap({ $0 as? AmapAnnotation }).first(where: { $0.index == index }) { map.selectAnnotation(annotation, animated: animated) }
+        }
+    }
+
+    private func setupRoute() {
+        setupMap(model.route)
+        let summary = UIStackView(); summary.spacing = 8; summary.alignment = .center
+        let origin = UILabel(); origin.text = "●  \(model.origin)"; origin.textColor = .systemGreen; origin.numberOfLines = 1
+        let arrow = UILabel(); arrow.text = "→"; arrow.textColor = .secondaryLabel
+        let destination = UILabel(); destination.text = "●  \(model.destination)"; destination.textColor = .systemRed; destination.numberOfLines = 1
+        summary.addArrangedSubview(origin); summary.addArrangedSubview(arrow); summary.addArrangedSubview(destination); stack.addArrangedSubview(summary)
+        let stats = UIStackView(); stats.spacing = 8
+        for (value, label) in [(model.distance, "距离"), (model.duration, "预计用时")] where !value.isEmpty {
+            let pill = UIStackView(); pill.axis = .vertical; pill.spacing = 2; pill.isLayoutMarginsRelativeArrangement = true; pill.directionalLayoutMargins = .init(top: 8, leading: 10, bottom: 8, trailing: 10); pill.backgroundColor = .tertiarySystemBackground; pill.layer.cornerRadius = 11
+            let valueLabel = UILabel(); valueLabel.text = value; valueLabel.font = .preferredFont(forTextStyle: .headline); let labelView = UILabel(); labelView.text = label; labelView.font = .preferredFont(forTextStyle: .caption1); labelView.textColor = .secondaryLabel; pill.addArrangedSubview(valueLabel); pill.addArrangedSubview(labelView); stats.addArrangedSubview(pill)
+        }
+        stack.addArrangedSubview(stats)
+    }
+
+    private func setupWeather() {
+        let current = UILabel(); current.text = [model.weather, model.weatherPlace].filter { !$0.isEmpty }.joined(separator: " · "); current.font = .preferredFont(forTextStyle: .title3); current.adjustsFontForContentSizeCategory = true; stack.addArrangedSubview(current)
+        guard !model.forecasts.isEmpty else { return }
+        rail.showsHorizontalScrollIndicator = false; rail.alwaysBounceHorizontal = true; rail.heightAnchor.constraint(equalToConstant: 96).isActive = true; railStack.axis = .horizontal; railStack.spacing = 8; railStack.translatesAutoresizingMaskIntoConstraints = false; rail.addSubview(railStack)
+        NSLayoutConstraint.activate([railStack.leadingAnchor.constraint(equalTo: rail.contentLayoutGuide.leadingAnchor), railStack.trailingAnchor.constraint(equalTo: rail.contentLayoutGuide.trailingAnchor), railStack.topAnchor.constraint(equalTo: rail.contentLayoutGuide.topAnchor), railStack.bottomAnchor.constraint(equalTo: rail.contentLayoutGuide.bottomAnchor), railStack.heightAnchor.constraint(equalTo: rail.frameLayoutGuide.heightAnchor)])
+        stack.addArrangedSubview(rail)
+        for forecast in model.forecasts {
+            let card = UIStackView(); card.axis = .vertical; card.spacing = 3; card.isLayoutMarginsRelativeArrangement = true; card.directionalLayoutMargins = .init(top: 8, leading: 10, bottom: 8, trailing: 10); card.backgroundColor = .tertiarySystemBackground; card.layer.cornerRadius = 11; card.widthAnchor.constraint(equalToConstant: 126).isActive = true
+            let day = UILabel(); day.text = forecast.day; day.font = .preferredFont(forTextStyle: .caption1); let weather = UILabel(); weather.text = forecast.weather; weather.font = .preferredFont(forTextStyle: .footnote); let temperature = UILabel(); temperature.text = forecast.temperature; temperature.font = .preferredFont(forTextStyle: .caption1); temperature.textColor = .secondaryLabel; card.addArrangedSubview(day); card.addArrangedSubview(weather); card.addArrangedSubview(temperature); railStack.addArrangedSubview(card)
+        }
+    }
+
+    func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
+        guard let annotation = annotation as? AmapAnnotation else { return nil }
+        let view = MKMarkerAnnotationView(annotation: annotation, reuseIdentifier: "amap-marker")
+        view.canShowCallout = true; view.glyphText = model.kind == .route ? (annotation.index == 0 ? "起" : "终") : "\(annotation.index + 1)"; view.markerTintColor = model.kind == .route && annotation.index == model.route.count - 1 ? .systemRed : .systemBlue
+        return view
+    }
+
+    func mapView(_ mapView: MKMapView, didSelect annotationView: MKAnnotationView) {
+        guard model.kind == .place, let annotation = annotationView.annotation as? AmapAnnotation else { return }
+        selectPlace(annotation.index, animated: true)
+    }
+
+    func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
+        guard let polyline = overlay as? MKPolyline else { return MKOverlayRenderer(overlay: overlay) }
+        let renderer = MKPolylineRenderer(polyline: polyline); renderer.strokeColor = .systemBlue; renderer.lineWidth = 5; renderer.lineJoin = .round; renderer.lineCap = .round; return renderer
+    }
+}
 
 struct Line {
     enum Removal: Equatable {
@@ -184,6 +610,7 @@ private final class ToolStatusCell: UITableViewCell {
     private let stack = UIStackView()
     var toggle: (() -> Void)?
     private var values: [ToolValue] = []
+    private var amapCard: AmapToolCard?
 
     override func systemLayoutSizeFitting(_ targetSize: CGSize, withHorizontalFittingPriority horizontal: UILayoutPriority,
                                          verticalFittingPriority vertical: UILayoutPriority) -> CGSize {
@@ -250,6 +677,11 @@ private final class ToolStatusCell: UITableViewCell {
         header.accessibilityHint = expanded ? "收起调用详情" : "展开调用参数和返回结果"
         values.removeAll()
         for view in stack.arrangedSubviews.dropFirst() { view.removeFromSuperview() }
+        amapCard = nil
+        if let call = line.calls.last, let card = AmapToolCard(tool: call) {
+            amapCard = card
+            stack.addArrangedSubview(card)
+        }
         guard expanded else { return }
         for (index, call) in line.calls.enumerated() {
             let card = UIStackView()

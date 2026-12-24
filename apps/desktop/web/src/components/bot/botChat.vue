@@ -1,5 +1,5 @@
 <template>
-  <section ref="root" class="botChat" :aria-label="`与 ${bot.name} 对话`">
+  <section ref="root" class="botChat" :aria-label="`与 ${bot.name} 对话`" @wheel.capture="handleChatWheel">
     <div class="chatBody" @click="openMember" @contextmenu="onChatContextMenu">
       <chatFind v-if="finding && active" ref="finder" :messages="searchMessages" :room="!!bot.members" @select="locateResult" @close="closeFind" />
       <groupRoomChat
@@ -169,6 +169,14 @@ const view = ref<InstanceType<typeof conversation>>();
 const groupView = ref<InstanceType<typeof groupRoomChat>>();
 const finder = ref<InstanceType<typeof chatFind>>();
 const finding = ref(false);
+function handleChatWheel(event: WheelEvent) {
+  const target = event.target;
+  if (target instanceof Element && target.closest(".messageList, .contentRail, .amapSdkCanvas, .mapShell, .composerDock, input, textarea, [contenteditable='true']")) return;
+  const scrollElement = view.value?.getScrollElement?.();
+  if (!scrollElement || !event.deltaY || scrollElement.scrollHeight <= scrollElement.clientHeight) return;
+  event.preventDefault();
+  scrollElement.scrollTop += event.deltaY;
+}
 const searchMessages = computed(() => finding.value && active
   ? (bot.members ? groupView.value?.currentMessages() : view.value?.searchMessages()) ?? []
   : []);
