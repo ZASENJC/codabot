@@ -607,6 +607,7 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         let panel = UIStackView(arrangedSubviews: [status, surface.transcript, surface])
         panel.axis = .vertical
         panel.spacing = 6
+        surface.transform = CGAffineTransform(translationX: 0, y: 20)
         for sub in [table, panel] { sub.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(sub) }
         latest.configuration?.image = UIImage(systemName: "arrow.down")
         latest.configuration?.cornerStyle = .capsule
