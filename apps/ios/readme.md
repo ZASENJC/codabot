@@ -6,7 +6,7 @@
 
 [开场](./app/welcome.swift)将角色建议填入草稿。[Bot 对话](./app/bot.swift)负责内核和输入框左侧的模型菜单。主工作机单聊的原生选项和媒体能力来自[签名目录查询与宿主事件](../../docs/botLocalKernelsDesign.md#原生模型与对话)。
 
-[对话页](./app/conversation.swift)展示[工具调用状态与次数](../../docs/iosNativeDesign.md#消息正文与复制)，按消息标识提供[查找定位](./app/chatFind.swift)、左滑删除和长按菜单。[Markdown 解析](./app/messageMarkdown.swift)和[气泡排版](./app/markdownBody.swift)负责[消息正文与复制](../../docs/iosNativeDesign.md#消息正文与复制)。角色和群聊移除走[双向删除](../../docs/botContinuity.md#双向删除)。
+[对话页](./app/conversation.swift)支持快速置底和展开[工具调用参数与结果](../../docs/iosNativeDesign.md#消息正文与复制)，按消息标识提供[查找定位](./app/chatFind.swift)、左滑删除和长按菜单。[Markdown 解析](./app/messageMarkdown.swift)和[气泡排版](./app/markdownBody.swift)负责[消息正文与复制](../../docs/iosNativeDesign.md#消息正文与复制)。角色和群聊移除走[双向删除](../../docs/botContinuity.md#双向删除)。
 
 [账号设置](./app/settings.swift)显示浏览器回调后的[登录进度](../../docs/botContinuity.md#登录处理)。
 

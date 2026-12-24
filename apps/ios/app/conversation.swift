@@ -5,7 +5,7 @@ struct Line {
         case entry(String)
         case reply(String)
     }
-    var toolCount = 1
+    var calls: [Record] = []
     var removal: Removal?
     var kernel: String?
     var id: String
@@ -53,27 +53,29 @@ struct Line {
                                    avatar: portraits[speaker.text("file")] ?? speaker.text("avatar").nilIfEmpty))
                 result[result.count - 1].kernel = message.text("kernel").nilIfEmpty
             }
-            var consecutive = 0
-            for part in parts {
-                guard part.text("type") == "tool" else { consecutive = 0; continue }
+            var consecutive = false
+            for (index, part) in parts.enumerated() {
+                guard part.text("type") == "tool" else { consecutive = false; continue }
                 let tool = part.object("tool")
                 let q = tool.object("question")
                 if !q.isEmpty && !q.flag("answered") && tool.text("status") == "running" {
-                    consecutive = 0
+                    consecutive = false
                     result.append(.prompt(q))
                 } else if !tool.text("name").isEmpty {
                     let title = toolTitle(tool)
                     let status = tool.text("status")
-                    if status == "success", q.isEmpty, consecutive > 0, let last = result.last,
+                    if status == "success", q.isEmpty, consecutive, let last = result.last,
                        last.name == tool.text("name"), last.text == title {
-                        consecutive += 1
-                        result[result.count - 1].toolCount = consecutive
+                        result[result.count - 1].calls.append(tool)
                     } else {
-                        consecutive = status == "success" && q.isEmpty ? 1 : 0
-                        result.append(Line(title, role: "tool", name: tool.text("name"), note: status))
+                        consecutive = status == "success" && q.isEmpty
+                        let callId = tool.text("id", part.text("id", String(index)))
+                        var row = Line(title, role: "tool", name: tool.text("name"), id: "\(id):tool:\(callId)", note: status)
+                        row.calls = [tool]
+                        result.append(row)
                     }
                 } else {
-                    consecutive = 0
+                    consecutive = false
                 }
             }
             for (index, file) in message.rows("attachments").enumerated() {
@@ -119,9 +121,57 @@ private func toolTitle(_ tool: Record) -> String {
             "grep": "搜索内容", "glob": "查找文件", "bash": "运行命令"][name] ?? name
 }
 
+private final class ToolValue: UITextView {
+    private var measuredWidth: CGFloat = 0
+    private lazy var height = heightAnchor.constraint(equalToConstant: 22)
+
+    init(_ value: Any?) {
+        super.init(frame: .zero, textContainer: nil)
+        isEditable = false
+        backgroundColor = .clear
+        textContainerInset = .zero
+        textContainer.lineFragmentPadding = 0
+        font = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: .monospacedSystemFont(ofSize: 13, weight: .regular))
+        adjustsFontForContentSizeCategory = true
+        if let string = value as? String {
+            text = string.isEmpty ? "\"\"" : string
+        } else if let value, let data = try? JSONSerialization.data(withJSONObject: value, options: [
+            .prettyPrinted, .sortedKeys, .withoutEscapingSlashes, .fragmentsAllowed
+        ]) {
+            text = String(decoding: data, as: UTF8.self)
+        } else {
+            text = "未提供"
+            textColor = .secondaryLabel
+        }
+    }
+    required init?(coder: NSCoder) { nil }
+
+    func measure(_ width: CGFloat) {
+        guard width > 0, measuredWidth != width else { return }
+        measuredWidth = width
+        let fit = ceil(sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
+        height.constant = min(220, fit)
+        height.priority = UILayoutPriority(999)
+        height.isActive = true
+        isScrollEnabled = fit > 220
+    }
+}
+
 private final class ToolStatusCell: UITableViewCell {
     private let icon = UIImageView()
     private let title = UILabel()
+    private let arrow = UIImageView()
+    private let header = UIButton(type: .custom)
+    private let stack = UIStackView()
+    var toggle: (() -> Void)?
+    private var values: [ToolValue] = []
+
+    override func systemLayoutSizeFitting(_ targetSize: CGSize, withHorizontalFittingPriority horizontal: UILayoutPriority,
+                                         verticalFittingPriority vertical: UILayoutPriority) -> CGSize {
+        // 两侧各留 16 点，卡片内再留 14 点。
+        for value in values { value.measure(targetSize.width - 60) }
+        return super.systemLayoutSizeFitting(targetSize, withHorizontalFittingPriority: horizontal, verticalFittingPriority: vertical)
+    }
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -131,25 +181,39 @@ private final class ToolStatusCell: UITableViewCell {
         title.adjustsFontForContentSizeCategory = true
         title.numberOfLines = 0
         title.textColor = .secondaryLabel
-        icon.preferredSymbolConfiguration = .init(textStyle: .footnote)
-        icon.adjustsImageSizeForAccessibilityContentSizeCategory = true
-        icon.setContentCompressionResistancePriority(.required, for: .horizontal)
-        let stack = UIStackView(arrangedSubviews: [icon, title])
-        stack.alignment = .center
-        stack.spacing = 6
+        arrow.tintColor = .secondaryLabel
+        for image in [icon, arrow] {
+            image.preferredSymbolConfiguration = .init(textStyle: .footnote)
+            image.adjustsImageSizeForAccessibilityContentSizeCategory = true
+            image.setContentCompressionResistancePriority(.required, for: .horizontal)
+        }
+        let summary = UIStackView(arrangedSubviews: [icon, title, arrow])
+        summary.alignment = .center
+        summary.spacing = 6
+        summary.isUserInteractionEnabled = false
+        summary.translatesAutoresizingMaskIntoConstraints = false
+        header.addSubview(summary)
+        header.addAction(touchAction { [weak self] _ in self?.toggle?() }, for: .touchUpInside)
+        stack.axis = .vertical
+        stack.spacing = 8
+        stack.addArrangedSubview(header)
         stack.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
-            stack.leadingAnchor.constraint(greaterThanOrEqualTo: contentView.leadingAnchor, constant: 20),
-            stack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 5),
-            stack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -5)
+            summary.centerXAnchor.constraint(equalTo: header.centerXAnchor),
+            summary.leadingAnchor.constraint(greaterThanOrEqualTo: header.leadingAnchor),
+            summary.topAnchor.constraint(equalTo: header.topAnchor, constant: 6),
+            summary.bottomAnchor.constraint(equalTo: header.bottomAnchor, constant: -6),
+            header.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+            stack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
+            stack.topAnchor.constraint(equalTo: contentView.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4)
         ])
-        isAccessibilityElement = true
     }
     required init?(coder: NSCoder) { nil }
 
-    func apply(_ line: Line) {
+    func apply(_ line: Line, expanded: Bool) {
         let (symbol, color, status): (String, UIColor, String) = switch line.note {
         case "success": ("checkmark.circle.fill", .systemGreen, "已完成")
         case "running": ("clock", .systemBlue, "进行中")
@@ -159,9 +223,43 @@ private final class ToolStatusCell: UITableViewCell {
         }
         icon.image = UIImage(systemName: symbol)
         icon.tintColor = color
-        let count = line.toolCount > 1 ? " \(line.toolCount) 次" : ""
+        let count = line.calls.count > 1 ? " \(line.calls.count) 次" : ""
         title.text = "\(line.text)\(count) · \(status)"
-        accessibilityLabel = title.text
+        arrow.image = UIImage(systemName: expanded ? "chevron.up" : "chevron.down")
+        header.accessibilityLabel = title.text
+        header.accessibilityValue = expanded ? "已展开" : "已折叠"
+        header.accessibilityHint = expanded ? "收起调用详情" : "展开调用参数和返回结果"
+        values.removeAll()
+        for view in stack.arrangedSubviews.dropFirst() { view.removeFromSuperview() }
+        guard expanded else { return }
+        for (index, call) in line.calls.enumerated() {
+            let card = UIStackView()
+            card.axis = .vertical
+            card.spacing = 6
+            card.isLayoutMarginsRelativeArrangement = true
+            card.directionalLayoutMargins = .init(top: 12, leading: 14, bottom: 12, trailing: 14)
+            card.backgroundColor = .secondarySystemBackground
+            card.layer.cornerRadius = 16
+            let heading = UILabel()
+            heading.font = .preferredFont(forTextStyle: .subheadline)
+            heading.adjustsFontForContentSizeCategory = true
+            heading.numberOfLines = 0
+            heading.text = "第 \(index + 1) 次 · \(line.name)"
+            heading.accessibilityTraits = .header
+            card.addArrangedSubview(heading)
+            for (key, caption) in [("args", "调用参数"), ("result", "返回结果")] {
+                let label = UILabel()
+                label.font = .preferredFont(forTextStyle: .caption1)
+                label.adjustsFontForContentSizeCategory = true
+                label.textColor = .secondaryLabel
+                label.text = caption
+                card.addArrangedSubview(label)
+                let value = ToolValue(call[key])
+                values.append(value)
+                card.addArrangedSubview(value)
+            }
+            stack.addArrangedSubview(card)
+        }
     }
 }
 
@@ -364,6 +462,9 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
     var lines: [Line] = []
     private var displayed: [Line] = []
     private var displayedAvatar = ""
+    private var expandedTools = Set<String>()
+    private var displayedContext = ""
+    private let latest = UIButton(configuration: .glass())
     var portraits: BotPortraits?
     var avatar = "codaAvatar"
     var modelId = ""
@@ -481,12 +582,26 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         panel.axis = .vertical
         panel.spacing = 6
         for sub in [table, panel] { sub.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(sub) }
+        latest.configuration?.image = UIImage(systemName: "arrow.down")
+        latest.configuration?.cornerStyle = .capsule
+        latest.accessibilityLabel = "回到最新消息"
+        latest.isHidden = true
+        latest.translatesAutoresizingMaskIntoConstraints = false
+        latest.addAction(touchAction { [weak self] _ in
+            guard let self, !displayed.isEmpty else { return }
+            table.scrollToRow(at: IndexPath(row: displayed.count - 1, section: 0), at: .bottom,
+                              animated: !UIAccessibility.isReduceMotionEnabled)
+        }, for: .touchUpInside)
+        view.addSubview(latest)
         let safe = view.safeAreaLayoutGuide
         view.addSubview(modelMenu)
         modelMenu.align(above: modelButton)
         let bottom = panel.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -6)
         bottom.priority = .defaultHigh
         NSLayoutConstraint.activate([
+            latest.widthAnchor.constraint(equalToConstant: 44), latest.heightAnchor.constraint(equalToConstant: 44),
+            latest.centerXAnchor.constraint(equalTo: table.centerXAnchor),
+            latest.bottomAnchor.constraint(equalTo: table.bottomAnchor, constant: -10),
             table.topAnchor.constraint(equalTo: safe.topAnchor), table.bottomAnchor.constraint(equalTo: panel.topAnchor, constant: -6),
             table.leadingAnchor.constraint(equalTo: safe.leadingAnchor), table.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
             panel.centerXAnchor.constraint(equalTo: safe.centerXAnchor), panel.leadingAnchor.constraint(greaterThanOrEqualTo: safe.leadingAnchor, constant: 12),
@@ -505,6 +620,19 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         let spacing: CGFloat = tools.bounds.width < 316 ? 4 : 6
         if tools.spacing != spacing { tools.spacing = spacing }
         if field.bounds.width != fieldWidth { sizeDraft() }
+        updateLatest()
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        if scrollView === table { updateLatest() }
+    }
+
+    private var distanceToEnd: CGFloat {
+        table.contentSize.height + table.adjustedContentInset.bottom - table.bounds.maxY
+    }
+
+    private func updateLatest() {
+        latest.isHidden = displayed.isEmpty || table.isHidden || distanceToEnd <= 70
     }
 
     private func sizeDraft() {
@@ -629,16 +757,26 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         closeExpiredQuestion()
         rendering?.cancel()
         rendering = nil
-        let nearEnd = table.contentOffset.y + table.bounds.height >= table.contentSize.height - 70
+        defer { updateLatest() }
+        let sameContext = displayedContext == conversationContext
+        if !sameContext {
+            displayedContext = conversationContext
+            expandedTools.removeAll()
+        }
+        let nearEnd = distanceToEnd <= 70
         let follow = toBottom || (nearEnd && !table.isDragging && !table.isDecelerating)
         let previous = displayed
         displayed = lines
+        if !expandedTools.isEmpty {
+            expandedTools.formIntersection(displayed.lazy.filter { !$0.calls.isEmpty }.map(\.id))
+        }
         let sameAvatar = displayedAvatar == avatar
         displayedAvatar = avatar
-        if !toBottom && sameAvatar && previous.elementsEqual(displayed, by: { ($0.role == "tool") == ($1.role == "tool") }) {
+        if !toBottom && sameContext && sameAvatar && previous.elementsEqual(displayed, by: { ($0.role == "tool") == ($1.role == "tool") }) {
             let changed = displayed.indices.compactMap { i -> IndexPath? in
                 let a = previous[i], b = displayed[i]
-                if a.id == b.id && a.text == b.text && a.role == b.role && a.note == b.note && a.toolCount == b.toolCount &&
+                if a.id == b.id && a.text == b.text && a.role == b.role && a.note == b.note &&
+                    a.calls.count == b.calls.count && (!expandedTools.contains(b.id) || (a.calls as NSArray).isEqual(to: b.calls)) &&
                     a.name == b.name && a.avatar == b.avatar && a.reference == b.reference && a.removal == b.removal &&
                     a.question.flatMap(questionRestriction) == b.question.flatMap(questionRestriction) {
                     return nil
@@ -732,7 +870,19 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         guard displayed.indices.contains(indexPath.row) else { return UITableViewCell() }
         let line = displayed[indexPath.row]
         if line.role == "tool", let cell = tableView.dequeueReusableCell(withIdentifier: "toolStatus", for: indexPath) as? ToolStatusCell {
-            cell.apply(line)
+            cell.apply(line, expanded: expandedTools.contains(line.id))
+            cell.toggle = { [weak self, weak cell] in
+                guard let self, let cell, let path = table.indexPath(for: cell) else { return }
+                let id = displayed[path.row].id
+                let opening = expandedTools.insert(id).inserted
+                if !opening { expandedTools.remove(id) }
+                UIView.performWithoutAnimation {
+                    self.table.reconfigureRows(at: [path])
+                    self.table.layoutIfNeeded()
+                    if opening { self.table.scrollToRow(at: path, at: .top, animated: false) }
+                }
+                updateLatest()
+            }
             return cell
         }
         guard let cell = tableView.dequeueReusableCell(withIdentifier: "bubble", for: indexPath) as? Bubble else { return UITableViewCell() }
