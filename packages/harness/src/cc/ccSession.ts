@@ -102,9 +102,12 @@ export interface CcSubagentView {
   meta?: HarnessConvMeta;
 }
 
+/** 中栏附件：选择或粘贴的内存文件，或桌面外壳拖入的本机路径（发送时由后端流式读取）。 */
+export type CcAttachment = File | { name: string; path: string };
+
 export interface CcDraft {
   text: string;
-  files: File[];
+  files: CcAttachment[];
   quotes?: HarnessQuoteItem[];
   deliveryUnknown?: boolean;
 }

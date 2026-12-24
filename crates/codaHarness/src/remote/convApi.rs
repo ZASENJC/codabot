@@ -264,7 +264,7 @@ pub struct ComposeRequest {
     /// 本机附件路径（拖入的文件）：上传到远端后把路径写进输入框，图片核对 `[Image #n]`。
     #[serde(default)]
     pub files: Vec<String>,
-    /// 已经上传到远端的附件路径（粘贴的图片等先经 `POST /terminals/:terminalId/files` 上传）。
+    /// 已经上传到远端的附件路径（先经 `POST /terminals/:terminalId/files` 上传）：图片粘贴路径，其他文件以「附件：路径」逐行写在正文前。
     #[serde(default)]
     pub uploaded: Vec<String>,
     /// 斜杠命令（如 `/compact`）。
