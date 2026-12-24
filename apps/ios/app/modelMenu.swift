@@ -5,7 +5,6 @@ import UIKit
 final class ModelPicker: UpperMenuAnchor {
     private weak var source: UIButton?
     private(set) var presentation = UUID()
-    var cancelCatalogs: (() -> Void)?
 
     func align(above button: UIButton) {
         isHidden = true
@@ -47,8 +46,6 @@ final class ModelPicker: UpperMenuAnchor {
     }
 
     private func reset() {
-        cancelCatalogs?()
-        cancelCatalogs = nil
         presentation = UUID()
         isHidden = true
         transform = .identity
