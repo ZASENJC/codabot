@@ -4,29 +4,7 @@ import UIKit
 @MainActor
 final class ModelPicker: UpperMenuAnchor {
     private weak var source: UIButton?
-    private var dismissing = false
-    private var nextMenu: (() -> Void)?
-
-    func afterDismissal(_ action: @escaping () -> Void) {
-        if isHidden && !dismissing { action() }
-        else { nextMenu = action }
-    }
-
-    override func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
-                                         willEndFor configuration: UIContextMenuConfiguration,
-                                         animator: UIContextMenuInteractionAnimating?) {
-        dismissing = true
-        super.contextMenuInteraction(interaction, willEndFor: configuration, animator: animator)
-        if let animator { animator.addCompletion { [weak self] in self?.finishDismissal() } }
-        else { finishDismissal() }
-    }
-
-    private func finishDismissal() {
-        dismissing = false
-        let action = nextMenu
-        nextMenu = nil
-        action?()
-    }
+    private(set) var presentation = UUID()
 
     func align(above button: UIButton) {
         isHidden = true
@@ -68,6 +46,7 @@ final class ModelPicker: UpperMenuAnchor {
     }
 
     private func reset() {
+        presentation = UUID()
         isHidden = true
         transform = .identity
         source?.layer.removeAnimation(forKey: "modelMenuSource")
@@ -88,14 +67,16 @@ final class ModelPicker: UpperMenuAnchor {
 enum ModelMenu {
     static func deferred(_ load: @escaping @MainActor () async throws -> [UIMenuElement]) -> UIDeferredMenuElement {
         UIDeferredMenuElement.uncached { complete in
-            Task { @MainActor in
-                do { complete(try await load()) }
-                catch is CancellationError { complete([]) }
-                catch {
-                    complete([UIAction(title: error.localizedDescription, image: icon("exclamationmark.circle"),
-                                       attributes: .disabled) { _ in }])
-                }
-            }
+            Task { @MainActor in complete(await resolved(load)) }
+        }
+    }
+
+    static func resolved(_ load: @MainActor () async throws -> [UIMenuElement]) async -> [UIMenuElement] {
+        do { return try await load() }
+        catch is CancellationError { return [] }
+        catch {
+            return [UIAction(title: error.localizedDescription, image: icon("exclamationmark.circle"),
+                             attributes: .disabled) { _ in }]
         }
     }
 

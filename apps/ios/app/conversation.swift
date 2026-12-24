@@ -745,14 +745,11 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
     func pickModel() {
         guard modelButton.isEnabled, !modelButton.isHidden else { return }
         TouchFeedback.play(.tap)
-        modelMenu.menu = UIMenu(children: modelMenuItems())
-        modelMenu.reveal()
-    }
-    func modelMenuItems() -> [UIMenuElement] {
-        [ModelMenu.deferred { [weak self] in
+        modelMenu.menu = UIMenu(children: [ModelMenu.deferred { [weak self] in
             guard let self, canWrite, !busy else { return [] }
             return try await modelActions()
-        }]
+        }])
+        modelMenu.reveal()
     }
     var modelContext: String { conversationContext }
     var selectedModelId: String { modelId }

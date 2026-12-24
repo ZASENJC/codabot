@@ -234,27 +234,43 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
         guard api.device != nil, !room else { super.pickModel(); return }
         guard modelButton.isEnabled, !modelButton.isHidden else { return }
         TouchFeedback.play(.tap)
-        let context = modelContext
+        let context = modelContext, token = modelMenu.presentation
         modelMenu.menu = UIMenu(children: kernels.map { entry in
-            UIAction(title: entry.1, image: fittedImage(UIImage(named: entry.2), 22),
-                     state: entry.0 == kernelFamily ? .on : .off) { [weak self] _ in
+            let logo = fittedImage(UIImage(named: entry.2), 22)
+            return UIAction(title: entry.1, image: logo, attributes: .keepsMenuPresented,
+                            state: entry.0 == kernelFamily ? .on : .off) { [weak self] _ in
                 guard let self, modelContext == context, modelButton.isEnabled, !room,
-                      attachmentPicker == nil else { return }
+                      attachmentPicker == nil, token == modelMenu.presentation else { return }
                 TouchFeedback.play(.selection)
-                performTask { [weak self] in
+                if entry.0 != kernelFamily && root?.continuity.signedChannel(for: api) != true {
+                    modelMenu.contextMenuInteraction?.dismissMenu()
+                    if root?.continuity.bound == true { showError(ServiceError("主工作机连接中，稍后再切换")) }
+                    else { root?.bindBot(from: self) }
+                    return
+                }
+                Task { @MainActor [weak self] in
                     guard let self, modelContext == context, modelButton.isEnabled else { return }
-                    if entry.0 != kernelFamily {
-                        guard root?.continuity.signedChannel(for: api) == true else {
-                            if root?.continuity.bound == true { throw ServiceError("主工作机连接中，稍后再切换") }
-                            root?.bindBot(from: self)
-                            return
+                    if token == modelMenu.presentation {
+                        modelMenu.contextMenuInteraction?.updateVisibleMenu { menu in
+                            for case let item as UIAction in menu.children {
+                                item.attributes = .disabled
+                                if item.title == entry.1 { item.image = icon("hourglass") }
+                            }
+                            return menu
                         }
-                        try await switchKernel(entry.0)
                     }
-                    let target = modelContext
-                    modelMenu.afterDismissal { [weak self] in
-                        guard let self, modelContext == target, modelButton.isEnabled, !room else { return }
-                        openModelList()
+                    let items = await ModelMenu.resolved {
+                        if entry.0 != self.kernelFamily { try await self.switchKernel(entry.0) }
+                        guard token == self.modelMenu.presentation, self.modelButton.isEnabled else { return [] }
+                        return await self.loadModelItems()
+                    }
+                    guard token == modelMenu.presentation else { return }
+                    guard !items.isEmpty, modelButton.isEnabled else {
+                        modelMenu.contextMenuInteraction?.dismissMenu()
+                        return
+                    }
+                    modelMenu.contextMenuInteraction?.updateVisibleMenu { _ in
+                        UIMenu(title: entry.1, children: items)
                     }
                 }
             }
@@ -262,7 +278,15 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
         modelMenu.reveal()
     }
 
-    private func openModelList() { super.pickModel() }
+    private func loadModelItems() async -> [UIMenuElement] {
+        let context = modelContext
+        guard kernelFamily == "codex" else { return await ModelMenu.resolved { try await modelActions() } }
+        async let original = ModelMenu.resolved { try await self.nativeActions() }
+        async let coda = ModelMenu.resolved { try await self.codaModelActions() }
+        let (models, account) = await (original, coda)
+        guard context == modelContext, modelButton.isEnabled else { return [] }
+        return models + [UIMenu(title: "Coda 模型", options: .displayInline, children: account)]
+    }
 
     private func setRemoteKernel(_ id: String?, for file: String) {
         guard remoteKernel[file] != id else { return }
@@ -1153,16 +1177,6 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
     override var conversationContext: String { generation.uuidString }
     override var modelContext: String { conversationContext + menuKey }
     override var selectedModelId: String { kernel == "codex" ? "" : modelId }
-
-    override func modelMenuItems() -> [UIMenuElement] {
-        guard kernelFamily == "codex" else { return super.modelMenuItems() }
-        let context = modelContext
-        let coda = ModelMenu.deferred { [weak self] in
-            guard let self, modelContext == context, modelButton.isEnabled else { return [] }
-            return try await codaModelActions()
-        }
-        return super.modelMenuItems() + [UIMenu(title: "Coda 模型", options: .displayInline, children: [coda])]
-    }
 
     override func modelActions() async throws -> [UIMenuElement] {
         if kernelFamily != "codacli" { return try await nativeActions() }
