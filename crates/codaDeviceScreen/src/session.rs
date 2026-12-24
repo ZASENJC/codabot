@@ -28,6 +28,8 @@ const designWidth: f64 = 540.0;
 const fitTolerance: f64 = 2.0;
 /// 窗口左上角允许偏出虚拟屏的距离。
 const positionTolerance: f64 = 10.0;
+/// 一次会话内最多几次把被系统隐藏的电脑屏幕设回来，避免与系统来回争抢、反复闪黑。
+const revealLimit: u32 = 3;
 
 struct Screen {
     display: VirtualDisplay,
@@ -45,6 +47,7 @@ struct Active {
     manual: bool,
     screens: Vec<Screen>,
     current: usize,
+    revealed: u32,
 }
 
 struct Placed {
@@ -182,6 +185,7 @@ impl Session {
         self.follow();
         if now.saturating_duration_since(self.checkedAt) >= Duration::from_secs(1) {
             self.checkedAt = now;
+            self.reveal();
             self.refit();
         }
         self.updateGesture();
@@ -320,7 +324,7 @@ impl Session {
                 }
             }
         }
-        self.active = Some(Active { device, assumed, manual, screens, current: 0 });
+        self.active = Some(Active { device, assumed, manual, screens, current: 0, revealed: 0 });
         self.listVisible = true;
         self.message = None;
         self.arrange();
@@ -340,6 +344,21 @@ impl Session {
             self.message = Some(format!("调整屏幕布局失败：{message}"));
         }
         self.quiet();
+    }
+
+    /// UU 开始抓屏后系统仍可能隐藏电脑屏幕，发现后重新布局。
+    fn reveal(&mut self) {
+        let Some(active) = &mut self.active else { return };
+        if active.revealed > revealLimit || !self.surroundings.as_ref().is_some_and(Surroundings::hidden) {
+            return;
+        }
+        active.revealed += 1;
+        if active.revealed > revealLimit {
+            tracing::warn!("系统反复隐藏电脑屏幕，不再处理");
+            self.message = Some("系统反复关闭电脑屏幕，结束后会恢复".into());
+            return;
+        }
+        self.arrange();
     }
 
     fn quiet(&mut self) {
