@@ -21,6 +21,7 @@ export const clientApi = {
   botPersonaSave: {"method":"POST","path":"/api/bot/persona/save","channel":"bot"},
   botRelayManageRead: {"method":"GET","path":"/api/bot/relay/manage","channel":"desktop"},
   botRelayManageWrite: {"method":"POST","path":"/api/bot/relay/manage","channel":"desktop"},
+  botClearLocalHistory: {"method":"POST","path":"/api/bot/clearLocalHistory","channel":"local"},
   botRelayPair: {"method":"POST","path":"/api/bot/relay/pair","channel":"trusted"},
   botRelaySync: {"method":"POST","path":"/api/bot/relay/sync","channel":"trusted"},
   botRelayTurn: {"method":"POST","path":"/api/bot/relay/turn","channel":"trusted"},

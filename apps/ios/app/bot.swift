@@ -34,6 +34,7 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
     private var writingKernel = false
     private var selectionRevision = UUID()
     private var nativeMenu: [String: NativeMenu] = [:]
+    private var localEffort = ""
     private var native: Bool { kernel == "codex" || kernel == "agy" }
     private var menuKey: String { kernelKey + "." + kernel }
 
@@ -444,8 +445,9 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
             image = ModelIcon.image(for: menu.model.isEmpty ? inheritedModel[currentFile] ?? "" : menu.model)
                 ?? ModelIcon.image(for: menu.selected?.name ?? inherited ?? "")
         } else {
-            title = modelId.isEmpty ? "选择模型" : modelName(modelId)
-            image = ModelIcon.image(for: modelId) ?? ModelIcon.image(for: title)
+            let modelTitle = modelId.isEmpty ? "选择模型" : modelName(modelId)
+            title = [modelTitle, localEffort.isEmpty ? nil : HarnessEffort.label(localEffort)].compactMap { $0 }.joined(separator: " · ")
+            image = ModelIcon.image(for: modelId) ?? ModelIcon.image(for: modelTitle)
         }
         let label = api.device == nil ? title : entry.1 + "，" + title
         modelButton.configuration?.image = fittedImage(image ?? UIImage(named: entry.2), 22)
@@ -674,6 +676,7 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
         hideWelcome()
         lines = []
         modelId = ""
+        localEffort = ""
         showModelName()
         busy = bot.flag("running") || posting
         canWrite = false
@@ -1275,6 +1278,7 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
     override var selectedModelId: String { kernel == "codex" ? "" : modelId }
 
     override func modelActions() async throws -> [UIMenuElement] {
+        if !room && api.device == nil { return try await localModelActions() }
         guard room else { return try await super.modelActions() }
         let members = current["members"] as? [String] ?? []
         let token = generation
@@ -1289,6 +1293,36 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
         }
     }
 
+    private func localModelActions() async throws -> [UIMenuElement] {
+        let context = modelContext
+        let models = try await api.models()
+        guard context == modelContext, canWrite, !busy else { return [] }
+        guard !models.isEmpty else { throw ServiceError("暂无可用模型，请先登录或添加供应商") }
+        catalog = models
+        fitLocalEffort()
+        var menu: [UIMenuElement] = []
+        let levels = modelId.isEmpty ? [] : HarnessEffort.levels(models.first { $0.modelId == modelId }?.reasoningLevels)
+        if !levels.isEmpty {
+            menu.append(UIMenu(title: "思考强度", subtitle: HarnessEffort.label(localEffort), image: icon("brain"),
+                               options: .singleSelection,
+                               children: ([""] + levels).map { level in
+                                   touchAction(.selection, title: HarnessEffort.label(level),
+                                               state: level == localEffort ? .on : .off) { [weak self] _ in
+                                       guard let self, context == modelContext, canWrite, !busy else { return }
+                                       localEffort = level
+                                       showModelName()
+                                   }
+                               }))
+        }
+        menu += try modelChoices(models)
+        return menu
+    }
+
+    private func fitLocalEffort() {
+        let levels = HarnessEffort.levels(catalog.first { $0.modelId == modelId }?.reasoningLevels)
+        if !localEffort.isEmpty && !levels.contains(localEffort) { localEffort = "" }
+    }
+
     override func selectModel(_ id: String) async throws {
         guard !writingKernel, catalog.contains(where: { $0.modelId == id }) else { return }
         let file = currentFile, context = modelContext
@@ -1297,6 +1331,7 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
         _ = try await api.json(.botModelSave, ["file": file, "modelId": id])
         guard modelContext == context else { return }
         modelId = id
+        fitLocalEffort()
         if bridge {
             do { try await switchKernel("codexCoda") }
             catch is CancellationError { return }
@@ -1338,7 +1373,7 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
             }
         }
         let file = currentFile, token = generation, message = field.text.trimmed
-        let localFiles = files, group = room, model = modelId
+        let localFiles = files, group = room, model = modelId, effort = localEffort
         let requestId = UUID().uuidString.lowercased()
         let origin = api
         let dir = directory
@@ -1409,6 +1444,7 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
                     accepted = true
                 } else {
                     if !model.isEmpty && (origin.device == nil || !model.hasPrefix("custom:")) { body["modelId"] = model }
+                    if origin.device == nil, !effort.isEmpty { body["thinkingLevel"] = effort }
                     if selected != "codacli" { body["localKernel"] = selected }
                     if let menu, !menu.model.isEmpty {
                         body["kernelModel"] = menu.model

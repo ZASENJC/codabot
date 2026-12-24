@@ -517,6 +517,7 @@ pub(crate) async fn synchronize(
     link: &dyn Link,
     only: Option<&str>,
 ) -> Result<Value, TurnError> {
+    let _syncGuard = crate::continuity::syncLock().lock().await;
     let data = storage(host.dataDir())?;
     let peer = home::peer(account, device);
     let cancel = CancellationToken::new();

@@ -8,6 +8,13 @@ use coda_core::{
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
+static syncMutex: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+
+pub(crate) fn syncLock() -> &'static tokio::sync::Mutex<()> {
+    &syncMutex
+}
+
 pub(crate) fn accountKey(account: &DesktopAccountSnapshot) -> String {
     let input = serde_json::json!([account.issuer, account.tenant.asStr(), account.userId]);
     format!("{:x}", Sha256::digest(input.to_string().as_bytes()))

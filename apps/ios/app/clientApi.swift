@@ -80,6 +80,7 @@ struct Endpoint {
     static let botPersonaSave = Endpoint(method: "POST", path: "/api/bot/persona/save")
     static let botRelayManageRead = Endpoint(method: "GET", path: "/api/bot/relay/manage")
     static let botRelayManageWrite = Endpoint(method: "POST", path: "/api/bot/relay/manage")
+    static let botClearLocalHistory = Endpoint(method: "POST", path: "/api/bot/clearLocalHistory")
     static let botRelayPair = Endpoint(method: "POST", path: "/api/bot/relay/pair")
     static let botRelaySync = Endpoint(method: "POST", path: "/api/bot/relay/sync")
     static let botRelayTurn = Endpoint(method: "POST", path: "/api/bot/relay/turn")

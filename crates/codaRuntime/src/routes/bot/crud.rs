@@ -17,7 +17,7 @@ use crate::{
     desktop::{DesktopHost, reads::storeId},
     dispatch::RequestSource,
     history::Selection,
-    routes::{Caller, Control, Fail, invalidField, resolveWorkspace, trimmed},
+    routes::{Caller, Control, Fail, guard, invalidField, resolveWorkspace, trimmed},
     turn::TurnError,
 };
 use axum::http::StatusCode;
@@ -1503,6 +1503,49 @@ pub(super) async fn timerRemove(
         #[cfg(not(feature = "bot"))]
         let _ = data;
         Ok(serde_json::to_value(timers).unwrap_or_else(|_| json!([])))
+    })
+    .await
+    .map_err(|_| super::super::unavailable())?
+    .map_err(Fail::from)
+}
+
+/// iOS 切换账号时清理本机会话、附件、Bot 私有存储与接力游标。
+/// 电脑上的历史不经此接口删除，账号不变的换主工作机也不调用此接口。
+pub(super) async fn clearLocalHistory(control: &Control, caller: &Caller) -> Result<Value, Fail> {
+    guard::strictLocalWith(caller, "仅允许本机客户端清理本机历史")?;
+    if !control.desktopHost.isMobile() || !cfg!(target_os = "ios") {
+        return Err(TurnError::forbidden("仅限 iOS 本机清理历史").into());
+    }
+    let host = control.desktopHost.clone();
+    let store = control.botRegistry.clone();
+    let data = control.data.clone();
+    let _syncGuard = crate::continuity::syncLock().lock().await;
+    tokio::task::spawn_blocking(move || -> Result<Value, TurnError> {
+        let home = host.ensureBotHome()?;
+        let registry = store.read()?;
+        for file in registry.bots.keys() {
+            if host.isSessionActive(&home, file) || host.hasActiveBotThreads(&home, file) {
+                return Err(TurnError::busy("存在进行中的 Coda 回合，请结束后再切换账号"));
+            }
+        }
+        let files = ScopedFiles::openUnleased(&home).map_err(crate::turnError::turnError)?;
+        if files.stat(".agent").is_ok() {
+            files.remove(".agent", true).map_err(crate::turnError::turnError)?;
+        }
+        for file in registry.bots.keys() {
+            let dir = storeId(file);
+            if files.stat(&dir).is_ok() {
+                files.remove(&dir, true).map_err(crate::turnError::turnError)?;
+            }
+        }
+        let dataFiles = ScopedFiles::openUnleased(&data).map_err(crate::turnError::turnError)?;
+        if dataFiles.stat("botContinuity").is_ok() {
+            dataFiles
+                .remove("botContinuity", true)
+                .map_err(crate::turnError::turnError)?;
+        }
+        crate::continuity::storage(&data)?;
+        Ok(json!({"cleared": true}))
     })
     .await
     .map_err(|_| super::super::unavailable())?

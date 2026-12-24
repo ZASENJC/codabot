@@ -51,12 +51,7 @@ final class SettingsPage: ListPage, SFSafariViewControllerDelegate {
             }
             account.append(Item(user.text("displayName", user.text("username", "Coda")), channel(status.text("tenant")), symbol: "person.circle.fill"))
             account.append(Item("退出登录", symbol: "rectangle.portrait.and.arrow.right") { [weak self] in
-                self?.confirm("退出登录？", "手机上的会话会保留。", button: "退出登录", destructive: true) {
-                    self?.performTask {
-                        _ = try await api.json(.desktopAccountLogout, [:])
-                        self?.changed()
-                    }
-                }
+                self?.showLogoutOptions(api: api)
             })
         } else {
             account.append(Item("登录 Coda", symbol: "person.crop.circle") { [weak self] in self?.login(status) })
@@ -122,6 +117,30 @@ final class SettingsPage: ListPage, SFSafariViewControllerDelegate {
         root?.resetAccount()
         reload()
         onChange?()
+    }
+
+    private func showLogoutOptions(api: API) {
+        let alert = UIAlertController(title: "退出登录", message: "选择退出方式", preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "仅退出登录", style: .destructive) { [weak self] _ in
+            self?.performLogout(api: api, clearHistory: false)
+        })
+        alert.addAction(UIAlertAction(title: "切换账号并清理本机历史", style: .destructive) { [weak self] _ in
+            self?.performLogout(api: api, clearHistory: true)
+        })
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        present(alert, animated: true)
+    }
+
+    private func performLogout(api: API, clearHistory: Bool) {
+        performTask { [weak self] in
+            guard let self else { return }
+            if clearHistory {
+                guard let root else { throw ServiceError("无法访问本机接力状态") }
+                try await root.continuity.clearLocalHistory()
+            }
+            _ = try await api.json(.desktopAccountLogout, [:])
+            changed()
+        }
     }
 
     private func login(_ status: Record) {

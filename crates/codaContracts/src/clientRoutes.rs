@@ -41,6 +41,7 @@ pub fn channel(method: &str, path: &str) -> Option<Channel> {
         ("POST", "/api/bot/persona/save") => Some(Channel::Bot),
         ("GET", "/api/bot/relay/manage") => Some(Channel::Desktop),
         ("POST", "/api/bot/relay/manage") => Some(Channel::Desktop),
+        ("POST", "/api/bot/clearLocalHistory") => Some(Channel::Local),
         ("POST", "/api/bot/relay/pair") => Some(Channel::Trusted),
         ("POST", "/api/bot/relay/sync") => Some(Channel::Trusted),
         ("POST", "/api/bot/relay/turn") => Some(Channel::Trusted),

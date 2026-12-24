@@ -1221,7 +1221,7 @@ private final class NewSessionPage: UIViewController, UITextFieldDelegate {
                 hostId = id
                 cwdField.text = item.text("cwd")
                 let choices = TuiModels.choices(relay.api, hostId: id, kernel: kernel)
-                if !choices.contains(where: { $0.value == tuiModel }) { tuiModel = "" }
+                if !choices.contains(where: { $0.value == self.tuiModel }) { tuiModel = "" }
                 refresh()
             }
             action.subtitle = item.text("status") == "connected" ? "已连接" : "未连接"

@@ -2,7 +2,7 @@
 //!
 //! 覆盖角色、群聊、记忆与内核授权管理路由（另有 `POST /api/bot`、`GET /api/bot/{list,state}`、
 //! `POST /api/bot/workbenchResult` 已由 N1 `NativeDispatch` 原生接管并复用同一 `BotRegistryStore`）：
-//! - `POST /api/bot/{avatar/save,create,dock/order,folder/move,folder/save,intro,kernelAccess,kernelCatalog,members/save,model/save,persona/save,timer/save,workspace/save}`
+//! - `POST /api/bot/{avatar/save,clearLocalHistory,create,dock/order,folder/move,folder/save,intro,kernelAccess,kernelCatalog,members/save,model/save,persona/save,timer/save,workspace/save}`
 //! - `DELETE /api/bot/{folder/remove,remove,timer/remove}`
 #![allow(non_snake_case, non_upper_case_globals)]
 
@@ -34,6 +34,7 @@ use serde_json::{Map, Value};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Op {
     AvatarSave,
+    ClearLocalHistory,
     Create,
     DockOrder,
     FolderMove,
@@ -72,6 +73,7 @@ impl Op {
         let delete = *method == Method::DELETE;
         Some(match path {
             "/api/bot/avatar/save" if post => Self::AvatarSave,
+            "/api/bot/clearlocalhistory" if post => Self::ClearLocalHistory,
             "/api/bot/create" if post => Self::Create,
             "/api/bot/dock/order" if post => Self::DockOrder,
             "/api/bot/folder/move" if post => Self::FolderMove,
@@ -133,6 +135,7 @@ pub(super) async fn handle(
     }
     let data = match op {
         Op::AvatarSave => crud::avatarSave(control, input).await?,
+        Op::ClearLocalHistory => crud::clearLocalHistory(control, caller).await?,
         Op::Create => crud::create(control, caller, input).await?,
         Op::DockOrder => crud::dockOrder(control, input).await?,
         Op::FolderMove => crud::folderMove(control, input).await?,

@@ -95,6 +95,15 @@ final class BotContinuity {
         }
     }
 
+    /// 账号切换时清理本机 Coda 历史。仅清理手机，不向原主工作机发删除请求。
+    func clearLocalHistory() async throws {
+        stop()
+        _ = try await API().json(.botClearLocalHistory, [:])
+        primaryDevice = nil
+        bindingState = .checking
+        update("未绑定主工作机", ready: false)
+    }
+
     func forget(from page: UIViewController, beforeForget: @escaping () -> Void) {
         guard let primaryDevice, !binding else { return }
         let client = API(device: primaryDevice)
