@@ -83,7 +83,7 @@ impl VirtualDisplay {
     /// 切到 `ladder` 中的一档。
     pub fn resize(&self, ladder: &Ladder, width: u32) -> Result<(), String> {
         let (wide, high) = (width as usize, ladder.height(width) as usize);
-        let mode = Mode { width: wide, height: high, pixelWidth: wide * 2, pixelHeight: high * 2, refreshRate: 60.0 };
+        let mode = Mode { id: None, width: wide, height: high, pixelWidth: wide * 2, pixelHeight: high * 2, refreshRate: 60.0 };
         if Mode::current(self.id).is_none_or(|current| !current.same(&mode)) {
             applyLayouts(&[Layout { id: self.id, mode: Some(mode.clone()), origin: None }])?;
         }
@@ -142,8 +142,10 @@ fn build(name: &str, serial: u32, ladder: &Ladder) -> Result<Retained<AnyObject>
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct Mode {
+    /// 系统编号。同样的分辨率和刷新率可能有几档，颜色编码不同，选错会偏色甚至绿屏，物理屏须按编号认
+    id: Option<i32>,
     width: usize,
     height: usize,
     pixelWidth: usize,
@@ -155,6 +157,7 @@ impl Mode {
     fn of(mode: &CGDisplayMode) -> Self {
         let mode = Some(mode);
         Self {
+            id: Some(CGDisplayMode::io_display_mode_id(mode)),
             width: CGDisplayMode::width(mode),
             height: CGDisplayMode::height(mode),
             pixelWidth: CGDisplayMode::pixel_width(mode),
@@ -171,10 +174,11 @@ impl Mode {
         (self.width, self.height, self.pixelWidth, self.pixelHeight)
             == (other.width, other.height, other.pixelWidth, other.pixelHeight)
             && (self.refreshRate - other.refreshRate).abs() < 0.01
+            && (self.id.is_none() || other.id.is_none() || self.id == other.id)
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 struct Layout {
     id: u32,
     mode: Option<Mode>,
@@ -188,29 +192,29 @@ impl Surroundings {
     /// 记录 `own` 之外的屏幕。镜像中的从属屏由系统管理，不记录。
     pub fn capture(own: &[u32]) -> Self {
         let layouts = online().unwrap_or_default().into_iter().filter(|id| !own.contains(id));
-        Self(
-            layouts
-                .filter(|&id| CGDisplayMirrorsDisplay(id) == 0)
-                .map(|id| Layout { id, mode: Mode::current(id), origin: Some(originOf(id)) })
-                .collect(),
-        )
+        let layouts: Vec<_> = layouts
+            .filter(|&id| CGDisplayMirrorsDisplay(id) == 0)
+            .map(|id| Layout { id, mode: Mode::current(id), origin: Some(originOf(id)) })
+            .collect();
+        tracing::info!(?layouts, "记录其他屏幕的原样");
+        Self(layouts)
     }
 
-    /// 把仍在线、且被改动过的屏幕设回记录时的样子。
+    /// 把仍在线的屏幕中被改动过的部分设回原样，没变的不碰：重设物理屏的模式会让它闪黑。
     pub fn restore(&self) -> Result<(), String> {
         let changed: Vec<_> = self
             .0
             .iter()
             .filter(|layout| isOnline(layout.id))
-            .filter(|layout| {
-                let mode = Mode::current(layout.id);
-                let sameMode = match (&layout.mode, &mode) {
-                    (Some(old), Some(now)) => old.same(now),
-                    _ => true,
-                };
-                !sameMode || layout.origin != Some(originOf(layout.id))
+            .filter_map(|layout| {
+                let now = Mode::current(layout.id);
+                let mode = layout.mode.clone().filter(|old| now.as_ref().is_some_and(|now| !old.same(now)));
+                let origin = layout.origin.filter(|&origin| origin != originOf(layout.id));
+                if mode.is_some() || origin.is_some() {
+                    tracing::info!(id = layout.id, ?now, ?mode, ?origin, "屏幕被改动，设回原样");
+                }
+                (mode.is_some() || origin.is_some()).then_some(Layout { id: layout.id, mode, origin })
             })
-            .map(|layout| Layout { id: layout.id, mode: layout.mode.clone(), origin: layout.origin })
             .collect();
         if changed.is_empty() { Ok(()) } else { applyLayouts(&changed) }
     }
@@ -280,7 +284,14 @@ fn configure(layouts: &[Layout]) -> Result<(), String> {
     };
     let modes = layouts
         .iter()
-        .map(|layout| layout.mode.as_ref().map(|mode| findMode(layout.id, mode)).transpose())
+        .map(|layout| match layout.mode.as_ref().map(|mode| findMode(layout.id, mode)).transpose() {
+            // 物理屏原来的模式已不存在时保持现状，不拿相近的代替，位置照常还原。
+            Err(message) if layout.mode.as_ref().is_some_and(|mode| mode.id.is_some()) => {
+                tracing::warn!(id = layout.id, "没有设回原来的显示模式：{message}");
+                Ok(None)
+            }
+            found => found,
+        })
         .collect::<Result<Vec<_>, _>>()?;
     let mut config = std::ptr::null_mut();
     // SAFETY: 配置对象由系统分配，提交后即失效，不再取消。
