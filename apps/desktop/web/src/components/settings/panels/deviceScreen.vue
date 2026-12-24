@@ -177,6 +177,7 @@ const statusText = computed(() => {
   const now = state.value;
   if (!now) return "正在启动";
   const screen = now.screens.find(item => item.id === now.current)?.name;
+  if (screen && !now.connected && settings.value?.mainScreen) return `「${screen}」常驻为主屏，关闭「设为主屏」即可恢复原来的屏幕`;
   if (screen) return now.selected ? `正在显示「${screen}」` : `「${screen}」已就绪，请在 UU 中切换到这块屏幕${view.value?.driver ? "，再点一下画面" : ""}`;
   if (now.connected) return now.controller ? `${now.controller} 已连入` : "已连入，未读到设备名称";
   return now.uuRunning ? "等待设备连入" : "UU 远程未运行";

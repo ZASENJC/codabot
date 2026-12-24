@@ -170,6 +170,7 @@ impl Session {
         {
             self.link.connected = false;
             self.link.lostAt = Some(now);
+            tracing::info!("UU 已断开");
             self.held = false;
             self.message = None;
             if let Some(active) = &mut self.active {
@@ -368,10 +369,11 @@ impl Session {
         if self.active.is_some() || !self.leaving.is_empty() {
             return;
         }
-        if let Some(surroundings) = self.surroundings.take()
-            && let Err(message) = surroundings.restore()
-        {
-            tracing::warn!("还原其他屏幕布局失败：{message}");
+        if let Some(surroundings) = self.surroundings.take() {
+            tracing::info!("虚拟屏已撤掉");
+            if let Err(message) = surroundings.restore() {
+                tracing::warn!("还原其他屏幕布局失败：{message}");
+            }
         }
         self.restoreWindows();
     }
