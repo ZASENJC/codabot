@@ -325,6 +325,8 @@ private final class Bubble: UITableViewCell, UITextViewDelegate {
     @objc private func locateReference() { showReference?() }
 
     private let body = MarkdownBody()
+    private let permissionButton = UIButton()
+    var reviewPermission: (() -> Void)?
     private let label = UILabel()
     private let note = UILabel()
     private let badge = UIImageView()
@@ -356,6 +358,16 @@ private final class Bubble: UITableViewCell, UITextViewDelegate {
         stack.addArrangedSubview(label)
         stack.addArrangedSubview(note)
         stack.addArrangedSubview(body)
+        var permissionStyle = UIButton.Configuration.filled()
+        permissionStyle.title = "允许…"
+        permissionStyle.cornerStyle = .capsule
+        permissionStyle.buttonSize = .large
+        permissionStyle.titleLineBreakMode = .byWordWrapping
+        permissionButton.configuration = permissionStyle
+        permissionButton.accessibilityHint = "打开授权选项，可选择允许或拒绝"
+        permissionButton.addAction(UIAction { [weak self] _ in self?.reviewPermission?() }, for: .touchUpInside)
+        stack.setCustomSpacing(12, after: body)
+        stack.addArrangedSubview(permissionButton)
         badge.contentMode = .scaleAspectFill
         badge.layer.cornerRadius = 15
         badge.clipsToBounds = true
@@ -423,7 +435,9 @@ private final class Bubble: UITableViewCell, UITextViewDelegate {
             } ?? roleImage(name) ?? ClientProduct.bot.logo
         } else { badge.image = nil }
         leading.constant = badge.isHidden ? 16 : 52
-        glass.isUserInteractionEnabled = !action
+        permissionButton.isHidden = reviewPermission == nil
+        glass.isUserInteractionEnabled = !action || !permissionButton.isHidden
+        body.isUserInteractionEnabled = !action
         note.isUserInteractionEnabled = showReference != nil
         note.accessibilityTraits = showReference == nil ? .staticText : .button
         note.accessibilityHint = showReference == nil ? nil : "在对话中定位引用"
@@ -447,10 +461,10 @@ private final class Bubble: UITableViewCell, UITextViewDelegate {
         }
         let width = max(body.preferredWidth, label.isHidden ? 0 : label.intrinsicContentSize.width,
                         note.isHidden ? 0 : note.intrinsicContentSize.width)
-        idealWidth = min(620, max(44, ceil(width) + 30))
+        idealWidth = min(620, max(permissionButton.isHidden ? 44 : 180, ceil(width) + 30))
         measure(contentView.bounds.width)
-        accessoryType = action ? .disclosureIndicator : .none
-        accessibilityTraits = action ? .button : []
+        accessoryType = action && permissionButton.isHidden ? .disclosureIndicator : .none
+        accessibilityTraits = accessoryType == .disclosureIndicator ? .button : []
     }
 
     private func measure(_ available: CGFloat) {
@@ -803,6 +817,7 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
                 if a.id == b.id && a.text == b.text && a.role == b.role && a.note == b.note &&
                     a.calls.count == b.calls.count && (!expandedTools.contains(b.id) || (a.calls as NSArray).isEqual(to: b.calls)) &&
                     a.name == b.name && a.avatar == b.avatar && a.reference == b.reference && a.removal == b.removal &&
+                    (a.question as NSDictionary?) == (b.question as NSDictionary?) &&
                     a.question.flatMap(questionRestriction) == b.question.flatMap(questionRestriction) {
                     return nil
                 }
@@ -920,7 +935,13 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         cell.showReference = line.reference?.nilIfEmpty.map { reference in
             { [weak self] in self?.locateReference(reference) }
         }
-        cell.apply(line, defaultAvatar: displayedAvatar, portraits: portraits, restriction: line.question.flatMap(questionRestriction))
+        let restriction = line.question.flatMap(questionRestriction)
+        if let card = line.question, card.flag("permission"), !card.flag("answered"), restriction == nil {
+            cell.reviewPermission = { [weak self] in self?.openQuestion(card) }
+        } else {
+            cell.reviewPermission = nil
+        }
+        cell.apply(line, defaultAvatar: displayedAvatar, portraits: portraits, restriction: restriction)
         return cell
     }
 

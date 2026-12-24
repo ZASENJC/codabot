@@ -1,5 +1,7 @@
 # Coda Bot · iOS 与 iPadOS
 
+可在当前设备处理的授权卡在说明下方显示「允许…」。点按钮或卡片打开授权选项，选定后才提交决定。
+
 最低系统 26。原生应用由 `codaIos.xcodeproj` 中的 Swift / UIKit 入口和 `coda-ios` Rust 静态库组成，复用根 Cargo workspace。产品范围、设备授权和验收清单见[立项设计](../../docs/iosNativeDesign.md)，跨端接口生成见[开发白皮书](../../docs/developerWhitepaper.md)。
 
 ## 入口

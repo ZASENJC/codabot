@@ -77,7 +77,7 @@ flowchart TD
 
 | 功能与检索词 | 排查入口 | 影响与验证 | 参考 |
 | --- | --- | --- | --- |
-| Bot 授权卡 一次授权 设备恢复与停止 | [`conversation.swift`](../apps/ios/app/conversation.swift) → [`interactions.rs`](../crates/codaRuntime/src/interactions.rs) | 对比普通读取和签名快照的权限 | [授权卡恢复](./botContinuity.md#授权卡恢复) |
+| Bot 授权卡 一次授权 设备恢复与停止 | [`conversation.swift`](../apps/ios/app/conversation.swift) → [`interactions.rs`](../crates/codaRuntime/src/interactions.rs) | iOS 授权卡下方的「允许…」打开授权选项，普通读取和签名快照沿用各自权限 | [授权卡恢复](./botContinuity.md#授权卡恢复) |
 | Bot 主机画布 接力工作台 | [`botWorkbench.ts`](../apps/desktop/web/src/lib/botWorkbench.ts) · [`workWindowControl.ts`](../apps/desktop/web/src/lib/workWindowControl.ts) → [`interactions.rs`](../crates/codaRuntime/src/interactions.rs) → [`modeRoute.ts`](../apps/desktop/web/src/lib/modeRoute.ts) | 核对本机身份、授权有效性与回执 | [工作台操作](./botContinuity.md#工作台操作) |
 | Bot 双向删除 记忆保留 | [`botRemoveDialog.vue`](../apps/desktop/web/src/components/bot/botRemoveDialog.vue) · [`bot.swift`](../apps/ios/app/bot.swift) → [`crud.rs`](../crates/codaRuntime/src/routes/bot/crud.rs) · [`delete.rs`](../crates/codaRuntime/src/history/work/delete.rs) | 核对消息范围、侧滑确认与保留选项 | [双向删除](./botContinuity.md#双向删除) |
 | Bot 登录完成状态与历史归属 | [`desktopAccount.rs`](../crates/codaCore/src/desktopAccount.rs) → [`account.rs`](../crates/codaRuntime/src/routes/account.rs) → [`account.vue`](../apps/desktop/web/src/components/settings/panels/account.vue) · [`settings.swift`](../apps/ios/app/settings.swift) | 区分等待浏览器和本机处理 | [登录处理](./botContinuity.md#登录处理) |
