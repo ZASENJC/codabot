@@ -946,7 +946,7 @@ function syncSelectionsAfterRefresh(nextTree: ScienceWorkspaceTree) {
       savePinnedRefs(props.directory, filtered);
     }
   }
-  if (selectedMarkdown.value) {
+  if (selectedMarkdown.value && !selectedMarkdown.value.workspaceFile) {
     const updatedMd = [...nextTree.knowledge, ...nextTree.manuscripts].find(
       item => item.path === selectedMarkdown.value?.path,
     );
@@ -1221,7 +1221,7 @@ function onQuoteAction(action: ScienceQuoteAction, quote: ScienceQuote, done?: (
   }
   if (action === "insertManuscript") {
     const block = formatManuscriptQuoteBlock(quote, resolveCiteKeyForQuote(quote));
-    if (inspectorTab.value === "markdown" && selectedMarkdown.value?.kind === "manuscript") {
+    if (inspectorTab.value === "markdown" && selectedMarkdown.value?.kind === "manuscript" && !selectedMarkdown.value.workspaceFile) {
       rightInspectorRef.value?.insertIntoManuscript(block);
       toast.success(`已插入到「${selectedMarkdown.value.title || selectedMarkdown.value.slug}」`);
       done?.(true);
@@ -1308,7 +1308,7 @@ function onEditorQuoteSelection(payload: {
 }
 
 function onConvertRoundtableToSuggestions(payload: { synthesisContent: string; entryId?: string }) {
-  if (selectedMarkdown.value) {
+  if (selectedMarkdown.value && !selectedMarkdown.value.workspaceFile) {
     dispatchRoundtableToSuggestions(selectedMarkdown.value.path, payload.synthesisContent);
     return;
   }

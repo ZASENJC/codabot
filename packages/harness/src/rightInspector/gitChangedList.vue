@@ -34,6 +34,13 @@
             <span v-else-if="entry.untracked" class="untrackedTag">新增</span>
           </span>
         </button>
+        <gitEntryActions
+          v-if="!readonly"
+          class="rowActions"
+          :entry="entry"
+          :scope="scope"
+          :disabled="busy"
+          @act="(action, target) => emit('act', action, target)" />
         <button
           v-if="entry.worktreeStatus !== 'D' && entry.indexStatus !== 'D'"
           type="button"
@@ -51,7 +58,8 @@
 <script setup lang="ts">
 import { IconFileCode } from "@tabler/icons-vue";
 import { splitFilePath } from "../format";
-import { gitEntryBadge, type GitDiffScope, type GitStatusEntry } from "../gitApi";
+import { gitEntryBadge, type GitDiffScope, type GitFileAction, type GitStatusEntry } from "../gitApi";
+import gitEntryActions from "./gitEntryActions.vue";
 
 defineProps<{
   entries: readonly GitStatusEntry[];
@@ -59,11 +67,14 @@ defineProps<{
   scope: GitDiffScope;
   truncated?: boolean;
   inPopover?: boolean;
+  readonly?: boolean;
+  busy?: boolean;
 }>();
 
 const emit = defineEmits<{
   select: [path: string];
   openFile: [path: string];
+  act: [action: GitFileAction, entry: GitStatusEntry];
 }>();
 </script>
 
@@ -121,6 +132,19 @@ const emit = defineEmits<{
       gap: var(--uiSpace2);
       border-radius: var(--uiRadiusSm);
       transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+
+      // 操作按钮只在指到或键盘进入该行时出现，平时把宽度留给文件名与增删数。
+      .rowActions { display: none; }
+
+      &:hover .rowActions,
+      &:focus-within .rowActions { display: inline-flex; }
+
+      &:hover .changedMain .entryStat,
+      &:focus-within .changedMain .entryStat { display: none; }
+
+      @media (pointer: coarse) {
+        .rowActions { display: inline-flex; }
+      }
 
       &:hover {
         background: var(--uiFillSubtle);

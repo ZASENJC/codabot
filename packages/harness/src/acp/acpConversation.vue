@@ -18,10 +18,11 @@
           v-else-if="isDsh && status && (!status.available || store.versionBlocked.value)"
           :store="store"
           @switchToCoda="emit('switchToCoda')" />
-        <div v-else-if="status && !status.available" class="acpSetup">
-          <strong>无法运行 {{ binaryName }}，请检查安装路径</strong>
-          <p v-if="status.error" class="acpCardDesc">{{ status.error }}</p>
-          <div class="acpPathRow">
+        <!-- 没装 / 路径不可用，或装了但启动、握手、状态检测失败 -->
+        <div v-else-if="(status && !status.available) || store.startError.value" class="acpSetup" role="region" :aria-label="setupTitle">
+          <strong>{{ setupTitle }}</strong>
+          <p v-if="setupReason" class="acpCardDesc acpSetupReason">{{ setupReason }}</p>
+          <div v-if="status && (!status.available || status.configuredPath)" class="acpPathRow">
             <textInput
               v-model="pathDraft"
               size="small"
@@ -33,7 +34,9 @@
             </actionButton>
           </div>
           <div class="acpCardActions">
-            <actionButton size="small" :disabled="store.loadingStatus.value" @click="store.refreshStatus(true)">重新检测</actionButton>
+            <actionButton size="small" :disabled="store.loadingStatus.value" @click="retryStart">
+              {{ store.loadingStatus.value ? "正在检测…" : "重新检测" }}
+            </actionButton>
             <actionButton size="small" @click="emit('switchToCoda')">切回 Coda</actionButton>
           </div>
         </div>
@@ -211,6 +214,10 @@
         <codexModelSetup v-else-if="isCodex && noUsableModels && !busy" :loading="activeAuthMethod === 'chatgpt'" @login="onAuthenticate('chatgpt')" @openSettings="onOpenSettings" @recheck="recheckModels" />
       </div>
     </div>
+    <backToLatest
+      :visible="Boolean(session?.messages.length) && !needsSetup && !following"
+      :pending="session?.pendingPermissions.length ? 'permission' : session?.pendingElicitations.length ? 'question' : undefined"
+      @go="pinToBottom" />
 
     <codexInline
       v-if="isCodex && codexCommand && session?.sessionId === codexCommand.id"
@@ -220,7 +227,13 @@
       :initial="codexCommand.name"
       :seed="codexCommand.seed"
       @close="codexCommand = undefined" />
-    <div v-if="session?.codexWriterBusy" class="codexGoalBar" role="status">
+    <div v-if="store.startError.value && !needsSetup" class="codexGoalBar" role="status">
+      <span :title="store.startError.value">无法连接 {{ vendorLabel }}：{{ store.startError.value }}</span>
+      <actionButton size="small" :disabled="store.loadingStatus.value" @click="retryStart">
+        {{ store.loadingStatus.value ? "正在检测…" : "重新检测" }}
+      </actionButton>
+    </div>
+    <div v-else-if="session?.codexWriterBusy" class="codexGoalBar" role="status">
       <span>其他 Codex 进程正在使用此会话，当前仅可查看历史。释放占用后可重新连接。</span>
       <actionButton size="small" :disabled="store.loadingSession.value" @click="store.openSession(session.directory, session.sessionId)">重新连接</actionButton>
     </div>
@@ -238,6 +251,8 @@
       :plan="session.plan ?? []"
       :messages="session.messages"
       :busy="busy"
+      :running="Boolean(session.running)"
+      :kernelName="vendorLabel"
       :expanded="composerExpanded"
       :directory="directory" />
 
@@ -304,32 +319,14 @@
         </button>
       </div>
 
-      <!-- 工作区文件引用浮层（+ 菜单或 @ 触发） -->
-      <div v-if="filePickerOpen" class="acpFloatingPopup acpFilePopup" role="dialog" aria-label="附加工作区文件">
-        <div class="acpFilePopHead">
-          <textInput
-            ref="fileFilterInputRef"
-            v-model="fileFilter"
-            size="small"
-            placeholder="输入相对路径或筛选工作区文件…"
-            aria-label="筛选工作区文件"
-            @keydown.esc.prevent="filePickerOpen = false"
-            @keydown.enter.prevent="confirmFirstFileMatch" />
-          <button type="button" class="acpPopupClose" aria-label="关闭文件选择" @click="filePickerOpen = false">×</button>
-        </div>
-        <ul class="acpFileList">
-          <li v-for="entry in filteredFiles" :key="entry.path">
-            <button type="button" class="acpFileItem" @click="addFileAttachment(entry.path)">
-              <span>{{ entry.path }}</span>
-            </button>
-          </li>
-          <li v-if="fileFilter.trim() && !filteredFiles.some(f => f.path === fileFilter.trim())">
-            <button type="button" class="acpFileItem custom" @click="addFileAttachment(fileFilter.trim())">
-              附加路径：{{ fileFilter.trim() }}
-            </button>
-          </li>
-        </ul>
-      </div>
+      <!-- 工程文件引用浮层（输入 @ 或 + 菜单触发） -->
+      <fileMentionMenu
+        ref="fileMentionRef"
+        :directory="session?.directory || directory"
+        :query="fileMention.query.value"
+        :editor="textareaRef"
+        @select="onSelectFileMention"
+        @dismiss="fileMention.dismiss" />
 
       <div class="harnessCardShell">
         <div v-if="draggingAttachments" class="attachmentDropHint" role="status">
@@ -381,6 +378,9 @@
               :disabled="store.loadingSession.value"
               :placeholder="dshSendBlock ? dshSendBlock : draftQuotes.length ? (hasQuoteReply ? '可选：补充整体说明…' : '针对引用内容输入回复，或在上方逐条填写…') : session?.running ? (steeringQueued ? '回合结束后自动发送，Enter 加入排队…' : '输入消息以引导当前执行，Enter 发送…') : `向 ${vendorLabel} 发送指令…`"
               @input="adjustTextareaHeight"
+              @click="fileMention.update()"
+              @keyup="fileMention.update"
+              @blur="fileMention.close"
               @keydown="onKeydown"
               @paste="onPaste" />
           </div>
@@ -418,7 +418,7 @@
                         <span class="harnessPlusItemLabel">添加音频</span>
                       </dropdownItem>
                       <dropdownItem command="file" :icon="IconAt">
-                        <span class="harnessPlusItemLabel">引用工作区文件</span>
+                        <span class="harnessPlusItemLabel">引用工程文件</span>
                         <kbd class="harnessPlusShortcut" aria-hidden="true">@</kbd>
                       </dropdownItem>
                       <dropdownItem v-if="isCodex" command="review" :icon="IconCheck">
@@ -934,6 +934,7 @@ import codexInline from "./codexInline.vue";
 import { codexCommands, goalLabels, type CodexCommandName } from "./codexCommands";
 import acpPlanDock from "./acpPlanDock.vue";
 import acpQueueDock from "./acpQueueDock.vue";
+import backToLatest from "../backToLatest.vue";
 import sessionStart from "../sessionStart.vue";
 import codexModelSetup from "./codexModelSetup.vue";
 import dshGuide from "./dshGuide.vue";
@@ -942,6 +943,8 @@ import { groupModelChoices, hasUsableModel, modelIconName } from "./acpModelChoi
 import acpQuestionCard from "./acpQuestionCard.vue";
 import { insertTextareaText, replaceTextareaText, useAutoGrowTextarea, useComposerExpand } from "../rows/composerExpand";
 import { useBottomFollow } from "../rows/useBottomFollow";
+import fileMentionMenu from "../fileMentionMenu.vue";
+import { hasMention, useFileMention } from "./fileMention";
 import harnessProgress from "../rows/harnessProgress.vue";
 import { classifyToolStatus, inspectCurrentTurn, type HarnessProgressStatus } from "../rows/harnessProgress";
 import messageRows, { type MessageRowCapabilities } from "../rows/messageRows.vue";
@@ -966,7 +969,6 @@ const emit = defineEmits<{
 }>();
 
 const {
-  useWorkspaceFiles,
   toast,
   confirmDialog,
   components: { spinnerIcon, actionButton, dropdownMenu, dropdownItem, modalDialog, textInput, popoverPanel, thinkingSlider, modelIcon, glowField, imageEditor },
@@ -978,25 +980,23 @@ const composerRef = ref<HTMLElement>();
 const textareaRef = ref<HTMLTextAreaElement>();
 const imageInputRef = ref<HTMLInputElement>();
 const audioInputRef = ref<HTMLInputElement>();
-const fileFilterInputRef = ref<{ focus?: () => void }>();
+const fileMentionRef = ref<InstanceType<typeof fileMentionMenu>>();
 
 const inputText = ref("");
 const pathDraft = ref("");
 const activeAuthMethod = ref("");
-const filePickerOpen = ref(false);
 const pathDialogOpen = ref(false);
 const modelPopOpen = ref(false);
 const thinkingPopOpen = ref(false);
 const modePopOpen = ref(false);
 const usagePopOpen = ref(false);
 const extraPopOpen = reactive<Record<string, boolean>>({});
-const fileFilter = ref("");
-const rootFiles = ref<{ path: string; type: string }[]>([]);
 
 const draggingAttachments = ref(false);
 let attachmentDragDepth = 0;
 
-type DraftAttachment = { label: string; payload: AcpPromptAttachment };
+// `mention`：由 @ 引用带上的附件在正文里对应的文字。
+type DraftAttachment = { label: string; payload: AcpPromptAttachment; mention?: string };
 const draftAttachments = ref<DraftAttachment[]>([]);
 const draftQuotes = ref<HarnessQuoteItem[]>([]);
 const editingDraftImage = ref<{ open: boolean; index: number; src: string; label: string } | null>(null);
@@ -1047,10 +1047,26 @@ const binaryName = computed(() => props.store.vendor);
 // 供应商能力（缺省当 agy 全有）：没有的部件（计划、提问表单、分叉、登录与退出登录等）不显示。
 const features = computed(() => props.store.features.value);
 const needsLogin = computed(() => features.value.auth && status.value?.authState === "authRequired");
+// 会话里已有内容时失败原因只在输入框上方提示，不把可读的对话换成整页卡片；再发消息会重新启动内核。
+const startBlocked = computed(() => Boolean(props.store.startError.value && !session.value?.messages.length));
 const needsSetup = computed(() => {
+  if (startBlocked.value) return true;
   if (!status.value) return props.store.loadingStatus.value;
   return !status.value.available || (isDsh.value && props.store.versionBlocked.value) || needsLogin.value;
 });
+const setupTitle = computed(() => status.value && !status.value.available
+  ? `无法运行 ${binaryName.value}，请检查安装路径`
+  : `无法连接 ${vendorLabel.value}`);
+const setupReason = computed(() => (status.value && !status.value.available ? status.value.error : props.store.startError.value) ?? "");
+
+async function retryStart() {
+  await props.store.refreshStatus(true);
+  await nextTick();
+  // 登录状态由未知变为已登录时页面会补建草稿；dsh / codex 的登录状态可能一直没变，在这里补上。
+  if (!isReady.value || status.value?.authState !== "authenticated" || !props.directory) return;
+  if (props.store.activeSessionId.value || props.store.loadingSession.value) return;
+  await props.store.createSession(props.directory);
+}
 // 不支持回合内追加输入（`dsh`）：回合进行中发的消息先排队，回合结束后自动发出。
 const steeringQueued = computed(() => !features.value.steering);
 // 回合进行中，或回合已结束但 agy 还有后台命令在跑、自己在接着输出。
@@ -1075,6 +1091,7 @@ async function onForkMessage(msg: RowMessage) {
 const liveTps = computed(() => (busy.value ? props.store.liveTps(session.value?.sessionId) : null));
 const isReady = computed(() => Boolean(
   status.value?.available
+  && !startBlocked.value
   && !(features.value.auth && status.value.authState === "authRequired")
   && !props.store.versionBlocked.value,
 ));
@@ -1356,7 +1373,7 @@ function commandRank(name: string, query: string) {
 const matchingCommands = computed<SlashOption[]>(() => {
   const skill = isCodex.value && slashMenuOrigin.value !== "draft" && bareSkill.exec(inputText.value);
   const match = skill || bareSlash.exec(inputText.value);
-  if ((!match && !slashMenuOrigin.value) || slashDismissed.value || filePickerOpen.value) return [];
+  if ((!match && !slashMenuOrigin.value) || slashDismissed.value || fileMention.query.value !== undefined) return [];
   const query = match?.[1]?.toLowerCase() ?? "";
   const commands = (session.value?.commands ?? [])
     .filter(cmd => cmd.name.toLowerCase().includes(query))
@@ -1379,11 +1396,12 @@ watch(inputText, value => {
   activeSlashKey.value = "";
 }, { flush: "sync" });
 
-const filteredFiles = computed(() => {
-  const q = fileFilter.value.trim().toLowerCase();
-  const files = rootFiles.value.filter(item => item.type === "file");
-  if (!q) return files.slice(0, 20);
-  return files.filter(item => item.path.toLowerCase().includes(q)).slice(0, 20);
+const fileMention = useFileMention(textareaRef, inputText);
+// 从正文里删掉引用时，一并移除它带上的附件。
+watch(inputText, text => {
+  if (draftAttachments.value.some(item => item.mention && !hasMention(text, item.mention))) {
+    draftAttachments.value = draftAttachments.value.filter(item => !item.mention || hasMention(text, item.mention));
+  }
 });
 
 // 「调用斜线命令」入口：dsh 只在会话给了命令时显示（输入 / 仍可调用 Harness 自己的面板动作）。
@@ -1406,7 +1424,7 @@ const canSend = computed(() =>
 
 const hasDraftContent = computed(() => Boolean(hasSendableDraft.value || draftQuotes.value.length));
 const hasAnyOpenPopover = computed(() =>
-  filePickerOpen.value
+  fileMention.query.value !== undefined
   || pathDialogOpen.value
   || modelPopOpen.value
   || thinkingPopOpen.value
@@ -1428,9 +1446,6 @@ const {
   keepOpen: () => hasDraftContent.value || hasAnyOpenPopover.value || matchingCommands.value.length > 0 || draggingAttachments.value,
   popoverOpen: () => hasAnyOpenPopover.value || matchingCommands.value.length > 0,
   disabled: () => props.store.loadingSession.value,
-  onOutside: () => {
-    filePickerOpen.value = false;
-  },
 });
 
 // 回合结束后仍在后台执行：停止会让 agy 结束它的后台命令。
@@ -1681,9 +1696,7 @@ function onPlusCommand(command: string | number) {
     return;
   }
   if (command === "file") {
-    filePickerOpen.value = true;
-    void loadRootFiles();
-    void nextTick(() => fileFilterInputRef.value?.focus?.());
+    void nextTick(fileMention.open);
     return;
   }
   if (command === "slash") {
@@ -1723,15 +1736,6 @@ function toggleWorkspaceToolkit() {
 // 远程 VPS 工具包注入（A-D11）：只影响之后新建或载入的会话，已打开的会话保持原样；需授权的操作在 Coda 弹卡确认。
 function toggleRemoteToolkit() {
   return props.store.saveSettings({ remoteToolkit: !status.value?.remoteToolkit });
-}
-
-function confirmFirstFileMatch() {
-  const first = filteredFiles.value[0];
-  if (first) {
-    addFileAttachment(first.path);
-  } else if (fileFilter.value.trim()) {
-    addFileAttachment(fileFilter.value.trim());
-  }
 }
 
 function resetDrag() {
@@ -1917,23 +1921,14 @@ function applySlashCommand(cmd: SlashOption) {
   textareaRef.value?.focus();
 }
 
-async function loadRootFiles() {
-  if (!props.directory) return;
-  try {
-    const res = await useWorkspaceFiles(props.directory).list("");
-    rootFiles.value = res.entries.map(e => ({ path: e.path, type: e.type }));
-  } catch {
-    rootFiles.value = [];
+// 正文里留下引用文字，文件内容照旧作为附件随消息发送（ACP 为 resource 块，Codex 为正文前的 <file> 段）。
+// Codex 只收 UTF-8 文本附件，图片等二进制文件只留引用文字，由它用自己的工具查看。
+const binaryFile = /\.(?:png|jpe?g|gif|webp|avif|bmp|ico|icns|tiff?|pdf|zip|gz|7z|mp[34]|mov|wav|ogg|webm|woff2?|ttf|otf)$/i;
+function onSelectFileMention(path: string, mention: string) {
+  if (!(isCodex.value && binaryFile.test(path)) && !draftAttachments.value.some(item => item.payload.type === "file" && item.payload.path === path)) {
+    draftAttachments.value.push({ label: path, payload: { type: "file", path }, mention });
   }
-}
-
-function addFileAttachment(path: string) {
-  if (!path) return;
-  if (!draftAttachments.value.some(item => item.payload.type === "file" && item.payload.path === path)) {
-    draftAttachments.value.push({ label: path, payload: { type: "file", path } });
-  }
-  filePickerOpen.value = false;
-  fileFilter.value = "";
+  fileMention.insert(mention);
 }
 
 function readImageFile(file: File) {
@@ -2014,6 +2009,7 @@ async function onChangeConfig(configId: string, value: string) {
 
 function onKeydown(event: KeyboardEvent) {
   if (event.isComposing || event.keyCode === 229) return;
+  if (fileMentionRef.value?.handleKeydown(event)) return;
   const options = matchingCommands.value;
   const menuKey = options.length > 0 || (event.key === "Escape" && slashMenuOrigin.value !== undefined);
   if (menuKey && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey &&
@@ -2031,23 +2027,7 @@ function onKeydown(event: KeyboardEvent) {
     } else applySlashCommand(options[activeSlashIndex.value]!);
     return;
   }
-  if (event.key === "@" && !event.ctrlKey && !event.metaKey && !event.altKey) {
-    const val = inputText.value;
-    const pos = textareaRef.value?.selectionStart ?? val.length;
-    if (pos === 0 || /\s/.test(val[pos - 1] ?? "")) {
-      event.preventDefault();
-      filePickerOpen.value = true;
-      void loadRootFiles();
-      void nextTick(() => fileFilterInputRef.value?.focus?.());
-      return;
-    }
-  }
   if (event.key === "Escape") {
-    if (filePickerOpen.value) {
-      event.preventDefault();
-      filePickerOpen.value = false;
-      return;
-    }
     if (collapseComposerIfIdle()) {
       event.preventDefault();
       return;
@@ -2213,7 +2193,14 @@ function fillPrompt(prompt: string, options?: { append?: boolean }): boolean {
   return true;
 }
 
-defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom });
+const hasDraft = () => slashMenuOrigin.value !== "empty" && hasDraftContent.value;
+const draftRevision = computed(() => {
+  if (!hasDraft()) return;
+  // 订阅文字、附件和引用的实际内容，宿主只读标记。
+  void [inputText.value, draftAttachments.value.length, ...draftQuotes.value.map(item => item.reply)];
+  return Symbol();
+});
+defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom, hasDraft, draftRevision });
 </script>
 
 <style lang="scss" scoped>
@@ -2363,6 +2350,13 @@ defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom });
       font-family: var(--uiFontMono);
       font-size: 12px;
     }
+  }
+
+  // 进程的报错可能有多行、很长。
+  .acpSetupReason {
+    max-height: 200px;
+    overflow-y: auto;
+    white-space: pre-wrap;
   }
 
   .acpPathRow {
@@ -2612,56 +2606,6 @@ defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom });
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
-      }
-    }
-
-    .acpFilePopup {
-      display: flex;
-      flex-direction: column;
-      gap: var(--uiSpace6);
-
-      .acpFilePopHead {
-        display: flex;
-        align-items: center;
-        gap: var(--uiSpace6);
-
-        .acpPopupClose {
-          width: 24px;
-          height: 24px;
-          flex-shrink: 0;
-          border: 0;
-          border-radius: var(--uiRadiusFull);
-          background: transparent;
-          color: var(--uiTextSecondary);
-          font-size: 16px;
-          line-height: 1;
-          cursor: pointer;
-
-          &:hover { background: var(--uiFillSubtle); color: var(--uiTextPrimary); }
-        }
-      }
-
-      .acpFileList {
-        list-style: none;
-        margin: 0;
-        padding: 0;
-        max-height: 200px;
-        overflow-y: auto;
-      }
-
-      .acpFileItem {
-        width: 100%;
-        text-align: left;
-        border: none;
-        background: transparent;
-        padding: 5px 8px;
-        border-radius: var(--uiRadiusSm);
-        font-family: var(--uiFontMono);
-        font-size: 11.5px;
-        color: var(--uiTextPrimary);
-        cursor: pointer;
-
-        &:hover { background: var(--uiFillSubtle); }
       }
     }
   }

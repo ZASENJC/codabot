@@ -15,6 +15,8 @@ export type AgentScope = {
   beginHistoryRead?(directory: string): (listed: AgentHistory[]) => AgentHistory[] | undefined;
   beginRename?(directory: string, file: string): (name: string) => boolean;
   sessionStart?: Component;
+  // Harness 提供的 @ 工程文件浮层，参数与事件见 packages/harness/src/fileMentionMenu.vue；没有时 Harness 里 @ 只是普通文字。
+  fileMentionMenu?: Component;
   slashActions?(): readonly SlashActionItem[];
   workspace?(): string | undefined;
   storeId?(): string | undefined;

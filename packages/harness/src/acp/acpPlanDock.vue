@@ -1,5 +1,5 @@
 <template>
-  <div v-if="hasPlan || hasTasks" class="acpPlanDock" :class="{ isWide: Boolean(expanded) }" role="region" aria-label="Antigravity 任务清单与后台活动">
+  <div v-if="hasPlan || hasTasks" class="acpPlanDock" :class="{ isWide: Boolean(expanded) }" role="region" :aria-label="`${kernelName} 任务清单与后台活动`">
     <!-- 1. 原生任务清单（update_steps / ACP plan） -->
     <section v-if="hasPlan" class="acpPlanCard" :class="{ isCollapsed: !planOpen, allDone }" aria-label="任务清单">
       <button
@@ -192,6 +192,10 @@ const props = defineProps<{
   plan: readonly AcpPlanEntry[];
   messages: readonly AcpMessage[];
   busy: boolean;
+  /** 回合进行中（不含回合结束后的后台运行）。 */
+  running: boolean;
+  /** 当前内核的显示名。 */
+  kernelName: string;
   expanded?: boolean;
   directory?: string;
 }>();
@@ -290,7 +294,8 @@ function toolLeaf(name: string): string {
   return idx >= 0 ? name.slice(idx + 2) : name;
 }
 
-function extractTrackedTask(tool: AcpToolCall): AcpTrackedTask | null {
+// `movedOn`：这次工具调用之后模型已接着说话，或回合已经结束。
+function extractTrackedTask(tool: AcpToolCall, movedOn: boolean): AcpTrackedTask | null {
   const leaf = toolLeaf(tool.name);
   const state = toolState(tool.status);
   const sub = subagentInfoFromTool(tool);
@@ -339,14 +344,18 @@ function extractTrackedTask(tool: AcpToolCall): AcpTrackedTask | null {
       output: tool.output,
     };
   }
-  // 正在运行中的异步/后台命令或显式标记为后台任务的命令才进任务条，普通已完成短命令不重复打扰。
+  // 只收后台与守护命令，前台命令看消息流即可。`agy` 用 `IsDaemon` 参数标守护命令，转入后台时在输出里写明；
+  // `codex` 的命令条目没有后台标记，`agy` 也可能只保持「执行中」：命令没结束而模型已往下走，就是已转入后台。
   const isExec = leaf === "run_command" || tool.kind === "execute";
   if (isExec) {
-    const isAsync = state === "running" || Boolean(tool.output?.includes("Tool is running as a background task"));
-    if (!isAsync) return null;
+    if (movedOn) movedOnIds.add(tool.toolCallId);
+    const isDaemon = Boolean(tool.args) && typeof tool.args === "object" && (tool.args as Record<string, unknown>).IsDaemon === true;
+    const isBackground = isDaemon
+      || Boolean(tool.output?.includes("Tool is running as a background task"))
+      || (state === "running" && movedOnIds.has(tool.toolCallId));
+    if (!isBackground || state === "pending") return null;
     const cmd = terminalCommand(tool);
     const summary = readArgString(tool.args, ["toolSummary"]) || cmd || "后台命令";
-    const isDaemon = tool.args && typeof tool.args === "object" && (tool.args as Record<string, unknown>).IsDaemon === true;
     return {
       id: tool.toolCallId,
       kind: "background",
@@ -361,16 +370,24 @@ function extractTrackedTask(tool: AcpToolCall): AcpTrackedTask | null {
   return null;
 }
 
+// 已判定转入后台的命令：之后再发新消息、新回合还没出正文时仍算后台。
+const movedOnIds = new Set<string>();
 const tasks = computed<AcpTrackedTask[]>(() => {
   const list: AcpTrackedTask[] = [];
-  for (const msg of props.messages) {
-    if (msg.role !== "assistant") continue;
-    for (const part of msg.parts ?? []) {
-      if (part.type !== "tool") continue;
-      const item = extractTrackedTask(part.tool);
+  let movedOn = !props.running;
+  for (let m = props.messages.length - 1; m >= 0; m -= 1) {
+    const msg = props.messages[m];
+    if (msg?.role !== "assistant") continue;
+    const parts = msg.parts ?? [];
+    for (let p = parts.length - 1; p >= 0; p -= 1) {
+      const part = parts[p];
+      if (part?.type === "text") movedOn = true;
+      if (part?.type !== "tool") continue;
+      const item = extractTrackedTask(part.tool, movedOn);
       if (item) list.push(item);
     }
   }
+  list.reverse();
   // 运行中排前，最新在后
   const running = list.filter(t => t.state === "running" || t.state === "pending");
   const done = list.filter(t => t.state !== "running" && t.state !== "pending");

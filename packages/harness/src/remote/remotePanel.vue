@@ -139,8 +139,12 @@
       </div>
 
       <div v-else-if="status !== 'connected'" class="emptyPane">
-        <p>{{ status === "connecting" || status === "reconnecting" ? "正在连接…" : "尚未连接到该主机" }}</p>
-        <div class="emptyActions">
+        <p>{{ status === "reconnecting" ? "连接中断，正在重连…" : status === "connecting" ? "正在连接…" : "尚未连接到该主机" }}</p>
+        <div v-if="status === 'reconnecting'" class="emptyActions">
+          <actionButton variant="ink" size="small" :loading="connector.busy.value" @click="connector.connect(hostId)">立即重试</actionButton>
+          <actionButton variant="ghost" size="small" @click="disconnect">停止重连</actionButton>
+        </div>
+        <div v-else class="emptyActions">
           <actionButton variant="ink" size="small" :loading="connector.busy.value || status === 'connecting'" @click="connector.connect(hostId)">连接</actionButton>
         </div>
       </div>
@@ -733,6 +737,7 @@ async function onTabClick(item: HarnessRemoteTerminal) {
   if (performance.now() - dragEndedAt < 300) return;
   pickedByUser = true;
   session.selectTerminal(item.terminalId);
+  session.requestFocus(item.terminalId);
   const tree = terminalTrees.value[item.terminalId];
   const target = tree ? targetOf(tree) : undefined;
   const away = item.terminalId in awayTerminals.value;

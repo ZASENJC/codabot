@@ -60,6 +60,8 @@ pub(crate) mod request;
 pub mod routes;
 pub mod plugins;
 pub mod registry;
+#[cfg(all(feature = "deviceScreen", not(any(target_os = "android", target_os = "ios"))))]
+pub mod deviceScreen;
 #[cfg(all(feature = "remoteDesktop", not(any(target_os = "android", target_os = "ios"))))]
 pub mod remoteDesktop;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]

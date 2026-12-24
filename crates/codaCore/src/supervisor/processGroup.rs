@@ -165,7 +165,6 @@ impl Group {
     /// 创建带 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 的 Job Object。
     pub fn create() -> io::Result<Self> {
         use std::{
-            mem::{size_of_val, zeroed},
             os::windows::io::{FromRawHandle, OwnedHandle},
             ptr,
         };
@@ -174,12 +173,27 @@ impl Group {
         if raw == 0 {
             return Err(io::Error::last_os_error());
         }
-        let job = unsafe { OwnedHandle::from_raw_handle(raw as _) };
+        let group = Self(unsafe { OwnedHandle::from_raw_handle(raw as _) });
+        group.setLimits(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)?;
+        Ok(group)
+    }
+
+    /// 关闭 Job 但放行组内仍在运行的进程。
+    pub fn release(self) -> io::Result<()> {
+        self.setLimits(0)
+    }
+
+    fn setLimits(&self, flags: u32) -> io::Result<()> {
+        use std::{
+            mem::{size_of_val, zeroed},
+            os::windows::io::AsRawHandle,
+        };
+        use windows_sys::Win32::System::JobObjects::*;
         let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { zeroed() };
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        limits.BasicLimitInformation.LimitFlags = flags;
         if unsafe {
             SetInformationJobObject(
-                raw,
+                self.0.as_raw_handle() as _,
                 JobObjectExtendedLimitInformation,
                 (&raw const limits).cast(),
                 size_of_val(&limits) as u32,
@@ -188,7 +202,7 @@ impl Group {
         {
             return Err(io::Error::last_os_error());
         }
-        Ok(Self(job))
+        Ok(())
     }
 
     /// 将已有进程句柄加入本 Job Object。

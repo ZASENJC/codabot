@@ -719,8 +719,38 @@ fn summarizeMcpResult(item: &Value) -> Option<String> {
     serde_json::to_string_pretty(result).ok()
 }
 
-/// 将 Codex `ThreadItem` 映射为 `AcpToolCall`（仅工具类条目）。
+// 单个工具输出的内存上限：超过时只留开头和结尾。两段合计为上限的一半，流式追加时每多出半个上限才整理一次。
+const maxToolOutputBytes: usize = 256 * 1024;
+const outputHeadBytes: usize = 32 * 1024;
+const outputTailBytes: usize = 96 * 1024;
+
+pub(super) fn utf16Len(text: &str) -> u64 {
+    text.encode_utf16().count() as u64
+}
+
+/// 输出超过上限时省略中间部分并注明省略了多少，返回这次是否整理过。
+pub(super) fn capToolOutput(tool: &mut AcpToolCall) -> bool {
+    let Some(output) = tool.output.as_mut().filter(|o| o.len() > maxToolOutputBytes) else {
+        return false;
+    };
+    let total = tool.outputLength.unwrap_or_else(|| utf16Len(output));
+    // 上一次的省略说明落在两段之间，会随中间部分一起换掉。
+    let head = output.floor_char_boundary(outputHeadBytes);
+    let tail = output.ceil_char_boundary(output.len() - outputTailBytes);
+    let omitted = total - utf16Len(&output[..head]) - utf16Len(&output[tail..]);
+    output.replace_range(head..tail, &format!("\n\n…（输出过长，已省略中间 {omitted} 个字符）…\n\n"));
+    tool.outputLength = Some(total);
+    true
+}
+
+/// 将 Codex `ThreadItem` 映射为 `AcpToolCall`（仅工具类条目），过长的输出只留开头和结尾。
 pub fn mapItemToToolCall(item: &Value, completed: bool) -> Option<AcpToolCall> {
+    let mut tool = mapToolItem(item, completed)?;
+    capToolOutput(&mut tool);
+    Some(tool)
+}
+
+fn mapToolItem(item: &Value, completed: bool) -> Option<AcpToolCall> {
     let itemType = item["type"].as_str()?;
     let id = item["id"].as_str().unwrap_or("").to_owned();
     if id.is_empty() {
@@ -749,6 +779,7 @@ pub fn mapItemToToolCall(item: &Value, completed: bool) -> Option<AcpToolCall> {
                 status,
                 args: json!({ "command": command, "cwd": cwd }),
                 output,
+                outputLength: None,
                 diffs: Vec::new(),
                 locations: Vec::new(),
                 locationDetails: Vec::new(),
@@ -778,6 +809,7 @@ pub fn mapItemToToolCall(item: &Value, completed: bool) -> Option<AcpToolCall> {
                 status,
                 args: json!({ "files": locations }),
                 output: None,
+                outputLength: None,
                 diffs,
                 locations,
                 locationDetails,
@@ -804,6 +836,7 @@ pub fn mapItemToToolCall(item: &Value, completed: bool) -> Option<AcpToolCall> {
                 status,
                 args: item["arguments"].clone(),
                 output,
+                outputLength: None,
                 diffs: Vec::new(),
                 locations: Vec::new(),
                 locationDetails: Vec::new(),
@@ -857,6 +890,7 @@ pub fn mapItemToToolCall(item: &Value, completed: bool) -> Option<AcpToolCall> {
                 },
                 args: item["arguments"].clone(),
                 output: (!output.is_empty()).then_some(output),
+                outputLength: None,
                 diffs: Vec::new(),
                 locations: Vec::new(),
                 locationDetails: Vec::new(),
@@ -883,6 +917,7 @@ pub fn mapItemToToolCall(item: &Value, completed: bool) -> Option<AcpToolCall> {
                 status: status.to_owned(),
                 args: json!({ "query": query }),
                 output: None,
+                outputLength: None,
                 diffs: Vec::new(),
                 locations: Vec::new(),
                 locationDetails: Vec::new(),
@@ -917,6 +952,7 @@ pub fn mapItemToToolCall(item: &Value, completed: bool) -> Option<AcpToolCall> {
                 status: "completed".to_owned(),
                 args: json!({ "path": path }),
                 output: None,
+                outputLength: None,
                 diffs: Vec::new(),
                 locations,
                 locationDetails,
@@ -958,6 +994,7 @@ pub fn mapItemToToolCall(item: &Value, completed: bool) -> Option<AcpToolCall> {
                 status,
                 args: json!({ "prompt": prompt, "model": item["model"] }),
                 output: (!output.is_empty()).then_some(output),
+                outputLength: None,
                 diffs: Vec::new(),
                 locations: Vec::new(),
                 locationDetails: Vec::new(),

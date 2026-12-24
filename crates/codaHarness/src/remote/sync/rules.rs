@@ -14,7 +14,7 @@ pub(crate) const tempPrefix: &str = ".codaSync-";
 const junkNames: [&str; 3] = [".DS_Store", "Thumbs.db", "desktop.ini"];
 
 /// 可执行配置清单（设计 §6.8，`.gitignore` 语法）。
-const execPatterns: [&str; 27] = [
+const execPatterns: [&str; 31] = [
     "package.json",
     "bun.lock",
     "package-lock.json",
@@ -36,6 +36,10 @@ const execPatterns: [&str; 27] = [
     "setup.py",
     "requirements*.txt",
     ".pre-commit-config.yaml",
+    ".husky/",
+    ".githooks/",
+    "lefthook.y*ml",
+    ".lefthook.y*ml",
     "/.vscode/",
     "/.idea/",
     "/.devcontainer/",

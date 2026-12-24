@@ -1075,6 +1075,19 @@ impl RemoteHub {
         Ok(())
     }
 
+    /// 远端已确认这个受管 tmux 会话不在了（CLI 退出或被结束）：清掉索引里的会话名。没有终端却还留着会话名的条目，
+    /// 即连接断开、远端可能仍在运行，前端据此区分「连接已断开」与「终端已结束」。
+    pub(crate) fn ccTmuxGone(&self, hostId: &str, name: &str) {
+        let cleared = self.ccIndex.with(|list| {
+            for item in list.iter_mut().filter(|s| s.hostId == hostId && s.tmuxSession.as_deref() == Some(name)) {
+                item.tmuxSession = None;
+            }
+        });
+        if let Err(error) = cleared {
+            tracing::warn!(error = %error, "清除中栏会话的 tmux 会话名失败");
+        }
+    }
+
     /// `PATCH /cc/sessions/:sessionId`：改标题（前端跟随会话记录的 `ai-title` 回写，或用户重命名）。
     pub fn ccPatch(&self, sessionId: &str, patch: CcPatch) -> Result<CcSession, RemoteError> {
         let updated = self

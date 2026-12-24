@@ -118,7 +118,7 @@ flowchart TB
 | Rust ACP 引擎 | `crates/codaHarness/src/acp/` | 仅随 `harness` feature 编译；实现 ACP v1 传输、供应商接口与 `agy` 探测及合规启动器、`AcpHub` 与事件映射；不依赖 `coda-runtime`，不读取任何 Antigravity 凭据文件 |
 | 宿主路由与守卫 | `crates/codaRuntime/src/routes/harnessAcp/`、`routes/guard.rs` | 登记 `/api/harness/acp` 至 `relayLocalOnly` 与 `pairedLocalOnly`，复用 `guard::strictLocal` 与 `validateCodingDirectory`；由 [Kernels](../crates/codaRuntime/src/routes/harnessAcp/kernels.rs) 按供应商惰性创建中枢，复用当前宿主的模型桥，停服随 `Control::shutdownHarness()` 统一清理 |
 | 宿主前端桥接 | `apps/desktop/web/src/lib/harness.ts` | 实现 `HarnessHost.acp`（`request` / `stream`），并注入 `thinkingSlider` 与 `modelIcon` 供 ACP 输入浮岛复用；不改动 `/api/agent`（`codacli`）核心路径 |
-| Harness 前端模块 | `packages/harness/src/acp/`、`harnessPage.vue`、`leftRail/harnessLeftRail.vue`、`host.ts` | `HarnessHost` v6；按供应商维护 ACP 前端会话状态与事件流（`acpSession.ts`）、顶栏内核切换胶囊、左栏多内核会话合流、登录/安装引导卡与右栏刷新联动；会话视图 `acpConversation.vue` 以公共行组件 `src/rows/`（`messageRows.vue`、`toolStep.vue`、`toolMeta.ts`、`rowStyle.scss`，与远程 TUI 内核共用）渲染思考、工具调用、Diff 与终端块，授权卡与提问卡在包内实现 |
+| Harness 前端模块 | `packages/harness/src/acp/`、`harnessPage.vue`、`leftRail/harnessLeftRail.vue`、`host.ts` | `HarnessHost` v6；按供应商维护 ACP 前端会话状态与事件流（`acpSession.ts`）、顶栏内核切换胶囊、左栏多内核会话合流、登录/安装引导卡与右栏刷新联动；会话视图 `acpConversation.vue` 以公共行组件 `src/rows/`（`messageRows.vue`、`messageRow.vue`、`toolStep.vue`、`toolMeta.ts`、`rowStyle.scss`，与远程 TUI 内核共用）渲染思考、工具调用、Diff 与终端块，授权卡与提问卡在包内实现 |
 
 ---
 
@@ -186,6 +186,7 @@ sequenceDiagram
   - `acp.status`：实例探测/连接/登录/退出状态变化
   - `acp.session.updated`：标题、配置选项（模型、思考档位、会话模式）、Slash Commands、活跃 `browserSessionId`、运行态与用量变化
   - `acp.turn.start` / `acp.turn.text` / `acp.turn.thinking` / `acp.turn.tool` / `acp.turn.done` / `acp.turn.error`：与 Coda 对话流对齐的回合增量。发送消息时可带一次性 `promptId`（UUID），开始帧在原会话回传此标识。若 HTTP 响应超时但已收到对应的开始帧，前端不再把同一消息放回草稿或待发队列。该标识不落盘，不参与授权。
+  - `acp.turn.toolOutput`（目前只有 `codex` 发）：命令执行中的输出增量，带 `toolCallId`、`offset`（这段之前的输出总长，UTF-16 单位）与 `delta`。前端按帧合并后，以工具的 `outputLength`（缺省为 `output` 长度）核对：已有的部分跳过，中间有缺口或找不到该工具时重新载入会话；载入途中收到的增量在快照落地后按同样规则补上。`codex` 单个工具输出超过 256 KiB 时，后端只留开头 32 KiB 与结尾 96 KiB 并注明省略了多少字符，改发完整的 `acp.turn.tool` 让前端整体替换。`agy` 与 `dsh` 按协议每次给出整份内容，仍只发 `acp.turn.tool`。
   - `acp.permission.requested` / `acp.permission.resolved`：待审批工具请求与结算状态
   - `acp.elicit.requested` / `acp.elicit.resolved`：提问答复表单与结算状态
 - **后台运行态**（`background`，随 `acp.session.updated`、会话快照与列表摘要下发）：`agy` 1.5.15 起只要还有非守护的后台命令（`run_command` 超过 `WaitMsBeforeAsync` 转入后台）、子智能体或定时任务，就让 `session/prompt` 一直挂着，回合照常显示运行中；更早的版本在命令还在跑时就以 `end_turn` 结束回合，命令跑完后自己醒来接着输出（正文、思考、工具调用、授权或提问卡片），这段输出不经任何 `session/prompt`，也没有开始与结束信号。为此 `AcpHub` 在没有进行中的回合时，满足任一条件即标为后台运行：
@@ -254,13 +255,13 @@ sequenceDiagram
    - **历史 Antigravity 会话加载说明**：仅在用户通过 Coda Harness 真实发出首条请求后才将 ACP 会话登记至 `<data>/harness/acpSessions.json` 并显示在左栏（单纯切换内核或空草稿不在左栏占坑）；`listSessions` 同时聚合本机 Coda Harness 登记过以及同工程 `cwd` 下由外部 `agy` 创建的会话（排除用户主动移除的 `<data>/harness/acpHiddenSessions.json`），支持可选 `limit`（左栏默认首屏传 `10`，并回传 `hasMore`；用户点击展开折叠后再探测其余会话），对尚未载入的候选会话优先以非凭据本地 `transcript.jsonl` 快检核实可读历史（避免在 `--process-per-session` 模式下为列列表频繁拉起 worker），快检未命中时再回退按 `updatedAt` 缓存的只读 `session/load`（`mcpServers: []`）+ `session/close` 探测（不写入活跃态、不向外广播），仅返回含可读历史或仍在运行/后台运行的会话，无历史信息的空对话或无法回放旧消息的外部会话自动隐藏。
    - **运行中指示（`acpConversation.vue` + `rows/harnessProgress.vue`）**：回合进行中、等待授权/回答或回合已结束但处于后台运行态（§4.3）时，不再在消息流末尾插入转圈提示行，改为在输入浮岛正上方显示与 Coda Bot 同款的像素风格状态进度行（复用宿主注入的 `pixelStatusIcon` 5 组 5×5 像素矩阵动画与左向右扫光短语，宽度 `440px ↔ 660px` 与位置自适应跟随下方输入浮岛，空闲时平滑收起）：按当前阶段展示「正在思考…」「正在读取文件…」「正在修改文件…」「正在运行命令…」「正在回复…」「正在后台执行…」「等你授权…」「等你回答…」（`update_focus` 缺省时自动回退提取实时思考摘要或当前活跃工具目标作为短语），长任务（≥ 3 步或 ≥ 15 秒）右侧附带步数与已耗时，并在右侧统一实时显示当前回合 TPS 速度（`tok/s`，工具执行间隙保留本轮最近速度，回合结束后随状态行收起）；后台运行态下输入浮岛光云同样满档、左栏同样标为运行中、末条消息按生成中渲染，`agy` 自己接着的输出照常流式显示。此时输入框为空时发送键变为「停止后台任务」（发 `session/cancel`）；直接发消息是普通新回合，不打断后台命令。重启 `agy`（终端沙盒、完全访问）前的确认同样提示后台任务会被中断。
    - **底部输入浮岛（`acpConversation.vue`，与 `ccConversation.vue` 共用 `rows/composerStyle.scss` 与 `rows/composerExpand.ts`）**：视觉与收起/展开交互与 Coda Harness `messageInput.vue`（`harnessSurface`）保持一致（440px 胶囊 ↔ 660px 卡片平滑展开、底部柔和呼吸辉光、左侧 `+` 功能下拉（含添加图片/音频、分叉当前会话 `session/fork`、退出 Antigravity 账号 `auth/logout`、`remoteToolkit` / `workspaceToolkit` / `browserToolkit` 开关及自定义 `agy` 路径）、按真实模型 ID 渲染品牌图标的模型弹层、圆形上下文窗口进度环与回合 Token/费用详情弹层、右侧复用 Coda 同款 `thinkingSlider` 思考滑块、权限盾牌按钮（会话模式 + 终端沙盒 + 完全访问，`A-D12`）与 30px 锚定发送/中止按钮簇）。`AcpHub` 在 `initialize` 建连提交、新事件流订阅及 `session/{new,load}` 刷新认证态/档位时实时推送 `acp.status`，并保留 `session/new` / `session/fork` 期间早到的 `config_option_update`、`current_mode_update`、命令与初始 `usage_update`，确保前端能力菜单与上下文进度环即时可见。
-   - **原生任务清单与后台任务停靠卡（`acpPlanDock.vue`）**：兼容 `agy` 通过 `update_steps` 工具下发的原生任务清单以及标准 ACP `plan` / `plan_update` / `plan_removed` 事件（并兜底从会话消息里的 `update_steps` 调用还原，防止快照或标题形态差异漏显），停靠在输入浮岛上方（`440px ↔ 660px` 随输入浮岛同步宽度，8 项及以内完成后保持展开、支持手动展开/收起与进度条）；同时聚合展示当前会话的 `invoke_subagent` / `manage_task` / `schedule` / `run_workflow` / `swarm` 等子代理与后台任务，点击查看角色、模型、命令、指令与输出详情。`update_focus` 工具的阶段短语优先驱动进度行；非正常 `stopReason`（如 `max_tokens`、`max_turn_requests`、`refusal`）在消息区底部给出清晰提示。
+   - **原生任务清单与后台任务停靠卡（`acpPlanDock.vue`）**：兼容 `agy` 通过 `update_steps` 工具下发的原生任务清单以及标准 ACP `plan` / `plan_update` / `plan_removed` 事件（并兜底从会话消息里的 `update_steps` 调用还原，防止快照或标题形态差异漏显），停靠在输入浮岛上方（`440px ↔ 660px` 随输入浮岛同步宽度，8 项及以内完成后保持展开、支持手动展开/收起与进度条）；同时聚合展示当前会话的 `invoke_subagent` / `manage_task` / `schedule` / `run_workflow` / `swarm` 等子代理与后台任务，点击查看角色、模型、命令、指令与输出详情。命令只收后台与守护的，前台命令不进任务条：`agy` 看 `IsDaemon` 参数与输出里的转后台说明；`codex` 的命令条目没有后台标记，与 `agy` 只保持「执行中」的情形一样，按「命令没结束而模型已接着输出正文或回合已结束」判断。`dsh` 没有计划能力，不显示停靠卡，后台任务见消息流里的 `job_*` 行。`update_focus` 工具的阶段短语优先驱动进度行；非正常 `stopReason`（如 `max_tokens`、`max_turn_requests`、`refusal`）在消息区底部给出清晰提示。
 2. **左栏工程与会话列表（`packages/harness/src/leftRail/harnessLeftRail.vue`）**：
    - 同一工程折叠组下合并展示 `codacli`、`acp:agy`、`acp:dsh` 与远程 TUI 会话，每条会话标题旁或尾部呈现轻量内核标识；支持 `Cmd/Ctrl+K` 全局搜索。
    - `agy` 未安装或未登录时，左栏无缝退化为现有纯 `codacli` 会话列表，零错误弹窗干扰。
 3. **输入浮岛与选项联动**：
    - 处于 `Antigravity` 会话时，底部模型与思考档位下拉绑定 ACP 返回的 Model（账号可用 Gemini 模型，底部附官方 ACP 范围提示）与 Thinking Level（`Low` / `Medium` / `High` / `Extra` / `Max`），并按工程目录记忆在 `localStorage`（`coda.harness.agy.model:<目录>`），新建会话自动回填上次选择。
-   - 支持斜线命令候选项、图片粘贴与 `@` 文件引用传递给 ACP。
+   - 支持斜线命令候选项、图片粘贴与 `@` 文件引用传递给 ACP。输入 `@` 后按工程文件索引筛选，选中的文件在正文里留下 `@相对路径`，并作为 `file` 附件发送；从正文删掉引用时附件一并移除。
 4. **原生权限授权卡与提问答复卡**：
    - 收到 `acp.permission.requested` 时在对应工具消息下方渲染 Allow / Deny 授权卡（展示拟执行命令或文件变更预览）；收到 `acp.elicit.requested` 时渲染提问卡（`acpQuestionCard.vue`，表单解析在 `acpElicitForm.ts`）。
    - 提问卡与授权卡同形：每题一组可点选的选项行（悬停 `fillDefault`，选中 `fillStrong` + 600 + 墨色对勾，推荐项去掉「(Recommended)」前缀改标「推荐」，多选题标「可多选」并按 `maxItems` 封顶，单选再点一次取消），配对的 `qN_other` 显示为选项下方的「其他回答（可选）」输入框；扁平表单里的字符串、数字、布尔字段同样可填。答了至少一题且必答题都有效才能提交；「跳过」回 `decline`。`agy` 的套话 message（「The agent has N questions.」）不重复显示，标题写「Antigravity 有 N 个问题」。答完后卡片收起，工具行显示为「提问 · 首个问题」，展开列出问题、选项与 `agy` 回传的回答。
@@ -276,6 +277,7 @@ sequenceDiagram
 ### 6.2 未安装 / 未登录引导态（`A-D6`）
 
 - **未检测到 `agy`**：中栏呈现内嵌引导卡，说明需先在系统安装官方 Antigravity CLI，提供「手动指定 `agy` 路径」与「重新检测」按钮，随时可切回 `Coda` 内核继续工作。
+- **已安装但连不上（三个本机内核共用）**：显式建连时进程启动或握手失败、连上后查不出登录状态、状态请求本身失败，或新建 / 打开会话时进程没能启动，中栏显示「无法连接 …」卡：原因、「重新检测」、「切回 Coda」；手填过可执行文件路径时可在卡里改。输入框收起，重新检测成功后补建草稿。已打开的会话里有内容时不换成整页卡片，只在输入框上方给出原因与「重新检测」，对话照常可读。首屏轻量探测（`connect=0`）不建连，不据此判失败；进程用着用着退出也不走这张卡，下次发送会重新建连。
 - **未登录（`-32000`）**：中栏呈现官方登录卡，提供「使用 Google 登录」「Gemini Enterprise」「终端贴码登录（`terminal-login`）」按钮，直接触发对应 ACP `authenticate` 方法，成功后自动拉取模型选项与会话列表。
 
 ### 6.3 宿主契约升级（`HarnessHost` v6）

@@ -107,7 +107,7 @@ import { hasDesktopUpdate } from "@/stores/desktopUpdate";
 import { appProduct } from "@/lib/appProduct";
 import { hostCapabilities, isWeb } from "@/lib/host";
 import { appMode } from "@/lib/appMode";
-import { isDesktop, isMobile, isRemoteConnection } from "@/lib/platform";
+import { hasInsetTitlebar, isDesktop, isMobile, isRemoteConnection } from "@/lib/platform";
 import { takeSettingsReveal } from "@/lib/settingsReveal";
 import dotBadge from "@/components/ui/dotBadge.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
@@ -144,6 +144,8 @@ const part = (
 
 // 独立 App 或远程连接无「模块」栏时，仍在原位置保留对应模块设置入口；桌面 Coda Bot 统一在「模块」弹窗配置。
 const showWorkInGeneral = !isWeb && !hostCapabilities.modules && (appProduct === "bot" || appProduct === "work");
+// 设备屏幕仅支持 macOS 与 Windows 本机。
+const showDeviceScreen = appProduct === "bot" && hasInsetTitlebar && !isRemoteConnection;
 const showOcrInTools = hostCapabilities.ocr && !hostCapabilities.modules && (appProduct === "bot" || appProduct === "science");
 
 // 左侧按三组排列（高频主区 / 能力与扩展 / 底部沉底关于）；右侧去重复大标题，多子项使用顶部极简下划线 Tab。
@@ -229,6 +231,7 @@ const settingsTabs: SettingsTab[] = ([
     icon: IconPlugConnected,
     parts: [
       ...(hostCapabilities.deviceLink ? [part("deviceLink", "设备互联", () => import("./panels/deviceLink.vue"), true)] : []),
+      ...(showDeviceScreen ? [part("deviceScreen", "设备屏幕", () => import("./panels/deviceScreen.vue"), true)] : []),
       ...(hostCapabilities.pluginManage ? [part("ffmpeg", "FFmpeg", () => import("./panels/pluginMarket/ffmpeg.vue"), true)] : []),
       ...(hostCapabilities.pluginManage ? [part("audioTranscription", "音频转写", () => import("./panels/audioTranscription.vue"), true)] : []),
       ...(showOcrInTools ? [part("ocr", "OCR", () => import("./panels/ocr.vue"), true)] : []),

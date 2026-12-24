@@ -29,7 +29,7 @@ use coda_harness::remote::{
     convApi::{CcAttach, CcCreate, CcHistoryBatchRequest, CcHistoryRequest, CcPatch, ComposeRequest, HistoryLookup},
     gitApi::{GitDiffRequest, GitStatusRequest},
     syncApi::{
-        FileDeleteRequest, FileDownloadRequest, FileListRequest, FileMkdirRequest,
+        FileCancelRequest, FileDeleteRequest, FileDownloadRequest, FileListRequest, FileMkdirRequest,
         FilePreviewRequest, FileStageRequest, FileStatRequest, FileUploadRequest, SyncApproveRequest,
         SyncBindingInput, SyncBindingPatch, SyncConflictOriginsRequest, SyncDiffRequest, SyncHandoffRequest,
         SyncHistoryRequest, SyncPreflightRequest, SyncResolveConflictRequest,
@@ -98,6 +98,7 @@ pub(super) enum Op {
     FileUpload,
     FileDownload,
     FileStage,
+    FileCancel,
     StageDrop,
     StageDrag,
     FileMkdir,
@@ -248,6 +249,7 @@ impl Op {
             "upload" => Self::FileUpload,
             "download" => Self::FileDownload,
             "stage" => Self::FileStage,
+            "cancel" => Self::FileCancel,
             "mkdir" => Self::FileMkdir,
             "delete" => Self::FileDelete,
             _ => return None,
@@ -736,6 +738,7 @@ pub(super) async fn handle(
         | Op::FileUpload
         | Op::FileDownload
         | Op::FileStage
+        | Op::FileCancel
         | Op::FileMkdir
         | Op::FileDelete => handleFiles(op, &hub, parts, body).await,
         Op::GitStatus | Op::GitDiff => handleGit(op, &hub, parts, body).await,
@@ -795,6 +798,10 @@ async fn handleFiles(
         Op::FileStage => {
             let request: FileStageRequest = required(op, parts, body).await?;
             data(&hub.stageFiles(&hostId, request).await.map_err(remoteFail)?)
+        }
+        Op::FileCancel => {
+            let request: FileCancelRequest = required(op, parts, body).await?;
+            data(&hub.cancelTransfer(&hostId, &request.opId))
         }
         Op::FileMkdir => {
             let request: FileMkdirRequest = required(op, parts, body).await?;

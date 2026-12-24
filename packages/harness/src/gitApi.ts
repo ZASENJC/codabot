@@ -12,7 +12,11 @@ export type GitStatusEntry = {
   added?: number | null;
   removed?: number | null;
   binary: boolean;
+  /** 工作区有改动时文件此刻的磁盘状态标记，放弃修改时原样带回。 */
+  revision?: string;
 };
+
+export type GitFileAction = "stage" | "unstage" | "discard";
 
 export type GitStatusPayload = {
   isRepo: boolean;
@@ -30,6 +34,8 @@ export type GitStatusPayload = {
   truncated?: boolean;
   totalAdded: number;
   totalRemoved: number;
+  /** 暂存内容的标记，提交时原样带回。 */
+  stagedRevision?: string | null;
   entries: GitStatusEntry[];
 };
 
@@ -155,6 +161,21 @@ export async function fetchGitBranches(directory: string, signal?: AbortSignal):
   }
 }
 
+/** 工程内的文件相对路径（`/` 分隔，已排好序）；`truncated` 表示没有全部列出。 */
+export async function fetchProjectFiles(directory: string, signal?: AbortSignal): Promise<{ files: string[]; truncated: boolean }> {
+  try {
+    const { data } = await axios.get<{ code: number; data: { files: string[]; truncated: boolean }; message?: string }>(
+      "/api/harness/git/files",
+      { params: { directory }, headers, signal },
+    );
+    if (data.code !== 200) throw new Error(data.message || "读取工程文件失败");
+    return data.data;
+  } catch (error) {
+    if (isAbortError(error)) throw error;
+    throw new Error(unwrapMessage(error, "读取工程文件失败"));
+  }
+}
+
 export async function checkoutGitBranch(
   directory: string,
   branch: string,
@@ -173,6 +194,33 @@ export async function checkoutGitBranch(
   } catch (error) {
     throw new Error(unwrapMessage(error, "切换分支失败"));
   }
+}
+
+async function postGit<T>(action: GitFileAction | "commit", body: Record<string, string>, lease: string | undefined, fallback: string): Promise<T> {
+  try {
+    const { data } = await axios.post<{ code: number; data: T; message?: string }>(
+      `/api/harness/git/${action}`,
+      body,
+      { headers: { ...headers, ...(lease ? { "x-coda-lease": lease } : {}) } },
+    );
+    if (data.code !== 200) throw new Error(data.message || fallback);
+    return data.data;
+  } catch (error) {
+    throw new Error(unwrapMessage(error, fallback));
+  }
+}
+
+/** 暂存、取消暂存或放弃单个文件的改动；`trashed` 表示放弃的新文件进了系统回收站。 */
+export function runGitFileAction(directory: string, action: GitFileAction, entry: GitStatusEntry, lease?: string) {
+  const body: Record<string, string> = { directory, path: entry.path };
+  if (action === "unstage" && entry.oldPath && entry.indexStatus === "R") body.oldPath = entry.oldPath;
+  if (action === "discard") body.revision = entry.revision ?? "";
+  return postGit<{ trashed?: boolean }>(action, body, lease, "处理 Git 改动失败");
+}
+
+/** 提交已暂存的内容；`revision` 是页面看到的暂存内容标记，已变化时后端拒绝。 */
+export function commitGitStaged(directory: string, message: string, revision: string, lease?: string) {
+  return postGit<{ commit?: string }>("commit", { directory, message, revision }, lease, "提交失败");
 }
 
 function buildWordPairSegments(oldLine: string, newLine: string): { del: DiffSegment[]; add: DiffSegment[] } {

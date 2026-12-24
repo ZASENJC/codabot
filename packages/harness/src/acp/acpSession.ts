@@ -18,7 +18,7 @@ import { tryUseHost, useHost, type HarnessAgentHistory } from "../host";
 import { createLiveTpsMeter, estimateJsonTokens, estimateTokens, type LiveTpsMeter } from "../rows/liveTps";
 import { focusFromTool, planEntriesFromTool, toolState } from "../rows/toolMeta";
 import { createAcpApi } from "./acpApi";
-import type { AcpDraft } from "./acpDrafts";
+import { acpDraftSessions, type AcpDraft } from "./acpDrafts";
 import { applyLiveDelta, assistantTail, attachLiveTail, commitLive, dropLive, endThinkingBefore, forgetLive, liveRunStart } from "./acpLive";
 import { findEffortOption, findModelOption, isEffortOption, isModelOption, readRememberedChoice, writeRememberedChoice } from "./acpModelChoices";
 
@@ -107,6 +107,9 @@ export type AcpQueuedPrompt = {
 /** 排队暂停的原因：主人点了停止、排队消息触发的回合出错、自动发送失败。 */
 export type AcpQueuePause = "stopped" | "error" | "failed";
 
+// 新建 / 打开会话时表示内核进程没能启动或握手的错误码。
+const startFailureCodes = new Set(["ACP_SPAWN_FAILED", "ACP_INIT_FAILED", "CODEX_SPAWN_FAILED", "CODEX_INIT_FAILED"]);
+
 const reconnectMaxMs = 10_000;
 
 function sleep(ms: number, signal: AbortSignal) {
@@ -149,19 +152,39 @@ function endThinking(msg: AcpMessage | undefined) {
   if (last?.type === "thinking" && last.startedAt && !last.endedAt) last.endedAt = Date.now();
 }
 
-function upsertMessageTool(session: AcpSessionDetail, incoming: AcpToolCall) {
-  // 后台命令可能在主人发了新消息之后才跑完：按 id 在全部消息里找，找不到才挂到最后一条助手消息。
+// 后台命令可能在主人发了新消息之后才跑完：按 id 在全部消息里从后往前找。
+function findToolPart(session: AcpSessionDetail, toolCallId: string) {
   for (let m = session.messages.length - 1; m >= 0; m--) {
     const parts = session.messages[m]?.parts ?? [];
     for (let i = parts.length - 1; i >= 0; i--) {
       const part = parts[i];
-      if (part?.type === "tool" && part.tool.toolCallId === incoming.toolCallId) {
-        part.tool = { ...part.tool, ...incoming };
-        return;
-      }
+      if (part?.type === "tool" && part.tool.toolCallId === toolCallId) return part;
     }
   }
-  insertCommitted(session, { type: "tool", tool: incoming });
+  return undefined;
+}
+
+function upsertMessageTool(session: AcpSessionDetail, incoming: AcpToolCall) {
+  const part = findToolPart(session, incoming.toolCallId);
+  // 总长随输出一起更新：新事件没带就按新输出的长度算，不沿用旧值。
+  if (part) part.tool = { ...part.tool, outputLength: undefined, ...incoming };
+  else insertCommitted(session, { type: "tool", tool: incoming });
+}
+
+type ToolOutputDelta = { toolCallId: string; offset: number; text: string };
+
+// 把输出增量接到工具已有的输出之后，快照里已经有的部分跳过；中间有缺口或没有这个工具时返回 false。
+function appendToolOutput(session: AcpSessionDetail, delta: ToolOutputDelta): boolean {
+  const tool = findToolPart(session, delta.toolCallId)?.tool;
+  if (!tool) return false;
+  const length = tool.outputLength ?? tool.output?.length ?? 0;
+  if (delta.offset > length) return false;
+  const fresh = delta.text.slice(length - delta.offset);
+  if (fresh) {
+    tool.output = (tool.output ?? "") + fresh;
+    tool.outputLength = length + fresh.length;
+  }
+  return true;
 }
 
 // 正式内容插在末尾实时块之前（`dsh` 实时预览，见 acpLive.ts；没有实时块时就是末尾）。
@@ -199,6 +222,8 @@ type LoadWatch = {
   turn?: "started" | "settled";
   title?: string;
   content: boolean;
+  /** 载入途中收到的工具与输出增量：快照可能比它们旧，落地后按原顺序重放，增量按总长核对补上。 */
+  tools: (AcpToolCall | ToolOutputDelta)[];
   resync: boolean;
 };
 
@@ -226,7 +251,8 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
   const loadingSession = ref(false);
   const streamOnline = ref(false);
   const activeSessionId = ref("");
-  const lastError = ref("");
+  // 内核没连上的原因：只认显式建连（`connect = 1`）的结果与检测请求本身失败；轻量探测本来就不建连，不算失败。
+  const startError = ref("");
 
   const sessionsByDirectory = reactive<Record<string, AcpSessionSummary[]>>({});
   const hasMoreByDirectory = reactive<Record<string, boolean>>({});
@@ -327,6 +353,14 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
   // 回合进行中或后台仍在运行：左栏照样标出运行中，离开与重启 agy 前照样提醒。
   const busyIds = computed<string[]>(() => Array.from(new Set([...runningIds.value, ...backgroundIds.value])));
   const runningFileKeys = computed<string[]>(() => busyIds.value.map(fileKey));
+  // 离开页面或更新前要提醒的未完事项（个数）。已删除会话留下的草稿不算。
+  const unfinished = computed(() => ({
+    running: runningIds.value.size,
+    background: backgroundIds.value.size,
+    queued: Object.values(queues).reduce((sum, list) => sum + list.length, 0),
+    drafts: acpDraftSessions(vendor).filter(id => !id || id in openSessions
+      || Object.values(sessionsByDirectory).some(list => list.some(item => item.sessionId === id))).length,
+  }));
 
   function markDraft(sessionId: string, draft: boolean) {
     if (draftIds.value.has(sessionId) === draft) return;
@@ -396,10 +430,14 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
     if (event.type === "acp.turn.start") watch.turn = "started";
     else if (event.type === "acp.turn.done" || event.type === "acp.turn.error") watch.turn = "settled";
     else if (event.type === "acp.session.updated" && event.title !== undefined) watch.title = event.title;
+    else if (event.type === "acp.turn.toolOutput") watch.tools.push({ toolCallId: event.toolCallId, offset: event.offset, text: event.delta });
     else if (
       event.type === "acp.turn.text" || event.type === "acp.turn.thinking" || event.type === "acp.turn.tool" || event.type === "acp.turn.part"
       || event.type === "acp.live.delta" || event.type === "acp.live.commit" || event.type === "acp.live.drop"
-    ) watch.content = true;
+    ) {
+      watch.content = true;
+      if (event.type === "acp.turn.tool") watch.tools.push(event.tool);
+    }
   }
 
   function afterTurn(sessionId: string) {
@@ -431,7 +469,8 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
 
   // 高频流式增量按帧合并写入响应式会话（避免每 token 触发整条消息列表重算）；
   // 任何非增量事件（工具、回合结束、快照对齐、关闭）前同步 flush，保证严格先后顺序与零丢字。
-  const pendingDeltas = new Map<string, { kind: "text" | "thinking"; text: string }[]>();
+  type PendingDelta = { kind: "text" | "thinking"; text: string } | ({ kind: "tool" } & ToolOutputDelta);
+  const pendingDeltas = new Map<string, PendingDelta[]>();
   let deltaFlushHandle: number | ReturnType<typeof setTimeout> | undefined;
   let deltaFlushUsesRaf = false;
 
@@ -446,44 +485,46 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
     deltaFlushUsesRaf = false;
   }
 
+  function applyDeltas(sessionId: string, queue: readonly PendingDelta[]) {
+    const detail = openSessions[sessionId];
+    if (!detail) return;
+    let gap = false;
+    for (const item of queue) {
+      if (item.kind !== "tool") appendAssistantPart(detail, item.kind, item.text);
+      else if (!appendToolOutput(detail, item)) gap = true;
+    }
+    // 工具输出接不上：漏收过事件，向后端重取会话。已经在载入时等它落地，途中的增量都记着。
+    if (gap && detail.directory && !loads.has(sessionId)) void loadSession(detail.directory, sessionId, { force: true, quiet: true });
+  }
+
   function flushPendingDeltas(sessionId?: string) {
     if (sessionId) {
       const queue = pendingDeltas.get(sessionId);
       if (!queue?.length) return;
       pendingDeltas.delete(sessionId);
-      const detail = openSessions[sessionId];
-      if (!detail) return;
-      for (const item of queue) {
-        appendAssistantPart(detail, item.kind, item.text);
-      }
+      applyDeltas(sessionId, queue);
       return;
     }
     cancelDeltaFlush();
     if (!pendingDeltas.size) return;
     const snapshot = Array.from(pendingDeltas.entries());
     pendingDeltas.clear();
-    for (const [sid, queue] of snapshot) {
-      const detail = openSessions[sid];
-      if (!detail) continue;
-      for (const item of queue) {
-        appendAssistantPart(detail, item.kind, item.text);
-      }
-    }
+    for (const [sid, queue] of snapshot) applyDeltas(sid, queue);
   }
 
-  function enqueueDelta(sessionId: string, kind: "text" | "thinking", delta: string) {
-    if (!delta) return;
+  function enqueueDelta(sessionId: string, delta: PendingDelta) {
+    if (!delta.text) return;
     let queue = pendingDeltas.get(sessionId);
     if (!queue) {
       queue = [];
       pendingDeltas.set(sessionId, queue);
     }
     const last = queue[queue.length - 1];
-    if (last && last.kind === kind) {
-      last.text += delta;
-    } else {
-      queue.push({ kind, text: delta });
-    }
+    const joins = last?.kind === "tool" && delta.kind === "tool"
+      ? last.toolCallId === delta.toolCallId && last.offset + last.text.length === delta.offset
+      : last?.kind === delta.kind;
+    if (last && joins) last.text += delta.text;
+    else queue.push(delta);
     if (deltaFlushHandle !== undefined) return;
     if (typeof globalThis.requestAnimationFrame === "function") {
       deltaFlushUsesRaf = true;
@@ -514,6 +555,7 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
         return;
       case "acp.status":
         status.value = event.status;
+        if (event.status.connected && event.status.authState !== "unknown") startError.value = "";
         if (event.status.authState === "authenticated" && (vendor !== "codex" || event.status.capabilities?.logout)) {
           authChallenge.value = null;
         }
@@ -607,15 +649,20 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
         return;
       }
       case "acp.turn.text": {
-        if (openSessions[event.sessionId]) enqueueDelta(event.sessionId, "text", event.delta);
+        if (openSessions[event.sessionId]) enqueueDelta(event.sessionId, { kind: "text", text: event.delta });
         if (event.delta) meterFor(event.sessionId).pushText(event.delta);
         return;
       }
       case "acp.turn.thinking": {
-        if (openSessions[event.sessionId]) enqueueDelta(event.sessionId, "thinking", event.delta);
+        if (openSessions[event.sessionId]) enqueueDelta(event.sessionId, { kind: "thinking", text: event.delta });
         if (event.delta) meterFor(event.sessionId).pushText(event.delta);
         return;
       }
+      case "acp.turn.toolOutput":
+        if (openSessions[event.sessionId]) {
+          enqueueDelta(event.sessionId, { kind: "tool", toolCallId: event.toolCallId, offset: event.offset, text: event.delta });
+        }
+        return;
       case "acp.turn.part": {
         flushPendingDeltas(event.sessionId);
         const detail = openSessions[event.sessionId];
@@ -832,17 +879,35 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
     return true;
   }
 
+  // 建连后的状态：没连上，或连上了却查不出登录状态，且后端给了原因，都算失败；未登录走登录卡。
+  function noteStartResult(res: AcpStatusResponse) {
+    const loginNeeded = res.authState === "authRequired" && res.errorCode === "ACP_AUTH_REQUIRED";
+    const failed = res.available && !loginNeeded && (!res.connected || res.authState === "unknown");
+    startError.value = failed ? res.error ?? "" : "";
+  }
+
+  // 新建或打开会话时内核没拉起来：同样落到失败卡。别的工程还连着时只提示，不挡住它们的会话。
+  function noteStartFailure(error: unknown): boolean {
+    const { code, message } = (error ?? {}) as { code?: string; message?: string };
+    if (!code || !startFailureCodes.has(code) || status.value?.connected) return false;
+    startError.value = message || `启动 ${label} 失败`;
+    return true;
+  }
+
   async function refreshStatus(connect = true): Promise<AcpStatusResponse | null> {
     loadingStatus.value = true;
-    lastError.value = "";
     try {
       const res = await api.fetchAcpStatus(connect);
+      if (connect) noteStartResult(res);
+      else if (!status.value || res.connected) startError.value = "";
       status.value = res;
       // 仅在显式连接、后端已连上或存在打开/运行中的 ACP 会话时才建立事件流，避免仅探测可用性就常驻占用 HTTP/1.1 槽位。
       if (res.available && (connect || res.connected || hasActiveSessions())) start();
       return res;
     } catch (error) {
-      lastError.value = error instanceof Error ? error.message : `检测 ${label} 状态失败`;
+      if (!status.value || (connect && !status.value.connected)) {
+        startError.value = (error instanceof Error && error.message) || `检测 ${label} 状态失败`;
+      }
       return null;
     } finally {
       loadingStatus.value = false;
@@ -854,6 +919,7 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
     if (!opts.quiet) loadingStatus.value = true;
     try {
       const res = await api.updateAcpSettings(patch);
+      noteStartResult(res);
       status.value = res;
       if (!opts.quiet) toast.success(`已更新 ${label} 设置`);
       return res;
@@ -1017,6 +1083,8 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
   }
 
   async function createSession(directory: string): Promise<AcpSessionDetail | null> {
+    // 刚建连失败时界面已停在失败卡，不再拉起一次。
+    if (startError.value) return null;
     start();
     pendingCreations++;
     const mine = ++selection;
@@ -1035,7 +1103,7 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
       const err = error as { code?: string; message?: string };
       if (err?.code === "ACP_AUTH_REQUIRED") {
         await refreshStatus(true);
-      } else if (!(await handleVersionRejected(error))) {
+      } else if (!noteStartFailure(error) && !(await handleVersionRejected(error))) {
         toast.error(err?.message || `创建 ${label} 会话失败`);
       }
       return null;
@@ -1123,13 +1191,22 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
       return pending.task;
     }
     const epoch = streamEpoch;
-    const watch: LoadWatch = { content: false, resync: false };
+    const watch: LoadWatch = { content: false, tools: [], resync: false };
     const current = () => loads.get(sessionId)?.watch === watch;
     const task = (async () => {
       try {
         const detail = await api.openAcpSession(directory, sessionId, "load");
         if (!current()) return null;
+        startError.value = "";
         const applied = applySnapshot(detail, epoch, Boolean(opts.force), watch);
+        // 沿用本页已有会话时，途中的事件已经实时写入，不再重放。
+        const live = openSessions[sessionId];
+        if (live && applied.detail === detail) {
+          for (const item of watch.tools) {
+            if (!("offset" in item)) upsertMessageTool(live, item);
+            else if (!appendToolOutput(live, item)) watch.resync = true;
+          }
+        }
         if (applied.resync) watch.resync = true;
         if (!status.value || !status.value.connected) void refreshStatus(false);
         return applied.detail;
@@ -1138,7 +1215,7 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
         const err = error as { code?: string; message?: string };
         if (err?.code === "ACP_AUTH_REQUIRED") {
           await refreshStatus(true);
-        } else if (!(await handleVersionRejected(error)) && current() && !opts.quiet) {
+        } else if (!noteStartFailure(error) && !(await handleVersionRejected(error)) && current() && !opts.quiet) {
           toast.error(err?.message || `打开 ${label} 会话失败`);
         }
         return null;
@@ -1512,7 +1589,7 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
     streamOnline,
     activeSessionId,
     activeSession,
-    lastError,
+    startError,
     sessionsByDirectory,
     hasMoreByDirectory,
     loadingMoreByDirectory,
@@ -1520,6 +1597,7 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
     runningIds,
     busyIds,
     runningFileKeys,
+    unfinished,
     start,
     stop,
     refreshStatus,

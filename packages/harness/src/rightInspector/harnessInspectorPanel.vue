@@ -78,9 +78,12 @@
         :wideSplit="isWide"
         :isGuidePreview="isGuidePreview"
         :beforeCheckout="beforeCheckout"
+        :beforeDiscard="beforeDiscard"
         @openFile="onOpenFileFromGit"
+        @filesChanged="fileRef?.refreshAfterTurn()"
         @statusSummary="onGitStatusSummary"
-        @branchSwitched="fileRef?.refreshQuietly()" />
+        @branchSwitched="fileRef?.refreshAfterTurn()"
+        @quote="(item, done) => emit('quote', item, done)" />
       <div v-show="activeTab === 'memory'" class="memoryInspectorPane">
         <component
           :is="memoryPanel"
@@ -126,7 +129,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch, type Component } from "vue";
 import { IconBrain, IconBrowser, IconFileCode, IconGitCompare, IconX } from "@tabler/icons-vue";
-import { useHost } from "../host";
+import { useHost, type HarnessQuoteItem } from "../host";
 import { fileRevealRequest } from "../remote/files/fileReveal";
 import remotePanel from "../remote/remotePanel.vue";
 import type { RemotePanelView } from "../remote/remoteSession";
@@ -174,6 +177,7 @@ const props = defineProps<{
   closable?: boolean;
   panelOpen?: boolean;
   beforeCheckout?: () => Promise<boolean>;
+  beforeDiscard?: () => boolean;
   // 停靠在独立窗口里时顶栏空白处兼作窗口拖动区（窄屏抽屉不用）。
   windowDrag?: boolean;
 }>();
@@ -187,6 +191,7 @@ const emit = defineEmits<{
   toggleMaximize: [];
   toggleChatDrawer: [];
   gitSummary: [summary: GitSummary];
+  quote: [item: HarnessQuoteItem, done?: (accepted: boolean) => void];
 }>();
 
 const remoteFace = computed(() => !props.isGuidePreview && (props.activeTab === "remote" || props.activeTab === "remoteFiles"));
@@ -233,10 +238,9 @@ function onOpenFileFromGit(path: string) {
 }
 
 function refreshAfterTurn() {
+  void fileRef.value?.refreshAfterTurn();
   if (props.activeTab === "git" && props.panelOpen !== false) {
     void gitRef.value?.refresh();
-  } else if (props.activeTab === "files") {
-    void fileRef.value?.refreshQuietly();
   } else if (props.activeTab === "memory") {
     memoryRefreshKey.value = String(++refreshCounter);
   }

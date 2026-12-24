@@ -377,6 +377,18 @@ fn navigateUrl(port: u16, remote: bool) -> std::io::Result<tauri::Url> {
     loopback_url(port, path)
 }
 
+/// 全部页面窗口共用的 WebView2 数据目录。
+#[cfg(windows)]
+fn webviewDataDirectory() -> std::io::Result<std::path::PathBuf> {
+    let layout = crate::layout::Layout::load()?;
+    let profile = if cfg!(debug_assertions) || crate::desktop::isSmoke() {
+        layout.resolve_data_roots()?.0.data
+    } else {
+        layout.install
+    };
+    Ok(profile.join("WebView2"))
+}
+
 /// 主窗口与模块窗口共用的构建部分：导航策略、外链交给系统打开、macOS / Windows 自绘外观注入。
 fn pageWindowBuilder<'a>(
     app: &'a AppHandle,
@@ -426,18 +438,12 @@ fn pageWindowBuilder<'a>(
     #[cfg(windows)]
     {
         use tauri::window::{Effect, EffectsBuilder};
-        let layout = crate::layout::Layout::load()?;
-        let profile = if cfg!(debug_assertions) || crate::desktop::isSmoke() {
-            layout.resolve_data_roots()?.0.data
-        } else {
-            layout.install
-        };
         // 模块窗口与主窗口共用同一 WebView2 数据目录，页面本地存储与登录态一致。
         builder = builder
             .decorations(false)
             .transparent(true)
             .initialization_script(include_str!("winChrome.js"))
-            .data_directory(profile.join("WebView2"))
+            .data_directory(webviewDataDirectory()?)
             .effects(EffectsBuilder::new().effect(Effect::Mica).build());
     }
     Ok(builder)
@@ -829,6 +835,68 @@ fn buildModuleWindow(
         return Err(err);
     }
     Ok(window)
+}
+
+#[cfg(feature = "product-bot")]
+const deviceScreenLabel: &str = "deviceScreen";
+
+/// 在虚拟屏上显示窗口列表或底部横条，两者共用一个置顶无边框窗口，页面按状态切换内容。
+#[cfg(feature = "product-bot")]
+pub fn showDeviceScreen(
+    app: &AppHandle,
+    bounds: Option<coda_device_screen::protocol::Rect>,
+) -> Result<(), String> {
+    let existing = app.get_webview_window(deviceScreenLabel);
+    let Some(bounds) = bounds else {
+        return existing.map_or(Ok(()), |window| window.destroy().map_err(|err| err.to_string()));
+    };
+    // 工作进程在 macOS 给逻辑点，在 Windows 给物理像素。
+    #[cfg(windows)]
+    let (position, size) = (
+        tauri::PhysicalPosition::new(bounds.x, bounds.y),
+        tauri::PhysicalSize::new(bounds.width, bounds.height),
+    );
+    #[cfg(not(windows))]
+    let (position, size) = (
+        tauri::LogicalPosition::new(bounds.x, bounds.y),
+        tauri::LogicalSize::new(bounds.width, bounds.height),
+    );
+    let window = match existing {
+        Some(window) => window,
+        None => {
+            let port = app.state::<Navigation>().port();
+            if port == 0 {
+                return Err("本机服务尚未就绪".to_owned());
+            }
+            let url = loopback_url(port, "/deviceScreen.html?desktop=1").map_err(|err| err.to_string())?;
+            let handle = app.clone();
+            let builder = WebviewWindowBuilder::new(app, deviceScreenLabel, WebviewUrl::External(url))
+                .title(coda_device_screen::protocol::surfaceTitle)
+                .decorations(false)
+                .shadow(false)
+                .always_on_top(true)
+                .skip_taskbar(true)
+                .resizable(false)
+                .focused(false)
+                .accept_first_mouse(true)
+                .visible(false)
+                .on_navigation(move |url| handle.state::<Navigation>().policy.allows_navigation(url))
+                .on_new_window(|_, _| NewWindowResponse::Deny);
+            #[cfg(windows)]
+            let builder = builder
+                .data_directory(webviewDataDirectory().map_err(|err| err.to_string())?);
+            builder.build().map_err(|err| err.to_string())?
+        }
+    };
+    let place = || {
+        // 移到另一块屏后缩放比例可能变化，大小须在移动之后设定。
+        window.set_position(position)?;
+        window.set_size(size)?;
+        // macOS 改大小时固定左下角，须再放回原位。
+        window.set_position(position)?;
+        window.show()
+    };
+    place().map_err(|err: tauri::Error| err.to_string())
 }
 
 /// 聚焦模块独立窗口；`"main"` 聚焦（必要时建立）主窗口。

@@ -15,7 +15,7 @@
           :disabled="busy"
           @click="openExistingWorkspace">
           <icon-folder-open v-if="!openingFolder" :size="16" aria-hidden="true" />
-          <span>打开已有工作区</span>
+          <span>打开文件夹</span>
         </actionButton>
 
         <actionButton
@@ -89,7 +89,7 @@
           </actionButton>
           <actionButton variant="secondary" size="medium" compactTouch @click="openExistingWorkspace">
             <icon-folder-open :size="16" aria-hidden="true" />
-            <span>打开已有工作区</span>
+            <span>打开文件夹</span>
           </actionButton>
         </div>
       </div>
@@ -322,7 +322,7 @@ async function openExistingWorkspace() {
     emit("enterWorkspace", opened);
   } catch (error) {
     if (leaseAcquired) await releaseLease().catch(() => {});
-    toast.error(scienceErrorMessage(error, "打开已有论文工作区失败"));
+    toast.error(scienceErrorMessage(error, "打开文件夹失败"));
   } finally {
     openingFolder.value = false;
   }

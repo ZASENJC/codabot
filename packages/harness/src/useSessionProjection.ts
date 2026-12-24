@@ -130,6 +130,8 @@ export function useSessionProjection(options: ProjectionOptions) {
   ];
   const sessionsByDirectory = shallowReactive<Record<string, HarnessAgentHistory[]>>({});
   const loadingDirectories = reactive<Record<string, boolean>>({});
+  // 最近一次读取失败的工程。已有的列表照常显示，下次读到列表即清除。
+  const failedDirectories = reactive<Record<string, boolean>>({});
   const projects = new Map<string, ProjectHistory>();
   let publishedDirectory: string | undefined;
   let sequence = 0;
@@ -389,6 +391,7 @@ export function useSessionProjection(options: ProjectionOptions) {
     if (publishedDirectory === directory) publishedDirectory = undefined;
     delete sessionsByDirectory[directory];
     delete loadingDirectories[directory];
+    delete failedDirectories[directory];
     clearUnreadDirectory(directory);
   }
 
@@ -426,6 +429,7 @@ export function useSessionProjection(options: ProjectionOptions) {
       const current = sessionsByDirectory[directory];
       if (project.lastList > started) return current;
       project.lastList = started;
+      delete failedDirectories[directory];
       const next = project.lastEdit > started && current ? fillLateProgress(current, previous, listed) : listed;
       sessionsByDirectory[directory] = next;
       return next;
@@ -450,10 +454,13 @@ export function useSessionProjection(options: ProjectionOptions) {
     const project = projectHistory(directory);
     project.load?.abort();
     const accept = beginHistoryRead(directory);
+    const started = sequence;
     const request = new AbortController();
     project.load = request;
     const current = () => projects.get(directory)?.load === request;
     loadingDirectories[directory] = true;
+    // 外部内核各有自己的列表接口，内置列表读取失败不影响它们。
+    for (const store of allAcpStores) void store.loadDirectorySessions(directory);
     try {
       const { data } = await axios.get<{ code: number; data?: HarnessAgentHistory[]; message?: string }>("/api/agent/list", {
         params: { directory },
@@ -461,12 +468,11 @@ export function useSessionProjection(options: ProjectionOptions) {
         signal: request.signal,
       });
       if (!current()) return;
-      if (data.code === 200 && Array.isArray(data.data)) accept(data.data);
-      for (const store of allAcpStores) void store.loadDirectorySessions(directory);
+      if (data.code !== 200 || !Array.isArray(data.data)) throw new Error(data.message || "读取会话列表失败");
+      accept(data.data);
     } catch {
-      if (current() && !(directory in sessionsByDirectory)) {
-        sessionsByDirectory[directory] = [];
-      }
+      // 宿主在此期间已读到更新的列表时不算失败。
+      if (current() && project.lastList < started) failedDirectories[directory] = true;
     } finally {
       if (current()) {
         project.load = undefined;
@@ -530,7 +536,7 @@ export function useSessionProjection(options: ProjectionOptions) {
   });
 
   return {
-    agentState, onAgentStateChange, beginAgentHistoryRead, beginSessionChange, loadingDirectories, loadProjectSessions, refreshAllProjectSessions, forgetDirectory,
+    agentState, onAgentStateChange, beginAgentHistoryRead, beginSessionChange, loadingDirectories, failedDirectories, loadProjectSessions, refreshAllProjectSessions, forgetDirectory,
     displaySessionsByDirectory, displayHistory, displaySessionFile, displaySessionName, displayRunningFiles, isAnySessionRunning,
     activeAcpStore, isCurrentSessionDraft, hasListedUnread, sessionRunning, sessionUnread, clearUnreadSession, parseAcpTarget,
   };

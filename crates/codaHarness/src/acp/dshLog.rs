@@ -588,6 +588,7 @@ impl Projector {
                             status: "in_progress".to_owned(),
                             args,
                             output: None,
+                            outputLength: None,
                             diffs: Vec::new(),
                             locations: Vec::new(),
                             locationDetails: Vec::new(),

@@ -123,6 +123,9 @@
                     :selectedPath="selectedPath"
                     :scope="scope"
                     :truncated="status.truncated"
+                    :readonly="isGuidePreview"
+                    :busy="acting"
+                    @act="actOnEntry"
                     @select="onSelectFromPopover"
                     @openFile="onOpenFileFromPopover" />
                 </popoverPanel>
@@ -157,6 +160,12 @@
                 <span class="addCount">+{{ diffPayload.added }}</span>
                 <span class="delCount">-{{ diffPayload.removed }}</span>
               </span>
+              <gitEntryActions
+                v-if="!isGuidePreview"
+                :entry="selectedEntry"
+                :scope="scope"
+                :disabled="acting"
+                @act="actOnEntry" />
               <button
                 v-if="selectedEntry.worktreeStatus !== 'D' && selectedEntry.indexStatus !== 'D'"
                 type="button"
@@ -191,7 +200,7 @@
           <div v-else-if="!displayItems.length" class="diffNotice">
             <span>{{ emptyDiffNotice }}</span>
           </div>
-          <div v-else class="diffScroll" tabindex="0" :aria-label="`${selectedEntry.path} 代码变更`">
+          <div v-else ref="diffScrollRef" class="diffScroll" data-harness-quote-root tabindex="0" :aria-label="`${selectedEntry.path} 代码变更`">
             <template v-for="item in displayItems" :key="item.key">
               <div v-if="item.kind === 'gap'" class="diffGapRow">
                 <div class="diffGapGroup">
@@ -280,17 +289,51 @@
               :selectedPath="selectedPath"
               :scope="scope"
               :truncated="status.truncated"
+              :readonly="isGuidePreview"
+              :busy="acting"
+              @act="actOnEntry"
               @select="selectEntry"
               @openFile="emit('openFile', $event)" />
           </div>
         </aside>
       </template>
     </div>
+
+    <!-- 有已暂存内容时才显示提交区 -->
+    <form v-if="stagedCount && !isGuidePreview" class="commitArea" @submit.prevent="commitStaged">
+      <pre v-if="commitError" class="commitError" role="alert">{{ commitError }}</pre>
+      <div class="commitRow">
+        <textInput
+          v-model="commitMessage"
+          class="commitInput"
+          size="small"
+          :maxlength="2000"
+          :disabled="acting"
+          placeholder="提交说明"
+          aria-label="提交说明" />
+        <actionButton
+          variant="ink"
+          size="small"
+          nativeType="submit"
+          :loading="committing"
+          :disabled="acting || !commitMessage.trim()"
+          :title="`提交 ${stagedCount}${status?.truncated ? '+' : ''} 个已暂存的文件到 ${status?.branch || 'HEAD'}`">
+          提交 {{ stagedCount }}{{ status?.truncated ? "+" : "" }}
+        </actionButton>
+      </div>
+    </form>
+
+    <selectionQuoteMenu
+      :root="diffScrollRef"
+      :active="active !== false && !isGuidePreview"
+      :contextKey="`${selectedPath}\0${scope}`"
+      :describe="describeSelection"
+      @quote="(item, done) => emit('quote', item, done)" />
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from "vue";
 import {
   IconAlertCircle,
   IconChecks,
@@ -304,19 +347,25 @@ import {
 } from "@tabler/icons-vue";
 import { splitFilePath } from "../format";
 import {
+  commitGitStaged,
   fetchGitDiff,
   fetchGitStatus,
   gitEntryBadge,
   isAbortError,
   parseUnifiedDiffHunks,
+  runGitFileAction,
   type DiffCodeRow,
   type GitDiffPayload,
   type GitDiffScope,
+  type GitFileAction,
+  type GitStatusEntry,
   type GitStatusPayload,
 } from "../gitApi";
-import { useHost } from "../host";
+import { useHost, type HarnessQuoteItem } from "../host";
+import selectionQuoteMenu from "../rows/selectionQuoteMenu.vue";
 import gitBranchPicker from "./gitBranchPicker.vue";
 import gitChangedList from "./gitChangedList.vue";
+import gitEntryActions from "./gitEntryActions.vue";
 import { useDirDock } from "./useDirDock";
 
 export type GitSummary = {
@@ -388,7 +437,9 @@ const previewDiffText = `--- a/crates/codaRuntime/src/routes/fetchModels.rs
 const {
   useWorkspaceFiles,
   toast,
-  components: { spinnerIcon, actionButton, popoverPanel },
+  confirmDialog,
+  leaseClientId,
+  components: { spinnerIcon, actionButton, popoverPanel, textInput },
 } = useHost();
 
 const props = defineProps<{
@@ -398,12 +449,17 @@ const props = defineProps<{
   wideSplit?: boolean;
   isGuidePreview?: boolean;
   beforeCheckout?: () => Promise<boolean>;
+  /** 放弃修改前核对有没有回合在跑；返回 false 表示已提示原因、不要继续。 */
+  beforeDiscard?: () => boolean;
 }>();
 
 const emit = defineEmits<{
   openFile: [path: string];
   statusSummary: [summary: GitSummary];
   branchSwitched: [branch: string];
+  /** 放弃修改或提交（钩子可能改写文件）之后，工作区文件可能已变。 */
+  filesChanged: [];
+  quote: [item: HarnessQuoteItem, done?: (accepted: boolean) => void];
 }>();
 
 const gitContentRef = ref<HTMLElement>();
@@ -419,6 +475,8 @@ const filePickerOpen = ref(false);
 
 const maxContextReadBytes = 512 * 1024;
 type GapExpansion = { fromTop: number; fromBottom: number };
+// 两处改动之间省略的未改动行。start / end 是新文件行号，加 offset 得到旧文件行号。
+type DiffGap = { id: string; start: number; end: number; offset: number; position: "top" | "between" | "bottom" };
 type DisplayDiffItem =
   | { kind: "gap"; key: string; id: string; count: number; position: "top" | "between" | "bottom"; expandable: boolean }
   | { kind: "code"; key: string; row: DiffCodeRow };
@@ -428,6 +486,7 @@ const sourceLines = ref<string[] | null>(null);
 const gapExpansions = ref<Record<string, GapExpansion>>({});
 const loadingDiff = ref(false);
 const diffError = ref("");
+const diffScrollRef = ref<HTMLElement>();
 
 let statusAbort: AbortController | undefined;
 let diffAbort: AbortController | undefined;
@@ -479,7 +538,7 @@ function expandGapAll(id: string, remaining: number) {
   };
 }
 
-function pushContextSlice(out: DisplayDiffItem[], lines: readonly string[], startLine: number, endLine: number, keyPrefix: string) {
+function pushContextSlice(out: DisplayDiffItem[], lines: readonly string[], startLine: number, endLine: number, offset: number, keyPrefix: string) {
   const safeStart = Math.max(1, startLine);
   const safeEnd = Math.min(lines.length, endLine);
   for (let lineNo = safeStart; lineNo <= safeEnd; lineNo++) {
@@ -489,22 +548,43 @@ function pushContextSlice(out: DisplayDiffItem[], lines: readonly string[], star
       row: {
         kind: "context",
         newLine: lineNo,
-        oldLine: lineNo,
+        oldLine: lineNo + offset,
         segments: [{ text: lines[lineNo - 1] ?? "" }],
       },
     });
   }
 }
 
-const displayItems = computed<DisplayDiffItem[]>(() => {
+const diffGaps = computed(() => {
+  const gaps = new Map<string, DiffGap>();
+  const add = (gap: DiffGap) => {
+    if (gap.end >= gap.start) gaps.set(gap.id, gap);
+  };
   const hunks = parsedHunks.value;
-  if (!hunks.length) return [];
+  let prevNewEnd = 0;
+  let offset = 0;
+  hunks.forEach((hunk, index) => {
+    const firstNew = hunk.newCount > 0 ? hunk.newStart : (hunk.newStart > 0 ? hunk.newStart + 1 : 0);
+    const firstOld = hunk.oldCount > 0 ? hunk.oldStart : hunk.oldStart + 1;
+    add({ id: index ? `between-${index}` : "top", start: prevNewEnd + 1, end: firstNew - 1, offset: firstOld - firstNew, position: index ? "between" : "top" });
+    const lastNew = hunk.newCount > 0 ? hunk.newStart + hunk.newCount - 1 : hunk.newStart;
+    const lastOld = hunk.oldCount > 0 ? hunk.oldStart + hunk.oldCount - 1 : hunk.oldStart;
+    if (lastNew > prevNewEnd) prevNewEnd = lastNew;
+    offset = lastOld - lastNew;
+  });
+  if (canExpandContext.value && sourceLines.value && !diffPayload.value?.truncated && prevNewEnd > 0) {
+    add({ id: "bottom", start: prevNewEnd + 1, end: sourceLines.value.length, offset, position: "bottom" });
+  }
+  return gaps;
+});
 
+const displayItems = computed<DisplayDiffItem[]>(() => {
   const lines = canExpandContext.value ? sourceLines.value : null;
   const items: DisplayDiffItem[] = [];
 
-  const pushGap = (id: string, start: number, end: number, position: "top" | "between" | "bottom") => {
-    if (end < start) return;
+  const pushGap = (gap: DiffGap | undefined) => {
+    if (!gap) return;
+    const { id, start, end, offset, position } = gap;
     if (!lines) {
       items.push({ kind: "gap", key: `gap-${id}`, id, count: end - start + 1, position, expandable: false });
       return;
@@ -512,7 +592,7 @@ const displayItems = computed<DisplayDiffItem[]>(() => {
     const exp = gapExpansions.value[id] ?? { fromTop: 0, fromBottom: 0 };
     const topEnd = Math.min(end, start + exp.fromTop - 1);
     if (exp.fromTop > 0) {
-      pushContextSlice(items, lines, start, topEnd, `exp-${id}-top`);
+      pushContextSlice(items, lines, start, topEnd, offset, `exp-${id}-top`);
     }
     const remStart = start + exp.fromTop;
     const remEnd = end - exp.fromBottom;
@@ -529,41 +609,97 @@ const displayItems = computed<DisplayDiffItem[]>(() => {
     if (exp.fromBottom > 0) {
       const botStart = Math.max(remStart, remEnd + 1);
       if (botStart <= end) {
-        pushContextSlice(items, lines, botStart, end, `exp-${id}-bot`);
+        pushContextSlice(items, lines, botStart, end, offset, `exp-${id}-bot`);
       }
     }
   };
 
-  let prevNewEnd = 0;
-  for (let hIdx = 0; hIdx < hunks.length; hIdx++) {
-    const hunk = hunks[hIdx]!;
-    const hunkFirstNew = hunk.newCount > 0 ? hunk.newStart : (hunk.newStart > 0 ? hunk.newStart + 1 : 0);
-    if (hIdx === 0) {
-      if (hunkFirstNew > 1) {
-        pushGap("top", 1, hunkFirstNew - 1, "top");
-      }
-    } else if (hunkFirstNew > prevNewEnd + 1) {
-      pushGap(`between-${hIdx}`, prevNewEnd + 1, hunkFirstNew - 1, "between");
-    }
-
-    for (let rIdx = 0; rIdx < hunk.rows.length; rIdx++) {
-      items.push({
-        kind: "code",
-        key: `h${hIdx}-r${rIdx}`,
-        row: hunk.rows[rIdx]!,
-      });
-    }
-
-    const hunkLastNew = hunk.newCount > 0 ? hunk.newStart + hunk.newCount - 1 : hunk.newStart;
-    if (hunkLastNew > prevNewEnd) prevNewEnd = hunkLastNew;
-  }
-
-  if (lines && !diffPayload.value?.truncated && prevNewEnd > 0 && prevNewEnd < lines.length) {
-    pushGap("bottom", prevNewEnd + 1, lines.length, "bottom");
-  }
-
+  parsedHunks.value.forEach((hunk, hIdx) => {
+    pushGap(diffGaps.value.get(hIdx ? `between-${hIdx}` : "top"));
+    hunk.rows.forEach((row, rIdx) => items.push({ kind: "code", key: `h${hIdx}-r${rIdx}`, row }));
+  });
+  pushGap(diffGaps.value.get("bottom"));
   return items;
 });
+
+// 选中的代码按整行引用：首行是路径与行号，含增删时保留 +/- 标记。
+function describeSelection(range: Range) {
+  const entry = selectedEntry.value;
+  const box = diffScrollRef.value;
+  if (!entry || !box) return;
+  const rows = displayItems.value.flatMap((item, index) => {
+    const text = box.children[index]?.querySelector(".lineText");
+    if (item.kind !== "code" || !text || !range.intersectsNode(text)) return [];
+    // 选到下一行开头时那一行没有选中内容，不算在内。
+    const clipped = document.createRange();
+    clipped.selectNodeContents(text);
+    if (range.compareBoundaryPoints(Range.START_TO_START, clipped) > 0) clipped.setStart(range.startContainer, range.startOffset);
+    if (range.compareBoundaryPoints(Range.END_TO_END, clipped) < 0) clipped.setEnd(range.endContainer, range.endOffset);
+    return clipped.toString() ? [item.row] : [];
+  });
+  if (!rows.length) return;
+  const kept = rows.filter(row => row.kind !== "del");
+  const numbers = (kept.length ? kept.map(row => row.newLine) : rows.map(row => row.oldLine)).filter(line => line !== undefined);
+  const lines = numbers.length > 1 ? `${numbers[0]}-${numbers.at(-1)}` : `${numbers[0]}`;
+  const path = kept.length ? entry.path : entry.oldPath ?? entry.path;
+  const marked = rows.some(row => row.kind !== "context");
+  const code = rows.map(row => (marked ? { add: "+", del: "-", context: " " }[row.kind] : "") + rowText(row));
+  return {
+    text: [`${path}:${lines}${kept.length ? "" : "（已删除，旧文件行号）"}`, ...code].join("\n"),
+    source: `引用自变更 ${splitFilePath(path).name}:${lines}`,
+  };
+}
+
+const rowText = (row: DiffCodeRow) => row.segments.map(seg => seg.text).join("");
+
+// 当前可见的第一行未改动或删除的代码。它们的旧文件行号在改动继续时不变，用来对回阅读位置。
+function readingAnchor() {
+  const box = diffScrollRef.value;
+  if (!box?.scrollTop) return;
+  const boxTop = box.getBoundingClientRect().top;
+  for (const [index, item] of displayItems.value.entries()) {
+    if (item.kind !== "code" || item.row.oldLine === undefined) continue;
+    const top = (box.children[index]?.getBoundingClientRect().top ?? 0) - boxTop;
+    if (top >= 0) return { line: item.row.oldLine, text: rowText(item.row), top };
+  }
+}
+
+async function restoreReading(anchor: ReturnType<typeof readingAnchor>) {
+  if (!anchor) return;
+  await nextTick();
+  const box = diffScrollRef.value;
+  const index = displayItems.value.findIndex(item => item.kind === "code" && item.row.oldLine === anchor.line && rowText(item.row) === anchor.text);
+  const row = index < 0 ? undefined : box?.children[index];
+  if (box && row) box.scrollTop += row.getBoundingClientRect().top - box.getBoundingClientRect().top - anchor.top;
+}
+
+// 同一文件重读后有变化：已展开且仍未改动的行按旧文件行号与内容对到新的空隙里。
+function replaceDiff(data: GitDiffPayload, lines: string[] | null) {
+  const anchor = readingAnchor();
+  const shown = new Map<number, string>();
+  for (const gap of diffGaps.value.values()) {
+    const exp = gapExpansions.value[gap.id];
+    if (!exp || !sourceLines.value) continue;
+    for (let line = gap.start; line <= gap.end; line++) {
+      if (line < gap.start + exp.fromTop || line > gap.end - exp.fromBottom) shown.set(line + gap.offset, sourceLines.value[line - 1] ?? "");
+    }
+  }
+  diffPayload.value = data;
+  sourceLines.value = lines;
+  const next: Record<string, GapExpansion> = {};
+  if (shown.size && lines) {
+    for (const { id, start, end, offset } of diffGaps.value.values()) {
+      const kept = (line: number) => shown.has(line + offset) && shown.get(line + offset) === lines[line - 1];
+      let fromTop = 0;
+      while (start + fromTop <= end && kept(start + fromTop)) fromTop++;
+      let fromBottom = 0;
+      while (end - fromBottom >= start + fromTop && kept(end - fromBottom)) fromBottom++;
+      if (fromTop || fromBottom) next[id] = { fromTop, fromBottom };
+    }
+  }
+  gapExpansions.value = next;
+  void restoreReading(anchor);
+}
 
 const branchTooltip = computed(() => {
   if (!status.value?.isRepo) return "";
@@ -614,7 +750,10 @@ async function loadSourceLines(dir: string, path: string, signal: AbortSignal): 
 async function loadDiffFor(path: string | null) {
   diffAbort?.abort();
   diffError.value = "";
-  gapExpansions.value = {};
+  // 正在看的文件重读时不显示加载占位，内容没变就不动，变了保留阅读位置与仍有效的展开。
+  const shown = diffPayload.value;
+  const quiet = Boolean(shown && shown.path === path && shown.scope === scope.value);
+  if (!quiet) gapExpansions.value = {};
   if (!path || !props.directory) {
     diffPayload.value = null;
     sourceLines.value = null;
@@ -643,15 +782,20 @@ async function loadDiffFor(path: string | null) {
   const controller = new AbortController();
   diffAbort = controller;
   const seq = ++diffSeq;
-  loadingDiff.value = true;
+  loadingDiff.value = !quiet;
   try {
     const [data, fileLines] = await Promise.all([
       fetchGitDiff(dir, path, currentScope, controller.signal, oldPath),
       loadSourceLines(dir, path, controller.signal),
     ]);
     if (seq !== diffSeq || dir !== props.directory || path !== selectedPath.value) return;
-    diffPayload.value = data;
-    sourceLines.value = data.binary ? null : fileLines;
+    const lines = data.binary ? null : fileLines;
+    if (!quiet) {
+      diffPayload.value = data;
+      sourceLines.value = lines;
+    } else if (JSON.stringify(data) !== JSON.stringify(diffPayload.value) || lines?.join("\n") !== sourceLines.value?.join("\n")) {
+      replaceDiff(data, lines);
+    }
   } catch (error) {
     if (isAbortError(error) || seq !== diffSeq || dir !== props.directory) return;
     diffError.value = error instanceof Error ? error.message : "读取 Diff 失败";
@@ -729,6 +873,72 @@ function onBranchSwitched(branch: string) {
   void loadStatus(true);
 }
 
+const acting = ref(false);
+const committing = ref(false);
+const commitError = ref("");
+const commitDrafts = reactive(new Map<string, string>());
+const commitMessage = computed({
+  get: () => commitDrafts.get(props.directory) ?? "",
+  set: value => void commitDrafts.set(props.directory, value),
+});
+const stagedCount = computed(() => status.value?.entries.filter(entry => entry.staged).length ?? 0);
+
+function discardPrompt(entry: GitStatusEntry) {
+  const name = entry.path;
+  if (entry.untracked) return { title: "删除新文件", confirm: "删除", text: `「${name}」是还没加入 Git 的新文件，放弃它就是删除这个文件。会尽量移到系统回收站；没有可用的回收站时直接删除，无法恢复。` };
+  const base = entry.staged ? "已暂存的内容" : "上次提交的内容";
+  if (entry.worktreeStatus === "D") return { title: "放弃修改", confirm: "恢复文件", text: `「${name}」已从磁盘删除，放弃这处修改会按${base}恢复它。` };
+  return { title: "放弃修改", confirm: "放弃修改", text: `「${name}」会恢复成${base}，未暂存的修改将丢失，无法恢复。` };
+}
+
+async function actOnEntry(action: GitFileAction, entry: GitStatusEntry) {
+  const dir = props.directory;
+  if (!dir || acting.value) return;
+  acting.value = true;
+  try {
+    if (action === "discard") {
+      if (props.beforeDiscard && !props.beforeDiscard()) return;
+      const prompt = discardPrompt(entry);
+      const confirmed = await confirmDialog
+        .confirm(prompt.text, prompt.title, { type: "warning", confirmButtonText: prompt.confirm, cancelButtonText: "取消" })
+        .catch(() => null);
+      // 确认期间可能有新回合开始或切了工程。
+      if (!confirmed || dir !== props.directory || (props.beforeDiscard && !props.beforeDiscard())) return;
+    }
+    const result = await runGitFileAction(dir, action, entry, leaseClientId?.());
+    if (action === "discard") toast.success(entry.untracked ? (result.trashed ? "已删除，通常可在回收站找回" : "已删除") : "已放弃修改");
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : "处理 Git 改动失败");
+  } finally {
+    acting.value = false;
+  }
+  if (dir !== props.directory) return;
+  if (action === "discard") emit("filesChanged");
+  void loadStatus(true);
+}
+
+async function commitStaged() {
+  const dir = props.directory;
+  const message = commitMessage.value.trim();
+  if (!dir || !message || acting.value) return;
+  acting.value = true;
+  committing.value = true;
+  commitError.value = "";
+  try {
+    const { commit } = await commitGitStaged(dir, message, status.value?.stagedRevision ?? "", leaseClientId?.());
+    commitDrafts.delete(dir);
+    toast.success(commit ? `已提交 ${commit}` : "已提交");
+  } catch (error) {
+    if (dir === props.directory) commitError.value = error instanceof Error ? error.message : "提交失败";
+  } finally {
+    acting.value = false;
+    committing.value = false;
+  }
+  if (dir !== props.directory) return;
+  emit("filesChanged");
+  void loadStatus(true);
+}
+
 function setScope(nextScope: GitDiffScope) {
   if (scope.value === nextScope) return;
   scope.value = nextScope;
@@ -766,6 +976,7 @@ watch(
     loadingDiff.value = false;
     statusError.value = "";
     diffError.value = "";
+    commitError.value = "";
     filePickerOpen.value = false;
     selectedPath.value = null;
     diffPayload.value = null;
@@ -905,6 +1116,39 @@ defineExpose({
           box-shadow: none;
         }
       }
+    }
+  }
+
+  .commitArea {
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+    gap: var(--uiSpace6);
+    padding: var(--uiSpace8) var(--uiSpace10) var(--uiSpace10);
+
+    .commitError {
+      max-height: 140px;
+      margin: 0;
+      padding: var(--uiSpace8) var(--uiSpace10);
+      overflow: auto;
+      border-radius: var(--uiRadiusSm);
+      background: var(--uiDangerTint);
+      color: var(--uiDangerText);
+      font-family: var(--uiFontMono);
+      font-size: var(--uiFontCaption);
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+
+    .commitRow {
+      display: flex;
+      align-items: center;
+      gap: var(--uiSpace6);
+    }
+
+    .commitInput {
+      flex: 1;
+      min-width: 0;
     }
   }
 

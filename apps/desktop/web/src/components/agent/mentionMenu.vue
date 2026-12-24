@@ -1,6 +1,6 @@
 <template>
   <div v-click-outside:[clickOutsideExclude]="closeMenu" class="mentionMenu" @keydown.capture="handleKeydown">
-    <actionButton v-if="!hideTrigger" class="mentionButton" iconOnly compactTouch :disabled="disabled" :aria-expanded="visible" :aria-controls="listId" aria-label="提及节点输出" title="提及节点输出" @mousedown.prevent @click="visible ? closeMenu() : openMenu()"><icon-at :size="16" aria-hidden="true" /></actionButton>
+    <actionButton class="mentionButton" iconOnly compactTouch :disabled="disabled" :aria-expanded="visible" :aria-controls="listId" aria-label="提及节点输出" title="提及节点输出" @mousedown.prevent @click="visible ? closeMenu() : openMenu()"><icon-at :size="16" aria-hidden="true" /></actionButton>
     <teleport to="body">
       <div v-if="visible" ref="popupElement" class="mentionMenu mentionOverlay" :style="popupStyle" @keydown.capture="handleKeydown">
         <div class="mentionPopup" :style="{ maxHeight: `${popupHeight}px` }">
@@ -50,7 +50,7 @@ import { useMentionSources, type MentionNode, type MentionOutput } from "./menti
 import actionButton from "@/components/ui/actionButton.vue";
 import mentionThumbnail from "./mentionThumbnail.vue";
 
-const props = defineProps<{ directory?: string; active: boolean; disabled: boolean; query?: string; editor?: HTMLElement; currentCanvasId?: string; hideTrigger?: boolean }>();
+const props = defineProps<{ directory?: string; active: boolean; disabled: boolean; query?: string; editor?: HTMLElement; currentCanvasId?: string }>();
 const emit = defineEmits<{ select: [mentions: AgentMention[]]; dismiss: []; open: [] }>();
 const sources = useMentionSources(() => props.directory);
 const listId = useId();
@@ -350,7 +350,7 @@ onBeforeUnmount(() => {
   requestController?.abort();
   selectionController?.abort();
 });
-defineExpose({ handleKeydown, openMenu, closeMenu });
+defineExpose({ handleKeydown, closeMenu });
 </script>
 
 <style lang="scss" scoped>

@@ -54,6 +54,7 @@
               :pinnedSessions="pinnedSessions"
               :sessionsByDirectory="displaySessionsByDirectory"
               :loadingDirectories="loadingDirectories"
+              :failedDirectories="failedDirectories"
               :hasMoreDirectories="hasMoreSessionsByDirectory"
               :loadingMoreDirectories="loadingMoreSessionsByDirectory"
               :canRemoveProject="Boolean(workspaceStore.removeProject)"
@@ -83,6 +84,7 @@
               @newChat="onNewChat"
               @newChatInProject="onNewChatInProject"
               @refreshSessions="onRefreshSessions"
+              @reloadProjectSessions="loadProjectSessions"
               @selectSession="onSelectSession"
               @selectProjectSession="onSelectProjectSession"
               @expandProjectMore="onExpandProjectMore"
@@ -129,6 +131,7 @@
                 :pinnedSessions="pinnedSessions"
                 :sessionsByDirectory="displaySessionsByDirectory"
                 :loadingDirectories="loadingDirectories"
+                :failedDirectories="failedDirectories"
                 :hasMoreDirectories="hasMoreSessionsByDirectory"
                 :loadingMoreDirectories="loadingMoreSessionsByDirectory"
                 :canRemoveProject="Boolean(workspaceStore.removeProject)"
@@ -159,6 +162,7 @@
                 @newChat="onNewChatFromDrawer"
                 @newChatInProject="onNewChatInProjectFromDrawer"
                 @refreshSessions="onRefreshSessions"
+                @reloadProjectSessions="loadProjectSessions"
                 @selectSession="onSelectSessionFromDrawer"
                 @selectProjectSession="onSelectProjectSessionFromDrawer"
                 @expandProjectMore="onExpandProjectMore"
@@ -602,13 +606,15 @@
                 :closable="effectiveNarrow"
                 :panelOpen="rightSidebarOpen"
                 :beforeCheckout="beforeBranchCheckout"
+                :beforeDiscard="beforeGitDiscard"
                 :windowDrag="!effectiveNarrow"
                 @closeBrowserTab="closeBrowserTab"
                 @collapse="collapseRight"
                 @toggleSwap="toggleCenterRightSwap"
                 @toggleMaximize="toggleInspectorMaximize"
                 @toggleChatDrawer="maximizedChatOpen = !maximizedChatOpen"
-                @gitSummary="onGitSummary" />
+                @gitSummary="onGitSummary"
+                @quote="onInspectorQuote" />
             </Teleport>
           </div>
         </div>
@@ -832,6 +838,7 @@ import type { AgentSubAgent } from "@coda/contracts/agent/types";
 import type { AcpVendor, HarnessKernelId } from "@coda/contracts/harnessAcp";
 import type { AppShortcutId } from "@coda/contracts/appShortcuts";
 import sessionStart from "./sessionStart.vue";
+import fileMentionMenu from "./fileMentionMenu.vue";
 import acpConversation from "./acp/acpConversation.vue";
 import {
   acpVendorLabels,
@@ -858,6 +865,7 @@ import { openTerminalChatKey } from "./remote/remoteSession";
 import archiveDialog from "./remote/sync/archiveDialog.vue";
 import approvalStack from "./remote/toolkit/approvalStack.vue";
 import { normalizePath, samePath } from "./remote/sync/syncFormat";
+import { forgetNewAcpDrafts } from "./acp/acpDrafts";
 import { useProjectNavigation, waitForHistory, type ProjectAction, type NavigationResult } from "./useProjectNavigation";
 import { useWorktreeGroups } from "./remote/sync/worktreeGroups";
 import { useLinkStore } from "./remote/link/linkStore";
@@ -1024,6 +1032,8 @@ const codexActive = computed(() => activeKernel.value === "acp:codex" || activeK
 const remoteAdapter = computed(() => activeKernel.value === "tui:codex" ? "codex" : activeKernel.value === "tui:agy" ? "agy" : "claudeCode");
 const preferredAgyKernel = ref<"acp:agy" | "tui:agy" | null>(null);
 const acpViewRef = ref<{
+  hasDraft?: () => boolean;
+  draftRevision?: symbol;
   focusInput?: () => void;
   fillPrompt?: (prompt: string, options?: { append?: boolean }) => boolean;
   addQuote?: (quote: HarnessQuoteItem) => boolean;
@@ -1068,6 +1078,14 @@ async function onQuoteReply(quote: HarnessQuoteItem, done?: (accepted: boolean) 
   } finally {
     done?.(accepted);
   }
+}
+
+// 「变更」页引用代码：对话此刻被右栏盖住时提示一句，否则输入框里直接可见。
+function onInspectorQuote(quote: HarnessQuoteItem, done?: (accepted: boolean) => void) {
+  return onQuoteReply(quote, accepted => {
+    if (accepted && (effectiveNarrow.value || centerDockHidden.value)) toast.success("已加到对话输入框");
+    done?.(accepted);
+  });
 }
 const codaLogo = "/logoMark.svg";
 const kernelSwitchRef = ref<HTMLElement>();
@@ -1311,7 +1329,7 @@ const projection = useSessionProjection({
   viewed: computed(() => pageVisible.value && !centerDockHidden.value),
 });
 const {
-  agentState, onAgentStateChange, loadingDirectories, loadProjectSessions, refreshAllProjectSessions,
+  agentState, onAgentStateChange, loadingDirectories, failedDirectories, loadProjectSessions, refreshAllProjectSessions,
   displaySessionsByDirectory, displayHistory, displaySessionFile, displaySessionName, displayRunningFiles, isAnySessionRunning,
   isCurrentSessionDraft, hasListedUnread, sessionRunning, sessionUnread, parseAcpTarget, activeAcpStore,
 } = projection;
@@ -1610,6 +1628,14 @@ async function beforeBranchCheckout(): Promise<boolean> {
   return true;
 }
 
+// 与切换分支同一条规则：同仓库还有回合或后台任务在跑时不放弃修改。
+function beforeGitDiscard(): boolean {
+  const kernels = findRunningCheckoutKernels(displayDirectory.value);
+  if (!kernels.length) return true;
+  toast.warning(`当前工程或同仓库目录下仍有对话或后台任务正在执行（${kernels.join("、")}），请等待结束后再放弃修改`);
+  return false;
+}
+
 function onBranchSwitched(branch: string) {
   gitSummary.branch = branch;
   rightInspectorRef.value?.refreshAfterTurn();
@@ -1652,6 +1678,7 @@ provide(agentScopeKey, {
   kind: "project",
   surface: "harness",
   sessionStart,
+  fileMentionMenu,
   slashActions: () => sessionSlashActions.value,
   directory: () => currentDirectory.value || undefined,
   beginHistoryRead: projection.beginAgentHistoryRead,
@@ -2122,10 +2149,13 @@ async function runProjectAction(action: ProjectAction, signal: AbortSignal): Pro
 
 // 更新先征求同意，其他窗口确认期间的输入变化会撤销本轮同意。日常离开不复用更新的确认。
 const updateApproval = ref<string>();
+// 合成字符串再比较，会话列表刷新等无关变化不撤销同意。
+const acpUnfinished = computed(() => allAcpStores.map(store => Object.values(store.unfinished.value).join()).join("|"));
 watch(
   () => updateApproval.value && [
     rightInspectorRef.value?.dirtyRevision(), ccViewRef.value?.draftRevision,
     ccStore.unsent, ccStore.drafts, ccStore.sendingKeys, agentView.value?.isBusy(),
+    acpUnfinished.value, acpViewRef.value?.draftRevision,
   ],
   (current, previous) => {
     if (current && previous) updateApproval.value = undefined;
@@ -2138,7 +2168,7 @@ async function leaveGuard(update?: { id: string; commit: boolean }, signal?: Abo
   } else {
     updateApproval.value = undefined;
     if (update) updateApproval.value = update.id;
-    if (!(await confirmLeave()) || signal?.aborted) {
+    if (!(await confirmLeave(Boolean(update))) || signal?.aborted) {
       updateApproval.value = undefined;
       return false;
     }
@@ -2152,22 +2182,33 @@ async function leaveGuard(update?: { id: string; commit: boolean }, signal?: Abo
 
 let pendingLeaveConfirm: Promise<boolean> | null = null;
 // 当前输入在组件内，切走的草稿、待取回消息与发送中的请求由本页共用的终端 store 保管。
-async function confirmLeave(): Promise<boolean> {
+// 外部内核由后端运行：更新重启会中断它们，只离开页面时在后台继续。
+async function confirmLeave(updating: boolean): Promise<boolean> {
   if (pendingLeaveConfirm) return pendingLeaveConfirm;
   const dirty = Boolean(rightInspectorRef.value?.isDirty());
   const busy = Boolean(agentView.value?.isBusy());
   const drafts = ccStore.unsent.size || ccStore.drafts.size || ccStore.sendingKeys.size || ccViewRef.value?.hasDraft();
-  if (!dirty && !busy && !drafts) return true;
+  const kernelsWith = (match: (store: AcpSessionStore) => unknown) =>
+    allAcpStores.filter(match).map(store => acpVendorLabels[store.vendor]).join("、");
+  const acpRunning = kernelsWith(store => store.unfinished.value.running || store.unfinished.value.background);
+  const acpQueued = kernelsWith(store => store.unfinished.value.queued);
+  const acpDrafts = kernelsWith(store => store.unfinished.value.drafts || (store === activeAcpStore.value && acpViewRef.value?.hasDraft?.()));
+  if (!dirty && !busy && !drafts && !acpRunning && !acpQueued && !acpDrafts) return true;
   const message = [
     dirty && "右侧文件编辑器中未保存的修改将丢失。",
     drafts && "远程终端中未发送、待取回或正在发送的草稿不会保留。",
+    acpDrafts && `${acpDrafts} 输入框中未发送的草稿不会保留。`,
+    acpQueued && `${acpQueued} 排队中的消息不会发出。`,
     busy && "正在进行的对话或会话目标将暂停。",
+    acpRunning && `${acpRunning} 仍有回合或后台任务在运行，${updating ? "将被中断" : "离开后会在后台继续"}。`,
     "确定离开 Harness 吗？",
   ].filter(Boolean).join("");
   pendingLeaveConfirm = confirmDialog
     .confirm(message, "离开页面", {
       type: "warning",
-      confirmButtonText: dirty || drafts ? "放弃未保存内容并离开" : "暂停并离开",
+      confirmButtonText: dirty || drafts || acpDrafts || acpQueued
+        ? "放弃未保存内容并离开"
+        : busy ? "暂停并离开" : updating ? "中断并离开" : "离开",
       cancelButtonText: "留在当前页",
     })
     .then(() => true, () => false)
@@ -2197,6 +2238,8 @@ function onSelectProjectFromDrawer(value: string) {
 function removeProjectRecord(directory: string) {
   workspaceStore.removeProject?.(directory);
   forgetSessions(directory);
+  // 输入框切走时才存下草稿，等它存完再清。
+  void nextTick(() => forgetNewAcpDrafts(directory));
   clearActiveRecent(directory);
   if (pinnedProjects.value.includes(directory)) {
     pinnedProjects.value = pinnedProjects.value.filter(item => item !== directory);

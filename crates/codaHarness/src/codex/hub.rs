@@ -12,12 +12,12 @@ use super::host::{CodexCodaCatalog, CodexModelHost};
 use super::mapper::{
     CodexApprovalKind, CodexQuestionMeta, CodexSkill, NativeModelEntry, assistantText,
     buildApprovalReply, buildConfigOptions, buildMcpServersConfig, buildRouterStatus,
-    buildUserInputReply, codexAuthMethods, codexFeatures, collaborationOption, decodeModelValue,
+    buildUserInputReply, capToolOutput, codexAuthMethods, codexFeatures, collaborationOption, decodeModelValue,
     defaultEffortForModel, defaultPreset, effortChoicesForModel, fullAccessPreset, isCodaRoute,
     isValidPreset, mapItemToToolCall, normalizeEffortForCodex, parseAccountInfo,
     parseApprovalRequest, parseModelList, parsePlanUpdate, parseRateLimitsQuota, parseSkills,
     parseTokenUsage, parseUserInputRequest, pickDefaultModel, pickDefaultModelForLane,
-    presetToCodexPolicy, replayTurns, skillInputs, unixSecToRfc3339,
+    presetToCodexPolicy, replayTurns, skillInputs, unixSecToRfc3339, utf16Len,
 };
 use crate::acp::{
     AcpError, InjectOptions, McpInjector,
@@ -804,6 +804,12 @@ impl CodexHub {
             return self.buildStatus(self.hasAnyAlive());
         }
         let (_, native) = tokio::join!(self.refreshCodaCatalog(""), self.refreshNative(None));
+        // 启动或握手没成功时把原因写进状态，界面据此提示（探测成功会先清掉旧错误）。
+        if let Err(err) = &native {
+            let mut meta = self.meta.lock();
+            meta.lastError = Some(err.message.clone());
+            meta.lastErrorCode = err.code.map(str::to_owned);
+        }
         let status = self.buildStatus(self.hasAnyAlive());
         if native.is_ok() {
             self.broadcast(AcpStreamEvent::Status { status: status.clone() });
@@ -2743,8 +2749,17 @@ impl CodexHub {
                         .get_mut(&sessionId)
                         .and_then(|s| appendToolOutput(&mut s.messages, itemId, delta))
                 };
-                if let Some(tool) = updated {
-                    self.broadcast(AcpStreamEvent::TurnTool { sessionId, tool });
+                match updated {
+                    Some((_, Some(tool))) => {
+                        self.broadcast(AcpStreamEvent::TurnTool { sessionId, tool });
+                    }
+                    Some((offset, None)) => self.broadcast(AcpStreamEvent::TurnToolOutput {
+                        sessionId,
+                        toolCallId: itemId.to_owned(),
+                        offset,
+                        delta: delta.to_owned(),
+                    }),
+                    None => {}
                 }
             }
             "turn/plan/updated" => {
@@ -3197,6 +3212,7 @@ fn upsertToolCall(messages: &mut Vec<AcpMessage>, incoming: AcpToolCall) -> AcpT
                 }
                 if incoming.output.as_deref().is_some_and(|s| !s.is_empty()) {
                     tool.output = incoming.output;
+                    tool.outputLength = incoming.outputLength;
                 }
                 if !incoming.diffs.is_empty() {
                     tool.diffs = incoming.diffs;
@@ -3222,19 +3238,22 @@ fn upsertToolCall(messages: &mut Vec<AcpMessage>, incoming: AcpToolCall) -> AcpT
     incoming
 }
 
+/// 追加一段输出，返回追加前的总长；这次整理过（省略了中间部分）时另带整理后的完整工具，前端据此整体替换。
 fn appendToolOutput(
     messages: &mut [AcpMessage],
     toolCallId: &str,
     delta: &str,
-) -> Option<AcpToolCall> {
+) -> Option<(u64, Option<AcpToolCall>)> {
     for msg in messages.iter_mut().rev() {
         for part in msg.parts.iter_mut().rev() {
             if let AcpMessagePart::Tool { tool } = part
                 && tool.toolCallId == toolCallId
             {
-                let buf = tool.output.get_or_insert_with(String::new);
+                let buf = tool.output.get_or_insert_default();
+                let offset = tool.outputLength.unwrap_or_else(|| utf16Len(buf));
                 buf.push_str(delta);
-                return Some((**tool).clone());
+                tool.outputLength = Some(offset + utf16Len(delta));
+                return Some((offset, capToolOutput(tool).then(|| (**tool).clone())));
             }
         }
     }

@@ -95,6 +95,7 @@ export const reservedAppShortcuts: readonly { binding: string; label: string }[]
     { binding: "Ctrl+KeyA", label: "全选" },
     { binding: "Ctrl+Shift+KeyC", label: "终端复制" },
     { binding: "Ctrl+Shift+KeyV", label: "终端粘贴" },
+    { binding: "Ctrl+Shift+KeyF", label: "终端查找" },
   ];
 
 const modifierNames = ["Ctrl", "Alt", "Shift", "Meta"];

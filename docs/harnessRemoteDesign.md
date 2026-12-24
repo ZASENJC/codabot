@@ -267,7 +267,11 @@ flowchart TB
 
 **会话通道配额**：OpenSSH 服务端默认 `MaxSessions 10`，每条连接的终端、`exec`、流式通道与 SFTP 会话共享服务端配额（端口转发不计）。**客户端不对终端数设硬上限**，以服务器 `sshd_config` 的实际 `MaxSessions` 为准；后台通道各自保留并发上限（辅助通道 2 个、改动监听与批量传输各 2 条、会话跟读流 4 条、短命令 4 条）。打开 PTY 终端与执行短命令在远端通道临时紧张时均会短暂退避重试，避免后台短命令或刚关闭的通道造成误拒；若重试后仍被服务端拒绝，仅记录观测到的会话上限供后台并发退让（重连或后续成功突破该数量后自动清除，绝不据此锁死或拦截新建终端），并以明确文案返回 `SESSION_LIMIT`，前端右栏与中栏发起远程终端失败时统一经顶部 `toast.warning` 警告提醒展示，说明服务器 SSH 会话通道已满且与文件、后台任务共用配额，建议关闭闲置终端或在服务器 `sshd_config` 调大 `MaxSessions` 后重连。
 
-**服务端发起通道一律拒绝**：客户端 `Handler` 对服务端发起的 `forwarded-tcpip`、`x11`、`auth-agent@openssh.com` 及未知类型通道全部**显式覆写为拒绝**（不依赖默认实现），H1a-1 验收实测。**`ProxyJump`**（H1a-2 单跳，H3 扩展为多跳）经跳板连接的 `direct-tcpip` 通道承载下一段 SSH；每台主机以 `jumpHostId` 指向直接前驱，沿它上溯得到跳板链，最多 4 跳（共 5 段连接），成环、缺失或超限以 `JUMP_HOST_INVALID` 拒绝；每一跳的主机公钥都按直连同等规则校验。用户连接目标时自动连上整条链，不必先单独连接跳板：最远的未连接跳板先连，某一跳要确认指纹或 keyboard-interactive 作答时，连接结果带回该跳的 `hostId`，前端就地弹出（注明是途经的跳板主机），确认或作答后自动接着连目标，直到目标连上；途经的某一跳指纹变化同样以 `409 HOST_KEY_CHANGED` 硬阻断，失败信封的 `data.hostId` 指向该跳，确认框可就地忘记该跳的旧指纹后重新连接目标（届时重新核对该跳的新指纹）；自动重连不打扰用户，只自动连接指纹已确认且无需交互的跳板，否则停下并点名该跳，等用户重新连接。重连时任一上游跳板在重连则等待、被用户断开则停止。`~/.ssh/config` 的 `ProxyJump a,b` 映射为目标→b→a，每一跳可写成 `Host` 别名或 `[ssh://][user@]host[:port]`（IPv6 写成 `[addr]`）；不是别名的跳板以原文为别名，按 OpenSSH 规则套用配置（通配块、全局指令），写明的用户名与端口优先，导入目标时一并建档。
+**服务端发起通道一律拒绝**：客户端 `Handler` 对服务端发起的 `forwarded-tcpip`、`x11`、`auth-agent@openssh.com` 及未知类型通道全部**显式覆写为拒绝**（不依赖默认实现），H1a-1 验收实测。**`ProxyJump`**（H1a-2 单跳，H3 扩展为多跳）经跳板连接的 `direct-tcpip` 通道承载下一段 SSH；每台主机以 `jumpHostId` 指向直接前驱，沿它上溯得到跳板链，最多 4 跳（共 5 段连接），成环、缺失或超限以 `JUMP_HOST_INVALID` 拒绝；每一跳的主机公钥都按直连同等规则校验。用户连接目标时自动连上整条链，不必先单独连接跳板：最远的未连接跳板先连，某一跳要确认指纹或 keyboard-interactive 作答时，连接结果带回该跳的 `hostId`，前端就地弹出（注明是途经的跳板主机），确认或作答后自动接着连目标，直到目标连上；途经的某一跳指纹变化同样以 `409 HOST_KEY_CHANGED` 硬阻断，失败信封的 `data.hostId` 指向该跳，确认框可就地忘记该跳的旧指纹后重新连接目标（届时重新核对该跳的新指纹）；自动重连不打扰用户，只自动连接指纹已确认且无需交互的跳板，否则停下并点名该跳，等用户重新连接。重连时任一上游跳板在重连则等待、被用户断开则停止。
+
+**自动重连**：断线后按 1 秒起、最长 60 秒的退避反复重试，网络类失败（连不上、握手中断、钥匙串暂时不可用）一直重试；认证失败（含途经跳板）、指纹变更、需要确认或作答时停下并说明原因，用户断开则彻底停止。窗口重新可见或系统网络恢复时前端发 `verify`：已连接的先探活，失效转入重连；正在重连的只唤醒退避等待、立即再试一次，不另起拨号，也不会让重连停掉。用户在重连途中手动连接（界面「立即重试」）会接手这次拨号，可当场确认指纹或作答，因网络原因失败时回到自动重连。连接一旦发起就独立走完：发起方中途离开（请求断开、Agent 回合被停止、下游重连被打断）时照常落到已连接、重连或失败，不会停在「正在连接」。侧边栏此时显示「连接中断，正在重连…」、最近一次失败原因与「立即重试」「停止重连」。
+
+**跳板导入**：`~/.ssh/config` 的 `ProxyJump a,b` 映射为目标→b→a，每一跳可写成 `Host` 别名或 `[ssh://][user@]host[:port]`（IPv6 写成 `[addr]`）；不是别名的跳板以原文为别名，按 OpenSSH 规则套用配置（通配块、全局指令），写明的用户名与端口优先，导入目标时一并建档。
 
 ### 4.2 回环流式通道：单条多路复用事件流（`H-D11`）
 
@@ -321,9 +325,12 @@ flowchart TB
 
 ### 4.5 剪贴板、链接与鼠标（`H-D10`）
 
+- **键盘焦点**：只有用户主动点终端标签、新建或接入终端、在中栏点「去终端」时终端才取得焦点；自动重连、按工程换标签、右栏跟随中栏会话都会重新挂载终端，一律不抢焦点，正在别处输入的内容不会发往远端。点终端提醒或通知跳转过来同样算主动操作。新建、重连与展开右栏要等一会儿，期间用户已在别的输入框里打字，或又按了键、点了别处，就不再聚焦；终端还没显示出来时先留着，显示后再聚焦，最多等 3 秒。
 - **OSC 52 读**：永久禁用。
 - **OSC 52 写**：默认禁用（丢弃）。例外是用户在远程终端里的选中手势：远端程序开了鼠标上报，用户在该终端不带修饰键拖动或双击（Claude Code 全屏界面就在松开鼠标时自行经 OSC 52 复制），松开后 2 秒内的第一次写入才处理，一次手势只放行一次。内容按空白切段后能依次在当前屏幕上找到时直接写入本机剪贴板；找不到时列在终端下方提示条（显示字数与开头），由用户点「复制」才写入。主人可在主机设置开启「远端写入剪贴板时提示」，每次写入弹出提示并显示内容开头，由用户点击确认才写入。
 - **复制**：受管 tmux 为 `mouse off`，复制走 `xterm.js` 原生选择，由前端直接写剪贴板：macOS 为 ⌘C，其他系统为 Ctrl+Shift+C、Ctrl+Insert，有选中内容时 Ctrl+C 也复制并清掉选区（没有选中时照常作为中断发给远端）；复制键不进终端输入，接管期间也不触发收回。远端程序接管鼠标时，按住 Shift（macOS 为 Option）拖动仍由终端自己选中文字；Claude Code 全屏界面里不带修饰键拖动或双击是它自己的选择，松开鼠标时它经 OSC 52 复制，按上一条直接进入本机剪贴板，不必再按复制键（它在 tmux 里提示的「paste with prefix + ]」对受管 tmux 不适用）。前端写剪贴板优先用宿主的 `remote.writeClipboard`（桌面走原生剪贴板），远端写入到达时已不在按键、点击的当下，WebView 自己的剪贴板接口可能拒绝。
+- **粘贴**：macOS 为 ⌘V；其他系统为 Ctrl+V、Ctrl+Shift+V。文字按粘贴送入（程序开了 bracketed paste 时带粘贴标记），图片走 §5.7 的上传并插入远端路径；Windows / Linux 上剪贴板同时有文字与图片（如从表格复制）时按文字粘贴；没有可粘贴的内容时提示一句，不向远端发任何字节。粘贴的文字先去掉换行与制表以外的控制字符，夹带的 `ESC[201~` 不能提前结束粘贴。右键菜单随时可用（右键与 macOS 的 Control 加单击只开菜单，不上报给接管鼠标的远端程序，终端也不失焦；菜单开着时 Esc 只关菜单，按其他键先收起菜单再照常处理）：有选中文字时多出「发到 Harness 对话」「复制」，「粘贴」经宿主 `remote.readClipboard` 读文字（读不到图片，提示改用粘贴键）。接管期间粘贴与击键一样先收回控制权。Windows / Linux 上 Ctrl+V 因此不再作为 `0x16` 发给远端：需要按键本身时（vim 列选、readline 逐字输入）用右键菜单「发送 Ctrl+V」，vim 里也可用等效的 Ctrl+Q；macOS 上 Ctrl+V 照常发往远端。
+- **查找**：终端聚焦时 macOS 按 ⌘F、其他系统按 Ctrl+Shift+F（Ctrl+F 照常发给 shell 与 vim）打开右上角的查找条：输入即找、不分大小写，从最新的输出往回找，Enter 上一个、Shift+Enter 下一个，显示序号或「无结果」，Esc 关闭并把焦点还给终端。普通终端用官方 `@xterm/addon-search` 直接查本地回滚。tmux 终端的历史不在本地，打开时经 `GET /terminals/:id/history` 重新取一次，连同当前屏幕铺成一个只读终端盖在原终端上，同一个插件在里面查找，命中行前后的内容可照常滚动、选中与复制；它不接任何输入。两种终端都在原终端重新得到焦点时自动收起查找条：tmux 的历史盖着原终端，看不见的按键不能发往远端；普通终端有新输出时插件会重新选中命中处，不收起的话 Ctrl+C 一直是复制、发不出中断。限制：当前屏幕部分不带颜色，打开之后的新输出要重新打开才查得到，取不到历史时提示并只查当前屏幕；备用屏程序（vim、Claude Code 全屏界面等）自己滚走的内容不在终端历史里，查不到。
 - **滚轮**：远端程序开了鼠标上报（Claude Code 全屏界面、Codex 等），或停在备用屏且没开鼠标时，滚轮按滚过的距离折算行数、每行发一次滚轮上报或方向键：鼠标一格 3 行，触控板按行高跟手，单个事件最多一屏（`xterm.js` 6 原本每个事件只发一次，触控板还先乘 0.3，远端 CLI 里滑动明显发慢）。主屏本地回滚仍由 `xterm.js` 原生滚动。
 - **tmux 终端的滚轮**：附着后外层一直在 tmux 自己的备用屏里，程序没开鼠标时若照常转成方向键，shell 与经典界面的 Claude Code 会翻命令历史。所以前端改发受管 tmux 的私有键（上滚 `ESC[7766~`、下滚 `ESC[7767~`，每个一行，同样按距离折算），交给 tmux 按窗格判断：窗格里的程序在备用屏（less、vim、`man` 等）就给它发方向键；否则上滚进入回滚模式（`copy-mode -e`）翻看 tmux 自己的历史，下滚到底自动退出，在提示符处下滚什么也不做。回滚模式里右上角是 tmux 的 `[当前行/历史行数]`，选中与复制仍走 `xterm.js` 原生选择。回滚模式会吞掉按键：上滚过之后，或屏幕首行贴右端正是这个位置标记时，后端在下一次真人按键、粘贴或 Harness 写入前先补退出键 `ESC[7768~`（不在回滚模式时 tmux 什么也不做），Harness 发送前还会先退出并等重绘回实时画面；停在回滚模式期间跟踪任务不据屏幕判定适配器状态。
 - **网址与超链接**：输出里的 `http://` / `https://` 网址与程序输出的超链接（OSC 8）都按住 Ctrl（macOS 为 ⌘）点击才打开，悬停时提示；单击仍是聚焦与选择。网址经宿主 `openExternal` 在浏览器打开，指向远端本机的（`localhost`、`*.localhost`、`127.x`、`0.0.0.0`、`[::1]`）先按 §4.1 建立端口转发（已有同目标转发时复用），再打开本机转发地址并保留路径、查询与锚点。`file://` 与编辑器链接（如 Codex 按 `file_opener` 输出的 `vscode://file/<路径>:<行>:<列>`）一律当作远端路径，经 `files/stat` 核实后按下一条在应用内打开，不存在时提示，从不交给本机；其他协议忽略。受管 tmux 会剥掉 OSC 8（只留链接文字），`PtyHub` 的屏幕快照也不保留超链接，因此远程终端启动时统一带 `FORCE_HYPERLINK=0`：Claude Code 等用 `supports-hyperlinks` 判断的程序就把网址原样写出来，不再藏进链接文字里。
@@ -431,6 +438,7 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 - **上传**：经 SFTP 直传——拖入的文件从本机路径流式读取，粘贴的图片从内存上传，本机不生成临时副本。默认放到远端 `~/.cache/coda-harness/uploads/<terminalId>/<sha256 前 8 位>-<原文件名>`（文件名清洗后使用；目录 `0700`、文件 `0600`），单个文件上限 200 MiB、单终端配额 1 GiB（可调，超出按最久未用淘汰）；大文件上传按 §6.12 调优并发并受前台优先约束。上传目录在项目目录之外，不会被同步或提交。
 - **放进当前目录**：按住 Option / Alt 拖入时改为上传到终端当前所在目录（tmux 取 `#{pane_current_path}`），作为正式文件长期保留、不参与自动清理，重名时弹窗确认。
 - **插入**：以 bracketed paste 把远端绝对路径粘贴进输入框（含空格时加引号）；图片在 `claudeCode` 适配器下等待输入框出现编号更大的 `[Image #n]` 确认，在 `agy` 适配器下等待输入框上方出现更大的 `N media attached` 确认，未确认则保留文字路径并提示。
+- **排队与取消**：与文件栏共用传输闸门（§6.9），排队时提示条显示「等待中」。提示条上的「取消」取消整次上传：同一次粘贴或拖入的其余文件不再传，远端路径不插入，写了一半的临时文件删除，已传完的留在上传目录按下条清理（放进当前目录的保留）。
 - **自动清理**（仅上传目录，无需用户操作）：
   1. **已读入会话即删**：适配器能确认 CLI 已把内容读入会话时立即删除。`claudeCode` 的图片以「含该图片的消息出现在会话记录」为准（Magpie 以此为前提删除，实施时按 CLI 版本实测确认）；非图片文件由 CLI 按路径按需读取，无法确认，转入第 2 级。
   2. **会话结束即删**：终端「彻底结束」、普通终端退出或 tmux 会话结束时删除整个 `uploads/<terminalId>/`。tmux 模式由受管 server 的 `session-closed` 钩子在远端执行清扫，不依赖本机在线或 Coda 进程存活；普通终端以包装 shell 的 `EXIT` / `HUP` trap 删除，本机在通道关闭时再补发一次删除。
@@ -514,9 +522,9 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 
 **信任门**：同步过来的内容可能在本机被执行（`postinstall`、`build.rs`、`.cargo/config*` 中的 `rustc-wrapper` / `runner`、`Makefile`、`.vscode/tasks.json` 的 `folderOpen` 任务等），也可能被本地 Agent 当作项目指令读取。因此：
 
-- **可执行配置清单**：`package.json`、各语言锁文件（`bun.lock`、`package-lock.json`、`pnpm-lock.yaml`、`yarn.lock`、`Cargo.lock`）、`Cargo.toml`、`build.rs`、`.cargo/config*`、`rust-toolchain*`、`Makefile`、`CMakeLists.txt`、`.npmrc`、`.yarnrc*`、`bunfig.toml`、`.envrc`、`.tool-versions`、`pyproject.toml`、`setup.py`、`requirements*.txt`、`.pre-commit-config.yaml`、`.vscode/**`、`.idea/**`、`.devcontainer/**`（可在设置中扩展）。
+- **可执行配置清单**：`package.json`、各语言锁文件（`bun.lock`、`package-lock.json`、`pnpm-lock.yaml`、`yarn.lock`、`Cargo.lock`）、`Cargo.toml`、`build.rs`、`.cargo/config*`、`rust-toolchain*`、`Makefile`、`CMakeLists.txt`、`.npmrc`、`.yarnrc*`、`bunfig.toml`、`.envrc`、`.tool-versions`、`pyproject.toml`、`setup.py`、`requirements*.txt`、`.pre-commit-config.yaml`、Git 钩子目录与配置（`.husky/**`、`.githooks/**`、`lefthook.yml`）、`.vscode/**`、`.idea/**`、`.devcontainer/**`（可在设置中扩展）。
 - **Agent 指令文件清单**：`AGENTS.md`、`CLAUDE.md`、`.claude/**`、`.cursor/**`、`.cursorrules`、`**/SKILL.md`。
-- **待审效果**：远端改动命中上述清单时，`state.db` 将其标为「待审」，侧边栏显示「待审 N」；本地 Harness 在该工作区运行 shell、构建或安装类命令前，或加载被改动的指令文件前，`reviewToolCall()` 弹出 diff 确认卡，主人确认后清除待审。同步落在工程子目录时，在工程根目录（或其他包含该子目录的目录）运行命令同样先弹卡，卡片注明「子目录 <名>/」，路径相对该子目录；工程根目录自己的指令文件不属于同步，不会被扣下。本机编辑器与终端不受拦截，状态条持续提示。无论同步详情（含「全部确认」与分组确认）还是 `reviewToolCall()` 放行，确认请求都逐项携带展示时的版本标记（`version`），后端在绑定操作锁下只清除版本仍匹配的待审项并返回未匹配的 `stale` 路径；若确认期间远端又改写待审文件，详情页提示「内容已变化，请重新查看」并重拉列表，工具确认门直接拒绝放行。
+- **待审效果**：远端改动命中上述清单时，`state.db` 将其标为「待审」，侧边栏显示「待审 N」；本地 Harness 在该工作区运行 shell、构建或安装类命令前，或加载被改动的指令文件前，`reviewToolCall()` 弹出 diff 确认卡，主人确认后清除待审。「变更」页的提交会运行仓库钩子，有待审项时直接拒绝，提示先到同步面板审阅。同步落在工程子目录时，在工程根目录（或其他包含该子目录的目录）运行命令同样先弹卡，卡片注明「子目录 <名>/」，路径相对该子目录；工程根目录自己的指令文件不属于同步，不会被扣下。本机编辑器与终端不受拦截，状态条持续提示。无论同步详情（含「全部确认」与分组确认）还是 `reviewToolCall()` 放行，确认请求都逐项携带展示时的版本标记（`version`），后端在绑定操作锁下只清除版本仍匹配的待审项并返回未匹配的 `stale` 路径；若确认期间远端又改写待审文件，详情页提示「内容已变化，请重新查看」并重拉列表，工具确认门直接拒绝放行。
 
 - **本机 git 例外（`H-D23`）**：远端写入的受控文件落地后，若同步根是本机 git 工作树的根目录，就拿落地内容与本机可信提交里同一路径的版本比对（`git hash-object --no-filters` 对 `git cat-file --batch-check <提交>:<路径>`）：可信提交只有本机 git 从远程（origin 等）取到的 `refs/remotes/*`（按提交时间取最新 24 个，Coda 自己的 `coda-remote/*`、`coda-local/*` 除外）与首次按 git 对齐前本机检出的提交（状态库 `trustHead`）。相同即视为本机早已有这份内容，不列待审；被本机 git 跟随移动过的分支、Coda 从远端主机取入的提交都不算可信来源。删除与自动合并的结果照常待审。
 - **按提交分组确认**：同步详情「待审」页读取待审项时顺带在远端查一次 `git status` 与内容摘要，把远端工作区与 `HEAD` 一致且仍是落地内容的标为「远端已提交（`<分支>@<提交>`）」，其余为「远端未提交的改动」，每组可一次确认。
@@ -526,6 +534,7 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 - **「远端文件」Tab**（H2a）：基于同一连接的 SFTP 子系统，浏览整台 VPS 任意路径，预览文本与图片，并可对任意目录右键「同步此目录到本地工作区」。远程终端里点开的目录、查看框的「在远端文件中显示」会切到本标签进入该目录并选中文件（§4.5）。
 - **拖进**：从访达 / 资源管理器拖到文件栏某个目录即上传到该目录（经宿主转发的系统拖放事件取得本机路径），重名时确认。
 - **拖出**：网页界面无法直接把远端文件交给系统。按下拖动时先把选中项下载到本机拖拽缓存 `<data>/harness/dragCache/`（显示进度），完成后由宿主发起系统原生文件拖拽（桌面外壳经 `drag` crate 发起，macOS 与 Windows 均支持，Linux 沿用「不支持」；宿主 `startFileDrag` 对应路由 `POST /stages/drag`）；合计超过 50 MiB 时改为「下载到…」。拖拽结束（放下或取消）后删除缓存，应用启动时清扫超过 1 小时的残留。交互细节实施时在双平台实测校准。
+- **排队、取消与重试**：同一台主机的上传、下载、拖出暂存与终端上传共用一把传输闸门，逐个进行。文件栏在前端按主机排队，轮到才发请求（等待中的请求若都发出去会占满 WebView 对本机的 6 条并发连接）；被终端上传等挡住时由后端在 `files.progress` / `upload.progress` 里报 `queued`，界面都显示「等待中」。取消经 `POST /hosts/:hostId/files/cancel`（正文 `opId`：文件栏操作的 `opId`，或终端上传的 `uploadId`；已结束时返回 `cancelled: false`），与其他远程路由一样只限本机。取消只置信号，由传输自己停下：关闭句柄，删除写了一半的临时文件（远端或本机的 `.<随机>.part`）、本次新建而仍为空的目录与整个拖出暂存，已传完的文件保留，原请求以 409 `TRANSFER_CANCELLED` 结束，期间界面显示「正在取消…」。上传与下载失败时可「重试」，沿用原主机、目录与路径；首次已传完的文件会按同名项再问是否覆盖。限制：取消时连接恰好已断，远端临时文件无法删除。
 - **不做 OS 级挂盘**：整台服务器的浏览只在文件栏内进行；不采用网络文件系统、WinFsp、macFUSE 或系统云盘框架（`H-D5`）。
 
 ### 6.10 可选会话级远端助手（`H-D16`，H2b）
@@ -614,7 +623,7 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 - v6 随外部 ACP 内核接入新增 `acp` 桥（[`harnessAcpDesign.md`](./harnessAcpDesign.md) §6.3），同步 `harnessSpec.expectedHostVersion = 6`。
 
   H1b 至 H3 与远程工具包只新增路由与可选宿主成员（如 `AgentHandle.send`、`markdownView`、`remote.writeClipboard`、会话后台服务桥 `services`），不改契约版本。
-- 前端依赖：`@xterm/xterm`、`@xterm/addon-fit`、`@xterm/addon-unicode11`、`@xterm/addon-webgl`（不可用时回退默认渲染）；不引入 `addon-clipboard`（OSC 52 按 §4.5 自管）。仅桌面构建与按需模块包引入；线上 Web（`--mode web`）继续映射到 `harnessUnavailable.ts`。
+- 前端依赖：`@xterm/xterm`、`@xterm/addon-fit`、`@xterm/addon-unicode11`、`@xterm/addon-webgl`（不可用时回退默认渲染）、`@xterm/addon-search`（§4.5 查找）；不引入 `addon-clipboard`（OSC 52 按 §4.5 自管）。仅桌面构建与按需模块包引入；线上 Web（`--mode web`）继续映射到 `harnessUnavailable.ts`。
 
 ---
 
@@ -668,7 +677,7 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 - **终端**：
   - `GET/POST /api/harness/remote/terminals`（`launch: "shell" | "claudeCode" | "codex" | "agy"`、`persistence: "tmux" | "plain"`、`attachSession?`，续接与启动参数 `resumeSession?`、`model?`、`effort?` 见 [`harnessTermViewDesign.md`](./harnessTermViewDesign.md)）、`DELETE .../terminals/:terminalId`（`mode: "detach" | "kill"`）
   - `POST .../terminals/:terminalId/{input,resize,reclaim,files}`（`reclaim` 真人收回控制权，`files` 上传文件并粘贴路径，`keep: true` 放入终端当前目录）、`GET .../terminals/:terminalId/history`
-- **SFTP 与端口转发**：`POST .../hosts/:hostId/files/{list,preview,stat,upload,download,stage,mkdir,delete}`（路径一律放在 JSON 正文里；`stage` 下载到本机拖拽缓存供拖出，`stat` 批量查询路径类型供终端文件路径链接，§4.5）、`POST .../stages/drag`（经桌面外壳发起原生拖拽，拖拽结束才返回）、`DELETE .../stages/:stageId`；`GET/POST .../hosts/:hostId/forwards`（仅 `-L` 本机回环）、`DELETE .../forwards/:forwardId`、`GET .../hosts/:hostId/ports`（只读发现远端监听端口）
+- **SFTP 与端口转发**：`POST .../hosts/:hostId/files/{list,preview,stat,upload,download,stage,cancel,mkdir,delete}`（路径一律放在 JSON 正文里；`stage` 下载到本机拖拽缓存供拖出，`cancel` 取消传输（§6.9），`stat` 批量查询路径类型供终端文件路径链接，§4.5）、`POST .../stages/drag`（经桌面外壳发起原生拖拽，拖拽结束才返回）、`DELETE .../stages/:stageId`；`GET/POST .../hosts/:hostId/forwards`（仅 `-L` 本机回环）、`DELETE .../forwards/:forwardId`、`GET .../hosts/:hostId/ports`（只读发现远端监听端口）
 - **远端 Git 审阅**：`POST .../hosts/:hostId/git/{status,diff}`（只读，H3）
 - **镜像同步**：`GET/POST .../sync/bindings`、`POST .../sync/preflight`、`GET/PATCH/DELETE .../sync/bindings/:bindingId`、`POST .../sync/bindings/:bindingId/{pause,resume,handoff,resolvePause,resolveConflict,approveReview,restore,diff,conflictOrigins}`、`GET .../sync/bindings/:bindingId/{conflicts,trash,pending}`、`POST .../sync/bindings/:bindingId/historyPull`（`git bundle` 回流）、`GET .../sync/bindings/:bindingId/worktrees` 与 `POST .../sync/bindings/:bindingId/{switchWorktree,dismissWorktrees}`（工作树跟随，§6.1）、`POST .../sync/bindings/:bindingId/{worktreeProject,archive}`（工作树工程的新建与归档，§3.4）
 - **远程工具包**：`GET .../toolkit/approvals`、`POST .../toolkit/approvals/:approvalId`（外部授权收件箱）、`GET/POST .../toolkit/grants`、`DELETE .../toolkit/grants/:grantId`（对外 MCP 授权管理），见 [`harnessRemoteToolkitDesign.md`](./harnessRemoteToolkitDesign.md) §4、§5

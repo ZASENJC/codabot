@@ -25,7 +25,7 @@ use std::time::Duration;
 use uuid::Uuid;
 
 /// Coda 已验证的 `dsh` 版本，新在前；不在表内的版本中枢拒绝启动（`409 DSH_VERSION_UNSUPPORTED`）。
-pub const supportedDshVersions: [&str; 2] = ["0.2.2-rc.5", "0.2.2-rc.4"];
+pub const supportedDshVersions: [&str; 3] = ["0.3.0-rc.4", "0.2.2-rc.5", "0.2.2-rc.4"];
 
 const probeTimeout: Duration = Duration::from_secs(10);
 

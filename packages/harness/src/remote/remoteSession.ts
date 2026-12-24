@@ -1,4 +1,4 @@
-import { computed, inject, ref, watch, type InjectionKey } from "vue";
+import { computed, inject, ref, shallowRef, watch, type InjectionKey } from "vue";
 import type {
   HarnessRemoteEvent,
   HarnessRemoteFileProgress,
@@ -6,6 +6,7 @@ import type {
   HarnessRemoteHost,
   HarnessRemoteHostState,
   HarnessRemoteTerminal,
+  HarnessRemoteTransferStatus,
 } from "@coda/contracts/harnessRemote";
 import { useHost } from "../host";
 import { agentName } from "./agentBadge";
@@ -28,9 +29,10 @@ const reconnectMaxMs = 10_000;
 const verifyDebounceMs = 800;
 const uploadDoneKeepMs = 4000;
 const subRetryDelaysMs = [250, 750, 2000];
+const focusRequestMs = 3000;
 
 /** 单个终端的一次上传进度（`percent` 为 0–100）。 */
-export type UploadItem = { uploadId: string; name: string; percent: number; status: "running" | "done" | "failed"; error?: string };
+export type UploadItem = { uploadId: string; name: string; percent: number; status: HarnessRemoteTransferStatus; error?: string };
 /** 终端输出中检测到的本地端口，等待用户确认转发。 */
 export type PortHint = { hostId: string; port: number; text: string };
 
@@ -129,7 +131,7 @@ export function createRemoteSession() {
     const became = after.agent.state;
     if (became !== "awaitingHuman" && !(became === "idle" && before.agent.state === "working")) return;
     const message = became === "idle" ? `${after.title}：${agentName(after)} 已回到空闲` : `${after.title}：${agentName(after)} 正在等待你处理`;
-    toast.info({ message, type: became === "idle" ? "info" : "warning", onClick: () => { selectTerminal(after.terminalId); } });
+    toast.info({ message, type: became === "idle" ? "info" : "warning", onClick: () => { selectTerminal(after.terminalId); requestFocus(after.terminalId); } });
   }
 
   // 空闲超时被后端自动结束的终端：提示一次；中栏会话留在左栏，可读记录、可续接。
@@ -217,6 +219,33 @@ export function createRemoteSession() {
     if (targetHostId !== selectedHostId.value) selectedHostId.value = targetHostId;
     explicitTerminalId.value = terminalId;
     activeTerminalId.value = terminalId;
+  }
+
+  // 键盘焦点只在用户主动点标签、新建或接入终端、点「去终端」时交给终端：这里登记一次，由终端视图取用。
+  // 自动重连、按工程换标签、右栏跟随中栏会话引起的重新挂载没有登记，不会把正在别处输入的按键带到远端。
+  // 新建与续接要等一会儿，期间用户已在别的输入框里打字就不登记；登记之后又按键或点了别处即作废，也只短时间有效，
+  // 不留给之后的自动挂载。
+  const focusRequest = shallowRef<{ terminalId: string; at: number }>();
+  function requestFocus(terminalId: string) {
+    const active = document.activeElement;
+    const typing = active instanceof HTMLElement && !active.closest(".xterm") && (active.isContentEditable || active.matches("input, textarea"));
+    if (typing) return;
+    focusRequest.value = { terminalId, at: Date.now() };
+    window.addEventListener("keydown", dropFocusRequest, true);
+    window.addEventListener("pointerdown", dropFocusRequest, true);
+  }
+
+  function dropFocusRequest() {
+    focusRequest.value = undefined;
+    window.removeEventListener("keydown", dropFocusRequest, true);
+    window.removeEventListener("pointerdown", dropFocusRequest, true);
+  }
+
+  function takeFocus(terminalId: string) {
+    const request = focusRequest.value;
+    if (request?.terminalId !== terminalId) return false;
+    dropFocusRequest();
+    return Date.now() - request.at < focusRequestMs;
   }
 
   // 当前工程的同步绑定（工程根目录的优先，其次工程子目录的）即该工程的远端工作区：打开或切换工程（含重启后恢复）、绑定载入、绑定所在主机出现在主机列表时选中该主机；
@@ -310,6 +339,10 @@ export function createRemoteSession() {
   }
 
   function applyUpload(event: Extract<HarnessRemoteEvent, { type: "upload.progress" }>) {
+    if (event.status === "cancelled") {
+      dismissUpload(event.terminalId, event.uploadId);
+      return;
+    }
     const percent = event.total > 0 ? Math.min(100, Math.round((event.sent / event.total) * 100)) : event.status === "done" ? 100 : 0;
     const item: UploadItem = { uploadId: event.uploadId, name: event.name, percent, status: event.status, error: event.error };
     const list = (uploads.value[event.terminalId] ?? []).filter(entry => entry.uploadId !== event.uploadId);
@@ -415,16 +448,20 @@ export function createRemoteSession() {
     { immediate: true },
   );
 
-  // 休眠唤醒、网络恢复后立即核实连接：失效则后端马上断开并重连，不必等 keepalive 超时。
+  // 休眠唤醒、网络恢复后立即核实连接：失效则后端马上断开并重连，不必等 keepalive 超时；已在自动重连的主机只提前下一次重试。
+  // 后端等到这次重试有结果才应答，同一主机上一次还没回来就不再发；失败不用提示，状态与原因经 `host.state` 推送。
   let verifyTimer: ReturnType<typeof setTimeout> | undefined;
+  const verifying = new Set<string>();
   function verifyConnections() {
     if (verifyTimer) clearTimeout(verifyTimer);
     verifyTimer = setTimeout(() => {
       verifyTimer = undefined;
       for (const state of Object.values(hostStates.value)) {
-        if (state.status === "connected" || state.status === "reconnecting") void api.verifyHost(state.hostId).then(result => {
+        if ((state.status !== "connected" && state.status !== "reconnecting") || verifying.has(state.hostId)) continue;
+        verifying.add(state.hostId);
+        void api.verifyHost(state.hostId).then(result => {
           if (result.state === "connected") setHostState(result.host);
-        }).catch(() => {});
+        }).catch(() => {}).finally(() => verifying.delete(state.hostId));
       }
     }, verifyDebounceMs);
   }
@@ -569,7 +606,7 @@ export function createRemoteSession() {
     uploads, portHints, forwards, fileProgress, dropTargetId, pendingCommands, histories,
     dismissUpload, forgetFileProgress, dismissPortHint, loadForwards, upsertForward, forwardPort, stopForward,
     selectedHost, selectedState, connectedCount, hostTerminals, activeTerminal,
-    refresh, reclaimTerminal, registerControlGate, isControlBusy, ensureHumanControl, setHostState, selectHost, selectTerminal, upsertTerminal, start, stop, attachTerminal, attachConversation, resubscribe,
+    refresh, reclaimTerminal, registerControlGate, isControlBusy, ensureHumanControl, setHostState, selectHost, selectTerminal, focusRequest, requestFocus, takeFocus, upsertTerminal, start, stop, attachTerminal, attachConversation, resubscribe,
   };
 }
 

@@ -40,6 +40,10 @@
 - 账号接力区分本机开关、中继连接和主工作区。iPhone 与 iPad 的 [Bot 与 Harness 设备授权](./src/components/harnessRelay.vue)分别批准和撤销，待处理数量合计显示在账号接力入口。Bot 批准前说明[切换账号前的历史也会同步](../../../docs/botContinuity.md#切换账号与接力权限)。
 - 配对连接集中管理网络地址、互联端口和共享工作目录。局域网模式保留公网地址草稿，保存时沿用原公网地址。进入该分区后，已开启共享且当前配置已保存时才自动生成配对码。关闭共享后仍可撤销已配对设备。
 
+[设备屏幕](./src/components/deviceScreen/)是独立页面入口 `deviceScreen.html`，由外壳在虚拟屏上打开，不加载主应用；设置在[设备屏幕面板](./src/components/settings/panels/deviceScreen.vue)。行为见[设计](../../../docs/deviceScreenDesign.md)。
+
+「设置 → 设备互联」下的[设备授权](./src/components/harnessRelay.vue)分别展示 Bot 和 Harness 的批准与撤销入口，见[主工作机](../../../docs/botContinuity.md)。
+
 桌面 Bot 单聊在输入框左侧使用 [Coda 模型菜单](./src/components/modelPopover.vue)或[原生模型菜单](./src/components/bot/kernelModelPicker.vue)，[菜单状态](./src/components/bot/kernelMenu.ts)按会话和内核统一缓存目录、媒体能力与推理档位。右侧复用共享[思考强度滑块](./src/components/thinkingSlider.vue)调节推理强度，并由使用各官方 Logo（[kernelLogo.vue](./src/components/bot/kernelLogo.vue)）的[内核选择器](./src/components/bot/kernelPicker.vue)提供[本机安装提示和分享授权管理](../../../docs/botLocalKernelsDesign.md#查看和撤回分享授权)，经共用对话输入栏发送明确选择，并展示宿主对运行中切换的拒绝原因，见[单聊本地内核](../../../docs/botLocalKernelsDesign.md)。不依赖 Harness 前端。宿主模块活动沿用[工具名称](./src/components/bot/botToolLabels.ts)和原有[授权卡](./src/components/bot/permissionCard.vue)，首次使用可只授权一轮。图片、音频和文件复用消息输入栏和 Bot 上传流程，见[附件输入](../../../docs/botLocalKernelsDesign.md#附件输入)。
 
 [内置会话组件](./src/components/agent/index.vue) 在发出历史列表和改名请求前读取 [AgentScope](./src/components/agent/scope.ts) 中的可选回调。Harness 借此协调宿主与左栏回执，未提供回调的页面保留本地处理。内置编程对话通过可选的 `AgentScope.sessionStart` 渲染 Harness 提供的新会话视图，不导入模块内部组件。

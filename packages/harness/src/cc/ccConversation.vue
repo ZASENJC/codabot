@@ -1,6 +1,6 @@
 <template>
   <div class="ccConversation">
-    <div ref="scrollRef" class="ccScroll" :class="{ draftMode: !session }" @scroll.passive="onScroll">
+    <div ref="scrollRef" class="ccScroll" :class="{ draftMode: !session }" @scroll.passive="onListScroll">
       <!-- 草稿态：选执行位置（远程主机 + 远端目录），发出第一条时在那里新开终端运行原版 CLI（§6.2） -->
       <sessionStart
         v-if="!session"
@@ -66,8 +66,8 @@
       </sessionStart>
 
       <div v-else ref="messageListRef" class="ccMessageList" data-harness-quote-root="1">
-        <button v-if="conv?.hasMore" type="button" class="ccOlder" data-quote-skip="1" :disabled="conv.loadingOlder" @click="store.loadOlder()">
-          {{ conv.loadingOlder ? "正在载入…" : "载入更早的消息" }}
+        <button v-if="conv?.hasMore" type="button" class="ccOlder" data-quote-skip="1" :disabled="conv.loadingOlder" @click="loadOlder">
+          {{ conv.loadingOlder ? "正在载入…" : conv.olderFailed ? "载入失败，重试" : "载入更早的消息" }}
         </button>
         <div v-if="conv?.loading && !conv.entries.length" class="ccCenter" data-quote-skip="1">
           <component :is="spinnerIcon" :size="14" />
@@ -82,6 +82,7 @@
           :messages="rows"
           :busy="working"
           :directory="session.cwd"
+          remoteFiles
           :capabilities="{ userCopy: true, assistantCopy: true }" />
 
         <!-- 排队中：工作中发出的消息，CC 回合结束后自动送达（§6.4）；会话记录还没写排队时用屏幕上的 -->
@@ -145,7 +146,7 @@
           <button type="button" class="ccLinkBtn" @click="openTerminal">去终端</button>
         </div>
 
-        <!-- 终端已结束或远端发现的历史会话：记录只读；发消息或「继续会话」即在原目录续接（§6.2） -->
+        <!-- 终端已结束、连接已断开或远端发现的历史会话：记录只读；发消息或「继续会话」即接回仍在运行的远端会话，否则在原目录续接（§6.2） -->
         <div v-if="ended && !store.startPhase.value" class="ccEnded" data-quote-skip="1" role="status">
           <icon-history :size="15" aria-hidden="true" />
           <span>{{ endedHint }}</span>
@@ -160,6 +161,7 @@
         </div>
       </div>
     </div>
+    <backToLatest :visible="Boolean(session) && !stickToBottom" :pending="pendingBelow" @go="pinToBottom" />
 
     <!-- 固定在输入框上方的子代理与后台任务状态槽：实时同步运行中的子代理动作与耗时，不把通知正文塞进中栏消息流 -->
     <ccTaskBar
@@ -499,6 +501,7 @@ import {
   type HarnessConvLiveTask,
 } from "@coda/contracts/harnessRemote";
 import { useHost, type HarnessQuoteItem } from "../host";
+import backToLatest from "../backToLatest.vue";
 import sessionStart from "../sessionStart.vue";
 import antigravityLogo from "../acp/antigravityLogo.svg";
 import connectDialog from "../remote/connectDialog.vue";
@@ -519,10 +522,11 @@ import quoteTray from "../rows/quoteTray.vue";
 import { formatQuotedPrompt, maxAttachedQuotes, quoteDedupKey } from "../rows/quoteReply";
 import { subagentSlotKey } from "../rows/subagentSlot";
 import ccSubagent from "./ccSubagent.vue";
+import { useReadingAnchor } from "./readingAnchor";
 import ccTaskBar from "./ccTaskBar.vue";
 import type { AcpMessagePart, AcpToolCall } from "@coda/contracts/harnessAcp";
 import type { RowMessage } from "../rows/toolMeta";
-import { buildCcMessages, isLiveTextCommitted, isLiveToolSettled, normalizeText } from "./ccMessages";
+import { buildCcMessages, isLiveTextCommitted, isLiveToolSettled, normalizeText, type CcConversationView } from "./ccMessages";
 import {
   modelChoices,
   modelEffortLevels,
@@ -607,9 +611,25 @@ const { following: stickToBottom, scrollToEnd, pinToBottom, onScroll } = useBott
   scrollRef,
   contentRef: messageListRef,
   onReachTop: () => {
-    if (conv.value?.hasMore) void props.store.loadOlder();
+    if (conv.value?.hasMore && !conv.value.olderFailed) void loadOlder();
   },
 });
+const readingAnchor = useReadingAnchor({ scrollRef, contentRef: messageListRef, following: stickToBottom });
+
+function onListScroll() {
+  onScroll();
+  readingAnchor.onScroll();
+}
+
+/** 载入更早的一页，插入前后阅读位置不动。 */
+async function loadOlder() {
+  let restore: (() => void) | undefined;
+  await props.store.loadOlder(() => {
+    restore = readingAnchor.holdForInsert();
+  });
+  await nextTick();
+  restore?.();
+}
 
 const session = computed(() => props.store.activeSession.value);
 const effectiveAdapter = computed<HarnessCcAdapter>(() => (session.value ? sessionAdapter(session.value) : props.adapter));
@@ -622,13 +642,15 @@ const historyEmptyText = computed(() => (isAgy.value ? "这台主机暂无历史
 const draftSlotKey = computed(() => props.store.activeSessionId.value || (effectiveAdapter.value === "claudeCode" ? "" : `draft:${effectiveAdapter.value}`));
 const terminal = computed(() => props.store.activeTerminal.value);
 const conv = computed(() => props.store.activeConversation.value);
-const view = computed(() => buildCcMessages(conv.value?.entries ?? []));
+const view = computed<CcConversationView>(previous => buildCcMessages(conv.value?.entries ?? [], previous));
 const meta = computed(() => conv.value?.meta ?? {});
 const working = computed(() => terminal.value?.agent.state === "working");
 const checkingUsage = computed(() => props.store.isCheckingUsage(session.value?.hostId));
 const awaiting = computed(() => terminal.value?.agent.state === "awaitingHuman" && props.store.startPhase.value !== "blocked");
 const idle = computed(() => terminal.value?.agent.state === "idle" && !ended.value);
 const ended = computed(() => Boolean(session.value) && (!terminal.value || terminal.value.status === "ended"));
+/** 连接断开而非 CLI 退出：远端会话可能仍在运行，发消息或打开终端先接回它。 */
+const detached = computed(() => Boolean(session.value && props.store.isDetached(session.value)));
 
 // —— 实时层（§5.3）：屏幕上会话记录里还没有的进行中内容，合进消息列表末尾；会话记录到达后按规范化文本去掉 ——
 
@@ -765,6 +787,11 @@ const dialogCard = computed(() => {
   if (dialog?.picker === "model" && props.store.switchingModel.value) return null;
   const hasInteractive = Boolean(dialog?.options.length || dialog?.actions?.length);
   return dialog && !terminalOnlyDialogs.has(dialog.kind) && hasInteractive ? dialog : null;
+});
+// 上翻时「回到最新消息」按钮的提示：下方有没有等主人处理的授权或提问。
+const pendingBelow = computed(() => {
+  if (!awaiting.value || props.store.switchingModel.value || checkingUsage.value) return undefined;
+  return (dialogCard.value?.kind ?? terminal.value?.agent.dialog) === "permission" ? "permission" : "question";
 });
 const isShortcutDialog = computed(() => Boolean(dialogCard.value?.actions?.length && !dialogCard.value?.options.length));
 
@@ -1150,9 +1177,10 @@ const sendReady = computed(() => {
 });
 const deliveryUnknown = ref(false);
 const canSend = computed(() => !conflict.value && !deliveryUnknown.value && !sending.value && !inputDisabled.value && hasSendableDraft.value && sendReady.value);
+const offlinePlaceholder = computed(() => (detached.value ? "连接已断开，连接主机后可接回" : "终端已结束，连接主机后可续接"));
 const placeholder = computed(() => {
   if (draftQuotes.value.length) {
-    if (session.value && ended.value && !hostConnected(session.value.hostId)) return "终端已结束，连接主机后可续接";
+    if (session.value && ended.value && !hostConnected(session.value.hostId)) return offlinePlaceholder.value;
     if (hasQuoteReply.value) return working.value ? "可选：补充整体说明，回车排队发送…" : "可选：补充整体说明…";
     if (working.value) return "针对引用内容输入回复，或在上方逐条填写，回车排队发送…";
     return "针对引用内容输入回复，或在上方逐条填写…";
@@ -1163,14 +1191,16 @@ const placeholder = computed(() => {
     if (!draftCwd.value.startsWith("/")) return "先选择远程目录";
     return `向 ${brandName.value} 发送指令…`;
   }
-  if (ended.value) return hostConnected(session.value.hostId) ? "发消息即续接这个会话…" : "终端已结束，连接主机后可续接";
+  if (ended.value && !hostConnected(session.value.hostId)) return offlinePlaceholder.value;
+  if (ended.value) return detached.value ? "发消息即接回这个会话…" : "发消息即续接这个会话…";
   if (working.value) return isCodex.value ? "发送给远端 Codex…" : isAgy.value ? "回车排队发送…" : "回车排队，CC 本回合结束后送达…";
   return `发给 ${brandName.value}（/ 开头为斜杠命令）`;
 });
 const sendLabel = computed(() => {
   if (working.value && !hasSendableDraft.value) return "停止（Esc）";
   if (working.value) return "排队发送";
-  return session.value && ended.value ? "续接并发送" : "发送";
+  if (!session.value || !ended.value) return "发送";
+  return detached.value ? "接回并发送" : "续接并发送";
 });
 
 // —— 草稿：执行位置 ——
@@ -1506,7 +1536,7 @@ async function createAndSend(message: string, rawText: string, quotes: HarnessQu
   else restoreDraft(sessionKey, { text: rawText, files, quotes });
 }
 
-/** 续接已结束的会话（§6.2）：在原主机与目录续接，带上当前选的模型与思考强度；有消息就在就绪后发出。 */
+/** 续接已结束的会话（§6.2）：在原主机与目录续接，带上当前选的模型与思考强度；原会话还在远端运行时由 store 改为接回。有消息就在就绪后发出。 */
 async function resumeNow(message = "", rawText = message, quotes: HarnessQuoteItem[] = [], files: File[] = []) {
   const current = session.value;
   if (!current || !hostConnected(current.hostId)) return;
@@ -1716,7 +1746,7 @@ function openTerminal() {
 
 const openingTerminal = ref(false);
 
-/** 已结束或远端历史会话「打开终端」（`TV-D19`）：在原目录续接（不带消息，沿用所选模型与思考强度），并在右栏打开新终端。 */
+/** 已结束或远端历史会话「打开终端」（`TV-D19`）：接回仍在运行的远端会话，否则在原目录续接（不带消息，沿用所选模型与思考强度），并在右栏打开它。 */
 async function resumeInTerminal() {
   const current = session.value;
   if (!current || openingTerminal.value || !hostConnected(current.hostId)) return;
@@ -1746,11 +1776,13 @@ const endedHint = computed(() => {
   const cached = cachedAt ? `本机缓存的记录（同步于 ${formatSyncTime(cachedAt)}）` : "";
   if (hostConnected(current.hostId)) {
     if (cached) return `远端读不到这个会话的记录，显示的是${cached}。`;
+    if (detached.value) return "连接已断开，远端会话可能仍在运行。发消息或打开终端会先接回它。";
     return indexed ? "终端已结束。发消息即在原目录续接这个会话。" : "远端历史会话（只读）。发消息即在原目录续接这个会话。";
   }
   const host = hostLabel(current.hostId) || "主机";
   if (cached && conv.value?.cacheBehind) return `${host} 未连接，正在离线查看${cached}；更早的记录本机还没同步到，连上后可往前翻、可续接。`;
-  if (cached) return `${host} 未连接，正在离线查看${cached}；连上后可续接。`;
+  if (cached) return `${host} 未连接，正在离线查看${cached}；${detached.value ? "远端会话可能仍在运行，连上后可接回" : "连上后可续接"}。`;
+  if (detached.value) return `连接已断开，远端会话可能仍在运行；连上 ${host} 后可查看记录并接回。`;
   return `${indexed ? "终端已结束" : "远端历史会话"}，${host} 未连接；连上后可查看记录并续接。`;
 });
 

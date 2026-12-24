@@ -18,6 +18,7 @@
       :messages="messages"
       :busy="Boolean(running)"
       :directory="directory"
+      remoteFiles
       :capabilities="{ userCopy: true, assistantCopy: true }" />
   </div>
 </template>
@@ -28,14 +29,15 @@
 import { computed, onBeforeUnmount, watch } from "vue";
 import { useHost } from "../host";
 import messageRows from "../rows/messageRows.vue";
-import { buildCcMessages } from "./ccMessages";
+import { buildCcMessages, type CcConversationView } from "./ccMessages";
 import { modelLabel, sessionAdapter, type CcStore } from "./ccSession";
 
 const props = defineProps<{ agentId: string; store: CcStore; directory?: string; running?: boolean }>();
 const { components: { spinnerIcon } } = useHost();
 
 const state = computed(() => props.store.subagentOf(props.agentId));
-const messages = computed(() => buildCcMessages(state.value?.entries ?? []).messages);
+const view = computed<CcConversationView>(previous => buildCcMessages(state.value?.entries ?? [], previous));
+const messages = computed(() => view.value.messages);
 const adapter = computed(() => sessionAdapter(props.store.activeSession.value));
 const metaSummary = computed(() => {
   const current = state.value;
