@@ -23,39 +23,23 @@ final class ModelPicker: UpperMenuAnchor {
 
     func reveal() {
         guard let source, source.window != nil, source.isEnabled, isHidden else { return }
-        let start = source.convert(source.bounds, to: superview)
         configuration = source.configuration
+        transform = .identity
         isHidden = false
-        guard !UIAccessibility.isReduceMotionEnabled else {
-            performPrimaryAction()
-            return
-        }
-        transform = CGAffineTransform(translationX: 0, y: start.midY - center.y)
-        let fade = CAKeyframeAnimation(keyPath: "opacity")
-        fade.values = [0, 0, 1]
-        fade.keyTimes = [0, 0.54, 1]
-        fade.duration = 0.33
-        source.layer.add(fade, forKey: "modelMenuSource")
-        UIView.animate(withDuration: 0.075, delay: 0, options: [.curveEaseIn, .beginFromCurrentState]) {
-            self.transform = .identity
-        } completion: { [weak self] finished in
-            guard let self else { return }
-            guard finished, window != nil, source.isEnabled, !source.isHidden else { reset(); return }
-            performPrimaryAction()
-        }
+        // 由 UIKit 负责菜单的弹出过渡。锚点不再和源按钮同时做位移及透明度动画，
+        // 避免品牌图标在两层之间重叠时产生放大和错位。
+        performPrimaryAction()
     }
 
     private func reset() {
         presentation = UUID()
         isHidden = true
         transform = .identity
-        source?.layer.removeAnimation(forKey: "modelMenuSource")
     }
 
     override func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
                                          previewForDismissingMenuWithConfiguration configuration: UIContextMenuConfiguration) -> UITargetedPreview? {
         if let source, source.window != nil {
-            source.layer.removeAnimation(forKey: "modelMenuSource")
             return UITargetedPreview(view: source)
         }
         return super.contextMenuInteraction(interaction, previewForDismissingMenuWithConfiguration: configuration)
