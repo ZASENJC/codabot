@@ -29,6 +29,8 @@ const replyTimeout: Duration = Duration::from_secs(40);
 const restartDelay: Duration = Duration::from_secs(3);
 const stableTime: Duration = Duration::from_secs(60);
 const maxCrashes: u32 = 3;
+/// 读不到控制设备名称、又没有任何设备时建的配置，按手机尺寸。
+const defaultDevice: &str = "默认设备";
 
 #[cfg(unix)]
 const allowedEnvKeys: &[&str] = &["PATH", "HOME", "TMPDIR", "USER", "LANG"];
@@ -341,8 +343,9 @@ impl Manager {
     /// 为新见到的设备建配置，并记住上次使用的设备。
     fn remember(self: &Arc<Self>, inner: &mut Inner, state: &State) {
         let mut next = inner.settings.clone();
-        if let Some(name) = &state.controller
-            && !next.devices.iter().any(|device| device.name == *name)
+        let name = state.controller.as_deref().or(state.unnamed.then_some(defaultDevice));
+        if let Some(name) = name
+            && !next.devices.iter().any(|device| device.name == name)
         {
             let mut device = Device::guess(name);
             if device.validate().is_err() {

@@ -12,11 +12,13 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     ptr::NonNull,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// 目标应用无响应时单次调用的最长等待秒数。
 const timeout: f32 = 1.0;
+/// 反复移动一个窗口的最长时间。刚加的屏，应用可能还没认到，会只改大小、不换屏。
+const moveTime: Duration = Duration::from_secs(3);
 
 unsafe extern "C-unwind" {
     /// 非公开接口：窗口元素对应的系统窗口编号。
@@ -77,6 +79,10 @@ impl Element {
         // SAFETY: 辅助功能接口返回的数组元素均为 CF 对象。
         let values: CFRetained<CFArray<CFType>> = unsafe { CFRetained::cast_unchecked(values) };
         Ok(values.iter().filter_map(|value| value.downcast().ok().map(Element)).collect())
+    }
+
+    pub fn element(&self, name: &str) -> Result<Option<Element>, Unresponsive> {
+        Ok(self.read::<AXUIElement>(name)?.map(Element))
     }
 
     fn string(&self, name: &str) -> Option<String> {
@@ -164,12 +170,27 @@ impl Window {
         self.element.frame()
     }
 
-    /// 先缩小才搬得进新屏，搬过去后原屏的尺寸限制解除，再设一次。
-    pub fn setFrame(&self, frame: Rect) {
+    /// 移动窗口并返回最终的位置和大小，读不到时为空。位置没到就重试。
+    pub fn setFrame(&self, frame: Rect) -> Option<Rect> {
+        let near = |a: f64, b: f64| (a - b).abs() < 2.0;
         let size = CGSize::new(frame.width, frame.height);
-        self.element.setValue("AXSize", AXValueType::CGSize, size);
-        self.element.setValue("AXPosition", AXValueType::CGPoint, CGPoint::new(frame.x, frame.y));
-        self.element.setValue("AXSize", AXValueType::CGSize, size);
+        let start = Instant::now();
+        let mut last: Option<Rect> = None;
+        loop {
+            // 先缩小才搬得进新屏，搬过去后原屏的尺寸限制解除，再设一次。
+            self.element.setValue("AXSize", AXValueType::CGSize, size);
+            self.element.setValue("AXPosition", AXValueType::CGPoint, CGPoint::new(frame.x, frame.y));
+            self.element.setValue("AXSize", AXValueType::CGSize, size);
+            waitUntil(Duration::from_millis(250), || false);
+            let now = self.frame()?;
+            let placed = near(now.x, frame.x) && near(now.y, frame.y);
+            let sized = near(now.width, frame.width) && near(now.height, frame.height);
+            // 位置已对、大小不再变化，是应用限制了最小尺寸，再试也一样。
+            if placed && (sized || last == Some(now)) || start.elapsed() > moveTime {
+                return Some(now);
+            }
+            last = Some(now);
+        }
     }
 
     pub fn original(&self) -> Option<Original> {

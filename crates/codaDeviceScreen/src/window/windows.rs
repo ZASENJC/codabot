@@ -285,10 +285,10 @@ impl Window {
         attribute::<RECT>(self.handle, DWMWA_EXTENDED_FRAME_BOUNDS).or_else(|| outer(self.handle)).map(rectOf)
     }
 
-    /// 让看得见的边框与 `frame` 重合。
-    pub fn setFrame(&self, frame: Rect) {
+    /// 让看得见的边框与 `frame` 重合，返回最终的位置和大小。应用无响应时为空。
+    pub fn setFrame(&self, frame: Rect) -> Option<Rect> {
         if unsafe { IsHungAppWindow(self.handle) }.as_bool() {
-            return;
+            return None;
         }
         moveTo(self.handle, frame);
         if let (Some(outer), Some(inner)) = (outer(self.handle).map(rectOf), self.frame()) {
@@ -302,6 +302,7 @@ impl Window {
                 },
             );
         }
+        self.frame()
     }
 
     /// 最大化记作全屏。最大化或最小化时，记录还原后的位置。
