@@ -27,6 +27,7 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
     private var restoring: Task<Void, Never>?
     private let location = UIButton(type: .system)
     private let speech = SpeechInput()
+    private var catalogStamp: (session: UUID, loaded: ContinuousClock.Instant)?
     private var nativeMenu: [String: NativeMenu] = [:]
     private var native: Bool { kernel == "codex" || kernel == "agy" }
     private var menuKey: String { kernelKey + "." + kernel }
@@ -259,33 +260,90 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
                             return menu
                         }
                     }
-                    let items = await ModelMenu.resolved {
-                        if entry.0 != self.kernelFamily { try await self.switchKernel(entry.0) }
-                        guard token == self.modelMenu.presentation, self.modelButton.isEnabled else { return [] }
-                        return await self.loadModelItems()
-                    }
-                    guard token == modelMenu.presentation else { return }
-                    guard !items.isEmpty, modelButton.isEnabled else {
-                        modelMenu.contextMenuInteraction?.dismissMenu()
-                        return
-                    }
-                    modelMenu.contextMenuInteraction?.updateVisibleMenu { _ in
-                        UIMenu(title: entry.1, children: items)
-                    }
+                    await loadModelItems(for: entry.0, title: entry.1, token: token)
                 }
             }
         })
         modelMenu.reveal()
     }
 
-    private func loadModelItems() async -> [UIMenuElement] {
+    // 目录只读，可以与切换并行。电脑确认前不创建可选项，关菜单只取消读取。
+    private func loadModelItems(for target: String, title: String, token: UUID) async {
+        let session = generation, key = kernelKey
+        let previous = nativeMenu[key + "." + target] ?? NativeMenu()
+        let original = nativeCatalog(for: target, previous: previous)
+        let cached = catalogStamp.map { $0.session == generation && $0.loaded.duration(to: .now) < .seconds(30) } ?? false
+        let account: Task<[ClientModel], Error>? = target == "agy" ? nil : Task { [api, catalog] in
+            if cached { return catalog }
+            return try await api.models()
+        }
+        let cancel: () -> Void = { original?.cancel(); account?.cancel() }
+        if token == modelMenu.presentation { modelMenu.cancelCatalogs = cancel }
+        else { cancel() }
+
+        do {
+            if target != kernelFamily { try await switchKernel(target) }
+            try api.validate()
+            guard generation == session, kernelKey == key, target == kernelFamily,
+                  modelButton.isEnabled, token == modelMenu.presentation else { throw CancellationError() }
+        } catch {
+            cancel()
+            guard token == modelMenu.presentation else { return }
+            guard generation == session, kernelKey == key, !(error is CancellationError) else {
+                modelMenu.contextMenuInteraction?.dismissMenu()
+                return
+            }
+            let failure = UIAction(title: error.localizedDescription, image: icon("exclamationmark.circle"),
+                                   attributes: .disabled) { _ in }
+            modelMenu.contextMenuInteraction?.updateVisibleMenu { _ in UIMenu(title: title, children: [failure]) }
+            return
+        }
+
         let context = modelContext
-        guard kernelFamily == "codex" else { return await ModelMenu.resolved { try await modelActions() } }
-        async let original = ModelMenu.resolved { try await self.nativeActions() }
-        async let coda = ModelMenu.resolved { try await self.codaModelActions() }
-        let (models, account) = await (original, coda)
-        guard context == modelContext, modelButton.isEnabled else { return [] }
-        return models + [UIMenu(title: "Coda 模型", options: .displayInline, children: account)]
+        var rows: [UIMenuElement] = []
+        var remaining = target == "codex" ? 2 : 1
+        let rootId = UIMenu.Identifier(rawValue: token.uuidString)
+        func append(_ items: [UIMenuElement]) {
+            guard token == modelMenu.presentation else { return }
+            guard context == modelContext, modelButton.isEnabled else {
+                modelMenu.contextMenuInteraction?.dismissMenu()
+                return
+            }
+            remaining -= 1
+            if items.isEmpty {
+                if remaining == 0 && rows.isEmpty { modelMenu.contextMenuInteraction?.dismissMenu() }
+                return
+            }
+            // 后到的分组追加在末尾，保留已经打开的供应商或推理强度子菜单。
+            let first = rows.isEmpty
+            rows += items
+            modelMenu.contextMenuInteraction?.updateVisibleMenu { menu in
+                guard first || menu.identifier == rootId else { return menu }
+                return UIMenu(title: title, identifier: rootId, children: rows)
+            }
+        }
+        if let account {
+            Task { @MainActor in
+                let choices = await ModelMenu.resolved {
+                    let models = try await account.value
+                    guard token == self.modelMenu.presentation, context == self.modelContext,
+                          self.modelButton.isEnabled else { return [] }
+                    try self.api.validate()
+                    let choices = try self.modelChoices(models)
+                    if !cached { self.catalogStamp = (self.generation, .now) }
+                    return choices
+                }
+                if target == "codex", !choices.isEmpty {
+                    append([UIMenu(title: "Coda 模型", options: .displayInline, children: choices)])
+                } else { append(choices) }
+            }
+        }
+        if target != "codacli" {
+            let choices = await ModelMenu.resolved {
+                try await self.nativeActions(previous: previous, request: original)
+            }
+            append(choices)
+        }
     }
 
     private func setRemoteKernel(_ id: String?, for file: String) {
@@ -339,23 +397,28 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
         modelButton.toolTip = label
     }
 
-    private func nativeActions() async throws -> [UIMenuElement] {
+    private func nativeCatalog(for target: String, previous: NativeMenu) -> Task<ClientKernelCatalog, Error>? {
+        guard target != "codacli", root?.continuity.signedChannel(for: api) == true else { return nil }
+        let selected = previous.model == "ask" ? nil : previous.model.nilIfEmpty
+        let needsLevels = target == "agy" && selected != nil && selected != previous.catalog?.model
+        guard previous.catalog?.models.isEmpty != false || needsLevels || -previous.loadedAt.timeIntervalSinceNow >= 30 else { return nil }
+        let query = ClientKernelQuery(sessionFile: currentFile, localKernel: target, kernelModel: selected)
+        return Task { [api] in try await api.typed(.botRelayKernelCatalog, body: query.fields()) }
+    }
+
+    private func nativeActions(previous: NativeMenu, request: Task<ClientKernelCatalog, Error>?) async throws -> [UIMenuElement] {
         let context = modelContext, target = kernelFamily
         let key = kernelKey + "." + target
-        let previous = nativeMenu[key] ?? NativeMenu()
-        let selectedModel = previous.model == "ask" ? nil : previous.model.nilIfEmpty
-        let needsLevels = kernel == "agy" && selectedModel != nil && selectedModel != previous.catalog?.model
         func available() -> Bool {
             modelContext == context && modelButton.isEnabled
                 && root?.continuity.signedChannel(for: api) == true
         }
         guard available() else { throw ServiceError("主工作机未连接") }
         var problem: String?
-        if previous.catalog?.models.isEmpty != false || needsLevels || -previous.loadedAt.timeIntervalSinceNow >= 30 {
-            let query = ClientKernelQuery(sessionFile: currentFile, localKernel: target, kernelModel: selectedModel)
+        if let request {
             do {
-                let result: ClientKernelCatalog = try await api.typed(.botRelayKernelCatalog, body: query.fields())
-                guard available(), result.kernel == target, !Task.isCancelled,
+                let result = try await request.value
+                guard available(), result.kernel == target, !request.isCancelled, !Task.isCancelled,
                       (nativeMenu[key]?.loadedAt ?? .distantPast) == previous.loadedAt else { return [] }
                 var updated = NativeMenu(catalog: result, model: previous.model, loadedAt: Date())
                 updated.effort = updated.levels.first(where: { $0.key == previous.effort })?.key ?? ""
@@ -363,7 +426,7 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
                 showModelName()
                 configureAttachmentMenu()
             } catch {
-                guard available(), !Task.isCancelled else { return [] }
+                guard available(), !request.isCancelled, !Task.isCancelled else { return [] }
                 problem = error.localizedDescription
             }
         }
@@ -1179,7 +1242,6 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
     override var selectedModelId: String { kernel == "codex" ? "" : modelId }
 
     override func modelActions() async throws -> [UIMenuElement] {
-        if kernelFamily != "codacli" { return try await nativeActions() }
         guard room else { return try await super.modelActions() }
         let members = current["members"] as? [String] ?? []
         let token = generation
@@ -1192,10 +1254,6 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
                 field.becomeFirstResponder()
             }
         }
-    }
-
-    private func codaModelActions() async throws -> [UIMenuElement] {
-        try await super.modelActions()
     }
 
     override func selectModel(_ id: String) async throws {

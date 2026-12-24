@@ -232,7 +232,10 @@ struct API: Equatable {
     /// 电脑 Bot 不下放电脑的自定义供应商；Harness 接管会话与电脑本机同权，可以带上。
     func models(includeCustom: Bool = false) async throws -> [ClientModel] {
         let items = try await json(.aiModels).rows("items")
-        let models = try JSONDecoder().decode([ClientModel].self, from: JSONSerialization.data(withJSONObject: items))
+        let models = try await offMain {
+            try JSONDecoder().decode([ClientModel].self, from: JSONSerialization.data(withJSONObject: items))
+        }
+        try validate()
         return models.filter { includeCustom || device == nil || ($0.customProviderId == nil && !$0.modelId.hasPrefix("custom:")) }
     }
 

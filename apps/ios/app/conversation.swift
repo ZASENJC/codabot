@@ -757,6 +757,11 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         let context = modelContext
         let models = try await api.models()
         guard context == modelContext, canWrite, !busy else { return [] }
+        return try modelChoices(models)
+    }
+
+    func modelChoices(_ models: [ClientModel]) throws -> [UIMenuElement] {
+        let context = modelContext
         guard !models.isEmpty else {
             throw ServiceError(api.device == nil ? "暂无可用模型，请先登录或添加供应商" : "电脑账号没有可用模型")
         }

@@ -5,6 +5,7 @@ import UIKit
 final class ModelPicker: UpperMenuAnchor {
     private weak var source: UIButton?
     private(set) var presentation = UUID()
+    var cancelCatalogs: (() -> Void)?
 
     func align(above button: UIButton) {
         isHidden = true
@@ -46,6 +47,8 @@ final class ModelPicker: UpperMenuAnchor {
     }
 
     private func reset() {
+        cancelCatalogs?()
+        cancelCatalogs = nil
         presentation = UUID()
         isHidden = true
         transform = .identity
@@ -62,7 +65,7 @@ final class ModelPicker: UpperMenuAnchor {
     }
 }
 
-/// 模型列表每次打开时从当前执行端读取，避免把旧设备或旧会话的选择沿用到新页面。
+/// 菜单动作按当前执行端和会话创建，不复用旧页面的回调。
 @MainActor
 enum ModelMenu {
     static func deferred(_ load: @escaping @MainActor () async throws -> [UIMenuElement]) -> UIDeferredMenuElement {

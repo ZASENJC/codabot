@@ -4,7 +4,7 @@
 
 ## 入口
 
-[开场](./app/welcome.swift)将角色建议填入草稿。[Bot 对话](./app/bot.swift)在输入框左侧放附件，右侧共用一个内核与模型菜单。主工作机单聊选中内核后，在同一菜单内直接切换到模型列表。Codex 只有一个入口，原生模型和 Coda 模型在模型菜单分组列出，选择对应模型时切换通道。本机单聊直接选模型，群聊选择成员。主工作机单聊的原生选项和媒体能力来自[签名目录查询与宿主事件](../../docs/botLocalKernelsDesign.md#原生模型与对话)。
+[开场](./app/welcome.swift)将角色建议填入草稿。[Bot 对话](./app/bot.swift)在输入框左侧放附件，右侧共用一个内核与模型菜单。主工作机单聊选中内核后，在同一菜单内直接切换到模型列表。切换与目录读取并行，确认内核后显示已返回的分组。同一会话的账号模型目录在内存中复用 30 秒。Codex 只有一个入口，原生模型和 Coda 模型在模型菜单分组列出，选择对应模型时切换通道。本机单聊直接选模型，群聊选择成员。主工作机单聊的原生选项和媒体能力来自[签名目录查询与宿主事件](../../docs/botLocalKernelsDesign.md#原生模型与对话)。
 
 [对话页](./app/conversation.swift)支持快速置底和展开[工具调用参数与结果，含 JSON 格式化](../../docs/iosNativeDesign.md#消息正文与复制)，按消息标识提供[查找定位](./app/chatFind.swift)、左滑删除和长按菜单。[Markdown 解析](./app/messageMarkdown.swift)和[气泡排版](./app/markdownBody.swift)负责[消息正文与复制](../../docs/iosNativeDesign.md#消息正文与复制)。角色和群聊移除走[双向删除](../../docs/botContinuity.md#双向删除)。
 
