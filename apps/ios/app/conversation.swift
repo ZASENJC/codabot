@@ -518,6 +518,7 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
     private var fieldHeight: NSLayoutConstraint!
     private var fieldWidth: CGFloat = 0
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+    private var surfaceFollowsKeyboard = false
 
     init(_ api: API) {
         self.api = api
@@ -644,6 +645,12 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        let keyboard = view.keyboardLayoutGuide.layoutFrame
+        let followsKeyboard = keyboard.height > 0.5 && keyboard.minY < view.bounds.maxY - 1
+        if followsKeyboard != surfaceFollowsKeyboard {
+            surfaceFollowsKeyboard = followsKeyboard
+            surface.transform = followsKeyboard ? .identity : CGAffineTransform(translationX: 0, y: 20)
+        }
         let spacing: CGFloat = tools.bounds.width < 316 ? 4 : 6
         if tools.spacing != spacing { tools.spacing = spacing }
         if field.bounds.width != fieldWidth { sizeDraft() }
