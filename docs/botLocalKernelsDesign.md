@@ -8,7 +8,7 @@
 
 ## 原生模型与对话
 
-- 桌面单聊在输入框左侧选模型。Coda 和 Codex 的 Coda 通道沿用 Coda 模型选择器。Codex 原生与 Antigravity 在桌面左侧使用[原生模型菜单](../apps/desktop/web/src/components/bot/kernelModelPicker.vue)，右侧复用 Coda 同款[思考强度滑块](../apps/desktop/web/src/components/thinkingSlider.vue)调节推理强度（未加载目录时点击按需拉取，Antigravity 切换模型后自动同步新模型档位），也可沿用内核当前模型或选「发送前选择」；iOS 主工作机单聊在输入框右侧菜单先选内核，再选择模型与推理强度。
+- 桌面单聊在输入框左侧选模型。Coda 和 Codex 的 Coda 通道沿用 Coda 模型选择器。Codex 原生与 Antigravity 在桌面左侧使用[原生模型菜单](../apps/desktop/web/src/components/bot/kernelModelPicker.vue)，右侧复用 Coda 同款[思考强度滑块](../apps/desktop/web/src/components/thinkingSlider.vue)调节推理强度（未加载目录时点击按需拉取，Antigravity 切换模型后自动同步新模型档位），也可沿用内核当前模型或选「发送前选择」；iOS 主工作机单聊在输入框右侧菜单先选内核，再选择模型与推理强度。Codex 两条通道共用一个内核入口，在模型列表中选择原生模型或 Coda 模型。
 - 主动打开模型菜单时，桌面本机调用 `POST /api/bot/kernelCatalog`，已获 Bot 接力授权的 iOS 设备签名调用 `POST /api/bot/relay/kernelCatalog`。[宿主](../crates/codaRuntime/src/desktop/execution/localKernel/preview.rs)在临时空目录中查询原生 CLI，不打开 Bot 线程、不传人设或消息、不注入 Coda 工具和完全访问权限，不触发生成或记住分享授权。Codex 读取每个模型的档位，Antigravity 只提供当前模型的档位，换模型后再打开菜单时在临时会话内核对。
 - 菜单与回合的 `kernelCatalog` 事件共用[原生选项](../crates/codaRuntime/src/desktop/execution/localKernel/options.rs)和 [ClientKernelCatalog](../packages/contracts/src/clientPolicy.ts)。菜单按角色与内核在本窗口或设备页面中保留选择，30 秒内可复用已取得的选项。只传显示名、不透明选项键及图片和音频支持情况。发送时宿主将 `kernelModel` 与 `kernelEffort` 和实际会话目录比对，失效则提示重选。权限档位由电脑单独确定，菜单不能下发任意配置。CLI 的配置和登录状态不会随历史同步。
 - [外部提问](../crates/codaRuntime/src/desktop/execution/localKernel/questions.rs)复用当前消息的提问卡，普通文本、单选和布尔字段逐项回答，取消不作为同意。遇到嵌套或不支持的表单，向 CLI 返回取消。消息上标出外部内核来源。Codex 的线程累计用量按成功保存的游标计算差值，agy 使用回合用量。没有可靠基数时不把旧线程累计量算作本次用量。

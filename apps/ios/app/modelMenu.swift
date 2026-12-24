@@ -4,6 +4,29 @@ import UIKit
 @MainActor
 final class ModelPicker: UpperMenuAnchor {
     private weak var source: UIButton?
+    private var dismissing = false
+    private var nextMenu: (() -> Void)?
+
+    func afterDismissal(_ action: @escaping () -> Void) {
+        if isHidden && !dismissing { action() }
+        else { nextMenu = action }
+    }
+
+    override func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
+                                         willEndFor configuration: UIContextMenuConfiguration,
+                                         animator: UIContextMenuInteractionAnimating?) {
+        dismissing = true
+        super.contextMenuInteraction(interaction, willEndFor: configuration, animator: animator)
+        if let animator { animator.addCompletion { [weak self] in self?.finishDismissal() } }
+        else { finishDismissal() }
+    }
+
+    private func finishDismissal() {
+        dismissing = false
+        let action = nextMenu
+        nextMenu = nil
+        action?()
+    }
 
     func align(above button: UIButton) {
         isHidden = true
