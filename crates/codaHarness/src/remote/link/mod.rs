@@ -315,7 +315,13 @@ impl LinkHub {
         }
     }
 
+    /// 推送开启中的联调状态。已停止的联调不再推送：命令、授权卡的收尾可能晚于停止，否则界面会退回「联调中」。
+    /// 核对与推送在同一把锁内，保证停止通知总是最后一条。
     pub(crate) fn emit(&self, hub: &RemoteHub, link: &LinkState) {
+        let links = self.links.lock();
+        if !links.get(&link.bindingId).is_some_and(|current| std::ptr::eq(Arc::as_ptr(current), link)) {
+            return;
+        }
         hub.streams.broadcast(Event::LinkState { status: Box::new(self.statusOf(link, true, None)) });
     }
 }
@@ -412,6 +418,11 @@ impl RemoteHub {
         }
         let hub = self.arcSelf()?;
         let _gate = self.link.gate.lock().await;
+        // 通道已断而收尾还没轮到：先停掉旧的，按新开启处理
+        let stale = self.link.find(bindingId).and_then(|l| self.link.hosts.lock().get(&l.hostId).cloned().filter(|h| !h.session.alive()).map(|h| (l.hostId.clone(), h)));
+        if let Some((hostId, hostLink)) = stale {
+            self.linkHostLost(&hostId, &hostLink, hostLostReason).await;
+        }
         if let Some(link) = self.link.find(bindingId) {
             self.applySettings(&link, request.settings);
             return Ok(self.link.statusOf(&link, true, None));
@@ -661,8 +672,11 @@ impl RemoteHub {
         self.link.stopped.lock().remove(bindingId);
     }
 
-    /// 通道断开：停止该主机上的全部联调。
-    async fn linkHostLost(&self, hostId: &str, reason: &str) {
+    /// 通道断开：停止该主机上的全部联调。调用方持有 `gate`，避免收尾时关掉刚重新开启的通道；通道已换新时不处理。
+    async fn linkHostLost(&self, hostId: &str, lost: &Arc<HostLink>, reason: &str) {
+        if !self.link.hosts.lock().get(hostId).is_some_and(|h| Arc::ptr_eq(h, lost)) {
+            return;
+        }
         let ids: Vec<String> = self.link.links.lock().values().filter(|l| l.hostId == hostId).map(|l| l.bindingId.clone()).collect();
         for id in ids {
             self.linkStop(&id, reason).await;
@@ -790,6 +804,8 @@ fn clip(text: &str, max: usize) -> String {
     out
 }
 
+const hostLostReason: &str = "远端助手通道已断开（连接断开或助手退出）";
+
 /// 一台主机的请求分发：每个请求单独一个任务；通道断开时停止这台主机上的全部联调。
 async fn dispatchLoop(hub: Arc<RemoteHub>, hostId: String, hostLink: Arc<HostLink>, mut rx: mpsc::UnboundedReceiver<LinkInbound>) {
     while let Some(item) = rx.recv().await {
@@ -810,10 +826,8 @@ async fn dispatchLoop(hub: Arc<RemoteHub>, hostId: String, hostLink: Arc<HostLin
             }
         }
     }
-    let current = hub.link.hosts.lock().get(&hostId).is_some_and(|h| Arc::ptr_eq(h, &hostLink));
-    if current {
-        hub.linkHostLost(&hostId, "远端助手通道已断开（连接断开或助手退出）").await;
-    }
+    let _gate = hub.link.gate.lock().await;
+    hub.linkHostLost(&hostId, &hostLink, hostLostReason).await;
 }
 
 /// 请求结束（含提前返回）时撤下登记。

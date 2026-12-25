@@ -126,7 +126,10 @@ const removeMessage = (messageId: string) => act(messageId, () => deleteLinkMess
 const resume = () => act("resume", () => resumeLink(id.value), "继续联调失败");
 
 async function stop() {
-  if (await act("stop", () => disableLink(id.value), "停止联调失败")) toast.success("远程联调已停止");
+  if (!(await act("stop", () => disableLink(id.value), "停止联调失败"))) return;
+  toast.success("远程联调已停止");
+  // 联调若早已停止，宿主不会再推送：以宿主的列表为准
+  void store.load();
 }
 
 function openSettings() {
