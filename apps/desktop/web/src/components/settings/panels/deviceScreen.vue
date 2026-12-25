@@ -11,7 +11,7 @@
         <toggleSwitch
           :modelValue="settings?.enabled ?? false"
           :loading="saving"
-          :disabled="!view?.supported"
+          :disabled="!view?.supported || (view.driver === 'unavailable' && !settings?.enabled)"
           :aria-labelledby="enabledId"
           @change="value => save({ enabled: value })" />
       </div>
