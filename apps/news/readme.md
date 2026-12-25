@@ -32,7 +32,7 @@ bun run typecheck  # 类型检查（需先在仓库根目录执行 bun install�
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | `POST` | `/admin/x/ingest` | 合规 X 精选条目录入（仅允许无凭据 `https://` 链接，最多 50 条/次，写入 `curated_x_items` 与 `items` 的 `x_radar` 频道） |
-| `POST` | `/admin/edition/trigger` | 手动触发早晚报编排（支持 `{ slot?: "am"\|"pm", crawl?: boolean, force?: boolean }`） |
+| `POST` | `/admin/edition/trigger` | 手动触发早晚报编排（支持 `{ slot?: "am"\|"pm", crawl?: boolean, force?: boolean }`）；未到定稿时间（早报 10:15、晚报 18:15）只预热不冻结，到点仍会重新编排，返回值 `frozen` 标明是否已定稿 |
 
 ## 定时任务、限额熔断与离线回退
 

@@ -31,8 +31,8 @@
 | `OF-D2` | 信源准入：只收有官方公开订阅地址或公开 API 的来源，不绕反爬、风控或登录墙（Reddit、B 站排行、公众号类不接入）。云端只存标题、≤360 字摘要与原文链接，卡片与阅读器显示来源名与「在浏览器中打开原文」。 |
 | `OF-D3` | 每日 AI 简报接入橘鸦 AI 早报（`https://daily.juya.uk/rss.xml`）与 TLDR AI（`https://tldr.tech/api/rss/ai`），一期一条、归入 `ai_frontier`；标题只有日期的日报展示为「来源 月-日｜第一条要闻」。拆成单条需先征得作者同意（F4）。 |
 | `OF-D4` | 早报改为北京时间 10:15（cron `15 2 * * *`），晚报 18:15 不变；冻结漏跑时由 30 分钟抓取按分钟补冻结。 |
-| `OF-D5` | 官方信源目录以代码为准自动同步 D1：目录有变化时按 id 写入或更新，地址变更的源清空条件请求缓存与失败退避并立即重抓，目录外的旧源停用。每轮最多抓 24 个到期源，周更博客轮询放宽到 3 小时。 |
-| `OF-D6` | 客户端自动同步：`@coda/news` 成功初始化后每 10 分钟检查，距上次同步超过 30 分钟就后台静默同步云端（只刷新期次与未读数，不重载快讯列表）；模块首次回报未读状态前，启用边栏的本机宿主每 30 分钟同步并更新触发柄提示点。`offlineFallback` 只表示从未连上云端，`degraded` 期次照常展示。 |
+| `OF-D5` | 官方信源目录以代码为准自动同步 D1：目录有变化时按 id 写入或更新，地址变更的源清空条件请求缓存与失败退避并立即重抓，换 id 沿用地址或互换地址时先腾出原地址，同步失败只记日志并沿用现有信源继续抓取，目录外的旧源停用。每轮最多抓 24 个到期源，周更博客轮询放宽到 3 小时。 |
+| `OF-D6` | 客户端自动同步：`@coda/news` 成功初始化后每 10 分钟检查，距上次同步超过 30 分钟就后台静默同步云端（只刷新期次与未读数，不重载快讯列表、不显示加载态、不改已选口吻；正在看最新一期时跟随切到新一期）；模块首次回报未读状态前，启用边栏的本机宿主每 30 分钟同步并更新触发柄提示点。`offlineFallback` 只表示从未连上云端，`degraded` 期次照常展示。 |
 | `OF-D7` | 已恢复管理信源与 OPML 入口，支持逐源刷新或刷新全部本地源。|
 
 ## 4. 信源调整（F1）
@@ -53,7 +53,7 @@
 | --- | --- | --- | --- |
 | **F1** | 第 3、4 节的代码改动：`apps/news`（信源目录、目录同步、日期标题、10:15 早报、每轮最多 24 源）、`crates/codaNews`（`offlineFallback` 语义与离线提示期文案）、`packages/news`（定时静默同步、「未连接云端」标记、恢复自定义信源入口）、`apps/desktop/web` 触发柄定时探测，以及文档同步 | 立项分支（已完成） | `apps/news` 类型检查通过；`cargo check -p coda-news -p coda-runtime --locked` 通过，clippy 在 `coda-news` 内无告警；本地 `wrangler dev` + 本地 D1 用真实信源抓取：20 个启用源全部成功、生成 12 条四栏早报、`/v1/*` 字段与客户端 DTO 对齐、目录变化后旧源自动停用 |
 | **F2** | 维护者验证并合入 `dev`：`bun install --frozen-lockfile`；`packages/news` 与 `apps/desktop/web` 的 `typecheck` / `build`（含 `--mode web` 隔离）；在 `apps/news` 应用本地迁移后用 `bun x wrangler@4 dev --ip 127.0.0.1 --port 5194 --test-scheduled` 启动（不带 `NEWS_DEV_SEED`，避免写入演示数据），经 `/__scheduled?cron=*/30+*+*+*+*` 触发抓取、`/__scheduled?cron=15+2+*+*+*` 冻结早报，再以 `CODA_NEWS_CLOUD_URL=http://127.0.0.1:5194 bun run dev` 启动桌面端打开 `/news` 与抽屉 | 维护者 | 类型检查与构建通过；桌面端看到真实早晚报与快讯，「未连接云端」只在未连上时出现，自定义信源管理、刷新与 OPML 导入导出可用 → 以 merge commit 合入 `dev` |
-| **F3** | 部署上线：复用已部署的 APAC D1（`database_id` 不入公开仓库）、`ADMIN_TOKEN`（≥32 字符）、可选 `LLM_API_KEY` / `LLM_BASE_URL` / `LLM_MODEL`，执行 `bun run --cwd apps/news deploy`；多次调用 `POST /admin/edition/trigger {"crawl":true,"force":true}` 预热；查询 D1 `sources` 的 `failCount` / `lastError` | 维护者 | `/v1/health` 正常；`/v1/edition/latest` 有 8–12 条；`sources` 无持续失败（Cloudflare 出口被拦的源按 `OF-D2` 替换）；次日 10:15 早报包含当天橘鸦 AI 早报；安装版桌面端无需手动刷新即出现内容 |
+| **F3** | 部署上线：复用已部署的 APAC D1（`database_id` 不入公开仓库）、`ADMIN_TOKEN`（≥32 字符）、可选 `LLM_API_KEY` / `LLM_BASE_URL` / `LLM_MODEL`，执行 `bun run --cwd apps/news deploy`；多次调用 `POST /admin/edition/trigger {"crawl":true,"force":true}` 预热（未到定稿时间不冻结，不影响当天定时定稿）；查询 D1 `sources` 的 `failCount` / `lastError` | 维护者 | `/v1/health` 正常；`/v1/edition/latest` 有 8–12 条；`sources` 无持续失败（Cloudflare 出口被拦的源按 `OF-D2` 替换）；次日 10:15 早报包含当天橘鸦 AI 早报；安装版桌面端无需手动刷新即出现内容 |
 | **F4** | 内容质量：选定快模型生成中文标题与导语；`x_radar` 开始运营或先在客户端默认隐藏；征得作者同意后把橘鸦 AI 早报拆成单条（每条附原始出处并注明「via 橘鸦 AI 早报」）；综合源按 AI 关键词过滤后再评估接入 | 待定 | 按第 6 节决定后另行验收 |
 | **F5** | 已恢复自定义信源管理与 OPML 入口 | 待实机验收 | 新增、导入、导出、删除与刷新在桌面端实测通过 |
 

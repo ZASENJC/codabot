@@ -200,6 +200,7 @@ export async function composeAndSaveEdition(
   now: number,
   force = false,
   degradedHint = false,
+  freeze = true,
 ): Promise<NewsEditionDto | null> {
   const dayKey = beijingDay(now);
   const id = `${dayKey}-${slot}`;
@@ -302,7 +303,7 @@ export async function composeAndSaveEdition(
     )
     .run();
 
-  await setMeta(db, freezeKey, String(now), now);
+  if (freeze) await setMeta(db, freezeKey, String(now), now);
   await bumpCacheVersion(db, now);
   return edition;
 }
@@ -312,6 +313,10 @@ export const amFreezeCron = "15 2 * * *";
 export const pmFreezeCron = "15 10 * * *";
 const amFreezeMinuteBjt = 10 * 60 + 15;
 const pmFreezeMinuteBjt = 18 * 60 + 15;
+
+export function isEditionDue(slot: NewsEditionSlot, now: number): boolean {
+  return beijingMinuteOfDay(now) >= (slot === "am" ? amFreezeMinuteBjt : pmFreezeMinuteBjt);
+}
 
 export async function maybeFreezeDueEditions(
   db: D1Database,
@@ -329,11 +334,10 @@ export async function maybeFreezeDueEditions(
   }
 
   // 定时冻结漏跑时由 30 分钟抓取补上，按分钟比较，避免整点抓取抢在 :15 之前冻结。
-  const minuteBjt = beijingMinuteOfDay(now);
-  if (minuteBjt >= amFreezeMinuteBjt) {
+  if (isEditionDue("am", now)) {
     await composeAndSaveEdition(db, "am", now, false, degradedHint);
   }
-  if (minuteBjt >= pmFreezeMinuteBjt) {
+  if (isEditionDue("pm", now)) {
     await composeAndSaveEdition(db, "pm", now, false, degradedHint);
   }
 }
