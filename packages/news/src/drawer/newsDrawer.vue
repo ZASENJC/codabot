@@ -46,7 +46,7 @@
           iconOnly
           aria-label="展开全页"
           title="展开全页 /news"
-          @click="host.openFullPage()">
+          @click="openFullPage">
           <icon-maximize :size="15" aria-hidden="true" />
         </component>
         <component
@@ -240,6 +240,13 @@ const viewTabs: Array<{ id: NewsMainView; label: string }> = [
 
 const activeItem = computed(() => store.selectedItem.value);
 const showDetail = computed(() => store.state.drawerView === "detail" && Boolean(activeItem.value));
+
+// 导航被取消或转交给独立窗口时清掉请求，避免之后从导航进入时误开文章。
+async function openFullPage() {
+  store.state.fullPageReaderRequested = showDetail.value;
+  await host.openFullPage();
+  if (host.appMode.value !== "news") store.state.fullPageReaderRequested = false;
+}
 
 const searchQuery = computed({
   get: () => store.state.feedSearch,

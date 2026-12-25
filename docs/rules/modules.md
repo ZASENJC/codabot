@@ -6,7 +6,7 @@
 
 ## 模块装配
 
-- **包与职责**：Work 前端（`/work` 首页、`/workbench` 画布工作台与文件面板、`/workspace` 协作空间）在 `packages/workbench`（`@coda/workbench`）；Harness 前端（独立编程 Agent 页）在 `packages/harness`（`@coda/harness`）；Science 前端（论文工作区入口、三栏文献/圆桌/对照图表工作区）在 `packages/science`（`@coda/science`）；News 前端（`/news` 三栏刊物台与全局伴随抽屉）在 `packages/news`（`@coda/news`）。
+- **包与职责**：Work 前端（`/work` 首页、`/workbench` 画布工作台与文件面板、`/workspace` 协作空间）在 `packages/workbench`（`@coda/workbench`）；Harness 前端（独立编程 Agent 页）在 `packages/harness`（`@coda/harness`）；Science 前端（论文工作区入口、三栏文献/圆桌/对照图表工作区）在 `packages/science`（`@coda/science`）；News 前端（`/news` 单栏全屏刊物台与全局伴随抽屉）在 `packages/news`（`@coda/news`）。
   宿主 `apps/desktop/web` 只保留 Coda 与多方共用组件。各模块的后端能力（`/api/agent/*`、插件、工作区文件、`/api/workspace/*`、`/api/science/*`、`/api/news/*` 等）常驻客户端 Rust 宿主（`crates/codaRuntime`），不随前端包下载或删除。
 - **加载与隔离**：宿主只经 `apps/desktop/web/src/lib/workbench.ts` 的 `loadWorkbench()`、`lib/harness.ts` 的 `loadHarness()`、`lib/science.ts` 的 `loadScience()` 与 `lib/news.ts` 的 `loadNews()` 加载各自公开入口，不导入内部文件。
   模块包互不导入、不导入 `apps/*`，共享能力只经加载前注入的 `WorkbenchHost` / `HarnessHost` / `ScienceHost` / `NewsHost` 取用（安装版全局桥 `moduleBundleInstalled.ts` 挂载按需模块包宿主），契约变化两边同改。

@@ -1,159 +1,159 @@
 <template>
   <div class="articleReader" :class="{ compact, fullPage }">
-    <div ref="scrollAreaRef" class="readerScroll" @scroll="scheduleSelectionPlace">
+    <div ref="scrollAreaRef" class="readerScroll" tabindex="-1" @scroll="scheduleSelectionPlace">
       <div class="readerColumn">
         <header class="articleHeader">
-        <div class="metaLine">
-          <span class="sourceBadge">{{ item.sourceName }}</span>
-          <span v-if="item.author">{{ item.author }}</span>
-          <span class="timeText">{{ formatEditionTime(item.publishedAt || item.fetchedAt) }}</span>
-        </div>
-        <h1 v-ascii-reveal="compact && 260" class="articleTitle"><span>{{ displayTitle }}</span></h1>
-        <p v-if="showOriginalSub" v-ascii-reveal="compact && 340" class="articleOriginalTitle"><span>{{ item.originalTitle }}</span></p>
+          <div class="metaLine">
+            <span class="sourceBadge">{{ item.sourceName }}</span>
+            <span v-if="item.author">{{ item.author }}</span>
+            <span class="timeText">{{ formatEditionTime(item.publishedAt || item.fetchedAt) }}</span>
+          </div>
+          <h1 v-ascii-reveal="compact && 260" class="articleTitle"><span>{{ displayTitle }}</span></h1>
+          <p v-if="showOriginalSub" v-ascii-reveal="compact && 340" class="articleOriginalTitle"><span>{{ item.originalTitle }}</span></p>
 
-        <div v-if="clusterLinks.length > 0" class="clusterBox">
-          <button type="button" class="clusterToggle" @click="clusterOpen = !clusterOpen">
-            <icon-chevron-down v-if="clusterOpen" :size="14" aria-hidden="true" />
-            <icon-chevron-right v-else :size="14" aria-hidden="true" />
-            <span>同主题多源报道（{{ clusterLinks.length }}）</span>
-          </button>
-          <div v-if="clusterOpen" class="clusterLinks">
+          <div v-if="clusterLinks.length > 0" class="clusterBox">
+            <button type="button" class="clusterToggle" @click="clusterOpen = !clusterOpen">
+              <icon-chevron-down v-if="clusterOpen" :size="14" aria-hidden="true" />
+              <icon-chevron-right v-else :size="14" aria-hidden="true" />
+              <span>同主题多源报道（{{ clusterLinks.length }}）</span>
+            </button>
+            <div v-if="clusterOpen" class="clusterLinks">
+              <button
+                v-for="link in clusterLinks"
+                :key="link.url"
+                type="button"
+                class="clusterLinkRow"
+                @click="openExternalUrl(link.url)">
+                <span class="clusterSource">{{ link.sourceName }}</span>
+                <span class="clusterTitle">{{ link.title }}</span>
+                <icon-external-link :size="13" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        </header>
+
+        <commentaryBox :item="item" />
+
+        <div class="modeToolbar" data-quote-skip="1">
+          <div class="modeTabs" role="tablist" aria-label="正文阅读模式">
             <button
-              v-for="link in clusterLinks"
-              :key="link.url"
+              v-for="tab in modeTabs"
+              :key="tab.id"
               type="button"
-              class="clusterLinkRow"
-              @click="openExternalUrl(link.url)">
-              <span class="clusterSource">{{ link.sourceName }}</span>
-              <span class="clusterTitle">{{ link.title }}</span>
-              <icon-external-link :size="13" aria-hidden="true" />
+              role="tab"
+              class="modeTab"
+              :class="{ active: activeMode === tab.id }"
+              :aria-selected="activeMode === tab.id"
+              @click="switchMode(tab.id)">
+              <span>{{ tab.label }}</span>
+              <span v-if="activeMode === tab.id" class="tabIndicator" aria-hidden="true" />
             </button>
           </div>
-        </div>
-      </header>
 
-      <commentaryBox :item="item" />
-
-      <div class="modeToolbar" data-quote-skip="1">
-        <div class="modeTabs" role="tablist" aria-label="正文阅读模式">
-          <button
-            v-for="tab in modeTabs"
-            :key="tab.id"
-            type="button"
-            role="tab"
-            class="modeTab"
-            :class="{ active: activeMode === tab.id }"
-            :aria-selected="activeMode === tab.id"
-            @click="switchMode(tab.id)">
-            <span>{{ tab.label }}</span>
-            <span v-if="activeMode === tab.id" class="tabIndicator" aria-hidden="true" />
-          </button>
-        </div>
-
-        <div class="modeRight">
-          <component
-            :is="actionButton"
-            v-if="activeMode === 'original'"
-            variant="ghost"
-            size="compact"
-            iconOnly
-            :loading="articleLoading"
-            aria-label="重新抓取正文"
-            title="重新抓取正文"
-            @click="reloadArticle">
-            <icon-refresh :size="14" aria-hidden="true" />
-          </component>
-          <component
-            :is="actionButton"
-            v-else
-            variant="ghost"
-            size="compact"
-            iconOnly
-            :loading="translationStreaming"
-            aria-label="重新生成译文"
-            title="重新生成译文"
-            @click="regenerateTranslation">
-            <icon-refresh :size="14" aria-hidden="true" />
-          </component>
-        </div>
-      </div>
-
-      <div class="untrustedNotice" data-quote-skip="1">
-        <icon-shield-check :size="14" aria-hidden="true" />
-        <span>内容来自外部公开源，仅作只读预览；选中文字可划词转接或沉淀记忆。</span>
-      </div>
-
-      <div
-        ref="selectionZoneRef"
-        class="articleContentZone"
-        data-news-selection-zone="1"
-        @pointerup="scheduleSelectionRead"
-        @keyup="scheduleSelectionRead">
-        <template v-if="activeMode === 'original'">
-          <div v-if="articleLoading" class="readerStatus">
-            <component :is="spinnerIcon" :size="18" />
-            <span>正在抽取并清洗正文…</span>
-          </div>
-
-          <div v-else-if="article?.extractStatus === 'ok' && article.cleanMarkdown" v-ascii-reveal="420" class="proseBody">
-            <div>
-              <component :is="messageMarkdown" :content="article.cleanMarkdown" :remoteImages="false" :localFiles="false" />
-            </div>
-          </div>
-
-          <div v-else class="fallbackBox">
-            <div class="fallbackReason">
-              <span>{{ fallbackMessage }}</span>
-            </div>
-            <p v-if="fallbackExcerpt" v-ascii-reveal="420" class="fallbackExcerpt"><span>{{ fallbackExcerpt }}</span></p>
-            <div class="fallbackActions" data-quote-skip="1">
-              <component :is="actionButton" variant="secondary" size="small" @click="reloadArticle">
-                <icon-refresh :size="14" aria-hidden="true" />
-                <span>重试抓取</span>
-              </component>
-              <component :is="actionButton" variant="ink" size="small" @click="openExternalUrl(item.url)">
-                <icon-external-link :size="14" aria-hidden="true" />
-                <span>在浏览器中打开原文</span>
-              </component>
-            </div>
-          </div>
-        </template>
-
-        <template v-else>
-          <div v-if="translationStreaming && !translationContent" class="readerStatus">
-            <component :is="thinkingOrb" v-if="thinkingOrb" />
-            <component :is="spinnerIcon" v-else :size="18" />
-            <span>{{ activeMode === 'bilingual' ? '正在生成双语对照…' : '正在提炼中文精读…' }}</span>
-          </div>
-
-          <div v-else-if="translationError" class="fallbackBox" role="alert">
-            <div class="fallbackReason">{{ translationError }}</div>
-            <div class="fallbackActions" data-quote-skip="1">
-              <component :is="actionButton" variant="secondary" size="small" @click="regenerateTranslation">
-                重试生成
-              </component>
-            </div>
-          </div>
-
-          <div v-else-if="translationContent" class="proseBody">
+          <div class="modeRight">
             <component
-              :is="messageMarkdown"
-              :content="translationContent"
-              :streaming="translationStreaming"
-              :remoteImages="false"
-              :localFiles="false" />
+              :is="actionButton"
+              v-if="activeMode === 'original'"
+              variant="ghost"
+              size="compact"
+              iconOnly
+              :loading="articleLoading"
+              aria-label="重新抓取正文"
+              title="重新抓取正文"
+              @click="reloadArticle">
+              <icon-refresh :size="14" aria-hidden="true" />
+            </component>
+            <component
+              :is="actionButton"
+              v-else
+              variant="ghost"
+              size="compact"
+              iconOnly
+              :loading="translationStreaming"
+              aria-label="重新生成译文"
+              title="重新生成译文"
+              @click="regenerateTranslation">
+              <icon-refresh :size="14" aria-hidden="true" />
+            </component>
           </div>
+        </div>
 
-          <div v-else class="fallbackBox">
-            <div class="fallbackReason">点击下方按钮生成当前文章的{{ activeMode === 'bilingual' ? '双语对照' : '中文精读' }}。</div>
-            <div class="fallbackActions" data-quote-skip="1">
-              <component :is="actionButton" variant="ink" size="small" @click="regenerateTranslation">
-                开始生成
-              </component>
+        <div class="untrustedNotice" data-quote-skip="1">
+          <icon-shield-check :size="14" aria-hidden="true" />
+          <span>内容来自外部公开源，仅作只读预览；选中文字可划词转接或沉淀记忆。</span>
+        </div>
+
+        <div
+          ref="selectionZoneRef"
+          class="articleContentZone"
+          data-news-selection-zone="1"
+          @pointerup="scheduleSelectionRead"
+          @keyup="scheduleSelectionRead">
+          <template v-if="activeMode === 'original'">
+            <div v-if="articleLoading" class="readerStatus">
+              <component :is="spinnerIcon" :size="18" />
+              <span>正在抽取并清洗正文…</span>
             </div>
-          </div>
-        </template>
-      </div>
+
+            <div v-else-if="article?.extractStatus === 'ok' && article.cleanMarkdown" v-ascii-reveal="420" class="proseBody">
+              <div>
+                <component :is="messageMarkdown" :content="article.cleanMarkdown" :remoteImages="false" :localFiles="false" />
+              </div>
+            </div>
+
+            <div v-else class="fallbackBox">
+              <div class="fallbackReason">
+                <span>{{ fallbackMessage }}</span>
+              </div>
+              <p v-if="fallbackExcerpt" v-ascii-reveal="420" class="fallbackExcerpt"><span>{{ fallbackExcerpt }}</span></p>
+              <div class="fallbackActions" data-quote-skip="1">
+                <component :is="actionButton" variant="secondary" size="small" @click="reloadArticle">
+                  <icon-refresh :size="14" aria-hidden="true" />
+                  <span>重试抓取</span>
+                </component>
+                <component :is="actionButton" variant="ink" size="small" @click="openExternalUrl(item.url)">
+                  <icon-external-link :size="14" aria-hidden="true" />
+                  <span>在浏览器中打开原文</span>
+                </component>
+              </div>
+            </div>
+          </template>
+
+          <template v-else>
+            <div v-if="translationStreaming && !translationContent" class="readerStatus">
+              <component :is="thinkingOrb" v-if="thinkingOrb" />
+              <component :is="spinnerIcon" v-else :size="18" />
+              <span>{{ activeMode === 'bilingual' ? '正在生成双语对照…' : '正在提炼中文精读…' }}</span>
+            </div>
+
+            <div v-else-if="translationError" class="fallbackBox" role="alert">
+              <div class="fallbackReason">{{ translationError }}</div>
+              <div class="fallbackActions" data-quote-skip="1">
+                <component :is="actionButton" variant="secondary" size="small" @click="regenerateTranslation">
+                  重试生成
+                </component>
+              </div>
+            </div>
+
+            <div v-else-if="translationContent" class="proseBody">
+              <component
+                :is="messageMarkdown"
+                :content="translationContent"
+                :streaming="translationStreaming"
+                :remoteImages="false"
+                :localFiles="false" />
+            </div>
+
+            <div v-else class="fallbackBox">
+              <div class="fallbackReason">点击下方按钮生成当前文章的{{ activeMode === 'bilingual' ? '双语对照' : '中文精读' }}。</div>
+              <div class="fallbackActions" data-quote-skip="1">
+                <component :is="actionButton" variant="ink" size="small" @click="regenerateTranslation">
+                  开始生成
+                </component>
+              </div>
+            </div>
+          </template>
+        </div>
       </div>
     </div>
 
@@ -229,6 +229,10 @@ const thinkingOrb = host.components.thinkingOrb;
 
 const clusterOpen = ref(false);
 const scrollAreaRef = ref<HTMLElement>();
+
+// 全页打开文章后把焦点移到正文滚动区，PageDown、空格与方向键可直接滚动。
+defineExpose({ focus: () => scrollAreaRef.value?.focus({ preventScroll: true }) });
+
 const selectionZoneRef = ref<HTMLElement>();
 const selectionMenuRef = ref<HTMLElement>();
 
@@ -480,6 +484,10 @@ onBeforeUnmount(() => {
     overflow-x: hidden;
     overflow-y: auto;
     padding: var(--uiSpace4) var(--uiSpace4) var(--uiSpace20);
+
+    &:focus {
+      outline: none;
+    }
   }
 
   .readerColumn {
@@ -506,6 +514,74 @@ onBeforeUnmount(() => {
 
     .articleContentZone {
       max-width: 100%;
+    }
+
+    .sourceBadge {
+      background: color-mix(in srgb, var(--uiBrand) 15%, transparent);
+      color: var(--uiBrandText);
+    }
+
+    .tabIndicator {
+      background: var(--uiBrand);
+    }
+
+    .proseBody {
+      // 蓝色荧光笔只用于全页阅读，伴随抽屉保持中性样式。
+      :deep(h2) {
+        width: fit-content;
+        max-width: 100%;
+        padding: 0.1em 0.48em;
+        border-radius: var(--uiRadiusSm);
+        background: color-mix(in srgb, var(--uiBrand) 20%, transparent);
+      }
+
+      // 简报类文章每条新闻都是 h3，只用品牌文字色，不再铺底。
+      :deep(h3) {
+        color: var(--uiBrandText);
+      }
+
+      :deep(strong),
+      :deep(mark) {
+        padding: 0.04em 0.28em;
+        border-radius: 4px;
+        background: color-mix(in srgb, var(--uiBrand) 20%, transparent);
+        color: var(--uiTextPrimary);
+        -webkit-box-decoration-break: clone;
+        box-decoration-break: clone;
+      }
+
+      :deep(:is(h1, h2, h3, h4, h5, h6) strong) {
+        padding: 0;
+        background: transparent;
+        color: inherit;
+      }
+
+      :deep([data-stream-markdown="inline-code"]) {
+        background: color-mix(in srgb, var(--uiBrand) 13%, transparent);
+        color: var(--uiBrandText);
+      }
+
+      :deep(blockquote),
+      :deep([data-stream-markdown="blockquote"]) {
+        padding: var(--uiSpace12) var(--uiSpace16);
+        border-left-color: color-mix(in srgb, var(--uiBrand) 55%, transparent);
+        border-radius: 0 var(--uiRadiusSm) var(--uiRadiusSm) 0;
+        background: color-mix(in srgb, var(--uiBrand) 7%, transparent);
+        color: var(--uiTextPrimary);
+        font-style: normal;
+
+        > :first-child {
+          margin-top: 0;
+        }
+
+        > :last-child {
+          margin-bottom: 0;
+        }
+      }
+
+      :deep(ul > li::marker) {
+        color: color-mix(in srgb, var(--uiBrand) 75%, transparent);
+      }
     }
 
     .readerFooter {
@@ -542,8 +618,8 @@ onBeforeUnmount(() => {
   .sourceBadge {
     padding: 2px var(--uiSpace8);
     border-radius: var(--uiRadiusFull);
-    background: color-mix(in srgb, var(--uiBrand) 15%, transparent);
-    color: var(--uiBrandText);
+    background: var(--uiFillDefault);
+    color: var(--uiTextSecondary);
     font-weight: 500;
   }
 
@@ -703,7 +779,7 @@ onBeforeUnmount(() => {
     left: 0;
     height: 3px;
     border-radius: var(--uiRadiusFull);
-    background: var(--uiBrand);
+    background: var(--uiAccent);
   }
 
   .untrustedNotice {
@@ -739,67 +815,6 @@ onBeforeUnmount(() => {
     :deep(pre),
     :deep(table) {
       max-width: 100%;
-    }
-
-    // 单纯的蓝色荧光笔风格：用统一的 --uiBrand 为大节标题、分类小标题、重点词与引用做层次标注，克制不花哨。
-    :deep(h2) {
-      width: fit-content;
-      max-width: 100%;
-      padding: 0.1em 0.48em;
-      border-radius: var(--uiRadiusSm);
-      background: color-mix(in srgb, var(--uiBrand) 20%, transparent);
-    }
-
-    :deep(h3) {
-      width: fit-content;
-      max-width: 100%;
-      padding: 0.14em 0.52em;
-      border-radius: var(--uiRadiusSm);
-      background: color-mix(in srgb, var(--uiBrand) 13%, transparent);
-      color: var(--uiBrandText);
-    }
-
-    :deep(strong),
-    :deep(mark) {
-      padding: 0.04em 0.28em;
-      border-radius: 4px;
-      background: color-mix(in srgb, var(--uiBrand) 20%, transparent);
-      color: var(--uiTextPrimary);
-      -webkit-box-decoration-break: clone;
-      box-decoration-break: clone;
-    }
-
-    :deep(:is(h1, h2, h3, h4, h5, h6) strong) {
-      padding: 0;
-      background: transparent;
-      color: inherit;
-    }
-
-    :deep([data-stream-markdown="inline-code"]) {
-      background: color-mix(in srgb, var(--uiBrand) 13%, transparent);
-      color: var(--uiBrandText);
-    }
-
-    :deep(blockquote),
-    :deep([data-stream-markdown="blockquote"]) {
-      padding: var(--uiSpace12) var(--uiSpace16);
-      border-left-color: color-mix(in srgb, var(--uiBrand) 55%, transparent);
-      border-radius: 0 var(--uiRadiusSm) var(--uiRadiusSm) 0;
-      background: color-mix(in srgb, var(--uiBrand) 7%, transparent);
-      color: var(--uiTextPrimary);
-      font-style: normal;
-
-      > :first-child {
-        margin-top: 0;
-      }
-
-      > :last-child {
-        margin-bottom: 0;
-      }
-    }
-
-    :deep(ul > li::marker) {
-      color: color-mix(in srgb, var(--uiBrand) 75%, transparent);
     }
   }
 

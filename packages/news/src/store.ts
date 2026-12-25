@@ -84,6 +84,8 @@ const state = reactive({
   activeView: "edition" as NewsMainView,
   savedFilter: "bookmarked" as NewsSavedFilter,
   drawerView: "list" as NewsDrawerView,
+  // 抽屉详情点「展开全页」时置真，/news 打开时取走一次；普通导航进入仍显示列表。
+  fullPageReaderRequested: false,
   selectedChannel: undefined as string | undefined,
   selectedSourceId: undefined as string | undefined,
   feedSort: "hot" as "hot" | "latest",

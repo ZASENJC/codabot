@@ -351,6 +351,7 @@
           </div>
 
           <articleReader
+            ref="readerRef"
             :key="selectedItem.id"
             :item="selectedItem"
             fullPage />
@@ -514,18 +515,35 @@ function readSavedWidth(key: string, fallback: number, min: number, max: number)
   return fallback;
 }
 
+const leftCollapsedKey = "coda.news.leftCollapsed";
+
+function readLeftCollapsed(): boolean {
+  try {
+    return localStorage.getItem(leftCollapsedKey) !== "0";
+  } catch {
+    return true;
+  }
+}
+
 const leftWidth = ref(readSavedWidth(leftWidthKey, 224, leftMin, leftMax));
-const leftCollapsed = ref(true);
+const leftCollapsed = ref(readLeftCollapsed());
 const draggingLeft = ref(false);
 const viewportWidth = ref(typeof window !== "undefined" ? window.innerWidth : 1280);
 const narrowNavOpen = ref(false);
 const sourceManagerOpen = ref(false);
 const selectedItem = computed(() => store.selectedItem.value);
-const readerOpen = ref(store.state.drawerView === "detail" && Boolean(selectedItem.value));
+const readerOpen = ref(false);
+const readerRef = ref<{ focus: () => void }>();
 const showReader = computed(() => readerOpen.value && Boolean(selectedItem.value));
 
 // 单栏下左栏收为抽屉的断点按分区宽度判断（分屏时视口宽度是整个窗口）；宿主不提供分区上下文时沿用视口宽度。
 const isNarrow = computed(() => host.narrowScreen.value || (host.pane?.size().width ?? viewportWidth.value) <= 760);
+
+watch(leftCollapsed, collapsed => {
+  try {
+    localStorage.setItem(leftCollapsedKey, collapsed ? "1" : "0");
+  } catch { /* 忽略持久化失败 */ }
+});
 
 const viewHeading = computed(() => {
   if (store.state.activeView === "edition") return "今日 AI 早晚报";
@@ -576,7 +594,6 @@ watch(searchQuery, () => {
 
 function closeReader() {
   readerOpen.value = false;
-  store.state.drawerView = "list";
 }
 
 function selectMainView(view: NewsMainView) {
@@ -631,18 +648,21 @@ function setSavedFilter(filter: NewsSavedFilter) {
 const listScrollRef = ref<HTMLElement>();
 let savedScrollTop = 0;
 let lastTriggerCard: HTMLElement | undefined;
+let readerItemId = "";
 
 function openReader() {
   if (!readerOpen.value && listScrollRef.value) {
     savedScrollTop = listScrollRef.value.scrollTop;
   }
+  readerItemId = store.state.selectedItemId;
   readerOpen.value = true;
+  void nextTick(() => readerRef.value?.focus());
 }
 
 function selectArticle(item: NewsItem, event: Event) {
   lastTriggerCard = event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined;
-  openReader();
   void store.selectItem(item);
+  openReader();
 }
 
 function backToList() {
@@ -657,15 +677,22 @@ function backToList() {
   });
 }
 
-// 从侧边抽屉的阅读详情点击「展开全页」进入 /news 时，直接承接打开对应文章的全屏阅读。
-watch(
-  () => host.appMode.value,
-  mode => {
-    if (mode === "news" && store.state.drawerView === "detail" && selectedItem.value) {
-      openReader();
-    }
-  },
-);
+// 只有在抽屉详情里点「展开全页」才承接对应文章的全屏阅读，从导航进入 /news 保留离开前的视图。
+function takeFullPageRequest() {
+  if (host.appMode.value !== "news") return;
+  if (!store.state.fullPageReaderRequested) {
+    // 选中文章与抽屉共用：离开期间在抽屉换了文章时回到列表，不显示另一篇。
+    if (readerOpen.value && store.state.selectedItemId !== readerItemId) closeReader();
+    return;
+  }
+  store.state.fullPageReaderRequested = false;
+  if (!selectedItem.value) return;
+  lastTriggerCard = undefined;
+  openReader();
+}
+
+// 页面保留在后台时等布局恢复后再读滚动位置与移焦点。
+watch(() => host.appMode.value, takeFullPageRequest, { flush: "post" });
 
 function toggleBookmark(item: NewsItem) {
   void store.setReadState(item.id, { bookmarked: !item.bookmarkedAt });
@@ -759,6 +786,7 @@ onMounted(() => {
   window.addEventListener("resize", syncViewport);
   window.addEventListener("keydown", onGlobalKeydown);
   void store.bootstrap();
+  takeFullPageRequest();
 });
 
 onBeforeUnmount(() => {
