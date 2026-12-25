@@ -2,7 +2,8 @@
 use super::{
     document::*,
     store::{Index, Inventory, Version, stale},
-    transfer::{Command, Prefix, chunk, digest, invalid},
+    made::Files,
+    transfer::{Command, Prefix, chunk, digest, fileStore, invalid},
     *,
 };
 use crate::{desktop::DesktopHost, turnError::turnError};
@@ -81,6 +82,9 @@ impl Pair<'_> {
         Ok(doc)
     }
     async fn stage(&self, side: Side, bytes: &[u8]) -> Result<String, TurnError> {
+        self.blocks(side, bytes, false).await
+    }
+    async fn blocks(&self, side: Side, bytes: &[u8], file: bool) -> Result<String, TurnError> {
         if bytes.len() > transfer::maxSession || bytes.is_empty() {
             return Err(invalid());
         }
@@ -90,6 +94,7 @@ impl Pair<'_> {
                 Command::Block {
                     offset: i * chunk,
                     data: STANDARD.encode(part),
+                    file,
                 },
             )
             .await?;
@@ -428,6 +433,151 @@ impl Pair<'_> {
     }
 }
 
+/// 断线、限流或失权，继续下去也不会成功。
+fn lost(error: &TurnError) -> bool {
+    matches!(error.status.as_u16(), 401 | 403 | 429 | 502 | 503 | 504)
+}
+
+/// 把手机生成的文件补传到电脑。对话此时已经对齐，这里失败不影响对话，留到以后再传。
+/// 不占同步锁，由调用方保证同一时间只有一个在传。
+pub(crate) async fn sendFiles(
+    host: Arc<DesktopHost>,
+    account: &DesktopAccountSnapshot,
+    device: &str,
+    link: &dyn Link,
+    batch: Files,
+) -> Result<(), TurnError> {
+    let data = storage(host.dataDir())?;
+    let cancel = CancellationToken::new();
+    let _drop = cancel.clone().drop_guard();
+    let pair = Pair {
+        host,
+        peer: home::peer(account, device),
+        link,
+        cancel,
+        failed: Mutex::new(None),
+    };
+    if batch.peer != pair.peer {
+        return Ok(());
+    }
+    let name = format!("made{}", batch.cursor);
+    let mut ledger: BTreeMap<String, made::Settled> = match data.read(&name, 16 * 1024 * 1024) {
+        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
+        Err(e) if e.code() == "ENOENT" => BTreeMap::new(),
+        Err(e) => return Err(turnError(e)),
+    };
+    for (key, revision) in batch.versions {
+        let (host, id, prior) = (pair.host.clone(), key.clone(), ledger.get(&key).cloned());
+        let looked =
+            tokio::task::spawn_blocking(move || made::pending(&host, &id, &revision, prior.as_ref()))
+                .await
+                .map_err(turnError)?;
+        let (found, mut settled, mut complete) = match looked {
+            Ok(Some(found)) => found,
+            Ok(None) => continue,
+            Err(error) => {
+                tracing::warn!(reason = %error.message, "读取手机生成的文件失败");
+                continue;
+            }
+        };
+        let sent = if found.is_empty() {
+            Ok(true)
+        } else {
+            pair.sendFound(&key, found, &mut settled).await
+        };
+        complete &= matches!(sent, Ok(true));
+        if !complete {
+            // 已传完的不重传。版本留空，下次继续处理剩下的。
+            settled.revision.clear();
+        }
+        ledger.insert(key, settled);
+        data.write(
+            &name,
+            &serde_json::to_vec(&ledger).map_err(turnError)?,
+            WriteMode::Atomic,
+            None,
+        )
+        .map_err(turnError)?;
+        match sent {
+            Err(error) if lost(&error) => return Err(error),
+            Err(error) => {
+                pair.link.verify().await?;
+                tracing::warn!(reason = %error.message, "手机生成的文件未能传到电脑");
+            }
+            Ok(_) => {}
+        }
+    }
+    Ok(())
+}
+
+impl Pair<'_> {
+    /// 返回是否全部处理完。单个文件失败只推迟它自己。
+    async fn sendFound(
+        &self,
+        key: &str,
+        found: Vec<made::Found>,
+        settled: &mut made::Settled,
+    ) -> Result<bool, TurnError> {
+        let raw = self
+            .send(
+                Side::Desktop,
+                Command::Offer {
+                    key: key.to_owned(),
+                    items: found.iter().map(|f| f.item.clone()).collect(),
+                },
+            )
+            .await?;
+        let answer: made::Answer = serde_json::from_slice(&raw).map_err(|_| invalid())?;
+        let mut complete = true;
+        for made::Found { item, place, stamp } in found {
+            if answer.wanted.contains(&item.path) {
+                match self.sendFile(key, &item.path, place).await {
+                    Ok(()) => {}
+                    Err(error) if lost(&error) => return Err(error),
+                    Err(error) => {
+                        // 切后台、解绑或换账号时连接已失效，不算这个文件的问题。
+                        self.link.verify().await?;
+                        tracing::warn!(reason = %error.message, "一个手机生成的文件稍后再传");
+                        settled.wait(item.path);
+                        complete = false;
+                        continue;
+                    }
+                }
+            } else if !answer.settled.contains(&item.path) {
+                if answer.later.contains(&item.path) {
+                    settled.wait(item.path);
+                }
+                complete = false;
+                continue;
+            }
+            settled.files.insert(item.path, stamp);
+        }
+        Ok(complete)
+    }
+
+    async fn sendFile(&self, key: &str, path: &str, place: String) -> Result<(), TurnError> {
+        let host = self.host.clone();
+        let bytes = tokio::task::spawn_blocking(move || {
+            fileStore(&host)?.read(&place, 100 * 1024 * 1024).map_err(turnError)
+        })
+        .await
+        .map_err(turnError)?
+        // 手机自己的读取错误不能当成接力失权。
+        .map_err(|_| stale())?;
+        let digest = self.blocks(Side::Desktop, &bytes, true).await?;
+        self.send(
+            Side::Desktop,
+            Command::Place {
+                key: key.to_owned(),
+                path: path.to_owned(),
+                digest,
+            },
+        )
+        .await?;
+        Ok(())
+    }
+}
+
 /// 单个会话失败只会留在「待同步」，原因记进诊断日志。每轮同步都会重试，内容不变时不重复记录。
 fn report(failures: BTreeMap<String, usize>) {
     static last: LazyLock<Mutex<BTreeMap<String, usize>>> = LazyLock::new(Mutex::default);
@@ -530,13 +680,14 @@ fn interleave(out: &mut Vec<Line>, mut phone: &[Line], mut desktop: &[Line], roo
 }
 
 /// `only` 给出时只对齐这一个会话（改执行端前用），其余会话留给下一次完整同步。
+/// 电脑能接收手机生成的文件时，另外返回要检查的会话，由调用方在放开同步锁之后上传。
 pub(crate) async fn synchronize(
     host: Arc<DesktopHost>,
     account: &DesktopAccountSnapshot,
     device: &str,
     link: &dyn Link,
     only: Option<&str>,
-) -> Result<Value, TurnError> {
+) -> Result<(Value, Option<Files>), TurnError> {
     let _syncGuard = crate::continuity::syncLock().lock().await;
     let data = storage(host.dataDir())?;
     let peer = home::peer(account, device);
@@ -739,8 +890,21 @@ pub(crate) async fn synchronize(
     if let Some(error) = interrupted {
         return Err(error);
     }
+    // 群聊在手机上没有工具，不会生成文件。
+    let files = remote.files.then(|| Files {
+        peer: pair.peer.clone(),
+        cursor,
+        versions: saved
+            .iter()
+            .filter(|(key, _)| only.is_none_or(|only| only == key.as_str()))
+            .filter(|(key, _)| !pendingKeys.contains(*key))
+            .filter_map(|(key, version)| Some((key, version.as_ref()?)))
+            .filter(|(_, version)| version.members.is_none())
+            .map(|(key, version)| (key.clone(), version.revision.clone()))
+            .collect(),
+    });
     pair.link.verify().await?;
-    Ok(json!(coda_contracts::ClientBotSync {
+    let summary = json!(coda_contracts::ClientBotSync {
         changed: changedKeys.len() as i64,
         pending: pendingKeys.len() as i64,
         total: saved.len() as i64,
@@ -755,5 +919,6 @@ pub(crate) async fn synchronize(
         conflicts,
         changed_keys: changedKeys,
         pending_keys: pendingKeys
-    }))
+    });
+    Ok((summary, files))
 }

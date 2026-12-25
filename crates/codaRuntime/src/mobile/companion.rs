@@ -1,7 +1,7 @@
 //! iOS 主工作机。Swift 只选择设备与发起业务请求；绑定、签名、短期票据和合并均留在 Rust。
 use super::MobileHost;
 use crate::{
-    continuity::{self, Link},
+    continuity::{self, Files, Link},
     turn::TurnError,
 };
 use axum::{
@@ -15,7 +15,10 @@ use coda_core::desktopAccount::DesktopAccountSnapshot;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use std::{
-    sync::atomic::{AtomicU32, AtomicU64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicU32, AtomicU64, Ordering},
+    },
     time::Instant,
 };
 
@@ -25,6 +28,13 @@ pub(super) struct Companion {
     pairing: tokio::sync::Mutex<()>,
     pub(super) syncing: tokio::sync::Mutex<()>,
     pub(super) cache: super::sessions::Cache,
+    uploads: Mutex<Uploads>,
+}
+
+#[derive(Default)]
+struct Uploads {
+    running: bool,
+    next: Option<Files>,
 }
 impl Companion {
     pub(super) fn clear(&self) {
@@ -207,8 +217,56 @@ impl MobileHost {
         }
     }
 
+    /// 后台补传手机生成的文件。对话同步不等它，正在传时把新的一批排在后面。
+    pub(super) fn uploadFiles(self: &Arc<Self>, files: Option<Files>) {
+        let Some(files) = files else {
+            return;
+        };
+        {
+            let mut uploads = self.companion.uploads.lock();
+            match &mut uploads.next {
+                Some(next) => next.merge(files),
+                next => *next = Some(files),
+            }
+            if std::mem::replace(&mut uploads.running, true) {
+                return;
+            }
+        }
+        let host = Arc::clone(self);
+        let stop = self.shutdownToken.clone();
+        tokio::spawn(async move {
+            loop {
+                let batch = {
+                    let mut uploads = host.companion.uploads.lock();
+                    let batch = uploads.next.take().filter(|_| !stop.is_cancelled());
+                    uploads.running = batch.is_some();
+                    batch
+                };
+                let Some(batch) = batch else {
+                    return;
+                };
+                let Remote::Ready { connection, .. } = host.companionState().await else {
+                    continue;
+                };
+                let result = tokio::select! {
+                    () = stop.cancelled() => continue,
+                    result = continuity::sendFiles(
+                        host.controlRoutes.control().botHost(),
+                        &connection.account,
+                        connection.device(),
+                        &connection,
+                        batch,
+                    ) => result,
+                };
+                if let Err(error) = result {
+                    tracing::warn!(reason = %error.message, "手机生成的文件留待下次同步");
+                }
+            }
+        });
+    }
+
     pub(super) async fn companionRequest(
-        &self,
+        self: &Arc<Self>,
         req: Request,
         target: &str,
     ) -> Result<Response, TurnError> {
@@ -348,7 +406,9 @@ impl MobileHost {
                     ok = result.is_ok(),
                     "对话同步往返"
                 );
-                Ok(reply(result?))
+                let (summary, files) = result?;
+                self.uploadFiles(files);
+                Ok(reply(summary))
             }
             // 打开会话取最新尾部时顺带存进缓存，下次点开先显示缓存再校验。
             "/api/bot/relay/snapshot"

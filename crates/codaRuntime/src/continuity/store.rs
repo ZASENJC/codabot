@@ -18,6 +18,9 @@ pub(super) struct Inventory {
     pub instance: String,
     pub removed: BTreeSet<String>,
     pub docs: Index,
+    /// 能接收手机生成的文件。旧版电脑没有这一项。
+    #[serde(default)]
+    pub files: bool,
 }
 
 pub(super) type Index = BTreeMap<String, Option<Version>>;
@@ -338,6 +341,7 @@ pub(super) fn index(host: &DesktopHost) -> Result<Inventory, TurnError> {
         instance,
         removed,
         docs: result,
+        files: !host.isMobile(),
     })
 }
 

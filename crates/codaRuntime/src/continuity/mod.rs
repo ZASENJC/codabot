@@ -77,10 +77,12 @@ impl Binding {
 
 mod document;
 pub(crate) mod home;
+mod made;
 mod merge;
 mod store;
 pub(crate) use store::{IndexCache, recordRemoved};
 mod transfer;
 pub(crate) use document::uploadPath;
-pub(crate) use merge::{Link, synchronize};
+pub(crate) use made::Files;
+pub(crate) use merge::{Link, sendFiles, synchronize};
 pub(crate) use transfer::exchange;

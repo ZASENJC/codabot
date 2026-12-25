@@ -1,4 +1,4 @@
-//! 手机会话一览（`GET /api/bot/sessions`、`POST /api/bot/sessions/location`、`POST /api/bot/sessions/cached`）。
+//! 手机会话一览（`GET /api/bot/sessions`、`POST /api/bot/sessions/location`、`POST /api/bot/sessions/cached`、`POST /api/bot/sessions/file`）。
 //! 合并本机与主工作机的会话，按执行端筛选；缓存电脑列表和最近会话的历史尾部。
 //! 见[接力会话一览](../../../../docs/botRelaySessionsDesign.md)的 R-D3、R-D5、R-D6、R-D8。
 use super::{
@@ -231,7 +231,10 @@ async fn readData(response: Response, limit: usize) -> Result<Value, TurnError> 
 pub(super) fn handles(path: &str) -> bool {
     matches!(
         path,
-        "/api/bot/sessions" | "/api/bot/sessions/location" | "/api/bot/sessions/cached"
+        "/api/bot/sessions"
+            | "/api/bot/sessions/location"
+            | "/api/bot/sessions/cached"
+            | "/api/bot/sessions/file"
     )
 }
 
@@ -252,6 +255,10 @@ impl MobileHost {
             }
             (&Method::POST, "/api/bot/sessions/location") => match readInput(input).await {
                 Ok(value) => self.sessionLocation(&value).await,
+                Err(e) => Err(e),
+            },
+            (&Method::POST, "/api/bot/sessions/file") => match readInput(input).await {
+                Ok(value) => self.sessionFile(&value).await,
                 Err(e) => Err(e),
             },
             (&Method::POST, "/api/bot/sessions/cached") => match readInput(input).await {
@@ -535,7 +542,31 @@ impl MobileHost {
     }
 
     /// 改执行端前先单独对齐这一个会话，两端从同一份历史继续。电脑离线时只能改到本机，用手机已有的副本。
-    async fn sessionLocation(&self, input: &Value) -> Result<Value, TurnError> {
+    /// 远端会话里由这部手机生成的文件，原件只在手机上。返回它在手机会话目录里的路径。
+    async fn sessionFile(&self, input: &Value) -> Result<Value, TurnError> {
+        let field = |name: &str, max: usize| {
+            input[name]
+                .as_str()
+                .filter(|v| !v.is_empty() && v.len() <= max)
+                .map(str::to_owned)
+                .ok_or_else(|| TurnError::bad("文件参数无效"))
+        };
+        let (key, path, message) = (
+            field("key", 64)?,
+            field("path", 1024)?,
+            field("message", 64)?,
+        );
+        let host = self.controlRoutes.control().botHost();
+        let found =
+            tokio::task::spawn_blocking(move || home::madeHere(&host, &key, &path, &message))
+                .await
+                .map_err(|_| TurnError::busy("读取会话失败，请稍后再试"))??;
+        found.map(|path| json!({ "path": path })).ok_or_else(|| {
+            TurnError::new(StatusCode::NOT_FOUND, "文件不在这部手机上，请在电脑上查看")
+        })
+    }
+
+    async fn sessionLocation(self: &Arc<Self>, input: &Value) -> Result<Value, TurnError> {
         let key = input["key"]
             .as_str()
             .filter(|k| k.len() <= 64)
@@ -568,7 +599,10 @@ impl MobileHost {
                 .await;
                 drop(guard);
                 match result {
-                    Ok(summary) if summary["pending"] == 0 => (peer, true),
+                    Ok((summary, files)) if summary["pending"] == 0 => {
+                        self.uploadFiles(files);
+                        (peer, true)
+                    }
                     Ok(_) => return Err(TurnError::busy("这段对话还在变化，请稍后再试")),
                     // 电脑连不上时仍可改到本机，用手机已有的副本继续，之后由完整同步合并。
                     Err(e)

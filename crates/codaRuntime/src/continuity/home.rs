@@ -3,7 +3,10 @@
 use super::{document::*, storage, transfer::digest};
 use crate::{
     desktop::DesktopHost,
-    history::roomMessage::{customGroupMsg, customGroupUser},
+    history::{
+        WorkHistory,
+        roomMessage::{customGroupMsg, customGroupUser},
+    },
     turn::TurnError,
     turnError::turnError,
 };
@@ -12,7 +15,7 @@ use coda_core::{
     storage::{ScopedFiles, WriteMode},
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 pub(crate) const local: &str = "local";
 pub(crate) const remote: &str = "remote";
@@ -103,4 +106,67 @@ pub(crate) fn firstFromSync(host: &DesktopHost, file: &str) -> Option<bool> {
         rows.iter()
             .any(|row| row["customType"] == "codaSyncOrigin" && row["data"]["messageId"] == id),
     )
+}
+
+/// 由本机生成的消息标识。合并可能把本机自己的消息重写到新分支，来源标识仍由原来那一行算出，原行保留在旧分支。
+pub(super) fn nativeLines(doc: &Document, work: &WorkHistory) -> HashSet<String> {
+    work.rows()
+        .iter()
+        .filter_map(|row| row["id"].as_str())
+        .map(|row| hash(&(&doc.key, row)))
+        .collect()
+}
+
+/// 手机生成的文件，原件在手机上，电脑上的一份由 [`super::made`] 补传。
+/// `message` 是所点消息全文的 SHA-256。只有它对应手机自己生成的消息，才返回手机里的位置。
+/// 还没同步过来的电脑消息查不到，电脑也有同样全文的消息时无法分辨，都不返回。
+pub(crate) fn madeHere(
+    host: &DesktopHost,
+    id: &str,
+    path: &str,
+    message: &str,
+) -> Result<Option<String>, TurnError> {
+    if path.contains(['\\', '\0'])
+        || path
+            .split('/')
+            .any(|part| part.is_empty() || part.starts_with('.'))
+    {
+        return Err(TurnError::bad("文件参数无效"));
+    }
+    let reg = host.botRegistry().read()?;
+    let Some(file) = fileFor(&reg, id) else {
+        return Ok(None);
+    };
+    let dir = host.openSessionsDirectorySync(host.botsDir())?;
+    let view = dir.read(&file).map_err(turnError)?;
+    let work = &view.work;
+    let doc = Document::project(&reg, &file, &reg.bots[&file], work, work.lastLeaf())
+        .map_err(turnError)?;
+    let native = nativeLines(&doc, work);
+    let (mut here, mut elsewhere) = (false, false);
+    for line in doc.lines.iter().filter(|line| !line.user) {
+        if digest(line.text.as_bytes()) == message {
+            if native.contains(&line.id) {
+                here = true;
+            } else {
+                elsewhere = true;
+            }
+        }
+    }
+    if !here || elsewhere {
+        return Ok(None);
+    }
+    // 工具的相对路径以专属文件夹为准，附件、生成结果与共享文件夹在上一级。
+    let store = crate::botIdentity::storeId(&file);
+    let own = format!("{store}/{path}");
+    let top = ["assets/", "shared/", "cd-"]
+        .iter()
+        .any(|p| path.starts_with(p));
+    let places = if top {
+        [path.to_owned(), own]
+    } else {
+        [own, path.to_owned()]
+    };
+    let files = super::transfer::fileStore(host)?;
+    Ok(places.into_iter().find(|place| files.stat(place).is_ok()))
 }
