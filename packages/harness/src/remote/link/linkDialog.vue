@@ -248,9 +248,7 @@ async function save() {
       error.value = "联调已经停止，请确认后重新开启";
       return;
     }
-    error.value = errorCode(failure) === "LINK_HELPER_UNAVAILABLE"
-      ? `${errorMessage(failure, "远端助手不可用")}。联调经远端助手的通道传输：请先在这台主机的「远端助手」卡片里同意并连接。`
-      : errorMessage(failure, wasActive ? "保存失败" : "开启联调失败");
+    error.value = errorMessage(failure, wasActive ? "保存失败" : "开启联调失败");
   } finally {
     saving.value = false;
   }

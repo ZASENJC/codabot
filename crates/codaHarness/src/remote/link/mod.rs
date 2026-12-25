@@ -694,9 +694,10 @@ impl RemoteHub {
 
     /// 为主机打开联调通道：启动（或复用）助手、打开远端监听、写 `coda-local` 包装脚本、开始分发。
     async fn openHostLink(&self, hub: &Arc<RemoteHub>, hostId: &str) -> Result<Arc<HostLink>, RemoteError> {
+        self.helper.retryNow(hostId);
         let Some(session) = self.helperSession(hostId).await else {
             let status = self.helperStatus(hostId).await?;
-            let reason = status.reason.unwrap_or_else(|| "远端助手未启用：请先在主机设置里同意使用远端助手".to_owned());
+            let reason = status.reason.unwrap_or_else(|| "远端助手未启用，请先在这台主机的「远端助手」卡片里同意使用".to_owned());
             return Err(RemoteError::unavailable("LINK_HELPER_UNAVAILABLE", format!("联调需要远端助手：{reason}")));
         };
         let version = self.helperDeployed(hostId).ok_or_else(|| RemoteError::unavailable("LINK_HELPER_UNAVAILABLE", "远端助手版本未知"))?;

@@ -83,6 +83,16 @@ impl HelperHub {
         None
     }
 
+    /// 主人主动要用助手时调用：清掉失败记录与已结束的会话，不等重试间隔。
+    pub(crate) fn retryNow(&self, hostId: &str) {
+        if let Some(slot) = self.slots.lock().get_mut(hostId) {
+            slot.failure = None;
+            if slot.session.as_ref().is_some_and(|s| !s.alive()) {
+                slot.session = None;
+            }
+        }
+    }
+
     fn recentlyFailed(&self, hostId: &str, epoch: u64) -> bool {
         self.slots.lock().get(hostId).is_some_and(|s| s.epoch == epoch && s.failure.as_ref().is_some_and(|(at, _)| at.elapsed() < retryAfter))
     }
