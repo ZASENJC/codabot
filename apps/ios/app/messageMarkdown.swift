@@ -5,7 +5,7 @@ struct MessageMarkdown {
     static let maxLineWidth: CGFloat = 8192
 
     struct Block {
-        enum Kind: Equatable { case prose, code(String), table, rule }
+        enum Kind: Equatable { case prose, code(String), table, rule, images([OnlineImage.Link]) }
         let kind: Kind
         let text: NSAttributedString
         var width: CGFloat = 0
@@ -13,9 +13,9 @@ struct MessageMarkdown {
 
     let font: UIFont
     let mine: Bool
-    private var color: UIColor { mine ? .white : .label }
-    private var muted: UIColor { mine ? UIColor.white.withAlphaComponent(0.9) : .secondaryLabel }
-    private var fill: UIColor { mine ? UIColor.black.withAlphaComponent(0.18) : .secondarySystemFill }
+    private var color: UIColor { .label }
+    private var muted: UIColor { .secondaryLabel }
+    private var fill: UIColor { mine ? .onBrandContainer.withAlphaComponent(0.13) : .secondarySystemFill }
 
     // 引用只显示两行摘要。保留段落间隔，不把链接和图片动作带进定位按钮。
     static func preview(_ source: String) -> String {
@@ -28,13 +28,78 @@ struct MessageMarkdown {
             .split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
-    func blocks(_ source: String) -> [Block] {
-        func literal() -> [Block] {
-            [Block(kind: .prose, text: NSAttributedString(string: source, attributes: [.font: font, .foregroundColor: color]))]
+    /// 已写完的段落按原文缓存。流式回复每次只重新解析最后一段，不随全文变长而变慢。
+    private final class Parsed { let blocks: [Block]; init(_ blocks: [Block]) { self.blocks = blocks } }
+    private static let cache: NSCache<NSString, Parsed> = {
+        let cache = NSCache<NSString, Parsed>()
+        cache.countLimit = 200
+        return cache
+    }()
+
+    func blocks(_ source: String, sectioned: Bool = true) -> [Block] {
+        let literal = [Block(kind: .prose, text: NSAttributedString(string: source, attributes: [.font: font, .foregroundColor: color]))]
+        // ACT: 单条超长消息或过多独立面板回退完整原文。
+        guard !source.isEmpty, source.utf8.count <= 256 * 1024 else { return literal }
+        let sections = sectioned ? Self.sections(source) : [source[...]]
+        var output: [Block] = []
+        for (index, section) in sections.enumerated() {
+            let text = String(section)
+            let key = "\(mine)|\(font.pointSize)|\(text)" as NSString
+            let last = index == sections.count - 1
+            if !last, let known = Self.cache.object(forKey: key) {
+                output += known.blocks
+            } else {
+                guard let made = parse(text) else { return literal }
+                if !last { Self.cache.setObject(Parsed(made), forKey: key) }
+                output += made
+            }
+            guard output.count <= 96 else { return literal }
         }
-        // ACT: 单条超长消息或过多独立面板回退完整原文。更大文档需要分段排版。
-        guard !source.isEmpty, source.utf8.count <= 256 * 1024, let parsed = try? AttributedString(markdown: source,
-            options: .init(allowsExtendedAttributes: false, interpretedSyntax: .full)) else { return literal() }
+        return output.isEmpty ? literal : output
+    }
+
+    /// 只在空行之后、另起的普通段落或标题前切开，列表、表格、引用和代码块不会被拆散。
+    /// 切点只取决于前文，流式追加时前面各段保持不变。
+    private static func sections(_ source: String) -> [Substring] {
+        guard source.utf8.count > 3000,
+              source.range(of: "(?m)^ {0,3}\\[[^\\]\\n]+\\]:|<!--|<(pre|script|style|textarea)\\b",
+                           options: [.regularExpression, .caseInsensitive]) == nil else { return [source[...]] }
+        var result: [Substring] = []
+        var start = source.startIndex
+        var size = 0, total = 0
+        var blank = false
+        var fence: (mark: Character, count: Int, indent: Int)?
+        for line in source.split(separator: "\n", omittingEmptySubsequences: false) {
+            let body = line.drop { $0 == " " || $0 == "\t" }
+            let indent = line.count - body.count
+            if fence == nil, blank, size >= max(2400, total / 8), startsParagraph(line) {
+                result.append(source[start..<line.startIndex])
+                start = line.startIndex
+                size = 0
+            }
+            if let mark = body.first, mark == "`" || mark == "~" {
+                let run = body.prefix { $0 == mark }.count
+                if let open = fence {
+                    if open.mark == mark, run >= open.count, indent <= open.indent + 3, body.dropFirst(run).allSatisfy(\.isWhitespace) { fence = nil }
+                } else if run >= 3, mark == "~" || !body.dropFirst(run).contains("`") { fence = (mark, run, indent) }
+            }
+            blank = body.isEmpty
+            let bytes = line.utf8.count + 1
+            size += bytes
+            total += bytes
+        }
+        result.append(source[start...])
+        return result
+    }
+
+    private static func startsParagraph(_ line: Substring) -> Bool {
+        guard let first = line.first else { return false }
+        return first.isLetter || first == "#" || (line.hasPrefix("**") && line.dropFirst(2).first?.isLetter == true)
+    }
+
+    private func parse(_ source: String) -> [Block]? {
+        guard let parsed = try? AttributedString(markdown: source,
+            options: .init(allowsExtendedAttributes: false, interpretedSyntax: .full)) else { return nil }
         var output: [Block] = []
         var paragraph = NSMutableAttributedString()
         var table: MarkdownTable?
@@ -44,6 +109,13 @@ struct MessageMarkdown {
             output.append(Block(kind: .prose, text: paragraph))
             paragraph = NSMutableAttributedString()
         }
+        // 相邻图片并成一行，中间只隔着图片说明时也算相邻。
+        func add(_ images: [OnlineImage.Link]) {
+            flushText()
+            if case .images(let known)? = output.last?.kind {
+                output[output.count - 1] = Block(kind: .images(known + images), text: NSAttributedString())
+            } else { output.append(Block(kind: .images(images), text: NSAttributedString())) }
+        }
         func flushTable() {
             if let table { output.append(table.block(font: font, color: color)) }
             table = nil
@@ -52,23 +124,25 @@ struct MessageMarkdown {
         for (intent, range) in parsed.runs[\.presentationIntent] {
             let path = intent?.components ?? []
             let slice = parsed[range]
-            guard output.count < 64 else { return literal() }
+            guard output.count < 64 else { return nil }
             if case .tableCell(let column) = path.first?.kind, path.count >= 3,
                case .table(let columns) = path[2].kind {
                 let row: Int
                 switch path[1].kind {
                 case .tableHeaderRow: row = 0
                 case .tableRow(let index): row = index
-                default: return literal()
+                default: return nil
                 }
                 flushText()
                 if table?.id != path[2].identity {
                     flushTable()
                     table = MarkdownTable(id: path[2].identity, columns: columns)
                 }
-                let text = inline(slice, size: font.pointSize * 0.91, bold: row == 0, ink: color)
+                // 单元格里放不下图片，保留可点的「图片」。
+                var ignored: [OnlineImage.Link]?
+                let text = inline(slice, size: font.pointSize * 0.91, bold: row == 0, ink: color, images: &ignored)
                 text.mutableString.replaceOccurrences(of: "\t", with: " ", options: [], range: NSRange(location: 0, length: text.length))
-                guard let table, table.insert(text, row: row, column: column) else { return literal() }
+                guard let table, table.insert(text, row: row, column: column) else { return nil }
                 continue
             }
             flushTable()
@@ -113,7 +187,21 @@ struct MessageMarkdown {
                 case 3: 1.12
                 default: 1
                 }
-                let text = inline(slice, size: font.pointSize * factor, bold: heading > 0, ink: quote ? muted : color)
+                var found: [OnlineImage.Link]? = []
+                let text = inline(slice, size: font.pointSize * factor, bold: heading > 0, ink: quote ? muted : color, images: &found)
+                var images = found ?? []
+                if !images.isEmpty, heading == 0 {
+                    // 图片旁只有短标签时用作说明，不再单独占一行。
+                    let label = text.string.trimmingCharacters(in: .whitespacesAndNewlines.union(.init(charactersIn: "：:-–—·（）()")))
+                    // 地址两侧各有空格时只留一个。
+                    text.mutableString.replaceOccurrences(of: "  ", with: " ", options: [], range: NSRange(location: 0, length: text.length))
+                    if label.count <= 24, !label.contains("\u{2028}") {
+                        if images[0].caption.isEmpty { images[0].caption = label }
+                        add(images)
+                        continue
+                    }
+                }
+                defer { if !images.isEmpty { add(images) } }
                 if marker == "•", text.length >= 4 {
                     let prefix = (text.string as NSString).substring(to: 4).lowercased()
                     if prefix == "[x] " || prefix == "[ ] " {
@@ -138,10 +226,10 @@ struct MessageMarkdown {
         }
         flushTable()
         flushText()
-        return output.isEmpty ? literal() : output
+        return output
     }
 
-    private func inline(_ source: AttributedSubstring, size: CGFloat, bold: Bool, ink: UIColor) -> NSMutableAttributedString {
+    private func inline(_ source: AttributedSubstring, size: CGFloat, bold: Bool, ink: UIColor, images: inout [OnlineImage.Link]?) -> NSMutableAttributedString {
         let result = NSMutableAttributedString()
         for run in source.runs {
             let intent = run.inlinePresentationIntent ?? []
@@ -156,14 +244,31 @@ struct MessageMarkdown {
             if intent.contains(.strikethrough) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
             var value = String(source[run.range].characters)
             if intent.contains(.softBreak) || intent.contains(.lineBreak) { value = "\u{2028}" }
-            if run.imageURL != nil {
+            var target = run.link ?? run.imageURL
+            // 图片地址换成图片本身，正文不留地址。
+            let bare = value.trimmingCharacters(in: .whitespaces)
+            if let url = run.imageURL.flatMap(OnlineImage.accept) ?? OnlineImage.recognize(run.link ?? URL(string: bare, encodingInvalidCharacters: false)) {
+                let named = run.imageURL == nil && URL(string: bare)?.scheme == nil
+                if images != nil {
+                    if images?.last?.url != url {
+                        images?.append(.init(url: url, caption: run.imageURL == nil || value == "\u{fffc}" ? "" : value))
+                    }
+                    // 有文字的链接仍可点开原页面。
+                    if !named { continue }
+                }
+                if !named { value = "图片"; attributes[.backgroundColor] = nil; target = url }
+            } else if run.link == nil, !code, images != nil, value.contains("://") {
+                let found = OnlineImage.find(in: value)
+                for (range, _) in found.reversed() { value.removeSubrange(range) }
+                images?.append(contentsOf: found.map { .init(url: $0.1, caption: "") })
+            } else if run.imageURL != nil {
                 value = value == "\u{fffc}" || value.isEmpty ? "图片" : "图片 · " + value
             }
-            // 不执行 HTML，不按图片地址取资源，也不把文件路径或自定义 URL 交给系统。
-            if let url = run.link ?? run.imageURL, ["https", "http"].contains(url.scheme?.lowercased() ?? ""),
+            // 不执行 HTML，也不把文件路径或自定义 URL 交给系统。
+            if let url = target, ["https", "http"].contains(url.scheme?.lowercased() ?? ""),
                let host = url.host, !host.isEmpty, url.user == nil, url.password == nil {
                 attributes[.link] = url
-                attributes[.foregroundColor] = mine ? UIColor.white : UIColor.link
+                attributes[.foregroundColor] = mine ? UIColor.onBrandContainer : UIColor.link
                 attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
             }
             result.append(NSAttributedString(string: value, attributes: attributes))
@@ -228,11 +333,19 @@ private final class MarkdownTable {
     }
 }
 
+/// 设计令牌 `--uiBrandContainer` 与 `--uiOnBrandContainer`，用于用户消息的淡蓝底。
+extension UIColor {
+    static let brandContainer = UIColor { $0.userInterfaceStyle == .dark
+        ? UIColor(red: 28 / 255, green: 59 / 255, blue: 99 / 255, alpha: 1) : UIColor(red: 222 / 255, green: 239 / 255, blue: 1, alpha: 1) }
+    static let onBrandContainer = UIColor { $0.userInterfaceStyle == .dark
+        ? UIColor(red: 197 / 255, green: 228 / 255, blue: 1, alpha: 1) : UIColor(red: 32 / 255, green: 83 / 255, blue: 141 / 255, alpha: 1) }
+}
+
 extension String {
     /// 连续阅读页沿用相同的文字样式，编辑器仍读取未修改的原文。
     func renderedMarkdown(font: UIFont) -> NSAttributedString {
         let result = NSMutableAttributedString()
-        for block in MessageMarkdown(font: font, mine: false).blocks(self) {
+        for block in MessageMarkdown(font: font, mine: false).blocks(self, sectioned: false) {
             if result.length > 0 { result.append(NSAttributedString(string: "\n\n", attributes: [.font: font])) }
             if case .code = block.kind {
                 let code = NSMutableAttributedString(attributedString: block.text)

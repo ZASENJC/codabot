@@ -8,7 +8,7 @@
 
 [开场](./app/welcome.swift)将角色建议填入草稿。[Bot 对话](./app/bot.swift)在输入框左侧放附件，右侧共用一个内核与模型菜单。本机单聊选中模型后可按模型目录选择思考强度。主工作机单聊选中内核后，在同一菜单内直接切换到模型列表。打开内核菜单时预取账号模型，已授权的主工作机同时读取两种原生目录。点选后先展示缓存，后台刷新，电脑确认前暂不能选模型或发送。快速切换时顺序写回，等待中的选择只保留最后一项。Codex 只有一个入口，原生模型和 Coda 模型在模型菜单分组列出，选择对应模型时切换通道。本机群聊选择成员。主工作机单聊的原生选项和媒体能力来自[签名目录查询与宿主事件](../../docs/botLocalKernelsDesign.md#原生模型与对话)。
 
-[对话页](./app/conversation.swift)支持快速置底和展开[工具调用参数与结果，含 JSON 格式化](../../docs/iosNativeDesign.md#消息正文与复制)，高德地图工具结果显示原生地图、路线叠加、地点标记、横向地点图片卡和天气预报卡。地点图片直接从高德返回的在线 URL 加载，使用进程内图片缓存和仅内存的 URL 缓存，不把图片写入会话目录。按消息标识提供[查找定位](./app/chatFind.swift)、左滑删除和长按菜单。[Markdown 解析](./app/messageMarkdown.swift)和[气泡排版](./app/markdownBody.swift)负责[消息正文与复制](../../docs/iosNativeDesign.md#消息正文与复制)。角色和群聊移除走[双向删除](../../docs/botContinuity.md#双向删除)。
+[对话页](./app/conversation.swift)支持快速置底和展开[工具调用参数与结果，含 JSON 格式化](../../docs/iosNativeDesign.md#消息正文与复制)，高德地图工具结果显示原生地图、路线叠加、地点标记、横向地点图片卡和天气预报卡。地点图片直接从高德返回的在线 URL 加载，使用进程内图片缓存和仅内存的 URL 缓存，不把图片写入会话目录。按消息标识提供[查找定位](./app/chatFind.swift)、左滑删除和长按菜单。工具、提问、附件和报错共用[消息卡片](./app/messageCard.swift)，正文图片由[在线图片](./app/onlineImage.swift)加载。[Markdown 解析](./app/messageMarkdown.swift)和[气泡排版](./app/markdownBody.swift)负责[消息正文与复制](../../docs/iosNativeDesign.md#消息正文与复制)。角色和群聊移除走[双向删除](../../docs/botContinuity.md#双向删除)。
 
 [账号设置](./app/settings.swift)显示浏览器回调后的[登录进度](../../docs/botContinuity.md#登录处理)，退出登录时可选择仅退出或[切换账号并清理本机历史](../../docs/botContinuity.md#切换账号与接力权限)。
 
@@ -27,6 +27,7 @@
 | `app/bot.swift`、`app/conversation.swift`、`app/settings.swift` | 角色、房间、模型、交互卡与回复校验、记忆与账号 |
 | `app/attachments.swift`、`app/attachmentStrip.swift`、`app/voiceClip.swift` | 系统照片与文件选择、草稿附件预览与移除、长按空输入区转写和电脑单聊的[原声录制](../../docs/iosNativeDesign.md#录制原声) |
 | `app/work.swift`、`app/harness.swift`、`app/terminal.swift`、`app/science.swift`、`app/news.swift` | 电脑接力界面，程序与项目在电脑执行 |
+| [外部内核提问页](./app/elicitForm.swift) | 表单提问的解析、校验与提交，规则同[桌面提问卡](../../packages/harness/src/acp/acpElicitForm.ts) |
 | `app/harnessTui.swift`、`app/harnessInput.swift` | Harness 远程 TUI 会话页，与对话页共用的附件、命令、计划与任务输入栏 |
 | `buildRust.sh`、`src/bin/iosRelease.rs` | Xcode 构建阶段、iOS 本地构建与签名导出 |
 

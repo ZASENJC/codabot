@@ -433,6 +433,7 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
                 throw ServiceError(side == "remote" ? "电脑上还没有这段对话" : "手机上还没有这段对话")
             }
             TouchFeedback.play(.success, from: page)
+            if let model = page.modelId.nilIfEmpty { destination.carriedModel[target.text("file")] = model }
             showBot(destination)
             if side == "remote" {
                 destination.open(file: target.text("file"), card: target,

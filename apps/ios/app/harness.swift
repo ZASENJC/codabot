@@ -96,10 +96,10 @@ func applyHeading(_ button: UIButton, title: String, subtitle: String) {
         return output
     }
     config.baseForegroundColor = .label
-    config.titleAlignment = .center
+    config.titleAlignment = .leading
     config.titleLineBreakMode = .byTruncatingTail
     config.subtitleLineBreakMode = .byTruncatingTail
-    config.contentInsets = .zero
+    config.contentInsets = headingInsets
     button.configuration = config
     button.accessibilityLabel = title
     button.accessibilityValue = subtitle
@@ -110,13 +110,29 @@ func applyHeading(_ button: UIButton, title: String, subtitle: String) {
 /// 标题按钮的宽度与菜单：菜单内容在点开时按当前状态生成。
 @MainActor
 func prepareHeading(_ button: UIButton, in page: UIViewController, load: @escaping @MainActor () async throws -> [UIMenuElement]) {
-    let width = button.widthAnchor.constraint(equalToConstant: page.traitCollection.horizontalSizeClass == .regular ? 280 : 190)
-    width.priority = .defaultHigh
-    width.isActive = true
-    button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    placeHeading(button, in: page, width: page.traitCollection.horizontalSizeClass == .regular ? 280 : 190)
     button.enableTouchMenu()
     button.menu = UIMenu(children: [ModelMenu.deferred(load)])
-    page.navigationItem.titleView = button
+}
+
+/// 导航栏会把自定义视图按胶囊形裁边，文字要离开两端。
+let headingInsets = NSDirectionalEdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12)
+
+/// 标题左对齐，紧跟返回或侧栏按钮，宽度随文字、不超过上限。
+@MainActor
+@discardableResult
+func placeHeading(_ button: UIButton, in page: UIViewController, width: CGFloat) -> NSLayoutConstraint {
+    let limit = button.widthAnchor.constraint(lessThanOrEqualToConstant: width)
+    limit.isActive = true
+    button.contentHorizontalAlignment = .leading
+    button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    let item = UIBarButtonItem(customView: button)
+    item.hidesSharedBackground = true
+    page.navigationItem.leftItemsSupplementBackButton = true
+    page.navigationItem.leftBarButtonItems = (page.navigationItem.leftBarButtonItems ?? []) + [item]
+    // 页面仍有 title 供返回菜单使用，不在中间重复显示。
+    page.navigationItem.titleView = UIView()
+    return limit
 }
 
 /// 外部内核的权限相关设置：模式、内核另给的选项，以及 agy 的终端沙盒与完全访问（HD-D11）。
@@ -423,12 +439,82 @@ final class SessionControl {
     }
 }
 
+/// 电脑给出的活动时间与会话状态，工程列表和会话列表共用。
+@MainActor
+private enum Activity {
+    private static let stamp: ISO8601DateFormatter = {
+        let format = ISO8601DateFormatter()
+        format.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return format
+    }()
+    private static let plainStamp = ISO8601DateFormatter()
+    private static let relative: RelativeDateTimeFormatter = {
+        let format = RelativeDateTimeFormatter()
+        format.unitsStyle = .short
+        return format
+    }()
+
+    static func when(_ value: String) -> String {
+        guard let date = stamp.date(from: value) ?? plainStamp.date(from: value) else { return "" }
+        return relative.localizedString(for: date, relativeTo: Date())
+    }
+
+    static func badge(attention: Bool, running: Bool) -> UIView? {
+        if attention {
+            let dot = UIView(frame: CGRect(x: 0, y: 0, width: 10, height: 10))
+            dot.backgroundColor = .tintColor
+            dot.layer.cornerRadius = 5
+            dot.accessibilityLabel = "等待处理"
+            return dot
+        }
+        guard running else { return nil }
+        let spinner = UIActivityIndicatorView(style: .medium)
+        spinner.startAnimating()
+        spinner.accessibilityLabel = "进行中"
+        return spinner
+    }
+}
+
+/// 各工程最近一次取到的会话列表（HD-D12），先显示再按修订号校验。只留在内存里，按账号和电脑隔离。
+@MainActor
+private enum SessionCache {
+    private static var owner = ""
+    private static var lists: [String: (revision: String, rows: [Record])] = [:]
+
+    private static func enter(_ api: API) {
+        let current = "\(api.generation)|\(api.device ?? "")"
+        if owner != current { owner = current; lists.removeAll() }
+    }
+    static func list(_ relay: HarnessRelay, _ directory: String) -> (revision: String, rows: [Record])? {
+        enter(relay.api)
+        return lists[directory]
+    }
+    /// 电脑按修订号比较，没变化时只回 `unchanged`。返回列表是否有变化。
+    @discardableResult
+    static func fetch(_ relay: HarnessRelay, _ directory: String) async throws -> Bool {
+        let scope = RelayScope(vendor: "", directory: directory, sessionId: "")
+        let known = list(relay, directory)
+        let result = try await relay.call(scope, .sessions, ["since": known?.revision ?? ""])
+        try relay.api.validate()
+        if result.flag("unchanged") { return false }
+        enter(relay.api)
+        lists[directory] = (result.text("revision"), result.rows("sessions"))
+        return true
+    }
+    /// 本机刚改过会话时不沿用旧修订号，下次一定取回完整列表。
+    static func expire(_ relay: HarnessRelay, _ directory: String) {
+        if let known = list(relay, directory) { lists[directory] = ("", known.rows) }
+    }
+}
+
 /// Harness 只走接力（HD-D1、HD-D2）：进入即列出电脑上的工程，远程主机与终端放在顶栏。
 final class HarnessPage: ListPage {
     private let api: API
     private var pairing: Task<Void, Never>?
     private var started: Date?
     private var relay: HarnessRelay?
+    private var projects: [Record] = []
+    private var checking: Task<Void, Never>?
 
     init(_ api: API) {
         self.api = api
@@ -442,17 +528,23 @@ final class HarnessPage: ListPage {
         navigationItem.rightBarButtonItem = hosts
     }
     required init?(coder: NSCoder) { nil }
-    deinit { pairing?.cancel() }
+    deinit { pairing?.cancel(); checking?.cancel() }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         if started != nil && pairing == nil { reload() }
+        else if let relay, !sections.isEmpty {
+            // 从会话列表返回：先用已有缓存更新，再补齐还没取到的工程。
+            sections = build(relay)
+            checkActivity(relay)
+        }
     }
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         pairing?.cancel()
         pairing = nil
+        checking?.cancel()
     }
 
     private func loadRelay() async throws -> [Section] {
@@ -478,14 +570,57 @@ final class HarnessPage: ListPage {
         let relay = HarnessRelay(api: api, ticket: ticket)
         self.relay = relay
         navigationItem.rightBarButtonItem?.isEnabled = true
-        let projects = try await relay.call(.global, .projects).rows("projects")
-        return [Section("", projects.map { project in
+        projects = try await relay.call(.global, .projects).rows("projects")
+        checkActivity(relay)
+        return build(relay)
+    }
+
+    private func build(_ relay: HarnessRelay) -> [Section] {
+        [Section("", projects.map { project in
             let directory = project.text("directory")
             let name = project.text("name", (directory as NSString).lastPathComponent)
-            return Item(name, directory, symbol: "folder") { [weak self] in
+            // 电脑已按最近活动排序，第一条就是最新的。
+            let latest = active(relay, directory).first?.text("modified")
+            let detail = [latest.map(Activity.when)?.nilIfEmpty, directory].compactMap { $0 }.joined(separator: " · ")
+            return Item(name, detail, symbol: "folder", id: directory) { [weak self] in
                 self?.push(ProjectPage(relay, directory: directory, name: name))
             }
         })]
+    }
+
+    private func active(_ relay: HarnessRelay, _ directory: String) -> [Record] {
+        SessionCache.list(relay, directory)?.rows.filter { !$0.flag("archived") } ?? []
+    }
+
+    /// 工程列表先出来，再逐个补上最近活动和进行中标记，同时为会话列表备好缓存。最多三个工程同时读取。
+    private func checkActivity(_ relay: HarnessRelay) {
+        checking?.cancel()
+        let directories = projects.map { $0.text("directory") }
+        checking = Task { [weak self] in
+            await withTaskGroup(of: Void.self) { group in
+                for lane in 0..<3 {
+                    group.addTask { @MainActor [weak self] in
+                        for index in stride(from: lane, to: directories.count, by: 3) {
+                            guard !Task.isCancelled else { return }
+                            guard (try? await SessionCache.fetch(relay, directories[index])) == true,
+                                  let self, !Task.isCancelled, self.relay?.ticket == relay.ticket, !sections.isEmpty else { continue }
+                            sections = build(relay)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = super.tableView(tableView, cellForRowAt: indexPath)
+        cell.accessoryView = nil
+        let id = sections[indexPath.section].items[indexPath.row].id
+        if let relay, !id.isEmpty {
+            let rows = active(relay, id)
+            cell.accessoryView = Activity.badge(attention: rows.contains { $0.flag("attention") }, running: rows.contains { $0.flag("running") })
+        }
+        return cell
     }
 }
 
@@ -493,32 +628,22 @@ final class HarnessPage: ListPage {
 private final class ProjectPage: ListPage {
     let relay: HarnessRelay
     let directory: String
-    private var revision = ""
-    private var rows: [Record] = []
+    private var rows: [Record] { SessionCache.list(relay, directory)?.rows ?? [] }
+    /// 界面上这份列表的修订号。缓存也会被工程列表更新，不能只看自己这次有没有取到变化。
+    private var shown = ""
     private var polling: Task<Void, Never>?
     private var appeared = false
     private var showArchived = false
-    private static let stamp: ISO8601DateFormatter = {
-        let format = ISO8601DateFormatter()
-        format.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return format
-    }()
-    private static let plainStamp = ISO8601DateFormatter()
-    private static let relative: RelativeDateTimeFormatter = {
-        let format = RelativeDateTimeFormatter()
-        format.unitsStyle = .short
-        return format
-    }()
-
     init(_ relay: HarnessRelay, directory: String, name: String) {
         self.relay = relay
         self.directory = directory
         super.init(name, empty: "还没有会话")
         source = { [weak self] in
             guard let self else { return [] }
-            _ = try await fetch()
+            try await SessionCache.fetch(relay, directory)
             return build()
         }
+        if !rows.isEmpty { sections = build() }
         navigationItem.rightBarButtonItems = [
             buttonItem("plus", "新建会话") { [weak self] in self?.create() },
             buttonItem("arrow.triangle.branch", "Git 变更") { [weak self] in self?.changes() }
@@ -547,20 +672,10 @@ private final class ProjectPage: ListPage {
         polling = nil
     }
 
-    private var scope: RelayScope { RelayScope(vendor: "", directory: directory, sessionId: "") }
-
-    /// 电脑按修订号比较，没变化时只回 `unchanged`。
-    private func fetch() async throws -> Bool {
-        let result = try await relay.call(scope, .sessions, ["since": revision])
-        if result.flag("unchanged") { return false }
-        rows = result.rows("sessions")
-        revision = result.text("revision")
-        return true
-    }
-
     /// 后台刷新不打扰：失败时保留当前列表，下一轮再取。
     private func refresh() async {
-        guard (try? await fetch()) == true else { return }
+        guard (try? await SessionCache.fetch(relay, directory)) != nil,
+              SessionCache.list(relay, directory)?.revision != shown else { return }
         sections = build()
         if sections.isEmpty, let emptyMessage {
             var state = UIContentUnavailableConfiguration.empty()
@@ -576,12 +691,13 @@ private final class ProjectPage: ListPage {
 
     /// 与桌面左栏相同：已归档的会话收在最后一组，点开才列出。
     private func build() -> [Section] {
-        let item = { (row: Record) -> Item? in
+        shown = SessionCache.list(relay, directory)?.revision ?? ""
+        let item = { [self] (row: Record) -> Item? in
             guard let kernel = HarnessKernel(rawValue: row.text("kernel")) else { return nil }
-            let when = Self.when(row.text("modified"))
+            let when = Activity.when(row.text("modified"))
             let detail = kernel.isRemote ? ["远程", when].filter { !$0.isEmpty }.joined(separator: " · ") : when
             return Item(row.text("title", "新对话"), detail, symbol: kernel.logoName,
-                        id: self.key(row)) { [weak self] in self?.open(row, kernel) }
+                        id: key(row)) { [weak self] in self?.open(row, kernel) }
         }
         let active = rows.filter { !$0.flag("archived") }.compactMap(item)
         let archived = rows.filter { $0.flag("archived") }.compactMap(item)
@@ -649,7 +765,7 @@ private final class ProjectPage: ListPage {
         performTask { [weak self] in
             guard let self else { return }
             _ = try await relay.call(target, action, input)
-            revision = ""
+            SessionCache.expire(relay, directory)
             await refresh()
         }
     }
@@ -693,11 +809,6 @@ private final class ProjectPage: ListPage {
         present(alert, animated: true)
     }
 
-    private static func when(_ value: String) -> String {
-        guard let date = stamp.date(from: value) ?? plainStamp.date(from: value) else { return "" }
-        return relative.localizedString(for: date, relativeTo: Date())
-    }
-
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = super.tableView(tableView, cellForRowAt: indexPath)
         cell.accessoryView = nil
@@ -710,18 +821,7 @@ private final class ProjectPage: ListPage {
         config.imageProperties.tintColor = .label
         cell.contentConfiguration = config
         guard let row = rows.first(where: { key($0) == id }) else { return cell }
-        if row.flag("attention") {
-            let dot = UIView(frame: CGRect(x: 0, y: 0, width: 10, height: 10))
-            dot.backgroundColor = .tintColor
-            dot.layer.cornerRadius = 5
-            dot.accessibilityLabel = "等待处理"
-            cell.accessoryView = dot
-        } else if row.flag("running") {
-            let spinner = UIActivityIndicatorView(style: .medium)
-            spinner.startAnimating()
-            spinner.accessibilityLabel = "进行中"
-            cell.accessoryView = spinner
-        }
+        cell.accessoryView = Activity.badge(attention: row.flag("attention"), running: row.flag("running"))
         return cell
     }
 
@@ -1912,15 +2012,13 @@ private final class CodingPage: ConversationPage {
             alert.addAction(dialogAction(title: "稍后", style: .cancel))
             present(alert, animated: true)
         } else {
-            let props = q.object("schema").object("properties")
-            let alert = UIAlertController(title: "回答问题", message: q.text("message"), preferredStyle: .alert)
-            let keys = props.isEmpty ? ["answer"] : props.keys.sorted()
-            for key in keys { alert.addTextField { $0.placeholder = (props[key] as? Record)?.text("title", key) ?? key } }
-            alert.addAction(dialogAction(title: "回答", style: .default) { [weak alert] _ in
-                let values = Dictionary(uniqueKeysWithValues: zip(keys, alert?.textFields?.map { $0.text ?? "" } ?? []))
-                reply(["action": "accept", "content": values])
-            })
-            alert.addAction(dialogAction(title: "跳过", style: .destructive) { _ in reply(["action": "cancel"]) })
+            let fields = ElicitField.parse(q.object("schema"))
+            if !fields.isEmpty {
+                sheet(ElicitPage("\(kernel.name) 提问", message: q.text("message"), fields: fields, reply: reply), medium: true)
+                return
+            }
+            let alert = UIAlertController(title: q.text("message", "\(kernel.name) 提问"), message: "请在电脑上回答，或跳过", preferredStyle: .alert)
+            alert.addAction(dialogAction(title: "跳过", style: .destructive) { _ in reply(["action": "decline"]) })
             alert.addAction(dialogAction(title: "稍后", style: .cancel))
             present(alert, animated: true)
         }

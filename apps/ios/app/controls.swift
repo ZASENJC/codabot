@@ -160,8 +160,51 @@ extension UIViewController {
 
 func roleImage(_ name: String) -> UIImage? {
     guard !name.isEmpty, !name.contains("/"), !name.contains("\\") else { return nil }
-    return name == "codaAvatar" ? ClientProduct.bot.logo : UIImage(named: name)
+    if name == "codaAvatar" { return ClientProduct.bot.logo }
+    guard let eyes = portraitEyes[name] else { return UIImage(named: name) }
+    if let done = portraitCache.object(forKey: name as NSString) { return done }
+    guard let art = UIImage(named: name) else { return nil }
+    let side: CGFloat = 96
+    let format = UIGraphicsImageRendererFormat()
+    format.scale = 3
+    let portrait = UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).image { renderer in
+        let context = renderer.cgContext
+        UIBezierPath(ovalIn: CGRect(x: 0, y: 0, width: side, height: side)).addClip()
+        UIColor.systemGray.withAlphaComponent(0.14).setFill()
+        context.fill(CGRect(x: 0, y: 0, width: side, height: side))
+        // 以 (38%, 100%) 为原点放大 1.4 倍，让脸和头发填满圆形，再换到素材的 320×320 坐标。
+        context.translateBy(x: side * 0.38, y: side)
+        context.scaleBy(x: 1.4 * side / 320, y: 1.4 * side / 320)
+        context.translateBy(x: -320 * 0.38, y: -320)
+        art.draw(in: CGRect(x: 0, y: 0, width: 320, height: 320))
+        UIColor(red: 0x18 / 255, green: 0x18 / 255, blue: 0x1B / 255, alpha: 1).setFill()
+        for eye in eyes {
+            context.saveGState()
+            context.translateBy(x: eye.x, y: eye.y)
+            context.rotate(by: 8 * .pi / 180)
+            UIBezierPath(roundedRect: CGRect(x: -10, y: -27, width: 20, height: 54), cornerRadius: 10).fill()
+            context.restoreGState()
+        }
+    }
+    portraitCache.setObject(portrait, forKey: name as NSString)
+    return portrait
 }
+
+private let portraitCache = NSCache<NSString, UIImage>()
+/// 形象素材只有头发和脸，眼睛另画。位置与桌面 `components/bot/avatarFaces.ts` 一致。
+private let portraitEyes: [String: [CGPoint]] = [
+    "creamYellowShortHair": [CGPoint(x: 89.4, y: 233.1), CGPoint(x: 159.6, y: 242.9)],
+    "fishMaid": [CGPoint(x: 84.3, y: 243.1), CGPoint(x: 153.7, y: 252.9)],
+    "iceBlueSideBraid": [CGPoint(x: 87.3, y: 231.3), CGPoint(x: 154.7, y: 240.7)],
+    "lavenderPonytail": [CGPoint(x: 86.7, y: 227.3), CGPoint(x: 153.3, y: 236.7)],
+    "lilacSingleBun": [CGPoint(x: 86.4, y: 223.4), CGPoint(x: 152.6, y: 232.6)],
+    "mintDoubleBuns": [CGPoint(x: 88.2, y: 237.2), CGPoint(x: 156.8, y: 246.8)],
+    "peachHimeCut": [CGPoint(x: 83.5, y: 225.6), CGPoint(x: 145.5, y: 234.4)],
+    "periwinkleLowTwintails": [CGPoint(x: 86.7, y: 229.3), CGPoint(x: 153.3, y: 238.7)],
+    "pinkShortHair": [CGPoint(x: 85.0, y: 235.5), CGPoint(x: 149.0, y: 244.5)],
+    "silverBlueCurlyHair": [CGPoint(x: 87.6, y: 233.2), CGPoint(x: 155.4, y: 242.8)],
+    "skyBlueWavyHair": [CGPoint(x: 89.1, y: 225.1), CGPoint(x: 158.9, y: 234.9)]
+]
 
 func icon(_ symbol: String) -> UIImage? { UIImage(systemName: symbol) }
 
@@ -201,8 +244,15 @@ struct Section {
     }
 }
 
+private final class ItemCell: UITableViewCell {
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: .subtitle, reuseIdentifier: reuseIdentifier)
+    }
+    required init?(coder: NSCoder) { nil }
+}
+
 class ListPage: UITableViewController {
-    var sections: [Section] = [] { didSet { if isViewLoaded { tableView.reloadData() } } }
+    var sections: [Section] = [] { didSet { if isViewLoaded { show(from: oldValue) } } }
     var request: Task<Void, Never>?
     var source: (() async throws -> [Section])?
     var emptyMessage: String?
@@ -218,8 +268,43 @@ class ListPage: UITableViewController {
 
     required init?(coder: NSCoder) { nil }
 
+    /// 分组不变时只增删变动的行、就地更新其余行，保留滚动位置和正在进行的触摸。
+    private func show(from old: [Section]) {
+        guard tableView.window != nil, !old.isEmpty, old.count == sections.count, tableView.numberOfSections == old.count,
+              zip(old, sections).allSatisfy({ $0.title == $1.title && $0.footer == $1.footer }),
+              old.indices.allSatisfy({ tableView.numberOfRows(inSection: $0) == old[$0].items.count }) else {
+            tableView.reloadData()
+            return
+        }
+        func key(_ item: Item) -> String { item.id.isEmpty ? item.title : item.id }
+        var removed: [IndexPath] = [], added: [IndexPath] = []
+        for section in old.indices {
+            let before = old[section].items.map(key), after = sections[section].items.map(key)
+            for change in after.difference(from: before) {
+                switch change {
+                case .remove(let row, _, _): removed.append(IndexPath(row: row, section: section))
+                case .insert(let row, _, _): added.append(IndexPath(row: row, section: section))
+                }
+            }
+        }
+        if !removed.isEmpty || !added.isEmpty {
+            let effect: UITableView.RowAnimation = UIAccessibility.isReduceMotionEnabled ? .none : .fade
+            tableView.performBatchUpdates {
+                tableView.deleteRows(at: removed, with: effect)
+                tableView.insertRows(at: added, with: effect)
+            }
+        }
+        // 包含屏幕外已预取的行。没有单元格的行不会因此创建。
+        let rows = sections.indices.flatMap { section in
+            sections[section].items.indices.map { IndexPath(row: $0, section: section) }
+        }
+        if !rows.isEmpty { UIView.performWithoutAnimation { tableView.reconfigureRows(at: rows) } }
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
+        tableView.topEdgeEffect.style = .soft
+        tableView.register(ItemCell.self, forCellReuseIdentifier: "item")
         tableView.rowHeight = UITableView.automaticDimension
         tableView.estimatedRowHeight = 62
         if source != nil {
@@ -281,7 +366,7 @@ class ListPage: UITableViewController {
     }
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let row = sections[indexPath.section].items[indexPath.row]
-        let cell = tableView.dequeueReusableCell(withIdentifier: "item") ?? UITableViewCell(style: .subtitle, reuseIdentifier: "item")
+        let cell = tableView.dequeueReusableCell(withIdentifier: "item", for: indexPath)
         var config = cell.defaultContentConfiguration()
         config.text = row.title
         config.textProperties.numberOfLines = 3

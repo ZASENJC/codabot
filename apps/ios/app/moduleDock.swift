@@ -20,6 +20,8 @@ private final class ModuleButton: UIButton {
 /// 底板、选中胶囊、按压与横滑透镜全部由系统标签栏绘制，不修改它的内部图层。
 final class ModuleDock: UIView, UITabBarDelegate, UIDragInteractionDelegate, UIDropInteractionDelegate {
     static let height: CGFloat = 62
+    /// 底栏下沉到底部安全区内的距离，最多 24 点。无底部安全区的设备不下沉。
+    static func sink(_ home: CGFloat) -> CGFloat { min(24, home) }
     private let storageKey = "coda.ios.pinnedModules"
     private var pinned: [ClientProduct] = []
     private let bar = UITabBar()
@@ -210,8 +212,7 @@ final class ModuleDock: UIView, UITabBarDelegate, UIDragInteractionDelegate, UID
         super.layoutSubviews()
         let safe = bounds.inset(by: safeAreaInsets)
         let width = min(max(0, safe.width - 16), 560)
-        // 底栏下沉到底部安全区内，最多 24pt；无底部安全区的设备不下沉。
-        let originY = safe.maxY - Self.height + min(24, safeAreaInsets.bottom)
+        let originY = safe.maxY - Self.height + Self.sink(safeAreaInsets.bottom)
         bar.frame = CGRect(x: safe.midX - width / 2, y: originY, width: width, height: Self.height)
         bar.layoutIfNeeded()
         let item = more.frame(in: self).flatMap { $0.isEmpty ? nil : $0 }

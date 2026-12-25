@@ -95,6 +95,9 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
     var currentFile: String { current.text("file") }
     override var allowAppend: Bool { room && !posting }
     override var hasInput: Bool { !removing && !posting && !importing && dictation == nil && (!field.text.trimmed.isEmpty || !files.isEmpty) }
+    private var titleWidth: NSLayoutConstraint!
+    /// 切换执行端时从原页面带来的模型，按会话文件记。
+    var carriedModel: [String: String] = [:]
     private var selectionKey: String { "bot." + (api.device ?? "local") }
 
     init(root: RootTabs, api: API) {
@@ -104,6 +107,13 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
         title = "Coda"
     }
     required init?(coder: NSCoder) { nil }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        // 左侧按钮与右侧两个按钮连同间距约占 220 点，其余给标题。
+        let width = min(320, max(110, view.bounds.width - 220))
+        if titleWidth.constant != width { titleWidth.constant = width }
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -117,12 +127,7 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
             buttonItem("square.and.pencil", "新建角色或群聊") { [weak self] in self?.create() },
             buttonItem("ellipsis", "会话选项") { [weak self] in self?.options() }
         ]
-        // 标题栏第一次布局时角色尚未载入，给后续切换保留弹性宽度。
-        let titleWidth = location.widthAnchor.constraint(equalToConstant: traitCollection.horizontalSizeClass == .regular ? 180 : 114)
-        titleWidth.priority = .defaultHigh
-        titleWidth.isActive = true
-        location.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        navigationItem.titleView = location
+        titleWidth = placeHeading(location, in: self, width: 190)
         location.enableTouchMenu()
         // 未登录时标题不弹菜单，轻点直接登录。
         location.addAction(UIAction { [weak self] _ in
@@ -543,12 +548,13 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
             return output
         }
         if signedOut { config.subtitle = "登录" }
-        config.titleAlignment = .center
+        config.titleAlignment = .leading
         config.titleLineBreakMode = .byTruncatingTail
+        config.subtitleLineBreakMode = .byTruncatingMiddle
         config.image = icon(signedOut ? "chevron.right" : "chevron.down")?.applyingSymbolConfiguration(.init(pointSize: 10))
         config.imagePlacement = .trailing
         config.imagePadding = 6
-        config.contentInsets = .zero
+        config.contentInsets = headingInsets
         location.configuration = config
         location.accessibilityLabel = config.title
         location.accessibilityValue = signedOut ? "未登录" : config.subtitle
@@ -788,7 +794,9 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
                             self?.remoteMessages[file] = latest.rows("messages")
                             self?.applyHistory(latest)
                         } else {
-                            try await Task.sleep(for: .seconds(min(30, 1 << min(failures, 5))))
+                            // 回复进行中尽快续上，免得电脑已经结束而手机还停在「正在思考」。
+                            let longest = self?.busy == true ? 3 : 30
+                            try await Task.sleep(for: .seconds(min(longest, 1 << min(failures, 5))))
                         }
                     }
                     if following { return }
@@ -916,8 +924,8 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
         page.translatesAutoresizingMaskIntoConstraints = false
         view.insertSubview(page, aboveSubview: table)
         NSLayoutConstraint.activate([
-            page.leadingAnchor.constraint(equalTo: table.leadingAnchor), page.trailingAnchor.constraint(equalTo: table.trailingAnchor),
-            page.topAnchor.constraint(equalTo: table.topAnchor), page.bottomAnchor.constraint(equalTo: table.bottomAnchor)
+            page.leadingAnchor.constraint(equalTo: clearArea.leadingAnchor), page.trailingAnchor.constraint(equalTo: clearArea.trailingAnchor),
+            page.topAnchor.constraint(equalTo: clearArea.topAnchor), page.bottomAnchor.constraint(equalTo: clearArea.bottomAnchor)
         ])
         welcome = page
     }
@@ -935,6 +943,9 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
         lines = Line.history(history, portraits: portraits?.byMember ?? [:])
         latestSequence = history.map { $0.object("groupMessage").number("seq") }.max() ?? 0
         if lines.isEmpty { showWelcome() }
+        if api.device != nil, let id = session.text("modelId").nilIfEmpty {
+            if id.hasPrefix("custom:") { hasDesktopModel.insert(currentFile) } else { hasDesktopModel.remove(currentFile) }
+        }
         if !room, !changingModel, let id = session.text("modelId").nilIfEmpty, !(api.device != nil && id.hasPrefix("custom:")) {
             modelId = id
             showModelName()
@@ -1343,6 +1354,37 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
         showModelName()
     }
 
+    /// 电脑上的会话正用着只有那台电脑能用的自定义模型，不能悄悄换成账号模型。
+    private var hasDesktopModel: Set<String> = []
+    private var recentModelKey: String { selectionKey + ".recentModel" }
+
+    /// 会话还没选过模型时，沿用切换执行端前的模型或这台设备最近用的模型。都不可用才打开模型菜单，草稿保留。
+    private func chooseModelThenSubmit() {
+        let wanted = [carriedModel[currentFile], UserDefaults.standard.string(forKey: recentModelKey)].compactMap { $0?.nilIfEmpty }
+        guard !wanted.isEmpty, !hasDesktopModel.contains(currentFile) else { pickModel(); return }
+        let context = modelContext
+        changingModel = true
+        updateActions()
+        performTask { [weak self] in
+            guard let self else { return }
+            var chosen = false, missing = false
+            defer {
+                changingModel = false
+                updateActions()
+                if context == modelContext { if chosen { submit() } else if missing { pickModel() } }
+            }
+            let models = try await api.models()
+            guard context == modelContext, canWrite, !busy else { return }
+            guard let id = wanted.first(where: { id in models.contains { $0.modelId == id } }) else {
+                missing = true
+                return
+            }
+            catalog = models
+            try await selectModel(id)
+            chosen = !modelId.isEmpty
+        }
+    }
+
     override func submit() {
         guard !writingKernel, !changingModel, hasInput, !currentFile.isEmpty, attachmentPicker == nil else { return }
         let selected = kernel
@@ -1357,7 +1399,8 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
             root?.bindBot(from: self)
             return
         }
-        if modelId.isEmpty && !room && (selected == "codacli" || selected == "codexCoda") { pickModel(); return }
+        if modelId.isEmpty && !room && (selected == "codacli" || selected == "codexCoda") { chooseModelThenSubmit(); return }
+        if !modelId.isEmpty && !room { UserDefaults.standard.set(modelId, forKey: recentModelKey) }
         if selected != "codacli" {
             let mib = 1024 * 1024
             guard files.reduce(0, { $0 + $1.data.count }) <= attachmentBudget else { showError(ServiceError("附件合计超过 20 MiB")); return }
@@ -1393,7 +1436,7 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
         textViewDidChange(field)
         if !group {
             if !message.isEmpty { lines.append(Line(message, role: "user", id: requestId)) }
-            lines += localFiles.map { Line($0.name, role: "file") }
+            lines += localFiles.map { var row = Line($0.name, role: "file"); row.mine = true; return row }
             render(true)
         }
         queued[file] = Task { [weak self] in
