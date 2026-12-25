@@ -139,11 +139,22 @@ impl ModelAuthority {
         workspace: &str,
         cancel: &CancellationToken,
     ) -> Result<BoundModel> {
-        tokio::select! { biased; _ = cancel.cancelled() => Err(KernelError("CANCELLED").into()), result = self.openInner(inputs,workspace) => result }
+        tokio::select! { biased; _ = cancel.cancelled() => Err(KernelError("CANCELLED").into()), result = self.openInner(inputs,workspace,true) => result }
     }
-    async fn openInner(&self, inputs: Arc<dyn ModelInputs>, workspace: &str) -> Result<BoundModel> {
+
+    // 外部单聊只为辅助任务提前绑定，允许使用当前账号仍有效的目录。实际请求前后仍强制复核。
+    #[cfg(feature = "harness")]
+    pub(crate) async fn openAuxiliary(
+        &self,
+        inputs: Arc<dyn ModelInputs>,
+        workspace: &str,
+    ) -> Result<BoundModel> {
+        self.openInner(inputs, workspace, false).await
+    }
+
+    async fn openInner(&self, inputs: Arc<dyn ModelInputs>, workspace: &str, fresh: bool) -> Result<BoundModel> {
         let selection = inputs.current().await?;
-        let resolved = self.resolve(&selection, inputs.as_ref()).await?;
+        let resolved = self.resolve(&selection, inputs.as_ref(), fresh).await?;
         let proxy = match resolved.provider {
             Some(view) => DesktopModelProxy::inProcess(|token| {
                 self.providers.boundTextRouter(
@@ -366,7 +377,7 @@ impl BoundModel {
         ensure!(self.selection == selection, changed);
         let live = self
             .authority
-            .resolve(&selection, self.inputs.as_ref())
+            .resolve(&selection, self.inputs.as_ref(), true)
             .await?;
         ensure!(
             live.identity == self.identity && live.description == self.description,

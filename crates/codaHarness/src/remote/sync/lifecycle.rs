@@ -1,17 +1,16 @@
-//! 绑定生命周期：启动恢复、连接事件、创建（含首次初始化）、暂停、恢复、更新与删除（设计 §3.1、§3.2）。
+//! 绑定生命周期：启动恢复、连接事件、创建（含首次检出）、暂停、恢复、更新与删除（设计 §3.1、§3.2）。
 
 use super::super::api::Event;
 use super::super::connection::PoolEvent;
 use super::super::remoteShell::cacheRootExpr;
 use super::super::syncApi::*;
 use super::super::{RemoteError, RemoteHub};
-use super::cycle::{CycleOptions, runCycle};
 use super::db::Db;
-use super::handoff::pushPending;
-use super::heads::restoreHeads;
+use super::gitSync::{self, LocalPlan};
+use super::rules::RuleSet;
 use super::loops;
 use super::model::nowMs;
-use super::preflight::{defaultFilter, pathInvalid, preflightWith};
+use super::preflight::pathInvalid;
 use super::remoteScan::runSh;
 use super::runtime::Runtime;
 use super::rules::firstInvalidRule;
@@ -77,7 +76,8 @@ impl RemoteHub {
         let db = Arc::new(Db::open(&dir.join("state.db")).ok()?);
         let userPaused = db.metaGet("userPaused").is_some();
         let rt = Runtime::new(binding, String::new(), db, dir, self.streams.clone());
-        restoreHeads(&rt);
+        // 上次退出时联调没来得及收尾的逐文件记录
+        let _ = super::handoff::clearDirect(&rt);
         super::worktree::restoreKnown(&rt);
         if userPaused {
             rt.st.lock().userPaused = true;
@@ -121,7 +121,7 @@ impl RemoteHub {
     }
 
     /// 持锁并（主机已连接时）启动检测循环；主机未连接则显示离线，连上后自动继续检测。
-    /// 熔断、分支切换等待主人确认的停顿保留（检测循环停顿期间跳过，答复后接着检测），只清掉停止与占用。
+    /// 联调留下的等待主人确认的停顿保留（检测循环停顿期间跳过，答复后接着检测），只清掉停止与占用。
     pub(crate) async fn activate(self: &Arc<Self>, rt: &Arc<Runtime>) -> Result<(), RemoteError> {
         self.lockBinding(rt)?;
         let hostId = rt.binding().hostId;
@@ -221,8 +221,7 @@ impl RemoteHub {
                 return Err(RemoteError::conflict("BINDING_LOCK_UNAVAILABLE", format!("无法取得同步绑定锁：{detail}")));
             }
         };
-        let check = self.initialChoice(&input).await;
-        let initial = match check {
+        let plan = match gitSync::localPlan(self, &input.hostId, input.remotePath.trim_end_matches('/'), local, RuleSet::new(&input.filter, Vec::new(), None)).await.and_then(|p| p.map_err(|m| RemoteError::conflict("SYNC_BLOCKED", m))) {
             Ok(v) => v,
             Err(e) => {
                 rollback(Some(lock));
@@ -253,78 +252,28 @@ impl RemoteHub {
         rt.setState(SyncState::Initializing);
         let hub = self.clone();
         let runner = rt.clone();
-        tokio::spawn(async move { hub.runInitial(&runner, initial).await });
+        tokio::spawn(async move { hub.runInitial(&runner, plan).await });
         Ok(rt.snapshot())
     }
 
-    /// 预检并确定首次初始化方向：远端是 git 工作树时默认按 git 对齐；需要三选一而未选时 `INITIAL_REQUIRED`。
-    async fn initialChoice(&self, input: &SyncBindingInput) -> Result<Option<SyncInitial>, RemoteError> {
-        let request = SyncPreflightRequest { hostId: input.hostId.clone(), remotePath: input.remotePath.clone(), localDirectory: input.localDirectory.clone(), landing: input.landing, filter: Some(input.filter.clone()) };
-        let (result, alignable) = preflightWith(self, request, false).await?;
-        if !result.remote.exists {
-            return Err(RemoteError::notFound("FILE_NOT_FOUND", "远端目录不存在"));
-        }
-        if input.initial == Some(SyncInitial::Git) && !alignable {
-            return Err(RemoteError::conflict("INITIAL_REQUIRED", "两端不能按 git 对齐（远端不是 git 工作树或本机是另一个仓库，且没有这对目录的同步记录），请选择以远端为准、以本机为准或双向合并"));
-        }
-        if result.needsChoice && input.initial.is_none() {
-            return Err(RemoteError::conflict("INITIAL_REQUIRED", "两端都有内容且存在差异，请先选择以远端为准、以本机为准或双向合并"));
-        }
-        Ok(input.initial.or(alignable.then_some(SyncInitial::Git)))
-    }
-
-    /// 首次初始化：按所选方向做第一轮对账（开启同步即主人确认的一次同步），必要时推回，随后只检测改动。
-    async fn runInitial(self: &Arc<Self>, rt: &Arc<Runtime>, initial: Option<SyncInitial>) {
-        let result = self.initialRound(rt, initial).await;
+    /// 开启同步后的第一步（见 [`gitSync::initial`]），随后只检测。
+    async fn runInitial(self: &Arc<Self>, rt: &Arc<Runtime>, plan: LocalPlan) {
+        let result = {
+            let _op = rt.op.lock().await;
+            gitSync::initial(self, rt, plan).await
+        };
         match result {
             Ok(()) => {
                 rt.st.lock().error = None;
                 rt.setState(SyncState::Idle);
                 loops::start(self, rt);
             }
-            Err(e) => rt.setError(e.message),
-        }
-    }
-
-    async fn initialRound(self: &Arc<Self>, rt: &Arc<Runtime>, initial: Option<SyncInitial>) -> Result<(), RemoteError> {
-        let _op = rt.op.lock().await;
-        if initial == Some(SyncInitial::Git) {
-            return self.gitInitialRound(rt).await;
-        }
-        rt.st.lock().prefer = match initial {
-            Some(SyncInitial::Remote) => Some(SyncSide::Remote),
-            Some(SyncInitial::Local) => Some(SyncSide::Local),
-            _ => None,
-        };
-        runCycle(self, rt, CycleOptions::landing(true)).await?;
-        let pushAll = matches!(initial, Some(SyncInitial::Local | SyncInitial::Merge)) || (initial.is_none() && rt.db.count("WHERE baseSha IS NULL AND pushState='added'") > 0 && rt.db.count("WHERE remoteMtime IS NOT NULL") == 0);
-        if pushAll {
-            pushPending(self, rt, SyncTrashReason::Initial, None).await?;
-        }
-        Ok(())
-    }
-
-    /// 按 git 对齐的首轮：写入判定好的基准记录后跑一轮常规对账（不推回，本机改动留在「待推回」），
-    /// 本机 git 落后时再把远端提交取入本机并让 `HEAD` 跟过去。调用方须已持有 `rt.op`。
-    async fn gitInitialRound(self: &Arc<Self>, rt: &Arc<Runtime>) -> Result<(), RemoteError> {
-        rt.st.lock().prefer = None;
-        let plan = super::gitAlign::seedInitial(self, rt).await?;
-        if let Some(head) = plan.as_ref().and_then(|p| p.localHead.as_ref()) {
-            // 对齐前本机检出的提交是主人自己的内容：信任门据此认出远端改回来的已知版本
-            rt.db.metaSet(super::gitTrust::trustHeadKey, &head.commit);
-        }
-        rt.requestFull();
-        runCycle(self, rt, CycleOptions::landing(true)).await?;
-        if plan.is_some_and(|p| p.follow) {
-            let _ = super::worktree::follow(self, rt).await;
-            {
-                let mut st = rt.st.lock();
-                (st.remoteHead, st.localHead) = (None, None);
+            Err(e) => {
+                rt.setError(e.message);
+                // 照常检测，界面据此给出重试的入口
+                loops::start(self, rt);
             }
-            let hostId = rt.binding().hostId;
-            super::heads::checkHeads(self, rt, &hostId, true).await?;
         }
-        Ok(())
     }
 
     pub(crate) async fn updateBindingImpl(self: &Arc<Self>, bindingId: &str, patch: SyncBindingPatch) -> Result<SyncStatus, RemoteError> {
@@ -344,10 +293,7 @@ impl RemoteHub {
         self.sync.store.put(binding.clone())?;
         *rt.binding.lock() = binding;
         if filterChanged {
-            let mut cache = rt.rules.lock();
-            (cache.local, cache.remote) = (None, None);
-            drop(cache);
-            rt.requestFull();
+            rt.requestCheck();
         }
         rt.emit();
         Ok(rt.snapshot())
@@ -369,11 +315,6 @@ impl RemoteHub {
         self.runtimeFor(bindingId)?;
         self.sync.store.remove(bindingId)?;
         self.sync.forget(bindingId);
-        let b = rt.binding();
-        // 留存同步记录：同一对目录日后重建绑定时，首次对齐据此认出本机仍是上次从远端同步来的内容
-        if let Ok(rows) = rt.db.all() {
-            super::record::save(&self.sync.store.recordDir(), &b.hostId, &b.remotePath, &b.localDirectory, &rows);
-        }
         let _ = std::fs::remove_dir_all(&rt.dir);
         self.streams.broadcast(Event::SyncRemoved { bindingId: bindingId.to_owned() });
         Ok(())
@@ -418,11 +359,11 @@ impl RemoteHub {
 }
 
 fn lockPause(message: String) -> SyncPause {
-    SyncPause { kind: SyncPauseKind::Lock, message, burst: None, head: None }
+    SyncPause { kind: SyncPauseKind::Lock, message, burst: None }
 }
 
 fn userPause(message: &str) -> SyncPause {
-    SyncPause { kind: SyncPauseKind::User, message: message.to_owned(), burst: None, head: None }
+    SyncPause { kind: SyncPauseKind::User, message: message.to_owned(), burst: None }
 }
 
 fn normalizePresets(presets: Vec<BuildPreset>) -> Vec<BuildPreset> {
@@ -451,7 +392,6 @@ fn validateInput(input: &SyncBindingInput) -> Result<(), RemoteError> {
         return Err(pathInvalid("本机目录必须是绝对路径"));
     }
     validateFilter(&input.filter)?;
-    let _ = defaultFilter;
     Ok(())
 }
 
@@ -512,7 +452,7 @@ impl RemoteHub {
         }
     }
 
-    /// 某主机上的远端命令或适配器状态刚变化：立即检查一次该主机上各绑定的远端改动（设计 §6.5 第 3 步）。
+    /// 某主机上的远端命令或适配器状态刚变化：尽快检测一次该主机上的各绑定（设计 §6.5 第 3 步）。
     pub(crate) fn nudgeSync(&self, hostId: &str) {
         self.sync.nudge(hostId);
     }

@@ -105,7 +105,7 @@
         :directory="directory"
         :tree="tree"
         :initialPaperSlug="selectedPaperSlug"
-        :initialMarkdownPath="selectedMarkdown?.path ?? null"
+        :initialMarkdownPath="selectedMarkdown?.workspaceFile ? null : selectedMarkdown?.path ?? null"
         @treeRefresh="emit('treeRefresh')" />
       <div v-show="activeTab === 'memory'" class="memoryInspectorPane">
         <component

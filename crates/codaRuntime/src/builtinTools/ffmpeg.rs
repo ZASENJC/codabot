@@ -6,6 +6,7 @@ use super::{
     BuiltinCallContext, BuiltinToolOutput, BuiltinToolPlugin, BuiltinToolSpec, badRequest,
     cancelledFailure, forbidden, makeSpec, textDetailsOutput,
 };
+use crate::{files::FilePolicySnapshot, plugins::WorkspaceAccess};
 use coda_contracts::{
     FileRoot, HostAsrInput, HostCall, HostCapabilities, HostCapabilitiesFsItem,
     HostCapabilitiesFsItemAccessItem, HostFailure, HostFfmpegInput, HostFfmpegInputOperation,
@@ -13,7 +14,10 @@ use coda_contracts::{
 };
 use coda_host::{AsrContext, BoxFuture, FfmpegContext, Invocation, ffmpeg::validateProbeArgs};
 use serde_json::{Map, Value, json};
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
 
 pub struct FfmpegPlugin;
 pub(super) static ffmpegPlugin: FfmpegPlugin = FfmpegPlugin;
@@ -23,7 +27,7 @@ Before processing, use ffprobe as needed to get real media info, then call fluen
 FFmpeg options and filters use native syntax and must pass the host allowlist and workspace checks. Unregistered options, code or network filters, script formats, playlists and concat list files are rejected; join with the concat method or filter. For drawtext use font= with a system font name, not fontfile; filtergraphs do not support quotes or escapes. The tool does not rewrite output locations and sets no processing timeout. Choose the output location per the user's request and use a new file name unless the user asks to overwrite.
 Before composing fixed-length audio/video, confirm real stream info with ffprobe and derive a finite positive duration T (seconds) for each segment and the final output from the user's request and the timeline after trimming and speed changes; never guess durations. Set duration(T) or outputOptions -t T on every fixed-length output; this is media duration, not a processing timeout. Looped images, looped audio and silence sources also need an explicit end condition.
 To pad with silence to a fixed length, use apad=whole_dur=T,atrim=duration=T,asetpts=PTS-STARTPTS with T replaced by that segment's target seconds; whole_dur only pads short audio, atrim cuts long audio. Before concat, every audio and video segment must have a finite, aligned duration and reset timestamps; never let an unbounded apad block later segments, and never rely on -shortest alone to terminate.
-Explicit paths and files referenced in filters, arguments and media lists must be inside the current workspace. Wait for successful execution before delivering; a declared output path is not a generated file. If FFmpeg is not ready, tell the user to configure it in plugin management.";
+Use safe relative paths in the current workspace, as with the file tools. Inputs and outputs must share one authorized root. Deliver the verified paths in outputs. codecData describes the input. If FFmpeg is not ready, tell the user to configure it in plugin management.";
 
 const ffmpegReadme: &str = "\
 # FFmpeg 媒体处理（`ffmpeg`）
@@ -35,7 +39,7 @@ const ffmpegReadme: &str = "\
 ## 接口与能力
 
 - `ffprobe`：查询工作区媒体文件信息（仅允许只读白名单选项与 `json` 输出格式）。
-- `ffmpeg`：顺序执行链式 `steps` 与 `operation`（`run`/`save`/`screenshots`/`concat`/能力查询），严格经过宿主选项与滤镜白名单及工作区保护写守卫。
+- `ffmpeg`：顺序执行链式 `steps` 与 `operation`（`run`/`save`/`screenshots`/`concat`/能力查询），经过宿主选项与滤镜白名单及工作区保护写守卫。普通相对路径与文件工具共用当前工作区，一次调用限同一授权根。转码结果的 `outputs` 列出输出相对路径和字节数。
 - `transcribeAudio`：顺序转写工作区音频文件（`wav`/`mp3`/`m4a`/`aac`/`aif`/`aiff`/`caf`/`flac`/`ogg`/`opus`/`webm`，最大 100 MB）。
 
 ## 配置规则
@@ -281,7 +285,56 @@ fn asrParameters() -> Value {
     })
 }
 
-fn buildInvocation(ctx: &BuiltinCallContext<'_>) -> Result<Invocation, HostFailure> {
+// 同一调用内将工具参数、C1 路径声明和执行器绑定到同一个已授权根。
+#[derive(Default)]
+struct MediaPaths<'a> {
+    access: Option<&'a WorkspaceAccess>,
+    root: Option<&'a Path>,
+    policy: Option<FilePolicySnapshot>,
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    inputAliases: HashMap<String, String>,
+}
+
+enum MediaPath {
+    Input,
+    Output,
+    WorkingDir,
+    OutputDir,
+}
+
+impl MediaPaths<'_> {
+    fn resolve(&mut self, raw: Option<&Value>, kind: MediaPath) -> Result<String, HostFailure> {
+        let directory = matches!(kind, MediaPath::WorkingDir | MediaPath::OutputDir);
+        let write = matches!(kind, MediaPath::Output | MediaPath::OutputDir);
+        let path = normalizeWorkspacePath(raw, directory)?;
+        let Some(access) = self.access else { return Ok(path) };
+        if write && self.policy.is_none() {
+            self.policy = Some((access.policy)().map_err(|_| forbidden("无法读取工作区文件策略"))?);
+        }
+        let policy = self.policy.as_ref().filter(|_| write).map(FilePolicySnapshot::asPolicy);
+        let (root, relative) = access.files
+            .mediaTarget(&path, directory, policy.as_ref())
+            .map_err(forbidden)?;
+        if self.root.is_some_and(|current| current != root) {
+            return Err(badRequest("FFmpeg 不能跨工作区处理，请先将输入文件复制到当前绑定的工作区，再使用该工作区内的相对路径"));
+        }
+        self.root = Some(root);
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        if matches!(kind, MediaPath::Input) && path != relative {
+            self.inputAliases.insert(crate::executors::normalize(&path, false)?, relative.clone());
+        }
+        Ok(relative)
+    }
+
+    fn displayPath<'a>(&self, path: &'a str) -> &'a str {
+        let (Some(access), Some(root)) = (self.access, self.root) else { return path };
+        let cwd = access.files.cwd();
+        let Ok(prefix) = cwd.strip_prefix(root) else { return path };
+        Path::new(path).strip_prefix(prefix).ok().and_then(Path::to_str).unwrap_or(path)
+    }
+}
+
+fn buildInvocation(ctx: &BuiltinCallContext<'_>, root: Option<&Path>) -> Result<Invocation, HostFailure> {
     let caps = HostCapabilities {
         fs: vec![HostCapabilitiesFsItem {
             root: FileRoot::Workspace,
@@ -294,12 +347,13 @@ fn buildInvocation(ctx: &BuiltinCallContext<'_>) -> Result<Invocation, HostFailu
         asr: Some(true),
         ..Default::default()
     };
-    let mounts = ctx
-        .runtime
-        .workspaceMounts(ctx.trusted, ctx.workspaceAccess, true)?;
+    let mut trusted = ctx.trusted.clone();
+    if let Some(root) = root {
+        trusted.workspace = Some(root.to_owned());
+    }
+    let mounts = ctx.runtime.workspaceMounts(&trusted, ctx.workspaceAccess, true)?;
     let instanceId = format!("builtin:ffmpeg:{}", ctx.trusted.sessionId);
-    let workspaceId = ctx
-        .trusted
+    let workspaceId = trusted
         .workspace
         .as_ref()
         .map(|p| p.to_string_lossy().into_owned());
@@ -313,6 +367,7 @@ fn buildInvocation(ctx: &BuiltinCallContext<'_>) -> Result<Invocation, HostFailu
                 pluginId: "ffmpeg".to_owned(),
                 callId: ctx.toolCallId.to_owned(),
                 workspaceId: workspaceId.clone(),
+                leaseClient: trusted.leaseClient.clone(),
                 isOwner: ctx.trusted.isOwner,
                 restricted: ctx.trusted.restricted,
             },
@@ -350,7 +405,8 @@ async fn executeFfprobe(
             return Err(badRequest(format!("ffprobe 不接受字段 {key}")));
         }
     }
-    let relative = normalizeWorkspacePath(args.get("path"), false)?;
+    let mut paths = MediaPaths { access: ctx.workspaceAccess, ..Default::default() };
+    let relative = paths.resolve(args.get("path"), MediaPath::Input)?;
     let mut probeArgs = Vec::new();
     if let Some(rawOpts) = args.get("options") {
         let Some(arr) = rawOpts.as_array() else {
@@ -365,7 +421,7 @@ async fn executeFfprobe(
         validateProbeArgs(&probeArgs)
             .map_err(|_| badRequest("ffprobe 只支持只读探测选项，写文件请使用 ffmpeg"))?;
     }
-    let invocation = buildInvocation(ctx)?;
+    let invocation = buildInvocation(ctx, paths.root)?;
     let mut options = HashMap::new();
     options.insert("probeArgs".to_owned(), JsonValue(json!(probeArgs)));
     let call = HostCall::Ffmpeg {
@@ -393,6 +449,7 @@ async fn executeFfmpeg(
         }
     }
 
+    let mut paths = MediaPaths { access: ctx.workspaceAccess, ..Default::default() };
     let mut inputs = Vec::new();
     let mut outputs = Vec::new();
     let mut seenInputs = HashSet::new();
@@ -423,12 +480,12 @@ async fn executeFfmpeg(
             }
             match key.as_str() {
                 "source" => {
-                    let rel = normalizeWorkspacePath(Some(value), false)?;
+                    let rel = paths.resolve(Some(value), MediaPath::Input)?;
                     addInput(&rel)?;
                     nextOpt.insert("source".into(), Value::String(rel));
                 }
                 "cwd" => {
-                    let rel = normalizeWorkspacePath(Some(value), true)?;
+                    let rel = paths.resolve(Some(value), MediaPath::WorkingDir)?;
                     nextOpt.insert("cwd".into(), Value::String(rel));
                 }
                 "niceness" | "priority" | "stdoutLines" | "timeout" => {
@@ -456,17 +513,19 @@ async fn executeFfmpeg(
             && stepArgs.first().is_some_and(Value::is_string)
         {
             if isInputPathMethod(&method) {
-                let rel = normalizeWorkspacePath(stepArgs.first(), false)?;
+                let rel = paths.resolve(stepArgs.first(), MediaPath::Input)?;
                 stepArgs[0] = Value::String(rel.clone());
                 addInput(&rel)?;
             } else if isOutputPathMethod(&method) {
-                let rel = normalizeWorkspacePath(stepArgs.first(), false)?;
+                let rel = paths.resolve(stepArgs.first(), MediaPath::Output)?;
                 stepArgs[0] = Value::String(rel.clone());
                 addOutput(&rel)?;
             }
         }
         steps.push(Value::Object(step));
     }
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    crate::executors::ffmpeg::mapFilterInputs(&mut steps, &paths.inputAliases)?;
 
     let mut operation = match args.get("operation") {
         None => {
@@ -480,11 +539,11 @@ async fn executeFfmpeg(
     let opMethod = operation["method"].as_str().unwrap_or_default().to_owned();
     if let Some(opArgs) = operation.get_mut("args").and_then(Value::as_array_mut) {
         if isOutputPathMethod(&opMethod) && opArgs.first().is_some_and(Value::is_string) {
-            let rel = normalizeWorkspacePath(opArgs.first(), false)?;
+            let rel = paths.resolve(opArgs.first(), MediaPath::Output)?;
             opArgs[0] = Value::String(rel.clone());
             addOutput(&rel)?;
             if isConcatTempDirMethod(&opMethod) && opArgs.get(1).is_some_and(Value::is_string) {
-                let tmpRel = normalizeWorkspacePath(opArgs.get(1), true)?;
+                let tmpRel = paths.resolve(opArgs.get(1), MediaPath::OutputDir)?;
                 opArgs[1] = Value::String(tmpRel.clone());
                 addOutput(&tmpRel)?;
             }
@@ -493,19 +552,24 @@ async fn executeFfmpeg(
             if let Some(first) = opArgs.first_mut().and_then(Value::as_object_mut)
                 && let Some(folderVal) = first.get("folder").filter(|v| v.is_string())
             {
-                let rel = normalizeWorkspacePath(Some(folderVal), true)?;
+                let rel = paths.resolve(Some(folderVal), MediaPath::OutputDir)?;
                 first.insert("folder".into(), Value::String(rel.clone()));
                 addOutput(&rel)?;
                 hasFolder = true;
             }
             if let Some(second) = opArgs.get(1).filter(|v| v.is_string()) {
-                let rel = normalizeWorkspacePath(Some(second), true)?;
+                let rel = paths.resolve(Some(second), MediaPath::OutputDir)?;
                 opArgs[1] = Value::String(rel.clone());
                 addOutput(&rel)?;
                 hasFolder = true;
             }
             if !hasFolder {
-                addOutput("")?;
+                let rel = paths.resolve(Some(&json!(".")), MediaPath::OutputDir)?;
+                if !rel.is_empty() && opArgs.len() <= 2 && opArgs.get(1).is_none_or(Value::is_null) {
+                    opArgs.resize(2, Value::Null);
+                    opArgs[1] = Value::String(rel.clone());
+                }
+                addOutput(&rel)?;
             }
         }
     }
@@ -517,7 +581,7 @@ async fn executeFfmpeg(
     options.insert("steps".to_owned(), JsonValue(Value::Array(steps)));
     options.insert("operation".to_owned(), JsonValue(Value::Object(operation)));
 
-    let invocation = buildInvocation(ctx)?;
+    let invocation = buildInvocation(ctx, paths.root)?;
     let call = HostCall::Ffmpeg {
         id: HostId::try_from(ctx.toolCallId).unwrap_or_else(|_| HostId::try_from("ffmpeg").unwrap()),
         version: 1,
@@ -528,7 +592,14 @@ async fn executeFfmpeg(
             options,
         },
     };
-    let value = callHost(&invocation, call, ctx).await?;
+    let mut value = callHost(&invocation, call, ctx).await?;
+    if let Some(outputs) = value.get_mut("outputs").and_then(Value::as_array_mut) {
+        for output in outputs {
+            if let Some(path) = output["path"].as_str() {
+                output["path"] = json!(paths.displayPath(path));
+            }
+        }
+    }
     let text = serde_json::to_string(&value).unwrap_or_else(|_| "null".to_owned());
     textDetailsOutput(text, value)
 }
@@ -542,7 +613,8 @@ async fn executeTranscribeAudio(
             return Err(badRequest(format!("transcribeAudio 不接受字段 {key}")));
         }
     }
-    let relative = normalizeWorkspacePath(args.get("path"), false)?;
+    let mut paths = MediaPaths { access: ctx.workspaceAccess, ..Default::default() };
+    let relative = paths.resolve(args.get("path"), MediaPath::Input)?;
     let fileName = relative.rsplit('/').next().unwrap_or(&relative);
     let ext = fileName
         .rsplit_once('.')
@@ -565,7 +637,7 @@ async fn executeTranscribeAudio(
         }
     };
 
-    let invocation = buildInvocation(ctx)?;
+    let invocation = buildInvocation(ctx, paths.root)?;
     let call = HostCall::Asr {
         id: HostId::try_from(ctx.toolCallId).unwrap_or_else(|_| HostId::try_from("asr").unwrap()),
         version: 1,
@@ -583,7 +655,7 @@ async fn executeTranscribeAudio(
     textDetailsOutput(
         &text,
         json!({
-            "path": relative,
+            "path": paths.displayPath(&relative),
             "lang": lang.as_deref().unwrap_or("zh-CN"),
             "text": text,
         }),

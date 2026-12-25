@@ -327,6 +327,26 @@ impl WorkspaceFiles {
         Ok(target)
     }
 
+    /// 媒体工具与文件工具共享相对路径语义。只交给宿主已授权的根与根内路径，不能挂载全局技能目录。
+    pub(crate) fn mediaTarget(
+        &self,
+        path: &str,
+        directory: bool,
+        write: Option<&FilePolicy<'_>>,
+    ) -> FileResult<(&Path, String)> {
+        let target = self.resolve(path, write.is_some(), false)?;
+        let root = [&self.workspace].into_iter().chain(self.bound.as_ref())
+            .find(|root| std::ptr::eq(&root.scope, target.scope))
+            .ok_or("媒体文件必须位于工作区内")?;
+        // 截图和拼接可指定当前目录，实际输出仍逐个经过宿主写守卫。
+        if let Some(policy) = write
+            && !(directory && target.absolute == self.cwd())
+        {
+            self.writable(&target, policy, None)?;
+        }
+        Ok((&root.path, target.relative))
+    }
+
     /// 供原生文档工具（`documents`）复用工作区边界、Bot 目录隔离与受保护路径校验；
     /// `allowOpenDocument` 为 `true` 时允许修改正在打开的二进制文档（经 `DocSessionManager` 走活会话）。
     pub fn resolveDocumentTarget(

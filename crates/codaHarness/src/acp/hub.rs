@@ -102,6 +102,7 @@ struct RuntimeMeta {
     tier: Option<AcpTierInfo>,
     promptCapabilities: AcpPromptCapabilities,
     capabilities: AcpAgentCapabilities,
+    supportsResume: bool,
     supportsSystemPromptAppend: bool,
     launchArgs: Vec<String>,
     lastError: Option<(Option<String>, String)>,
@@ -118,6 +119,7 @@ impl Default for RuntimeMeta {
             tier: None,
             promptCapabilities: AcpPromptCapabilities::default(),
             capabilities: AcpAgentCapabilities::default(),
+            supportsResume: false,
             supportsSystemPromptAppend: false,
             launchArgs: Vec::new(),
             lastError: None,
@@ -331,7 +333,14 @@ impl SpawnGuard {
 impl Drop for SpawnGuard {
     fn drop(&mut self) {
         if let Some(conn) = self.conn.take() {
-            spawnShutdown(conn);
+            if self.hub.bot && self.hub.injector.lock().is_none()
+                && let Ok(runtime) = tokio::runtime::Handle::try_current()
+            {
+                // 菜单取消时尚在握手的进程还没有入池，随本次查询一起等待退出。
+                *self.hub.previewExit.lock() = Some(runtime.spawn_blocking(move || conn.shutdown()));
+            } else {
+                spawnShutdown(conn);
+            }
         }
         if let Some(spec) = self.spec.take() {
             self.hub.releaseSpec(&spec);
@@ -435,6 +444,8 @@ impl SessionLoadLocks {
 
 pub struct AcpHub {
     vendor: Arc<dyn AcpVendor>,
+    bot: bool,
+    previewExit: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// 供应商能力声明（构造时取一次，之后不变）。
     features: VendorFeatures,
     harnessDir: PathBuf,
@@ -483,12 +494,7 @@ impl AcpHub {
 
     /// 单聊独占的进程使用宿主本轮权限，不持久化，也不读取 Harness 权限预设。
     pub fn forBot(root: PathBuf, version: &str, full: bool) -> Arc<Self> {
-        let hub = Self::new(root, version, Arc::new(super::agy::AgyVendor));
-        {
-            let mut settings = hub.settings.lock();
-            settings.fullAccess = full;
-        }
-        hub
+        Self::build(root, version.into(), Arc::new(super::agy::AgyVendor), Some(full))
     }
 
     /// 创建指定供应商的中枢；持久化文件按供应商分开（`agy` 沿用 `acp*.json`，`dsh` 用 `dsh*.json`）。
@@ -497,8 +503,20 @@ impl AcpHub {
         clientVersion: impl Into<String>,
         vendor: Arc<dyn AcpVendor>,
     ) -> Arc<Self> {
+        Self::build(harnessDir, clientVersion.into(), vendor, None)
+    }
+
+    fn build(
+        harnessDir: PathBuf,
+        clientVersion: String,
+        vendor: Arc<dyn AcpVendor>,
+        botFullAccess: Option<bool>,
+    ) -> Arc<Self> {
         let prefix = vendor.id().filePrefix();
-        let settings = loadSettings(&harnessDir, prefix);
+        let settings = match botFullAccess {
+            Some(fullAccess) => AcpSettings { fullAccess, ..Default::default() },
+            None => loadSettings(&harnessDir, prefix),
+        };
         let sessionDirs = loadSessionDirs(&harnessDir, prefix);
         let hiddenSessions = loadHiddenSessions(&harnessDir, prefix);
         let launchArgs = vendor.previewArgs(&settings);
@@ -509,8 +527,10 @@ impl AcpHub {
         let hub = Arc::new(Self {
             features: vendor.features(),
             vendor,
+            bot: botFullAccess.is_some(),
+            previewExit: Mutex::new(None),
             harnessDir,
-            clientVersion: clientVersion.into(),
+            clientVersion,
             settings: Mutex::new(settings),
             meta: Mutex::new(meta),
             conns: Mutex::new(ConnPool::default()),
@@ -922,6 +942,31 @@ impl AcpHub {
         Ok(status)
     }
 
+    /// 替换或切换内核程序前断开空闲连接；有回合、后台任务或待确认的请求时拒绝，不打断用户。
+    pub async fn releaseIdle(&self) -> Result<(), AcpError> {
+        let busy = self.sessions.lock().values().any(|state| state.running() || state.background)
+            || !self.pendingPermissions.lock().is_empty()
+            || !self.pendingElicitations.lock().is_empty();
+        if busy {
+            return Err(AcpError::conflict("KERNEL_BUSY", "有对话正在运行，请等它结束或先停止"));
+        }
+        self.disconnectAll().await;
+        Ok(())
+    }
+
+    /// 程序被安装、更新或切换后重新探测，并把新状态推给界面。
+    pub async fn reprobe(self: &Arc<Self>) -> AcpStatusResponse {
+        super::agy::forgetProbe();
+        {
+            let mut meta = self.meta.lock();
+            meta.probe = None;
+            meta.lastError = None;
+        }
+        let status = self.status(false).await;
+        self.broadcast(AcpStreamEvent::Status { status: status.clone() });
+        status
+    }
+
     async fn disconnectAll(&self) {
         let old = self.conns.lock().takeAll();
         if !old.is_empty() {
@@ -1104,6 +1149,7 @@ impl AcpHub {
             meta.authMethods = parsed.authMethods;
             meta.promptCapabilities = parsed.promptCapabilities;
             meta.capabilities = parsed.capabilities;
+            meta.supportsResume = parsed.supportsResume;
             meta.supportsSystemPromptAppend = parsed.supportsSystemPromptAppend;
             meta.launchArgs = spec.displayArgs;
             meta.lastError = None;
@@ -2074,6 +2120,8 @@ impl AcpHub {
             self.broadcast(turnEvent(sessionId.to_owned(), false, None, None));
         }
         let fromLog = self.features.historyLog;
+        // 单聊只使用宿主历史。旧版 ACP 未通告 resume 时仍按 load 续接。
+        let useResume = useResume || (self.bot && self.meta.lock().supportsResume);
         let method = if useResume || fromLog {
             "session/resume"
         } else {
@@ -2193,7 +2241,7 @@ impl AcpHub {
                     entry.title = history.title;
                 }
             }
-            let needAgyTimes = self.vendor.id() == AcpVendorId::Agy
+            let needAgyTimes = !self.bot && self.vendor.id() == AcpVendorId::Agy
                 && entry.messages.iter().any(|m| m.createdAt == 0);
             // 重新载入后 agy 改用新注入的条目，旧授权吊销。
             let replaced = std::mem::replace(&mut entry.toolkitGrant, grant);
@@ -3185,6 +3233,10 @@ impl AcpHub {
     pub async fn shutdown(&self) {
         self.disconnectAll().await;
         self.streams.lock().clear();
+        let pending = self.previewExit.lock().take();
+        if let Some(exit) = pending {
+            let _ = exit.await;
+        }
     }
 
     /// 这条 JSON-RPC 错误是否表示要登录：只对有认证流程的供应商成立（`dsh` 没有，`-32000` 对它只是普通失败）。

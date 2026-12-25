@@ -37,6 +37,7 @@ mod knownHosts;
 mod link;
 pub mod linkApi;
 mod liveRegion;
+mod opCancel;
 mod persist;
 mod portHints;
 mod portScan;

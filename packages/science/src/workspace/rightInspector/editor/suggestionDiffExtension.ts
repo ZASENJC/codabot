@@ -246,13 +246,47 @@ function pickUniqueSpan(
   return { span: null, ambiguous: true };
 }
 
+type NormalizedMarkdown = { text: string; startAt: number[]; endAt: number[] };
+
+// 抹平富文本重新导出 Markdown 时的写法差异（空白与空行、表格补位与分隔线长度、无序列表标记），并记录每个字符在原文中的起止位置。
+function normalizeMarkdownWithMap(input: string): NormalizedMarkdown {
+  let text = "";
+  const startAt: number[] = [];
+  const endAt: number[] = [];
+  for (const match of input.matchAll(/[^\S\n]*\|[^\S\n]*|(?<bullet>(?<=^[^\S\n]*)[*+](?=[^\S\n]))|-{3,}|\s+|\S/gm)) {
+    const raw = match[0];
+    if (raw.includes("|")) text += "|";
+    else if (match.groups?.bullet) text += "-";
+    else if (raw.startsWith("---")) text += "-";
+    else if (/\s/.test(raw)) text += raw.includes("\n") ? "\n" : " ";
+    else text += raw;
+    startAt.push(match.index);
+    endAt.push(match.index + raw.length);
+  }
+  return { text, startAt, endAt };
+}
+
+// 同一份正文会连续匹配多条建议，只归一一次。
+let lastNormalized: { input: string; value: NormalizedMarkdown } | undefined;
+
+function normalizeSource(input: string): NormalizedMarkdown {
+  if (lastNormalized?.input !== input) lastNormalized = { input, value: normalizeMarkdownWithMap(input) };
+  return lastNormalized.value;
+}
+
 export function matchSuggestionInText(
   text: string,
   suggestion: ManuscriptSuggestion,
 ): MatchedSourceSuggestionAnchor {
   const miss: MatchedSourceSuggestionAnchor = { id: suggestion.id, matched: false, start: 0, end: 0 };
   if (!text || !suggestion.originalText) return miss;
-  const spans = findSpans(text, suggestion.originalText);
+  let spans = findSpans(text, suggestion.originalText);
+  if (!spans.length) {
+    // 富文本编辑后全文会重新导出，只差写法的仍视为同一处原文。
+    const needle = normalizeMarkdownWithMap(suggestion.originalText.trim()).text;
+    const source = normalizeSource(text);
+    spans = findSpans(source.text, needle).map(([start, end]) => [source.startAt[start]!, source.endAt[end - 1]!]);
+  }
   if (!spans.length) return miss;
   const picked = pickUniqueSpan(text, spans, suggestion.contextBefore, suggestion.contextAfter);
   if (!picked.span) return { ...miss, ambiguous: picked.ambiguous };

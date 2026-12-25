@@ -68,8 +68,14 @@
     "clientKernelAccess": {
       "$ref": "#/definitions/ClientKernelAccess"
     },
+    "clientKernelQuery": {
+      "$ref": "#/definitions/ClientKernelQuery"
+    },
     "clientKernelChoice": {
       "$ref": "#/definitions/ClientKernelChoice"
+    },
+    "clientKernelModel": {
+      "$ref": "#/definitions/ClientKernelModel"
     },
     "clientKernelCatalog": {
       "$ref": "#/definitions/ClientKernelCatalog"
@@ -392,7 +398,9 @@
     "clientBotRevision",
     "clientBotSync",
     "clientKernelAccess",
+    "clientKernelQuery",
     "clientKernelChoice",
+    "clientKernelModel",
     "clientKernelCatalog",
     "providerProbe",
     "providerTestResult",
@@ -5050,6 +5058,25 @@
       ],
       "additionalProperties": false
     },
+    "ClientKernelQuery": {
+      "type": "object",
+      "properties": {
+        "sessionFile": {
+          "type": "string"
+        },
+        "localKernel": {
+          "type": "string"
+        },
+        "kernelModel": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionFile",
+        "localKernel"
+      ],
+      "additionalProperties": false
+    },
     "ClientKernelChoice": {
       "type": "object",
       "properties": {
@@ -5072,6 +5099,34 @@
       ],
       "additionalProperties": false
     },
+    "ClientKernelModel": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "image": {
+          "type": "boolean"
+        },
+        "audio": {
+          "type": "boolean"
+        },
+        "levels": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ClientKernelChoice"
+          }
+        }
+      },
+      "required": [
+        "key",
+        "name"
+      ],
+      "additionalProperties": false
+    },
     "ClientKernelCatalog": {
       "type": "object",
       "properties": {
@@ -5081,7 +5136,7 @@
         "models": {
           "type": "array",
           "items": {
-            "$ref": "#/definitions/ClientKernelChoice"
+            "$ref": "#/definitions/ClientKernelModel"
           }
         },
         "efforts": {
@@ -5419,6 +5474,11 @@
         },
         "nativeRelay": {
           "type": "boolean"
+        },
+        "harnessRelay": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
         }
       },
       "required": [
@@ -5570,6 +5630,12 @@
         },
         "customProviderId": {
           "type": "string"
+        },
+        "reasoningLevels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       },
       "required": [

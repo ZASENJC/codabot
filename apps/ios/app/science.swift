@@ -27,7 +27,7 @@ final class SciencePage: ListPage {
             let lease = try ProjectLease(api: api, directory: project.text("directory"))
             do { try await lease.claim(force: force) }
             catch let e as ServiceError where e.status == 409 && !force {
-                confirm("接管论文工程？", "\(e.message)。另一端将失去编辑权，请先确认其工作已保存。", button: "接管") { [weak self] in
+                confirm("接管论文工程？", "\(e.message)。另一端将失去编辑权。", button: "接管") { [weak self] in
                     self?.open(project, force: true)
                 }
                 return
@@ -116,7 +116,7 @@ private final class PaperProject: ListPage {
             papers = tree.rows("literature")
             let actions = [
                 Item("新建问答", symbol: "bubble.left.and.text.bubble.right") { [weak self] in self?.create(round: false) },
-                Item("发起圆桌", "选择 2 至 4 个不同模型", symbol: "person.3") { [weak self] in self?.create(round: true) },
+                Item("发起圆桌", "2–4 个模型", symbol: "person.3") { [weak self] in self?.create(round: true) },
                 Item("引用文献", "已选 \(pinned.count) 篇", symbol: "pin") { [weak self] in self?.references() }
             ]
             return [
@@ -275,13 +275,13 @@ private final class DiscussionPage: ConversationPage {
     override func modelActions() async throws -> [UIMenuElement] {
         guard round else { return try await super.modelActions() }
         catalog = try await api.models()
-        guard catalog.count >= 2 else { throw ServiceError("圆桌需要两个不同的账号模型") }
+        guard catalog.count >= 2 else { throw ServiceError("圆桌至少需要两个模型") }
         let choices = catalog.map { Item($0.label, $0.providerLabel, id: $0.modelId) }
         let available = Set(catalog.map(\.modelId))
         let selected = seats.map { $0.text("modelId") }.filter { available.contains($0) }
-        return ModelMenu.multiple(choices, selected: selected, title: "选择 2 至 4 个席位，首个模型兼任综合") { [weak self] ids in
+        return ModelMenu.multiple(choices, selected: selected, title: "选择 2–4 个席位 · 首个兼任综合") { [weak self] ids in
             guard let self, canWrite, !busy else { return }
-            guard (2...4).contains(ids.count) else { showError(ServiceError("请选择 2 至 4 个不同模型")); return }
+            guard (2...4).contains(ids.count) else { showError(ServiceError("请选 2–4 个模型")); return }
             let roles = ["方法论", "反方审阅", "实证分析", "跨学科视角"]
             do {
                 seats = try ids.enumerated().map { index, id in
@@ -304,7 +304,7 @@ private final class DiscussionPage: ConversationPage {
         if round {
             body["seats"] = seats
             body["moderator"] = moderator
-            confirm("开始圆桌？", "本轮有 \(seats.count) 个模型参与发言、互评和综合，将产生多次模型调用。", button: "开始") { [weak self] in
+            confirm("开始圆桌？", "\(seats.count) 个模型将多轮发言，会多次调用模型。", button: "开始") { [weak self] in
                 self?.roundId = ""
                 self?.run(.scienceRoundtableStart, body)
             }
@@ -357,7 +357,7 @@ private final class DiscussionPage: ConversationPage {
                     default: increment(e)
                     }
                 }
-                guard done else { throw ServiceError("连接中断，请先查看历史讨论") }
+                guard done else { throw ServiceError("连接中断，可在历史讨论中查看") }
                 try await self?.loadHistory()
                 self?.changed?()
             } catch is CancellationError {
@@ -385,7 +385,7 @@ private final class DiscussionPage: ConversationPage {
     private func follow() {
         let candidates = busy ? seats : lastRound.rows("seats")
         guard !roundId.isEmpty, !candidates.isEmpty, !field.text.trimmed.isEmpty else {
-            showError(ServiceError("请先输入要向本轮席位提出的问题")); return
+            showError(ServiceError("请先输入问题")); return
         }
         choose("选择席位", rows: candidates.map { Item($0.text("roleName"), id: $0.text("seatId")) }) { [weak self] ids in
             guard let self, let target = candidates.first(where: { $0.text("seatId") == ids.first }) else { return }
@@ -409,7 +409,7 @@ private final class DiscussionPage: ConversationPage {
             body["targetSeatId"] = target?["seatId"]
             body["targetSeatName"] = target?["roleName"]
             let reply = try await api.json(.scienceRoundtableSteer, body)
-            guard reply.flag("accepted") else { throw ServiceError("当前阶段无法插话，请在本轮结束后追问") }
+            guard reply.flag("accepted") else { throw ServiceError("本轮结束后才能追问") }
             TouchFeedback.play(.press, from: self)
             if field.text.trimmed == text { field.text = ""; textViewDidChange(field) }
             lines.append(Line(text, role: "user"))

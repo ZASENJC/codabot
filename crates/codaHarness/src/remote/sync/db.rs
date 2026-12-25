@@ -1,4 +1,4 @@
-//! 绑定状态库 `syncBindings/<bindingId>/state.db`（设计 §3.1）：三方基准索引与待推回、待审、冲突标记。
+//! 绑定状态库 `syncBindings/<bindingId>/state.db`（设计 §3.1）：三方基准索引与只有本机改过、待审、冲突标记。
 
 use super::super::RemoteError;
 use parking_lot::Mutex;
@@ -111,20 +111,6 @@ impl Db {
 
     pub(crate) fn all(&self) -> Result<HashMap<String, FileRow>, RemoteError> {
         self.query("", &[])
-    }
-
-    /// 某个路径本身及其下全部记录。
-    pub(crate) fn under(&self, rel: &str) -> Result<HashMap<String, FileRow>, RemoteError> {
-        let prefix = format!("{}/", rel.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
-        let mut rows = self.query("WHERE relPath LIKE ?1 ESCAPE '\\'", &[&format!("{prefix}%")])?;
-        if let Some(row) = self.get(rel)? {
-            rows.insert(rel.to_owned(), row);
-        }
-        Ok(rows)
-    }
-
-    pub(crate) fn pushes(&self) -> Result<Vec<FileRow>, RemoteError> {
-        Ok(self.query("WHERE pushState<>'none' ORDER BY relPath", &[])?.into_values().collect())
     }
 
     pub(crate) fn reviews(&self) -> Result<Vec<FileRow>, RemoteError> {

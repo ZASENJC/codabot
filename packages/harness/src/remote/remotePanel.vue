@@ -139,8 +139,12 @@
       </div>
 
       <div v-else-if="status !== 'connected'" class="emptyPane">
-        <p>{{ status === "connecting" || status === "reconnecting" ? "正在连接…" : "尚未连接到该主机" }}</p>
-        <div class="emptyActions">
+        <p>{{ status === "reconnecting" ? "连接中断，正在重连…" : status === "connecting" ? "正在连接…" : "尚未连接到该主机" }}</p>
+        <div v-if="status === 'reconnecting'" class="emptyActions">
+          <actionButton variant="ink" size="small" :loading="connector.busy.value" @click="connector.connect(hostId)">立即重试</actionButton>
+          <actionButton variant="ghost" size="small" @click="disconnect">停止重连</actionButton>
+        </div>
+        <div v-else class="emptyActions">
           <actionButton variant="ink" size="small" :loading="connector.busy.value || status === 'connecting'" @click="connector.connect(hostId)">连接</actionButton>
         </div>
       </div>
@@ -175,7 +179,7 @@
                 <span v-if="item.control.kind === 'harness'" class="tabState control" title="Harness 接管中">{{ item.control.borrowed ? "发送中" : "接管中" }}</span>
                 <span v-if="badgeOf(item)" class="tabState agent" :data-tone="badgeOf(item)?.tone" :title="`Agent 状态：${badgeOf(item)?.text}`">{{ badgeOf(item)?.text }}</span>
                 <span v-if="item.status === 'ended'" class="tabState">已结束</span>
-                <span v-else-if="item.status === 'reconnecting'" class="tabState warn">重连中</span>
+                <span v-else-if="item.status === 'reconnecting'" class="tabState warn">{{ hostAway ? "已断开" : "重连中" }}</span>
               </button>
               <button type="button" class="tabClose" :aria-label="`关闭终端 ${item.title}`" :aria-haspopup="item.persistence === 'tmux' ? 'menu' : undefined" @click="onCloseClick(item, $event)">
                 <icon-x :size="12" aria-hidden="true" />
@@ -425,6 +429,8 @@ const statusTexts: Record<HarnessRemoteConnectionStatus, string> = {
 
 const hostId = computed(() => session.selectedHostId.value);
 const status = computed<HarnessRemoteConnectionStatus>(() => session.selectedState.value?.status ?? "disconnected");
+/** 主机已断开且没有在自动重连：终端留着，连上后接回。 */
+const hostAway = computed(() => status.value === "disconnected" || status.value === "failed");
 // 已连接时状态胶囊只显示绿点与延迟（「已连接」在悬停提示与读屏文字里），给主机栏腾出宽度；其余状态照常显示文字。
 const rttText = computed(() => {
   const rtt = session.selectedState.value?.rttMs;
@@ -722,17 +728,18 @@ function followText(target: TerminalFollow | null) {
   const who = current ? `当前工程 ${name}` : `工程 ${name}`;
   const blocked = switchBlocked(status);
   if (blocked) return `${lead ? `${lead}；` : ""}${who} 暂不能改为同步该工作树：${blocked}`;
-  return `${lead ? `${lead}，并让它` : `点击让${who} `}改为同步该工作树（本机文件随之替换，被覆盖的移入回收目录）`;
+  return `${lead ? `${lead}，并让它` : `点击让${who} `}改为同步该工作树（本机仓库切到它的分支，未提交的改动会保留）`;
 }
 
 // 点标签：切到该终端。左侧工程与会话默认不动，只有终端所在的绑定开着联调、有联调会话时才跳到那个会话。
 // 终端不在侧边栏正在看的同步处时（虚线圈出），状态条改看它所在的绑定（目标见 `targetOf`）：工作树已开成工程的只改看、不改文件；
-// 还没开成工程的让对应绑定改为同步它（本机文件随之替换，被覆盖与删除的移入回收目录；有未推回、冲突或待审改动时不切，提示原因，
+// 还没开成工程的让对应绑定改为同步它（由 git 更新文件；会覆盖未提交的改动或有未决冲突时不切，提示原因，
 // 状态条下的提醒卡仍可处理）；对不上任何绑定的回到当前工程的绑定。拖动排序结束时的那次点击不算。
 async function onTabClick(item: HarnessRemoteTerminal) {
   if (performance.now() - dragEndedAt < 300) return;
   pickedByUser = true;
   session.selectTerminal(item.terminalId);
+  session.requestFocus(item.terminalId);
   const tree = terminalTrees.value[item.terminalId];
   const target = tree ? targetOf(tree) : undefined;
   const away = item.terminalId in awayTerminals.value;
@@ -1034,7 +1041,7 @@ onBeforeUnmount(() => {
     }
 
     &.reserveRight {
-      padding-right: calc(var(--workspaceToggleInset, var(--uiSpace10)) - var(--harnessRightPlateInset, var(--uiSpace6)) + 28px + var(--uiSpace2));
+      padding-right: calc(var(--workspaceToggleInset, var(--uiSpace10)) - var(--harnessRightPlateInset, var(--uiSpace6)) + var(--workspaceRightTogglesWidth, 28px) + var(--uiSpace2));
     }
 
     @media (prefers-reduced-motion: reduce) {

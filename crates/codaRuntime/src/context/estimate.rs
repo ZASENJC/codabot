@@ -96,7 +96,7 @@ fn textOrImages(content: &Value) -> u64 {
         .sum()
 }
 
-fn messageTokens(message: &Value) -> u64 {
+pub(super) fn messageTokens(message: &Value) -> u64 {
     let content = &message["content"];
     let chars = match message["role"].as_str() {
         Some("branchSummary" | "compactionSummary") => stringChars(&message["summary"]),

@@ -148,11 +148,23 @@ fn document(name: &str) -> bool {
     )
 }
 
+/// 由发起回合的手机执行的只读查询。
+pub(crate) fn deviceTool(name: &str) -> bool {
+    matches!(
+        name,
+        "currentLocation" | "nearbyPlaces" | "planRoute" | "localWeather"
+    )
+}
+
 fn hostReserved(name: &str) -> bool {
     document(name)
         || matches!(
             name,
             "runtimeInfo"
+                | "currentLocation"
+                | "nearbyPlaces"
+                | "planRoute"
+                | "localWeather"
                 | "news"
                 | "harnessProject"
                 | "workspaceFiles"
@@ -217,6 +229,20 @@ fn checkSource(name: &str, verifiedPlugin: Option<&str>, rules: &BotToolPolicy) 
         return Err(invalid("工具名称由受信宿主或指定内置插件保留"));
     }
     Ok(())
+}
+
+/// 不依赖外部程序、后台常驻或桌面窗口，可以在手机上执行的内置工具。
+pub(crate) fn phonePlugin(plugin: &str) -> bool {
+    matches!(
+        plugin,
+        "askUser"
+            | "webSearch"
+            | "webFetch"
+            | "biliEyes"
+            | "files"
+            | "documents"
+            | "mediaGeneration"
+    )
 }
 
 fn pluginVisible(profile: &Profile, name: &str, plugin: &str, readOnly: bool) -> bool {
@@ -318,6 +344,7 @@ fn hostVisible(profile: &Profile, name: &str) -> bool {
                 && profile.ownerContext()
                 && profile.sender().owner
         }
+        n if deviceTool(n) => profile.hasDevice(),
         n if document(n) => work || profile.hasWorkbenchBridge(),
         _ => false,
     }
@@ -344,6 +371,38 @@ fn mcpVisible(profile: &Profile, name: &str) -> bool {
 }
 
 impl ToolCatalog {
+    /// 手机本机只有手机自己能执行的查询和内置工具，其余工具一律没有。
+    fn phone(&self, profile: &Profile, rules: &BotToolPolicy) -> Result<Vec<Registration>> {
+        let mut prompted = HashSet::new();
+        let mut tools = Vec::new();
+        for item in &self.tools {
+            match &item.source {
+                Source::Host if deviceTool(item.name()) && profile.hasDevice() => {
+                    tools.push(item.withRules(None));
+                }
+                Source::Plugin(plugin) if profile.phoneTools() && phonePlugin(plugin) => {
+                    // 加载失败的插件只影响自己，不妨碍聊天。
+                    let Some(PluginState::Ready {
+                        prompt,
+                        readOnly,
+                        builtin: true,
+                    }) = self.plugins.get(plugin)
+                    else {
+                        continue;
+                    };
+                    if !pluginVisible(profile, item.name(), plugin, *readOnly) {
+                        continue;
+                    }
+                    checkSource(item.name(), Some(plugin), rules)?;
+                    tools.push(item.withRules(prompted.insert(plugin).then_some(prompt.as_str())));
+                }
+                _ => {}
+            }
+        }
+        checkNames(&tools)?;
+        Ok(tools)
+    }
+
     fn base(
         &self,
         profile: &Profile,
@@ -354,7 +413,7 @@ impl ToolCatalog {
             return Err(invalid("临时会话必须显式选择工具"));
         }
         if profile.chatOnly() {
-            return Ok(vec![]);
+            return self.phone(profile, rules);
         }
         for (name, state) in &self.plugins {
             if let PluginState::Failed(error) = state

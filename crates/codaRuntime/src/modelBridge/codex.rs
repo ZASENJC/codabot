@@ -40,6 +40,9 @@ use tokio::sync::{OwnedSemaphorePermit, mpsc};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+mod toolGroups;
+use toolGroups::ToolGroups;
+
 const maxRegistrations: usize = 64;
 const maxBound: usize = 16;
 const boundIdle: Duration = Duration::from_secs(30 * 60);
@@ -363,6 +366,7 @@ struct ToolOrigin {
 
 struct BuiltRequest {
     request: ModelRequest,
+    groups: ToolGroups,
     customTools: HashSet<String>,
     toolOrigins: HashMap<String, ToolOrigin>,
     modelName: String,
@@ -524,15 +528,12 @@ impl ToolCollector {
         Some(wireName)
     }
 
-    fn wireNameFor(&self, namespace: Option<&str>, rawName: &str) -> String {
+    fn wireNameFor(&self, namespace: Option<&str>, rawName: &str) -> Option<&String> {
         let nsKey = namespace
             .filter(|s| !s.is_empty() && *s != "functions")
             .unwrap_or("functions")
             .to_owned();
-        self.pairToWire
-            .get(&(nsKey, rawName.to_owned()))
-            .cloned()
-            .unwrap_or_else(|| rawName.to_owned())
+        self.pairToWire.get(&(nsKey, rawName.to_owned()))
     }
 }
 
@@ -734,6 +735,7 @@ fn buildRequest(
         }
     }
 
+    let groups = ToolGroups::pack(&mut collector, &body["input"])?;
     let mut messages = Vec::new();
     let mut pendingAssistant: Vec<Block> = Vec::new();
 
@@ -799,7 +801,7 @@ fn buildRequest(
                         });
                     }
                 }
-                "function_call" => {
+                "function_call" | "custom_tool_call" => {
                     let Some(rawId) = item["call_id"]
                         .as_str()
                         .or_else(|| item["id"].as_str())
@@ -810,32 +812,17 @@ fn buildRequest(
                     let Some(rawName) = item["name"].as_str().filter(|s| !s.is_empty()) else {
                         continue;
                     };
-                    let name = collector.wireNameFor(item["namespace"].as_str(), rawName);
-                    let id = wireId(rawId, anthropic);
-                    pendingAssistant.push(Block::ToolCall {
-                        call: ToolCall {
-                            id,
-                            name,
-                            args: parseArgsMap(item["arguments"].as_str()),
-                        },
-                    });
-                }
-                "custom_tool_call" => {
-                    let Some(rawId) = item["call_id"]
-                        .as_str()
-                        .or_else(|| item["id"].as_str())
-                        .filter(|s| !s.is_empty())
-                    else {
-                        continue;
+                    let mut args = if itemType == "custom_tool_call" {
+                        Map::from_iter([("input".into(), json!(item["input"].as_str().unwrap_or("")))])
+                    } else {
+                        parseArgsMap(item["arguments"].as_str())
                     };
-                    let Some(rawName) = item["name"].as_str().filter(|s| !s.is_empty()) else {
-                        continue;
+                    // 已下线的历史调用只按旧名回放，不借用其他命名空间的同名成员。
+                    let name = match collector.wireNameFor(item["namespace"].as_str(), rawName) {
+                        Some(wire) => groups.historyName(wire, &mut args),
+                        None => rawName.to_owned(),
                     };
-                    let name = collector.wireNameFor(item["namespace"].as_str(), rawName);
                     let id = wireId(rawId, anthropic);
-                    let rawInput = item["input"].as_str().unwrap_or("");
-                    let mut args = Map::new();
-                    args.insert("input".to_owned(), Value::String(rawInput.to_owned()));
                     pendingAssistant.push(Block::ToolCall {
                         call: ToolCall {
                             id,
@@ -884,6 +871,7 @@ fn buildRequest(
         .map_or(limit, |n| usize::try_from(n).unwrap_or(limit).min(limit));
 
     Ok(BuiltRequest {
+        groups,
         request: ModelRequest {
             purpose: RequestPurpose::Generation,
             session_id: safeSessionKey(body["prompt_cache_key"].as_str(), registration),
@@ -1424,6 +1412,27 @@ fn retryable(failure: &Failure) -> bool {
     matches!((failure.code, failure.status), ("RATE_LIMIT", 429) | ("SERVER", 502 | 503))
 }
 
+// Codex 可能只展示错误消息。用固定的阶段、来源和协议定位问题，避免回显自定义模型标识和地址。
+fn modelFailure(mut failure: Failure, stage: &str, custom: bool, protocol: Option<ModelProtocol>) -> Failure {
+    if failure.code == "ABORTED" || failure.code == truncatedCode {
+        return failure;
+    }
+    let source = if custom { "自定义供应商" } else { "Coda 账号" };
+    let api = match protocol {
+        Some(ModelProtocol::OpenAiCompletions) => " · Chat Completions",
+        Some(ModelProtocol::OpenAiResponses) => " · Responses",
+        Some(ModelProtocol::AnthropicMessages) => " · Anthropic Messages",
+        _ => "",
+    };
+    let hint = match (custom, failure.code) {
+        (true, "AUTH") => "请检查自定义供应商的密钥是否已配置且有效",
+        (true, "ACCOUNT_QUOTA") => "请检查自定义供应商的可用额度",
+        _ => &failure.message,
+    };
+    failure.message = format!("Codex 模型桥{stage}失败（{source}{api}）：{hint}");
+    failure
+}
+
 async fn handleResponses(
     codex: Arc<Codex>,
     reg: Arc<CodexReg>,
@@ -1541,14 +1550,16 @@ async fn runResponses(
                 ms = started.elapsed().as_millis() as u64,
                 "codex 模型桥授权失败"
             );
+            let failure = modelFailure(failure, "绑定模型", modelId.starts_with("custom:"), None);
             let _ = tx.send(StreamItem::Failed(failure));
             return;
         }
     };
+    let describe = |failure, stage| modelFailure(failure, stage, bound.isCustom(), Some(bound.description().protocol));
     let built = match buildRequest(&body, &bound, &reg.id, &Uuid::new_v4().to_string()) {
         Ok(built) => built,
         Err(failure) => {
-            let _ = tx.send(StreamItem::Failed(failure));
+            let _ = tx.send(StreamItem::Failed(describe(failure, "转换请求")));
             return;
         }
     };
@@ -1561,7 +1572,7 @@ async fn runResponses(
         return;
     }
     if let Err(error) = bound.preflight(&built.request) {
-        let _ = tx.send(StreamItem::Failed(Failure::from(error)));
+        let _ = tx.send(StreamItem::Failed(describe(Failure::from(error), "请求预检")));
         return;
     }
 
@@ -1576,7 +1587,7 @@ async fn runResponses(
         move |delta: ModelDelta| writer.lock().delta(delta)
     };
     let mut attempt = 0;
-    let reply = loop {
+    let mut reply = loop {
         match bound.complete(&built.request, &emit, cancel.clone()).await {
             Ok(reply) => break reply,
             Err(error) => {
@@ -1593,7 +1604,7 @@ async fn runResponses(
                         ms = started.elapsed().as_millis() as u64,
                         "codex 模型桥生成失败"
                     );
-                    writer.lock().fail(failure);
+                    writer.lock().fail(describe(failure, "生成回复"));
                     return;
                 }
                 attempt += 1;
@@ -1608,6 +1619,10 @@ async fn runResponses(
             }
         }
     };
+    if let Err(failure) = built.groups.unpack(&mut reply) {
+        writer.lock().fail(describe(failure, "还原工具调用"));
+        return;
+    }
     if let Err(err) = writer.lock().complete(&reply) {
         tracing::debug!(model = %modelId, error = %err, "codex 模型桥写出完成帧失败");
         return;

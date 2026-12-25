@@ -52,7 +52,7 @@
           :disabled="disabled"
           placeholder="选择模型"
           ariaLabel="音乐模型"
-          noDataText="线上账号暂未开放音乐生成，可在「设置 → 模型供应商」添加离线模型"
+          noDataText="当前操作未找到可用的音乐模型，请重新展开列表刷新，或在「设置 → 模型供应商」添加离线模型"
           placement="top-start"
           iconModel="quanyin"
           @visibleChange="visible => visible && $emit('refreshModels')" />
@@ -136,7 +136,7 @@
       </label>
     </div>
 
-    <p v-if="!loading && !available.length" class="notice" role="status">线上账号暂未开放音乐生成，可在「设置 → 模型供应商」添加离线模型。</p>
+    <p v-if="!loading && !available.length" class="notice" role="status">当前操作未找到可用的音乐模型，请重新展开列表刷新，或在「设置 → 模型供应商」添加离线模型。</p>
 
     <slot name="sifeng" />
 
@@ -155,7 +155,7 @@
         :key="field.key"
         class="field"
         :class="{ fullSpan: field.kind === 'text' && field.key !== 'title' && field.key !== 'negativeTags' }">
-        <span class="fieldLabel">{{ fieldLabel(field.key, field.label) }}</span>
+        <span class="fieldLabel">{{ fieldLabel(field.key, field.label) }}<template v-if="field.key === 'negativeTags' && draft.op === 'add_vocals'">（{{ Array.from(draft.negativeTags ?? "").length }} 字符）</template></span>
         <textarea v-if="field.kind === 'text' && field.key !== 'title' && field.key !== 'negativeTags'" v-model="values[field.key]" :disabled="disabled" rows="2" :placeholder="fieldPlaceholder(field.key)" />
         <input v-else-if="field.kind === 'text'" v-model="values[field.key]" :disabled="disabled" :placeholder="`输入${fieldLabel(field.key, field.label)}…`" />
         <select v-else-if="field.kind === 'key'" v-model="values[field.key]" :disabled="disabled">

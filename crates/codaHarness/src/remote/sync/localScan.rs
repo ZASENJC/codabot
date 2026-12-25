@@ -18,7 +18,6 @@ pub(crate) struct LocalScan {
     /// 被跳过的条目及原因（硬链接、设备、越界符号链接等）。
     pub skipped: Vec<(String, &'static str)>,
     pub rules: RuleSet,
-    pub isGit: bool,
     /// gitignore 模式下遇到的嵌套仓库或工作树（含 `.git` 的子目录）：与 git 一样整体视为不透明，不进入。
     pub nested: Vec<String>,
 }
@@ -128,12 +127,11 @@ impl Walker<'_> {
 /// 遍历本机工作树。
 pub(crate) fn scanLocal(root: &Path, filter: &SyncFilter) -> LocalScan {
     let mut rules = RuleSet::new(filter, Vec::new(), None);
-    let isGit = std::fs::symlink_metadata(root.join(".git")).is_ok();
     let gitignoreMode = filter.mode == SyncFilterMode::Gitignore;
     if gitignoreMode && let Some(text) = readText(&root.join(".git").join("info").join("exclude")) {
         rules.setInfo(&text);
     }
-    let out = LocalScan { entries: HashMap::new(), dirs: Vec::new(), skipped: Vec::new(), rules, isGit, nested: Vec::new() };
+    let out = LocalScan { entries: HashMap::new(), dirs: Vec::new(), skipped: Vec::new(), rules, nested: Vec::new() };
     let mut walker = Walker { root, gitignoreMode, out };
     walker.walk("");
     walker.out

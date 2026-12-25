@@ -2,7 +2,7 @@
 //!
 //! 覆盖角色、群聊、记忆与内核授权管理路由（另有 `POST /api/bot`、`GET /api/bot/{list,state}`、
 //! `POST /api/bot/workbenchResult` 已由 N1 `NativeDispatch` 原生接管并复用同一 `BotRegistryStore`）：
-//! - `POST /api/bot/{avatar/save,create,dock/order,folder/move,folder/save,intro,kernelAccess,members/save,model/save,persona/save,timer/save,workspace/save}`
+//! - `POST /api/bot/{avatar/save,clearLocalHistory,create,dock/order,folder/move,folder/save,intro,kernelAccess,kernelCatalog,members/save,model/save,persona/save,timer/save,workspace/save}`
 //! - `DELETE /api/bot/{folder/remove,remove,timer/remove}`
 #![allow(non_snake_case, non_upper_case_globals)]
 
@@ -34,6 +34,7 @@ use serde_json::{Map, Value};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Op {
     AvatarSave,
+    ClearLocalHistory,
     Create,
     DockOrder,
     FolderMove,
@@ -45,6 +46,10 @@ pub(super) enum Op {
     Intro,
     #[cfg(feature = "harness")]
     KernelAccess,
+    #[cfg(feature = "harness")]
+    KernelCatalog,
+    #[cfg(feature = "harness")]
+    KernelSave,
     MembersSave,
     MemoryGet,
     MemorySave,
@@ -68,6 +73,7 @@ impl Op {
         let delete = *method == Method::DELETE;
         Some(match path {
             "/api/bot/avatar/save" if post => Self::AvatarSave,
+            "/api/bot/clearlocalhistory" if post => Self::ClearLocalHistory,
             "/api/bot/create" if post => Self::Create,
             "/api/bot/dock/order" if post => Self::DockOrder,
             "/api/bot/folder/move" if post => Self::FolderMove,
@@ -79,6 +85,10 @@ impl Op {
             "/api/bot/intro" if post => Self::Intro,
             #[cfg(feature = "harness")]
             "/api/bot/kernelaccess" if post => Self::KernelAccess,
+            #[cfg(feature = "harness")]
+            "/api/bot/kernelcatalog" if post => Self::KernelCatalog,
+            #[cfg(feature = "harness")]
+            "/api/bot/kernel" if post => Self::KernelSave,
             "/api/bot/members/save" if post => Self::MembersSave,
             "/api/bot/memory" if get => Self::MemoryGet,
             "/api/bot/memory" if put => Self::MemorySave,
@@ -96,7 +106,7 @@ impl Op {
 
     pub(super) fn noStore(self) -> bool {
         #[cfg(feature = "harness")]
-        if self == Self::KernelAccess {
+        if matches!(self, Self::KernelAccess | Self::KernelCatalog | Self::KernelSave) {
             return true;
         }
         matches!(self, Self::MemoryGet | Self::MemorySave | Self::RemovePreview)
@@ -125,6 +135,7 @@ pub(super) async fn handle(
     }
     let data = match op {
         Op::AvatarSave => crud::avatarSave(control, input).await?,
+        Op::ClearLocalHistory => crud::clearLocalHistory(control, caller).await?,
         Op::Create => crud::create(control, caller, input).await?,
         Op::DockOrder => crud::dockOrder(control, input).await?,
         Op::FolderMove => crud::folderMove(control, input).await?,
@@ -132,6 +143,24 @@ pub(super) async fn handle(
         Op::FolderSave => crud::folderSave(control, input).await?,
         #[cfg(feature = "harness")]
         Op::KernelAccess => kernelAccess::handle(control, caller, input).await?,
+        #[cfg(feature = "harness")]
+        Op::KernelCatalog => {
+            guard::strictLocalWith(caller, "请在电脑本机选择原生模型")?;
+            if caller.agentOperation || !control.nativeBot {
+                return Err(crate::turn::TurnError::forbidden("仅限本机 Bot 页面").into());
+            }
+            control.desktopHost.botKernelCatalog(Value::Object(input.clone()), None).await?
+        }
+        #[cfg(feature = "harness")]
+        Op::KernelSave => {
+            guard::strictLocalWith(caller, "仅限桌面本机切换内核")?;
+            if caller.agentOperation {
+                return Err(crate::turn::TurnError::forbidden("仅限桌面本机切换内核").into());
+            }
+            let text = |key: &str| input.get(key).and_then(Value::as_str).unwrap_or_default();
+            let kernels = super::settings::saveBotKernel(control, text("file"), text("kernel")).await?;
+            serde_json::json!({ "botLocalKernels": kernels })
+        }
         Op::MembersSave => crud::membersSave(control, input).await?,
         Op::MemoryGet => memory::getSessionMemory(control, caller, input).await?,
         Op::MemorySave => memory::saveSessionMemory(control, caller, input).await?,

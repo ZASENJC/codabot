@@ -492,6 +492,11 @@ pub struct ClientBotSync {
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct ClientCapabilities {
+    #[serde(
+        rename = "harnessRelay",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub harness_relay: ::std::option::Option<i64>,
     pub modules: ::std::vec::Vec<ClientModule>,
     #[serde(rename = "nativeRelay")]
     pub native_relay: bool,
@@ -516,6 +521,10 @@ pub struct ClientContracts {
     pub client_kernel_catalog: ClientKernelCatalog,
     #[serde(rename = "clientKernelChoice")]
     pub client_kernel_choice: ClientKernelChoice,
+    #[serde(rename = "clientKernelModel")]
+    pub client_kernel_model: ClientKernelModel,
+    #[serde(rename = "clientKernelQuery")]
+    pub client_kernel_query: ClientKernelQuery,
     #[serde(rename = "clientLease")]
     pub client_lease: ClientLease,
     #[serde(rename = "clientLoginProgress")]
@@ -765,7 +774,7 @@ pub struct ClientKernelCatalog {
     pub kernel: ::std::string::String,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub model: ::std::option::Option<::std::string::String>,
-    pub models: ::std::vec::Vec<ClientKernelChoice>,
+    pub models: ::std::vec::Vec<ClientKernelModel>,
 }
 #[doc = "`ClientKernelChoice`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
@@ -777,6 +786,33 @@ pub struct ClientKernelChoice {
     pub image: ::std::option::Option<bool>,
     pub key: ::std::string::String,
     pub name: ::std::string::String,
+}
+#[doc = "`ClientKernelModel`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ClientKernelModel {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub audio: ::std::option::Option<bool>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub image: ::std::option::Option<bool>,
+    pub key: ::std::string::String,
+    #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
+    pub levels: ::std::vec::Vec<ClientKernelChoice>,
+    pub name: ::std::string::String,
+}
+#[doc = "`ClientKernelQuery`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ClientKernelQuery {
+    #[serde(
+        rename = "kernelModel",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub kernel_model: ::std::option::Option<::std::string::String>,
+    #[serde(rename = "localKernel")]
+    pub local_kernel: ::std::string::String,
+    #[serde(rename = "sessionFile")]
+    pub session_file: ::std::string::String,
 }
 #[doc = "`ClientLease`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
@@ -812,6 +848,12 @@ pub struct ClientModel {
     pub model_id: ::std::string::String,
     #[serde(rename = "providerLabel")]
     pub provider_label: ::std::string::String,
+    #[serde(
+        rename = "reasoningLevels",
+        default,
+        skip_serializing_if = "::std::vec::Vec::is_empty"
+    )]
+    pub reasoning_levels: ::std::vec::Vec<::std::string::String>,
 }
 #[doc = "`ClientModule`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]

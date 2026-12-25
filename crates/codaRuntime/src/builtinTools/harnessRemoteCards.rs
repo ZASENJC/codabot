@@ -1,4 +1,4 @@
-//! `harnessRemote` 工具的主人授权卡（设计 §5.5、§5.6、§9 第 9、10 项）：借用、对话框代批、外传闸门、文件上传、推回与工作树工程；
+//! `harnessRemote` 工具的主人授权卡（设计 §5.5、§5.6、§9 第 9、10 项）：借用、对话框代批、外传闸门、文件上传、推送与工作树工程；
 //! 外部来源另有开新终端、申请接管与远端命令卡（Coda 回合的这三类由 `reviewToolCall` 先审，外部来源不经那一层）。
 //! 全部经调用方的授权通道弹出（Coda 回合为本回合页面提问通道，外部来源为 Coda 桌面的外部授权收件箱），
 //! 不受权限模式、接管或「本轮 / 本会话都允许」豁免；没有通道时一律拒绝。
@@ -118,7 +118,7 @@ async fn ask(
     })
 }
 
-/// 只允许本次的授权卡（删除、外传、推回等不缓存的操作）。
+/// 只允许本次的授权卡（删除、外传、推送等不缓存的操作）。
 pub(super) async fn confirm(caller: &RemoteCaller, question: String, toolArgs: Value) -> Result<bool, HostFailure> {
     Ok(ask(caller, question, false, toolArgs).await? == Verdict::Allow)
 }
@@ -216,7 +216,7 @@ pub(super) async fn filesCard(
     confirm(caller, question, toolArgs).await
 }
 
-/// 推回授权卡：交接把本机待推回改动发往远端前总是弹出，列出路径、数量与总字节数。
+/// 推送授权卡：把本机提交推到远端前总是弹出，列出提交与改动的文件。
 pub(super) async fn pushCard(
     caller: &RemoteCaller,
     preview: &PushPreview,

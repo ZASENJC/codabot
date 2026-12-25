@@ -15,11 +15,7 @@
       @click="!consumeDragClick() && switchTo(entry.id, $event.currentTarget as HTMLElement)"
       @contextmenu.prevent="openEntryMenu(entry.id, $event.currentTarget as HTMLElement)">
       <spinnerIcon v-if="loadingMode === entry.id" :size="18" />
-      <botAvatar v-else-if="entry.id === 'bot'" neutral :size="20" />
-      <workMark v-else-if="entry.id === 'work'" :size="20" />
-      <harnessMark v-else-if="entry.id === 'harness'" :size="20" />
-      <scienceMark v-else-if="entry.id === 'science'" :size="20" />
-      <newsMark v-else :size="20" />
+      <moduleMark v-else :module="entry.id" :size="20" />
       <span v-if="windowModules.includes(entry.id as WindowModule)" class="windowDot" aria-hidden="true" />
       <span class="entryTooltip" aria-hidden="true">
         <span class="entryTooltipLabel">{{ loadingMode === entry.id ? `正在加载 ${entry.label}…` : entry.label }}</span>
@@ -54,13 +50,9 @@ import { appShortcutHintFor } from "@/lib/appShortcuts";
 import { useMenuCommand } from "@/lib/menuCommand";
 import spinnerIcon from "@/components/ui/spinnerIcon.vue";
 import { toast } from "@/components/ui/toast";
-import botAvatar from "./botAvatar.vue";
+import moduleMark from "@/components/layout/moduleMark.vue";
 import { creatingBot } from "./botState";
-import harnessMark from "./harnessMark.vue";
 import { setModeOrigin } from "./modeMotion";
-import newsMark from "./newsMark.vue";
-import scienceMark from "./scienceMark.vue";
-import workMark from "./workMark.vue";
 
 // 固定在视口左侧垂直居中的竖向一级入口胶囊（Coda → Work → Harness → Science → News，规范 §11.2、D56）；没有可用模块时由外层隐藏。
 const navElement = ref<HTMLElement>();
@@ -311,9 +303,9 @@ useMenuCommand("new", () => {
       background: var(--uiFillSubtle);
     }
 
-    // 分屏时在其他分区里的模块：比普通入口略亮，与当前活动分区的高亮胶囊区分。
+    // 分屏时在其他分区里的模块：用浅底标记，与当前活动分区的高亮胶囊区分。
     &.onPane:not(.active) {
-      color: var(--uiTextPrimary);
+      background: var(--uiFillSubtle);
     }
 
     &.loading {

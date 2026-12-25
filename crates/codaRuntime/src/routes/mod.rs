@@ -34,6 +34,8 @@ mod shell;
 mod toolkits;
 mod update;
 pub(crate) mod usage;
+#[cfg(any(target_os = "linux", target_os = "macos", windows, feature = "harness"))]
+mod verifiedDownload;
 #[cfg(feature = "harness")]
 mod harnessGit;
 #[cfg(any(feature = "work", feature = "harness", feature = "science"))]
@@ -43,6 +45,8 @@ mod workspaceCollab;
 #[cfg(feature = "harness")]
 mod harnessAcp;
 #[cfg(feature = "harness")]
+mod harnessKernels;
+#[cfg(feature = "harness")]
 mod harnessRelay;
 #[cfg(feature = "harness")]
 mod harnessRemote;
@@ -50,6 +54,8 @@ mod harnessRemote;
 mod science;
 #[cfg(feature = "news")]
 mod news;
+#[cfg(all(feature = "deviceScreen", not(any(target_os = "android", target_os = "ios"))))]
+mod deviceScreen;
 #[cfg(all(feature = "remoteDesktop", not(any(target_os = "android", target_os = "ios"))))]
 mod remoteDesktop;
 mod settings;
@@ -213,6 +219,18 @@ pub struct TeamsConfig {
     pub vaultProfile: String,
 }
 
+/// 是否有内核任务正在改动用户的程序或插件：此时退出要等它做完，否则会留下残缺的程序。
+pub fn kernelJobCritical() -> bool {
+    #[cfg(feature = "harness")]
+    {
+        harnessKernels::critical()
+    }
+    #[cfg(not(feature = "harness"))]
+    {
+        false
+    }
+}
+
 /// 路由共用的宿主服务，由组合根在启动时装配一次。
 pub struct Control {
     data: PathBuf,
@@ -246,6 +264,8 @@ pub struct Control {
     harnessRemote: std::sync::OnceLock<Arc<coda_harness::remote::RemoteHub>>,
     #[cfg(feature = "harness")]
     kernels: harnessAcp::Kernels,
+    #[cfg(feature = "harness")]
+    kernelManager: Arc<harnessKernels::Manager>,
     #[cfg(feature = "harness")]
     harnessRelay: harnessRelay::Manager,
     #[cfg(feature = "harness")]
@@ -281,6 +301,9 @@ pub struct Control {
     convertingHistories: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(feature = "bot")]
     backgroundPlugins: std::sync::OnceLock<Arc<crate::plugins::BackgroundPlugins>>,
+    /// 设备屏幕：桌面启动时创建，退出时由 `shutdownDeviceScreen` 关闭。
+    #[cfg(all(feature = "deviceScreen", not(any(target_os = "android", target_os = "ios"))))]
+    deviceScreen: std::sync::OnceLock<Arc<crate::deviceScreen::Manager>>,
     /// 宿主机桌面远程控制中枢：首次使用时创建，应用退出时由 `shutdownRemoteDesktop` 关闭。
     #[cfg(all(feature = "remoteDesktop", not(any(target_os = "android", target_os = "ios"))))]
     remoteDesktop: std::sync::OnceLock<Arc<remoteDesktop::Hub>>,
@@ -348,6 +371,8 @@ impl Control {
             #[cfg(feature = "harness")]
             kernels: harnessAcp::Kernels::default(),
             #[cfg(feature = "harness")]
+            kernelManager: Arc::default(),
+            #[cfg(feature = "harness")]
             harnessRelay: harnessRelay::Manager::default(),
             #[cfg(feature = "harness")]
             botRelay: harnessRelay::Manager::default(),
@@ -381,6 +406,8 @@ impl Control {
             convertingHistories: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             #[cfg(feature = "bot")]
             backgroundPlugins: std::sync::OnceLock::new(),
+            #[cfg(all(feature = "deviceScreen", not(any(target_os = "android", target_os = "ios"))))]
+            deviceScreen: std::sync::OnceLock::new(),
             #[cfg(all(feature = "remoteDesktop", not(any(target_os = "android", target_os = "ios"))))]
             remoteDesktop: std::sync::OnceLock::new(),
             #[cfg(feature = "docsSession")]
@@ -435,9 +462,28 @@ impl Control {
             hub.shutdown().await;
         }
         #[cfg(feature = "harness")]
-        self.kernels.shutdown().await;
+        {
+            self.kernelManager.shutdown().await;
+            self.kernels.shutdown().await;
+        }
         #[cfg(any(feature = "harness", feature = "work"))]
         self.toolkits.shutdown();
+    }
+
+    /// 取得设备屏幕管理器，首次调用时读取设置，已启用则启动工作进程。
+    #[cfg(all(feature = "deviceScreen", not(any(target_os = "android", target_os = "ios"))))]
+    pub fn deviceScreen(&self) -> &Arc<crate::deviceScreen::Manager> {
+        self.deviceScreen.get_or_init(|| {
+            crate::deviceScreen::Manager::new(self.data.join("deviceScreen"), self.shell.clone())
+        })
+    }
+
+    /// 撤掉虚拟屏、还原窗口并结束工作进程。
+    pub async fn shutdownDeviceScreen(&self) {
+        #[cfg(all(feature = "deviceScreen", not(any(target_os = "android", target_os = "ios"))))]
+        if let Some(manager) = self.deviceScreen.get().cloned() {
+            let _ = tokio::task::spawn_blocking(move || manager.shutdown()).await;
+        }
     }
 
     /// 优雅关闭远程桌面活跃会话与媒体工作进程；未启用远控或中枢尚未创建时无事可做。
@@ -609,6 +655,7 @@ impl Control {
                 ClientModule {id:id.to_owned(), installed, enabled:installed && active}
             }).collect(),
             native_relay: cfg!(feature = "harness") && self.mobileLink.is_some(),
+            harness_relay: (cfg!(feature = "harness") && self.mobileLink.is_some()).then_some(2),
         }))
     }
 
@@ -785,6 +832,8 @@ enum Route {
     Capabilities,
     ReleaseNotes,
     Account(account::Op),
+    Weather,
+    WebSearch(plugins::webSearch::Op),
     AvatarRead,
     AvatarSave,
     Provider(providers::Op),
@@ -854,6 +903,9 @@ enum Route {
     /// A1：Harness 外部 ACP 内核路由（首期官方 `agy acp`，仅 `harness` feature，仅本机桌面主人）。
     #[cfg(feature = "harness")]
     HarnessAcp(harnessAcp::Op),
+    /// KM1：本机内核安装、更新与 `dsh` 插件管理（仅本机桌面主人）。
+    #[cfg(feature = "harness")]
+    HarnessKernels(harnessKernels::Op),
     #[cfg(feature = "harness")]
     HarnessRelay(harnessRelay::Op),
     /// N4-G1：Work 提及来源、工作区技能与旧会话批量转换（3 条，其余 13 条已由 N1 原生接管）。
@@ -863,6 +915,9 @@ enum Route {
     /// N5-B：原生入站 `/a2a/:name` 团队服务端（AgentCard + JSON-RPC 1.0）。
     #[cfg(feature = "work")]
     A2aServer,
+    /// 设备屏幕路由（`/api/deviceScreen/*`，仅桌面 `deviceScreen` feature）。
+    #[cfg(all(feature = "deviceScreen", not(any(target_os = "android", target_os = "ios"))))]
+    DeviceScreen(deviceScreen::Op),
     /// 宿主机桌面远程控制路由（`/api/remoteDesktop/*`，仅桌面 `remoteDesktop` feature）。
     #[cfg(all(feature = "remoteDesktop", not(any(target_os = "android", target_os = "ios"))))]
     RemoteDesktop(remoteDesktop::Op),
@@ -884,6 +939,10 @@ impl Route {
             "/api/desktop/account/start" if post => Self::Account(A::Start),
             "/api/desktop/account/poll" if post => Self::Account(A::Poll),
             "/api/desktop/account/logout" if post => Self::Account(A::Logout),
+            "/api/desktop/weather" if post => Self::Weather,
+            "/api/desktop/websearch" if get => Self::WebSearch(plugins::webSearch::Op::Get),
+            "/api/desktop/websearch/save" if post => Self::WebSearch(plugins::webSearch::Op::Save),
+            "/api/desktop/websearch/test" if post => Self::WebSearch(plugins::webSearch::Op::Test),
             "/api/desktop/account/avatar" if get => Self::AvatarRead,
             "/api/desktop/account/avatar/save" if post => Self::AvatarSave,
             "/api/desktop/providers/list" if get => Self::Provider(providers::Op::List),
@@ -915,6 +974,8 @@ impl Route {
             "/api/settings/memory/consolidate" if post => Self::Settings(S::MemoryConsolidate),
             "/api/settings/memory/entries" if get => Self::Settings(S::MemoryEntries),
             "/api/settings/memory/promote" if post => Self::Settings(S::MemoryPromote),
+            "/api/settings/harnessarchived" if get => Self::Settings(S::HarnessArchivedGet),
+            "/api/settings/harnessarchived" if post => Self::Settings(S::HarnessArchivedSave),
             "/api/audiotranscription/config" if post => {
                 Self::Settings(S::AudioTranscriptionConfig)
             }
@@ -996,6 +1057,10 @@ impl Route {
                     if let Some(op) = harnessAcp::Op::lookup(method, other) {
                         return Some(Self::HarnessAcp(op));
                     }
+                    #[cfg(feature = "harness")]
+                    if let Some(op) = harnessKernels::Op::lookup(method, other) {
+                        return Some(Self::HarnessKernels(op));
+                    }
                     #[cfg(feature = "docsSession")]
                     if let Some(op) = docs::Op::lookup(method, other) {
                         return Some(Self::Docs(op));
@@ -1012,6 +1077,10 @@ impl Route {
                     #[cfg(feature = "work")]
                     if teams::a2aServer::matchesPath(method, other) {
                         return Some(Self::A2aServer);
+                    }
+                    #[cfg(all(feature = "deviceScreen", not(any(target_os = "android", target_os = "ios"))))]
+                    if let Some(op) = deviceScreen::Op::lookup(method, other) {
+                        return Some(Self::DeviceScreen(op));
                     }
                     #[cfg(all(feature = "remoteDesktop", not(any(target_os = "android", target_os = "ios"))))]
                     if let Some(op) = remoteDesktop::Op::lookup(method, other) {
@@ -1053,7 +1122,11 @@ impl Route {
         }
         // 远程 VPS 与外部 ACP 路由在各自处理函数里使用更严守卫，不走 `run` 的桌面分支。
         #[cfg(feature = "harness")]
-        if matches!(self, Self::HarnessRemote(_) | Self::HarnessAcp(_) | Self::HarnessRelay(_)) {
+        if matches!(self, Self::HarnessRemote(_) | Self::HarnessAcp(_) | Self::HarnessKernels(_) | Self::HarnessRelay(_)) {
+            return false;
+        }
+        #[cfg(all(feature = "deviceScreen", not(any(target_os = "android", target_os = "ios"))))]
+        if matches!(self, Self::DeviceScreen(_)) {
             return false;
         }
         #[cfg(all(feature = "remoteDesktop", not(any(target_os = "android", target_os = "ios"))))]
@@ -1122,11 +1195,15 @@ impl Route {
             #[cfg(feature = "harness")]
             Self::HarnessAcp(op) => op.noStore(),
             #[cfg(feature = "harness")]
+            Self::HarnessKernels(_) => true,
+            #[cfg(feature = "harness")]
             Self::HarnessRelay(_) => true,
             Self::Agent(op) => op.noStore(),
             Self::Connection(_) => true,
             #[cfg(feature = "work")]
             Self::A2aServer => true,
+            #[cfg(all(feature = "deviceScreen", not(any(target_os = "android", target_os = "ios"))))]
+            Self::DeviceScreen(_) => true,
             #[cfg(all(feature = "remoteDesktop", not(any(target_os = "android", target_os = "ios"))))]
             Self::RemoteDesktop(op) => op.noStore(),
             _ => matches!(
@@ -1375,6 +1452,8 @@ impl ControlRoutes {
             }
             #[cfg(feature = "harness")]
             Route::HarnessAcp(op) => harnessAcp::handle(op, control, caller, &parts, body).await,
+            #[cfg(feature = "harness")]
+            Route::HarnessKernels(op) => harnessKernels::handle(op, control, caller, &parts, body).await,
             #[cfg(feature = "docsSession")]
             Route::Docs(op) => docs::handle(op, control, caller, &parts, body).await,
             #[cfg(feature = "harness")]
@@ -1383,6 +1462,8 @@ impl ControlRoutes {
             Route::Connection(op) => connection::handle(op, control, &parts, body, caller).await,
             #[cfg(feature = "work")]
             Route::A2aServer => teams::a2aServer::handle(control, &parts, body, caller).await,
+            #[cfg(all(feature = "deviceScreen", not(any(target_os = "android", target_os = "ios"))))]
+            Route::DeviceScreen(op) => deviceScreen::handle(op, control, caller, body).await,
             #[cfg(all(feature = "remoteDesktop", not(any(target_os = "android", target_os = "ios"))))]
             Route::RemoteDesktop(op) => {
                 remoteDesktop::handle(op, control, caller, &parts, body).await
@@ -1416,6 +1497,8 @@ impl ControlRoutes {
         let control = &*self.control;
         match route {
             Route::Account(op) => account::handle(op, control, &shared, &input).await,
+            Route::Weather => account::weather(control, &input).await,
+            Route::WebSearch(op) => plugins::webSearch::handle(op, control, &input).await,
             Route::AvatarRead => avatar::read(control).await,
             Route::AvatarSave => avatar::save(control, &input).await,
             Route::Provider(op) => providers::handle(op, control, &input).await,
@@ -1472,9 +1555,11 @@ impl ControlRoutes {
             | Route::Agent(_)
             | Route::Connection(_) => Err(unavailable()),
             #[cfg(feature = "harness")]
-            Route::HarnessRemote(_) | Route::HarnessAcp(_) | Route::HarnessRelay(_) => Err(unavailable()),
+            Route::HarnessRemote(_) | Route::HarnessAcp(_) | Route::HarnessKernels(_) | Route::HarnessRelay(_) => Err(unavailable()),
             #[cfg(feature = "docsSession")]
             Route::Docs(_) => Err(unavailable()),
+            #[cfg(all(feature = "deviceScreen", not(any(target_os = "android", target_os = "ios"))))]
+            Route::DeviceScreen(_) => Err(unavailable()),
             #[cfg(all(feature = "remoteDesktop", not(any(target_os = "android", target_os = "ios"))))]
             Route::RemoteDesktop(_) => Err(unavailable()),
         }

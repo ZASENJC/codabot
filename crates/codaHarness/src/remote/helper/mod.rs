@@ -10,11 +10,11 @@ mod deploy;
 mod engine;
 mod session;
 
-pub(crate) use delta::{tryPulls, tryPushes};
-pub(crate) use engine::{hashViaHelper, scanViaHelper, statViaHelper, watchViaHelper};
+pub(crate) use delta::tryPulls;
+pub(crate) use engine::{hashViaHelper, scanViaHelper};
 pub use artifact::storeDir;
 pub(crate) use artifact::validVersion;
-pub(crate) use session::{HelperError, HelperEvent, HelperSession};
+pub(crate) use session::{HelperError, HelperSession};
 
 use super::api::{HelperArtifactInfo, HelperConsent, HelperConsentRequest, HelperState, HelperStatus};
 use super::{RemoteError, RemoteHub};
@@ -81,6 +81,16 @@ impl HelperHub {
         slot.session = None;
         slot.failure = Some((Instant::now(), reason));
         None
+    }
+
+    /// 主人主动要用助手时调用：清掉失败记录与已结束的会话，不等重试间隔。
+    pub(crate) fn retryNow(&self, hostId: &str) {
+        if let Some(slot) = self.slots.lock().get_mut(hostId) {
+            slot.failure = None;
+            if slot.session.as_ref().is_some_and(|s| !s.alive()) {
+                slot.session = None;
+            }
+        }
     }
 
     fn recentlyFailed(&self, hostId: &str, epoch: u64) -> bool {

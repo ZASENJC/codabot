@@ -17,6 +17,7 @@ pub(crate) mod manifest;
 #[cfg(feature = "work")]
 mod nodes;
 mod tools;
+pub(super) mod webSearch;
 
 use super::{
     Caller, Control, Fail, Out,

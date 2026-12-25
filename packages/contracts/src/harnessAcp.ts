@@ -250,6 +250,8 @@ export type AcpToolCall = {
   status: string;
   args: unknown;
   output?: string;
+  /** 输出的原始总长（UTF-16 单位，即 JS 字符串长度），流式追加或省略过中间部分时才有；缺省即 `output` 的长度。 */
+  outputLength?: number;
   diffs?: AcpDiffBlock[];
   locations?: string[];
   locationDetails?: AcpLocation[];
@@ -447,6 +449,8 @@ export type AcpStreamEvent =
   | { type: "acp.turn.thinking"; sessionId: string; delta: string }
   | { type: "acp.turn.part"; sessionId: string; part: AcpMessagePart }
   | { type: "acp.turn.tool"; sessionId: string; tool: AcpToolCall }
+  /** 工具输出增量：`offset` 是这段之前的输出总长，与已有总长对不上即漏收，重新载入会话；输出过长时改发省略过的完整 `acp.turn.tool`。 */
+  | { type: "acp.turn.toolOutput"; sessionId: string; toolCallId: string; offset: number; delta: string }
   /** 实时块增量：同一 `attempt` + `block` 依次拼接，块还没有时新建。 */
   | {
       type: "acp.live.delta";

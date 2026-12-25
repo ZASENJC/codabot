@@ -112,7 +112,7 @@
                     </div>
                   </div>
                   <template v-else>
-                    <template v-for="block in buildVisibleBlocks(item)" :key="block.key">
+                    <template v-for="block in shownBlocks(item)" :key="block.key">
                       <div v-if="block.kind === 'noticeGroup'" class="botNoticeGroup" :data-status="noticeGroupStatus(block.parts)">
                         <button
                           type="button"
@@ -175,6 +175,7 @@
                         :directory="directory"
                         :active="active"
                         :live="item.id === browserMessages.liveMessageId" />
+                      <codaSearchCard v-else-if="block.kind === 'codaSearch'" data-quote-skip="1" />
                       <template v-else-if="block.kind === 'single'">
                         <div v-if="block.part.type === 'thinking' && block.part.content && scope.kind !== 'bot'" class="messageReasoning thinkingBlock" :class="{ live: isThinkingLive(item, block.part.id) }">
                           <button
@@ -323,6 +324,9 @@ import attachmentList from "../attachmentList.vue";
 import mentionContent from "../mentionContent.vue";
 import { mentionPlainText } from "../mentionText";
 import toolMessage from "../toolMessage.vue";
+import codaSearchCard from "@/components/builtinTools/webSearch/codaSearchCard.vue";
+import { offersCodaSearch } from "@coda/contracts/webSearch";
+import { isAmapMapsToolName } from "@/components/builtinTools/amapMaps/amapMapsMeta";
 import type { AgentIntro, AgentMessage, AgentMessagePart } from "../types";
 import { useAgentScope } from "../scope";
 import { kernelLabels } from "@/components/bot/kernelMenu";
@@ -490,7 +494,8 @@ type VisibleMessageBlock =
     trajectorySteps: TrajectoryStep[];
     trajectorySummary: TrajectorySummary;
   }
-  | { kind: "browserPreview"; key: string };
+  | { kind: "browserPreview"; key: string }
+  | { kind: "codaSearch"; key: string };
 
 type BubblePopState = { delay: number; done: boolean };
 const bubblePopSchedule = new Map<string, { lastAt: number; entries: Map<string, BubblePopState> }>();
@@ -623,6 +628,7 @@ function isCenteredNoticePart(part: AgentMessagePart, todoAnchorPartId?: string)
   if (tool.name === botTools.plan && part.id === todoAnchorPartId) return false;
   const hasCardQuestion = Boolean(tool.question && !(tool.question.botChoice && tool.question.answered && !tool.question.skipped));
   if (tool.name === "subAgent" || isBrowserTool(tool) || hasCardQuestion || isActiveImageGenTool(tool)) return false;
+  if (isAmapMapsToolName(tool.name, tool.result)) return false;
   if (!isMobile && (tool.name === harnessTools.open || customCardTools.value.has(tool.name))) return false;
   if (isGroupMemberReplyTool(tool)) return false;
   return true;
@@ -699,6 +705,21 @@ function canCacheVisibleBlocks(message: AgentMessage): boolean {
   return !parts.some(part =>
     part.type === "tool" && (part.tool.status === "running" || (part.tool.question && !part.tool.question.answered)),
   );
+}
+
+// 只看最近一次联网搜索：失败且可改用 Coda 搜索时，在那条回复末尾显示切换卡。
+const codaSearchMessageId = computed(() => {
+  for (let index = props.messages.length - 1; index >= 0; index -= 1) {
+    const message = props.messages[index]!;
+    const last = message.parts?.findLast(part => part.type === "tool" && part.tool.name === "web_search" && part.tool.status !== "running");
+    if (last?.type === "tool") return offersCodaSearch(last.tool) ? message.id : undefined;
+  }
+  return undefined;
+});
+
+function shownBlocks(message: AgentMessage): VisibleMessageBlock[] {
+  const blocks = buildVisibleBlocks(message);
+  return message.id === codaSearchMessageId.value ? [...blocks, { kind: "codaSearch", key: `${message.id}:codaSearch` }] : blocks;
 }
 
 function buildVisibleBlocks(message: AgentMessage): VisibleMessageBlock[] {
@@ -1159,6 +1180,7 @@ let messageScrollOffset = 0;
 const locatorOffset = ref(0);
 let syncBottomScroll: ((rectHeight?: number) => boolean) | undefined;
 let syncViewportHeightScroll: (() => boolean) | undefined;
+
 const messageKeys = computed(() => displayedMessages.value.map(item => item.id));
 // ACT: 只常驻当前轮的实时画面，历史浏览器消息仍按需挂载，避免长对话累积连接和 DOM。
 const retainedMessages = computed(() => displayedMessages.value.flatMap((item, index) => item.streaming || item.id === props.editingId || item.id === browserMessages.value.liveMessageId ? [index] : []));

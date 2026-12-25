@@ -69,6 +69,10 @@ impl NativeServices {
         })
     }
 
+    pub(crate) fn account(&self) -> Option<&DesktopAccountAuthority> {
+        self.account.as_deref()
+    }
+
     #[cfg(feature = "bot")]
     pub(crate) fn attachMailboxDelivery(&self, delivery: &Arc<dyn mailbox::MailboxDelivery>) {
         *self.delivery.write() = Some(Arc::downgrade(delivery));
@@ -89,7 +93,7 @@ impl NativeServices {
         let service = input.service;
         let args = arguments(input);
         match service {
-            HostServiceInputService::Search => search::query(args).await,
+            HostServiceInputService::Search => search::query(args, None).await,
             HostServiceInputService::ModelCatalog => {
                 emptyArguments(&args)?;
                 catalog::list(self.model.as_ref(), self.providers.as_deref()).await

@@ -192,11 +192,11 @@ private final class ArticlePage: TextPage {
 
     private func commentaryMenu() -> UIMenu {
         let modes = [("深度解读", "deep"), ("轻松聊聊", "gossip"), ("犀利点评", "roast")]
-        return UIMenu(title: "AI 伴读 · 可能使用模型额度", children: modes.map { title, tone in
+        return UIMenu(title: "AI 伴读", children: modes.map { title, tone in
             UIMenu(title: title, children: [ModelMenu.deferred { [weak self] in
                 guard let self else { return [] }
                 let models = try await api.models()
-                guard !models.isEmpty else { throw ServiceError("电脑账号当前没有可用模型") }
+                guard !models.isEmpty else { throw ServiceError("电脑账号没有可用模型") }
                 return ModelMenu.choices(models) { [weak self] model in self?.commentary(model, tone) }
             }])
         })
@@ -217,7 +217,7 @@ private final class ArticlePage: TextPage {
                 }
                 page?.editor.text = content
             }
-            if !done { throw ServiceError("伴读中断，未自动重试") }
+            if !done { throw ServiceError("伴读中断") }
             page?.editor.attributedText = content.renderedMarkdown(font: .preferredFont(forTextStyle: .body))
         }
         page.close = { task.cancel() }

@@ -2,6 +2,7 @@ use super::{
     CompactEvent, CompactReason, LiveSystem, RequestHistory,
     compact::{instructions, running},
     estimate::{RequestLimits, historyTokens, imageChars},
+    rolling::{Rolling, addUsage, maxParts},
     projection::{
         ProjectionHost, ProjectionOptions, projectRequest, pruneCompactionMessages,
         shortenOldestTools,
@@ -417,6 +418,61 @@ impl RequestBoundary {
             }
         }
     }
+
+    /// 先用原样的历史做一次摘要。装不下，或上游按实际分词报超限时，改为分段滚动摘要。
+    async fn summarize(
+        &self,
+        request: &e::ModelRequest,
+        emit: &(dyn Fn(e::ModelDelta) -> Result<()> + Sync + Send),
+        cancel: &CancellationToken,
+    ) -> Result<e::ModelReply> {
+        let whole = match self.prepareCompaction(request, cancel) {
+            Ok(prepared) => self.model.complete(&prepared, emit, cancel.clone()).await,
+            Err(error) => Err(error),
+        };
+        let error = match whole {
+            Err(error) if needsParts(&error) => error,
+            other => return other,
+        };
+        let (window, _) = modelRequestLimits(request, self.limits.window, self.limits.maxOutput);
+        let mut rolling = Rolling::new(request, window);
+        if rolling.finished() {
+            return Err(error);
+        }
+        tracing::info!("历史超过单次摘要上限，改为分段摘要");
+        let mut usage = None;
+        let mut parts = 0;
+        loop {
+            running(cancel)?;
+            let (part, count) = rolling.next(request);
+            let result = match self.prepareCompaction(&part, cancel) {
+                Ok(prepared) => self.model.complete(&prepared, emit, cancel.clone()).await,
+                Err(error) => Err(error),
+            };
+            match result {
+                Ok(mut reply) => {
+                    parts += 1;
+                    addUsage(&mut usage, reply.usage.take());
+                    ensure!(rolling.accept(&reply, count), "分段摘要没有返回内容");
+                    if rolling.finished() {
+                        reply.usage = usage;
+                        return Ok(reply);
+                    }
+                }
+                Err(error)
+                    if needsParts(&error) && rolling.shrink(maxParts.saturating_sub(parts)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+}
+
+/// 历史太长或条数过多，换成分段记录即可继续。
+fn needsParts(error: &anyhow::Error) -> bool {
+    isCompactionBudgetError(error)
+        || error
+            .downcast_ref::<KernelError>()
+            .is_some_and(|e| e.0 == messageLimitCode)
 }
 
 fn isCompactionBudgetError(error: &anyhow::Error) -> bool {
@@ -472,10 +528,10 @@ impl ModelTransport for RequestBoundary {
     fn preflight(&self, request: &e::ModelRequest) -> Result<()> {
         running(&self.cancel)?;
         let result = if request.purpose == e::RequestPurpose::Compaction {
-            // 先拒绝原始摘要的非预算错误，预检和发送再复用同一裁剪路径。
+            // 长度和条数由发送时的裁剪或分段处理，这里只拒绝其他错误。
             match self.model.preflight(request) {
-                Err(error) if !isCompactionBudgetError(&error) => Err(error),
-                _ => self.prepareCompaction(request, &self.cancel).map(drop),
+                Err(error) if !needsParts(&error) => Err(error),
+                _ => running(&self.cancel),
             }
         } else {
             preflightToolOutputs(
@@ -523,7 +579,7 @@ impl ModelTransport for RequestBoundary {
                 && self.firstRequest.swap(false, Ordering::AcqRel);
             let call = async {
                 running(&child)?;
-                let prepared = if request.purpose == e::RequestPurpose::Generation {
+                let result = if request.purpose == e::RequestPurpose::Generation {
                     let result = self.beforeModel(request, &child).await;
                     let (projected, progress) = if self.stoppedAtTurn.load(Ordering::Acquire) {
                         result?
@@ -531,24 +587,24 @@ impl ModelTransport for RequestBoundary {
                         self.retain(result)?
                     };
                     // 进度与图片投影可能重装工具正文。只对最终副本分配额度。
-                    budgetToolOutputs(
+                    let prepared = budgetToolOutputs(
                         Cow::Owned(projected),
                         self.limits.window,
                         self.limits.maxOutput,
                         self.model.description().protocol,
                         self.model.workspace(),
                         &progress,
-                    )
-                } else {
-                    self.prepareCompaction(request, &child).map(Cow::Owned)
-                };
-                let result = match prepared {
-                    Ok(prepared) => {
-                        self.model
-                            .complete(prepared.as_ref(), emit, child.clone())
-                            .await
+                    );
+                    match prepared {
+                        Ok(prepared) => {
+                            self.model
+                                .complete(prepared.as_ref(), emit, child.clone())
+                                .await
+                        }
+                        Err(error) => Err(error),
                     }
-                    Err(error) => Err(error),
+                } else {
+                    self.summarize(request, emit, &child).await
                 };
                 if initialRequest
                     && !self.hasModelOutput.load(Ordering::Acquire)

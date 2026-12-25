@@ -70,20 +70,20 @@
             v-else-if="category === 'files' && !isGuidePreview"
             type="button"
             class="headerActionBtn"
-            :disabled="loadingFiles"
-            aria-label="刷新文件索引"
-            title="刷新当前工程文件索引"
-            @click="loadFileIndex(true)">
-            <icon-refresh :size="15" :class="{ spin: loadingFiles }" aria-hidden="true" />
+            :disabled="fileIndex.loading"
+            aria-label="刷新工程文件"
+            title="重新读取当前工程的文件"
+            @click="refreshFiles">
+            <icon-refresh :size="15" :class="{ spin: fileIndex.loading }" aria-hidden="true" />
           </button>
         </div>
       </div>
 
       <!-- 结果列表 -->
       <div ref="listRef" class="paletteList" role="listbox" :aria-label="`${activeCategoryMeta.label}搜索结果`">
-        <div v-if="category === 'files' && loadingFiles && !resultItems.length" class="paletteState">
+        <div v-if="category === 'files' && fileIndex.loading && !fileIndex.files.length" class="paletteState">
           <component :is="spinnerIcon" :size="16" class="spin" />
-          <span>正在扫描当前工程文件…</span>
+          <span>正在读取工程文件…</span>
         </div>
         <div v-else-if="!resultItems.length" class="paletteState">
           <span>{{ emptyMessage }}</span>
@@ -127,7 +127,9 @@
         </div>
         <span class="footerCount tabularNums">
           <template v-if="category === 'conversations' && onlyCurrentProject">当前工程 · </template>
-          {{ resultItems.length }} 项
+          <template v-else-if="category === 'files' && fileNotice">{{ fileNotice }} · </template>
+          <template v-if="category === 'files' && fileMatches.total > resultItems.length">前 {{ resultItems.length }} 项，共 {{ fileMatches.total }} 项</template>
+          <template v-else>{{ resultItems.length }} 项</template>
         </span>
       </footer>
     </div>
@@ -135,7 +137,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch, type Component } from "vue";
+import { computed, nextTick, ref, watch, type Component } from "vue";
 import {
   IconArchive,
   IconArrowsExchange,
@@ -157,6 +159,7 @@ import {
   IconRefresh,
   IconX,
 } from "@tabler/icons-vue";
+import { matchFiles, useFileIndex } from "./fileIndex";
 import { formatShortPath, formatShortTime, mediaKindForPath, projectBaseName, splitFilePath } from "./format";
 import { useHost, type HarnessAgentHistory, type HarnessProject } from "./host";
 
@@ -177,24 +180,7 @@ const categoryOptions: readonly CategoryMeta[] = [
   { id: "projects", label: "工程", placeholder: "搜索已添加工程…" },
 ];
 
-const ignoredScanDirs = new Set([
-  ".git",
-  "node_modules",
-  "target",
-  "dist",
-  "build",
-  ".tauriDev",
-  ".coda",
-  ".agent",
-  ".next",
-  ".nuxt",
-  ".turbo",
-  ".cache",
-  "__pycache__",
-  ".venv",
-]);
-const maxScanDepth = 4;
-const maxScanFiles = 600;
+const maxFileRows = 120;
 
 const previewFiles = [
   "crates/codaRuntime/src/routes/fetchModels.rs",
@@ -205,7 +191,6 @@ const previewFiles = [
 ];
 
 const {
-  useWorkspaceFiles,
   isMediaFile,
   appShortcutHint,
   components: { spinnerIcon, modalDialog, dropdownMenu, dropdownItem },
@@ -242,10 +227,12 @@ const activeIndex = ref(0);
 const inputRef = ref<HTMLInputElement>();
 const listRef = ref<HTMLElement>();
 
-const indexedDirectory = ref("");
-const indexedFiles = ref<string[]>([]);
-const loadingFiles = ref(false);
-let fileIndexAbort: AbortController | undefined;
+const { index: fileIndex, refresh: refreshFiles } = useFileIndex(() => (props.isGuidePreview ? "" : props.currentDirectory));
+const fileMatches = computed(() => matchFiles(props.isGuidePreview ? previewFiles : fileIndex.value.files, query.value, maxFileRows));
+const fileNotice = computed(() => {
+  if (fileIndex.value.error && fileIndex.value.files.length) return "刷新失败，显示上次的结果";
+  return fileIndex.value.truncated ? "文件较多，未全部收录" : "";
+});
 let lastPointerX = -1;
 let lastPointerY = -1;
 
@@ -401,36 +388,18 @@ const projectItems = computed<PaletteResultItem[]>(() => {
     });
 });
 
-const fileItems = computed<PaletteResultItem[]>(() => {
-  const q = normalizedQuery.value;
-  const matched = indexedFiles.value
-    .filter(relPath => matchesTokens(relPath, q))
-    .slice(0, 120)
-    .map(relPath => {
-      const parts = splitFilePath(relPath);
-      const media = isMediaFile(relPath) || mediaKindForPath(relPath) !== null;
-      return {
-        key: `file:${relPath}`,
-        icon: media ? IconPhoto : IconFileCode,
-        iconTone: media ? "media" as const : undefined,
-        title: parts.name,
-        subtitle: parts.dir || (projectNameByDir.value.get(props.currentDirectory) ?? ""),
-        run: () => emit("openFile", relPath),
-      };
-    });
-
-  const cleanDirect = query.value.trim().replace(/\\/g, "/").replace(/^\/+/, "");
-  if (!matched.length && cleanDirect && props.currentDirectory && !props.isGuidePreview) {
-    return [{
-      key: `file-direct:${cleanDirect}`,
-      icon: IconFileCode,
-      title: `打开路径：${cleanDirect}`,
-      subtitle: projectNameByDir.value.get(props.currentDirectory) ?? "",
-      run: () => emit("openFile", cleanDirect),
-    }];
-  }
-  return matched;
-});
+const fileItems = computed<PaletteResultItem[]>(() => fileMatches.value.paths.map(relPath => {
+  const parts = splitFilePath(relPath);
+  const media = isMediaFile(relPath) || mediaKindForPath(relPath) !== null;
+  return {
+    key: `file:${relPath}`,
+    icon: media ? IconPhoto : IconFileCode,
+    iconTone: media ? "media" as const : undefined,
+    title: parts.name,
+    subtitle: parts.dir || (projectNameByDir.value.get(props.currentDirectory) ?? ""),
+    run: () => emit("openFile", relPath),
+  };
+}));
 
 const resultItems = computed<PaletteResultItem[]>(() => {
   if (category.value === "commands") return commandItems.value;
@@ -440,65 +409,13 @@ const resultItems = computed<PaletteResultItem[]>(() => {
 });
 
 const emptyMessage = computed(() => {
+  if (category.value === "files" && fileIndex.value.error && !fileIndex.value.files.length) return fileIndex.value.error;
   if (query.value.trim()) return `没有匹配的${activeCategoryMeta.value.label}`;
   if (category.value === "conversations") return "暂无历史会话";
-  if (category.value === "files") return "当前工程无可索引文件";
+  if (category.value === "files") return "当前工程没有文件";
   if (category.value === "projects") return "暂无已添加工程";
   return "暂无可用命令";
 });
-
-async function loadFileIndex(force = false) {
-  const dir = props.currentDirectory;
-  if (!dir) {
-    indexedDirectory.value = "";
-    indexedFiles.value = [];
-    return;
-  }
-  if (props.isGuidePreview) {
-    indexedDirectory.value = dir;
-    indexedFiles.value = [...previewFiles];
-    return;
-  }
-  if (!force && indexedDirectory.value === dir && indexedFiles.value.length) return;
-
-  fileIndexAbort?.abort();
-  const controller = new AbortController();
-  fileIndexAbort = controller;
-  loadingFiles.value = true;
-  const files = useWorkspaceFiles(dir);
-  const collected: string[] = [];
-  const queue: { path: string; depth: number }[] = [{ path: "", depth: 0 }];
-  try {
-    while (queue.length && collected.length < maxScanFiles && !controller.signal.aborted) {
-      const batch = queue.splice(0, 6);
-      const settled = await Promise.allSettled(
-        batch.map(async item => ({ item, res: await files.list(item.path, controller.signal) })),
-      );
-      if (controller.signal.aborted) return;
-      for (const entry of settled) {
-        if (entry.status !== "fulfilled") continue;
-        const { item, res } = entry.value;
-        for (const child of res.entries) {
-          if (child.type === "directory") {
-            if (item.depth + 1 < maxScanDepth && !ignoredScanDirs.has(child.name)) {
-              queue.push({ path: child.path, depth: item.depth + 1 });
-            }
-          } else {
-            collected.push(child.path);
-            if (collected.length >= maxScanFiles) break;
-          }
-        }
-      }
-    }
-    if (!controller.signal.aborted && dir === props.currentDirectory) {
-      collected.sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }));
-      indexedDirectory.value = dir;
-      indexedFiles.value = collected;
-    }
-  } finally {
-    if (fileIndexAbort === controller) loadingFiles.value = false;
-  }
-}
 
 function focusInput() {
   void nextTick(() => {
@@ -516,7 +433,7 @@ function onSelectCategory(next: unknown) {
   if (next === "commands" || next === "files" || next === "conversations" || next === "projects") {
     category.value = next;
     activeIndex.value = 0;
-    if (next === "files") void loadFileIndex();
+    if (next === "files") void refreshFiles();
     focusInput();
   }
 }
@@ -581,10 +498,8 @@ watch(open, visible => {
     activeIndex.value = 0;
     lastPointerX = -1;
     lastPointerY = -1;
-    if (category.value === "files") void loadFileIndex();
+    if (category.value === "files") void refreshFiles();
     focusInput();
-  } else {
-    fileIndexAbort?.abort();
   }
 });
 
@@ -603,15 +518,9 @@ watch(
 watch(
   () => props.currentDirectory,
   () => {
-    indexedDirectory.value = "";
-    indexedFiles.value = [];
-    if (open.value && category.value === "files") void loadFileIndex(true);
+    if (open.value && category.value === "files") void refreshFiles();
   },
 );
-
-onBeforeUnmount(() => {
-  fileIndexAbort?.abort();
-});
 </script>
 
 <style scoped lang="scss">

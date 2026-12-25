@@ -154,6 +154,8 @@ import botTodoCard from "@/components/bot/botTodoCard.vue";
 import { isKnownBuiltinToolName, loadBuiltinToolComponent } from "@/components/builtinTools/registry";
 import { useAgentScope } from "./scope";
 import { extractDiffData, extractTerminalData, formatDurationMs, formatToolStepTarget } from "./harnessToolMeta";
+import amapMapsCard from "@/components/builtinTools/amapMaps/amapMapsCard.vue";
+import { isAmapMapsToolName } from "@/components/builtinTools/amapMaps/amapMapsMeta";
 
 // bot 之间的协作与原生宿主/科研/协作空间工具只显示一行状态，群聊里成员的回复显示为成员消息。
 const botLineTools = new Set<string>(Object.values(botTools));
@@ -191,13 +193,15 @@ const suppressRendererForImageGen = computed(() => activeImageGen.value && !tool
 const imageGenAspectRatio = computed(() => extractImageAspectRatio(tool.question?.toolArgs ?? tool.args));
 const imageGenStatus = computed(() => formatImageGenStatus(tool));
 const resultTool = computed(() => tool.question?.permission ? { ...tool, question: undefined } : tool);
-watch(() => [tool.name, waitingPermission.value, tool.question?.callId, Boolean(tool.question?.botChoice && tool.question.answered && !tool.question.skipped), hasValidTodoPlan.value] as const, async ([name], _previous, onCleanup) => {
+const isAmapMapsTool = computed(() => isAmapMapsToolName(tool.name, tool.result));
+watch(() => [tool.name, tool.status, Boolean(tool.result), isAmapMapsTool.value, waitingPermission.value, tool.question?.callId, Boolean(tool.question?.botChoice && tool.question.answered && !tool.question.skipped), hasValidTodoPlan.value] as const, async ([name], _previous, onCleanup) => {
   let active = true;
   onCleanup(() => { active = false; });
   renderer.value = undefined;
   rendererError.value = "";
   if (name === "subAgent" || waitingPermission.value) return;
   if (name === "codaNotice") { renderer.value = botToolLine; return; }
+  if (isAmapMapsTool.value) { renderer.value = amapMapsCard; return; }
   // 权限连接器待批卡（IM 与例行任务里被拒的操作），在 Coda 主会话里直接批准。
   if (name === "codaGrantRequest") {
     const component = await loadBuiltinToolComponent(name).catch(() => undefined);

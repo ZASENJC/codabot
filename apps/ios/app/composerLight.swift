@@ -10,10 +10,29 @@ final class ComposerLight: UIView {
     private var listening = false
     private var energy: CGFloat = 0
     private var reduceMotion: Bool { UIAccessibility.isReduceMotionEnabled }
+    /// 映在底边外的倒影：以顶边为轴向下翻转、压扁并减淡，颜色与动画和本体同步。
+    private let reflected: Bool
+    private weak var reflection: ComposerLight?
+    private let fade = CAGradientLayer()
+    /// 光穿过底边时的亮度。本体收到这个值，倒影从同一值开始，边界两侧连续。
+    private static let crossing: CGFloat = 0.4
 
-    override init(frame: CGRect) {
-        super.init(frame: frame)
+    init(reflected: Bool = false, reflection: ComposerLight? = nil) {
+        self.reflected = reflected
+        self.reflection = reflection
+        super.init(frame: .zero)
         isUserInteractionEnabled = false
+        if reflected {
+            // 两端在圆角之前淡出，倒影不会沿底边拖出横线。
+            fade.startPoint = CGPoint(x: 0, y: 0.5)
+            fade.endPoint = CGPoint(x: 1, y: 0.5)
+            fade.colors = [UIColor.clear, .clear, .black, .black, .clear, .clear].map(\.cgColor)
+            fade.locations = [0, 0.07, 0.34, 0.66, 0.93, 1]
+            layer.mask = fade
+        } else if reflection != nil {
+            fade.colors = [1, 0.88, 0.62, Self.crossing].map { UIColor.black.withAlphaComponent($0).cgColor }
+            layer.mask = fade
+        }
         layer.addSublayer(light)
         light.anchorPoint = CGPoint(x: 0.5, y: 1)
         for (stripe, mask) in [(mist, Self.haze), (ribbon, Self.arc), (halo, Self.rim)] {
@@ -31,6 +50,7 @@ final class ComposerLight: UIView {
                      UIApplication.didBecomeActiveNotification] {
             NotificationCenter.default.addObserver(self, selector: #selector(refresh), name: name, object: nil)
         }
+        adjustLevel(0)
         refresh()
     }
     required init?(coder: NSCoder) { nil }
@@ -61,12 +81,18 @@ final class ComposerLight: UIView {
     override func didMoveToWindow() { super.didMoveToWindow(); refresh() }
     override func layoutSubviews() {
         super.layoutSubviews()
-        let height = min(132, bounds.height)
+        let height = reflected ? bounds.height : min(132, bounds.height)
         guard height > 0, bounds.width > 0 else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        fade.frame = bounds
+        if !reflected {
+            // 只在最后 20 点收暗，输入框变高时不影响上方的光。
+            let start = max(0, 1 - 20 / bounds.height)
+            fade.locations = [0, 0.35, 0.7, 1].map { NSNumber(value: Double(start + (1 - start) * $0)) }
+        }
         light.bounds = CGRect(x: 0, y: 0, width: bounds.width, height: height)
-        light.position = CGPoint(x: bounds.midX, y: bounds.maxY)
+        light.position = CGPoint(x: bounds.midX, y: reflected ? bounds.minY : bounds.maxY)
         for stripe in [mist, ribbon, halo] {
             stripe.frame = light.bounds.insetBy(dx: -bounds.width * 0.21, dy: 0)
             stripe.mask?.frame = stripe.bounds
@@ -78,19 +104,21 @@ final class ComposerLight: UIView {
         guard self.active != active || self.listening != listening else { return }
         self.active = active
         self.listening = listening
+        reflection?.set(active: active, listening: listening)
         energy = 0
         adjustLevel(0)
     }
 
     func adjustLevel(_ level: CGFloat) {
+        reflection?.adjustLevel(level)
         let sound = max(0, min(1, level))
         energy = sound > energy ? 0.28 * energy + 0.72 * sound : 0.84 * energy + 0.16 * sound
         let gain = reduceMotion ? 0 : energy
         CATransaction.begin()
         CATransaction.setAnimationDuration(reduceMotion ? 0 : listening ? 0.10 : 0.28)
         let strength: CGFloat = listening ? 0.65 + gain * 0.52 : active ? 1.08 : 0.87
-        light.setAffineTransform(CGAffineTransform(scaleX: 1, y: strength))
-        light.opacity = Float(listening ? 0.82 + gain * 0.18 : active ? 1 : 0.85)
+        light.setAffineTransform(CGAffineTransform(scaleX: 1, y: reflected ? -strength : strength))
+        light.opacity = Float(listening ? 0.82 + gain * 0.18 : active ? 1 : 0.85) * (reflected ? Float(Self.crossing) : 1)
         CATransaction.commit()
     }
 
@@ -134,9 +162,42 @@ final class ComposerLight: UIView {
     }
 }
 
+/// 输入框轮廓：顶边最清楚，向下渐隐，不在辉光最亮的底边画线。
+private final class ComposerOutline: UIView {
+    private let fade = CAGradientLayer()
+
+    init(radius: CGFloat) {
+        super.init(frame: .zero)
+        isUserInteractionEnabled = false
+        layer.cornerCurve = .continuous
+        layer.cornerRadius = radius
+        layer.borderWidth = 0.7
+        fade.colors = [UIColor.black.cgColor, UIColor.black.withAlphaComponent(0.55).cgColor, UIColor.clear.cgColor]
+        fade.locations = [0, 0.45, 0.95]
+        layer.mask = fade
+        updateColor()
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: ComposerOutline, _: UITraitCollection) in view.updateColor() }
+    }
+    required init?(coder: NSCoder) { nil }
+
+    private func updateColor() {
+        layer.borderColor = UIColor.label.withAlphaComponent(0.09).resolvedColor(with: traitCollection).cgColor
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        fade.frame = bounds
+        CATransaction.commit()
+    }
+}
+
 /// 光带与录音控件共用同一张底板，正常输入的文本框保留布局和草稿。
 final class ComposerSurface: UIView {
-    let light = ComposerLight()
+    private let spill = ComposerLight(reflected: true)
+    private let outline = ComposerOutline(radius: 28)
+    let light: ComposerLight
     let transcript = UILabel()
     let finish = UIButton(configuration: .glass())
     private let plate = UIView()
@@ -152,16 +213,18 @@ final class ComposerSurface: UIView {
 
     init(input: UIStackView) {
         self.input = input
+        light = ComposerLight(reflection: spill)
         super.init(frame: .zero)
         plate.backgroundColor = UIColor { traits in
             traits.userInterfaceStyle == .dark ? UIColor(white: 0.104, alpha: 1) : UIColor(red: 0.965, green: 0.969, blue: 0.984, alpha: 1)
         }
         plate.layer.cornerCurve = .continuous
         plate.layer.cornerRadius = 28
-        plate.layer.borderWidth = 0.7
         plate.clipsToBounds = true
+        addSubview(spill)
         addSubview(plate)
         plate.addSubview(light)
+        plate.addSubview(outline)
         addSubview(input)
         plate.addSubview(voice)
         voice.axis = .horizontal
@@ -189,7 +252,7 @@ final class ComposerSurface: UIView {
         transcript.font = .preferredFont(forTextStyle: .body)
         transcript.adjustsFontForContentSizeCategory = true
         transcript.isHidden = true
-        for view in [plate, input, light, voice] { view.translatesAutoresizingMaskIntoConstraints = false }
+        for view in [spill, plate, input, light, outline, voice] { view.translatesAutoresizingMaskIntoConstraints = false }
         wide = plate.widthAnchor.constraint(equalTo: widthAnchor)
         narrow = plate.widthAnchor.constraint(equalToConstant: 216)
         narrow.priority = .defaultHigh
@@ -198,6 +261,11 @@ final class ComposerSurface: UIView {
             input.leadingAnchor.constraint(equalTo: leadingAnchor), input.trailingAnchor.constraint(equalTo: trailingAnchor),
             plate.centerXAnchor.constraint(equalTo: centerXAnchor), plate.bottomAnchor.constraint(equalTo: bottomAnchor), wide,
             plate.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor),
+            // 倒影自身的亮峰藏在底板后面，露出的部分只向下变淡。
+            spill.topAnchor.constraint(equalTo: plate.bottomAnchor, constant: -8), spill.heightAnchor.constraint(equalToConstant: 34),
+            spill.leadingAnchor.constraint(equalTo: plate.leadingAnchor), spill.trailingAnchor.constraint(equalTo: plate.trailingAnchor),
+            outline.topAnchor.constraint(equalTo: plate.topAnchor), outline.bottomAnchor.constraint(equalTo: plate.bottomAnchor),
+            outline.leadingAnchor.constraint(equalTo: plate.leadingAnchor), outline.trailingAnchor.constraint(equalTo: plate.trailingAnchor),
             light.topAnchor.constraint(equalTo: plate.topAnchor), light.bottomAnchor.constraint(equalTo: plate.bottomAnchor),
             light.leadingAnchor.constraint(equalTo: plate.leadingAnchor), light.trailingAnchor.constraint(equalTo: plate.trailingAnchor),
             voice.leadingAnchor.constraint(equalTo: plate.leadingAnchor, constant: 8),
@@ -211,14 +279,9 @@ final class ComposerSurface: UIView {
         height.isActive = true
         inputHeight = height
         voiceHeight = plate.heightAnchor.constraint(equalToConstant: 56)
-        updateBorder()
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: ComposerSurface, _: UITraitCollection) in view.updateBorder() }
     }
     private var inputHeight: NSLayoutConstraint!
     private var voiceHeight: NSLayoutConstraint!
-    private func updateBorder() {
-        plate.layer.borderColor = UIColor.label.withAlphaComponent(0.09).resolvedColor(with: traitCollection).cgColor
-    }
     required init?(coder: NSCoder) { nil }
     deinit { timer?.cancel() }
 

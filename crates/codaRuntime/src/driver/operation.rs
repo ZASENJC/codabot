@@ -489,10 +489,20 @@ impl PromptHost for Operation {
                 model: self.options.model.clone(),
                 instructions: Some(instructions.into()),
             };
-            let result = self
-                .kernel
-                .compact(compact, tokens)
-                .await
+            // 内核只在回复途中的自动压缩发事件。发送前和超限后的压缩可能要一两分钟，同样告诉界面。
+            let shown = self.target != EventTarget::Single;
+            if shown {
+                self.host
+                    .emit(json!({"type":"compaction","active":true}))
+                    .await?;
+            }
+            let result = self.kernel.compact(compact, tokens).await;
+            if shown {
+                self.host
+                    .emit(json!({"type":"compaction","active":false}))
+                    .await?;
+            }
+            let result = result
                 .map(|r| r.entry_id.to_string())
                 .map_err(Into::into);
             self.handles.history.view()?;

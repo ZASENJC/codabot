@@ -101,6 +101,7 @@ pub(super) fn scienceProfileEntry(isOwner: bool, isLocal: bool, question: bool) 
                     canvas: false,
                     workbench: false,
                     harness: false,
+                    device: false,
                 },
             },
             seat: BotSeat::Solo,

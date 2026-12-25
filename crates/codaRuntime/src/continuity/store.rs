@@ -18,6 +18,9 @@ pub(super) struct Inventory {
     pub instance: String,
     pub removed: BTreeSet<String>,
     pub docs: Index,
+    /// 能接收手机生成的文件。旧版电脑没有这一项。
+    #[serde(default)]
+    pub files: bool,
 }
 
 pub(super) type Index = BTreeMap<String, Option<Version>>;
@@ -270,6 +273,36 @@ fn registerLegacy(
     Ok(current)
 }
 
+/// 手机清理本机历史后，旧版会留下没有会话文件的角色登记，每轮都读不出来，电脑上的内容也补不下来。
+/// 只撤下登记，不写删除标记，电脑仍有的角色会在本轮重新复制。
+fn dropAbsent(
+    host: &DesktopHost,
+    dir: &HistoryDirectory,
+    reg: BotRegistry,
+) -> Result<BotRegistry, TurnError> {
+    let absent = |reg: &BotRegistry| {
+        reg.bots
+            .iter()
+            .filter(|(file, meta)| {
+                meta.isDefault != Some(true) && check(host, file).is_ok() && dir.absent(file)
+            })
+            .map(|(file, _)| file.clone())
+            .collect::<Vec<_>>()
+    };
+    if !host.isMobile() || absent(&reg).is_empty() {
+        return Ok(reg);
+    }
+    let (count, current) = host.botRegistry().update(|_, _, registry| {
+        let files = absent(registry);
+        for file in &files {
+            registry::forgetBot(registry, file);
+        }
+        Ok(files.len())
+    })?;
+    tracing::info!(count, "撤下没有会话文件的角色登记");
+    Ok(current)
+}
+
 pub(super) fn index(host: &DesktopHost) -> Result<Inventory, TurnError> {
     let (primaryFile, reg) = host.botRegistry().ensureDefaultBot(|home| {
         host.createBotSessionSync(home, registry::defaultCodaName(), None)
@@ -288,6 +321,7 @@ pub(super) fn index(host: &DesktopHost) -> Result<Inventory, TurnError> {
         .filter_map(|f| f.name.strip_prefix(&instance).map(str::to_owned))
         .filter(|k| validKey(k))
         .collect();
+    let reg = dropAbsent(host, &dir, reg)?;
     let reg = registerLegacy(host, &dir, reg, &removed)?;
     let mut result = Index::new();
     host.continuityIndex
@@ -307,6 +341,7 @@ pub(super) fn index(host: &DesktopHost) -> Result<Inventory, TurnError> {
         instance,
         removed,
         docs: result,
+        files: !host.isMobile(),
     })
 }
 

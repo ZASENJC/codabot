@@ -946,7 +946,7 @@ function syncSelectionsAfterRefresh(nextTree: ScienceWorkspaceTree) {
       savePinnedRefs(props.directory, filtered);
     }
   }
-  if (selectedMarkdown.value) {
+  if (selectedMarkdown.value && !selectedMarkdown.value.workspaceFile) {
     const updatedMd = [...nextTree.knowledge, ...nextTree.manuscripts].find(
       item => item.path === selectedMarkdown.value?.path,
     );
@@ -1067,7 +1067,8 @@ function onSelectPaper(slug: string, page?: number) {
 }
 
 async function onSelectMarkdown(item: ScienceMarkdownItem): Promise<boolean> {
-  if (selectedMarkdown.value && selectedMarkdown.value.path !== item.path) {
+  // 同一文件可从文稿组（可编辑）与「其他文件」（只读）两处打开，换入口也要先保存。
+  if (selectedMarkdown.value && (selectedMarkdown.value.path !== item.path || Boolean(selectedMarkdown.value.workspaceFile) !== Boolean(item.workspaceFile))) {
     const ok = await ensureMarkdownFlushed();
     if (!ok) return false;
   }
@@ -1221,7 +1222,7 @@ function onQuoteAction(action: ScienceQuoteAction, quote: ScienceQuote, done?: (
   }
   if (action === "insertManuscript") {
     const block = formatManuscriptQuoteBlock(quote, resolveCiteKeyForQuote(quote));
-    if (inspectorTab.value === "markdown" && selectedMarkdown.value?.kind === "manuscript") {
+    if (inspectorTab.value === "markdown" && selectedMarkdown.value?.kind === "manuscript" && !selectedMarkdown.value.workspaceFile) {
       rightInspectorRef.value?.insertIntoManuscript(block);
       toast.success(`已插入到「${selectedMarkdown.value.title || selectedMarkdown.value.slug}」`);
       done?.(true);
@@ -1308,7 +1309,7 @@ function onEditorQuoteSelection(payload: {
 }
 
 function onConvertRoundtableToSuggestions(payload: { synthesisContent: string; entryId?: string }) {
-  if (selectedMarkdown.value) {
+  if (selectedMarkdown.value && !selectedMarkdown.value.workspaceFile) {
     dispatchRoundtableToSuggestions(selectedMarkdown.value.path, payload.synthesisContent);
     return;
   }

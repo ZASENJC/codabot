@@ -1,4 +1,4 @@
-// 简易行级 diff（最长公共子序列），供待审 / 冲突 / 待推回的对比视图使用。
+// 简易行级 diff（最长公共子序列），供待审 / 冲突的对比视图使用。
 export type DiffLine = { kind: "same" | "add" | "del"; text: string; before?: number; after?: number };
 export type DiffRow = DiffLine | { kind: "gap"; hidden: number };
 

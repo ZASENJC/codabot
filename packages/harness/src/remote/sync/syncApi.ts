@@ -12,8 +12,7 @@ import type {
   HarnessSyncDiffRequest,
   HarnessSyncHandoffRequest,
   HarnessSyncHandoffResult,
-  HarnessSyncHistoryRequest,
-  HarnessSyncHistoryResult,
+  HarnessSyncOutgoing,
   HarnessSyncPending,
   HarnessSyncPreflight,
   HarnessSyncPreflightRequest,
@@ -53,7 +52,7 @@ export const listTrash = (bindingId: string) => bridge().request<HarnessSyncTras
 export const getPending = (bindingId: string) => bridge().request<HarnessSyncPending>("GET", `${base(bindingId)}/pending`);
 export const getDiff = (bindingId: string, body: HarnessSyncDiffRequest) => bridge().request<HarnessSyncDiff>("POST", `${base(bindingId)}/diff`, body);
 export const getConflictOrigins = (bindingId: string, body: HarnessSyncConflictOriginsRequest) => bridge().request<HarnessSyncConflictOrigin[]>("POST", `${base(bindingId)}/conflictOrigins`, body);
-export const pullHistory = (bindingId: string, body: HarnessSyncHistoryRequest) => bridge().request<HarnessSyncHistoryResult>("POST", `${base(bindingId)}/historyPull`, body);
+export const getOutgoing = (bindingId: string) => bridge().request<HarnessSyncOutgoing>("GET", `${base(bindingId)}/outgoing`);
 export const listWorktrees = (bindingId: string) => bridge().request<HarnessSyncWorktreeList>("GET", `${base(bindingId)}/worktrees`);
 export const switchWorktree = (bindingId: string, body: HarnessSyncWorktreeSwitchRequest) => bridge().request<HarnessSyncWorktreeSwitchResult>("POST", `${base(bindingId)}/switchWorktree`, body);
 export const dismissWorktrees = (bindingId: string, body: HarnessSyncWorktreeDismissRequest) => bridge().request<HarnessSyncStatus>("POST", `${base(bindingId)}/dismissWorktrees`, body);

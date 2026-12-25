@@ -10,13 +10,15 @@ import UniformTypeIdentifiers
 struct Attachment {
     static let countLimit = 8
     static let byteLimit = 60 * 1024 * 1024
+    /// 与手机文档引擎的单文件上限一致。
+    static let documentLimit = 32 * 1024 * 1024
     let name: String
     let mime: String
     let data: Data
     let path: String
 
     init(name: String, mime: String, data: Data) throws {
-        guard !data.isEmpty, data.count <= Self.byteLimit else { throw ServiceError("附件必须非空且不超过 60 MB") }
+        guard !data.isEmpty, data.count <= Self.byteLimit else { throw ServiceError("附件为空或超过 60 MB") }
         self.data = data
         self.name = String(name.prefix(180))
         self.mime = mime
@@ -25,13 +27,13 @@ struct Attachment {
         path = "assets/chat/\(UUID().uuidString.lowercased()).\(suffix)"
     }
 
-    static func load(_ url: URL, local: Bool) async throws -> Attachment {
+    static func load(_ url: URL, local: Bool, documents: Bool) async throws -> Attachment {
         try await Task.detached(priority: .userInitiated) {
             let access = url.startAccessingSecurityScopedResource()
             defer { if access { url.stopAccessingSecurityScopedResource() } }
             let props = try url.resourceValues(forKeys: [.contentTypeKey, .fileSizeKey, .isRegularFileKey])
             guard props.isRegularFile == true, (props.fileSize ?? 0) <= Self.byteLimit else {
-                throw ServiceError("请选择不超过 60 MB 的文件")
+                throw ServiceError("文件超过 60 MB")
             }
             let bytes = try Data(contentsOf: url, options: .mappedIfSafe)
             let inferred = UTType(filenameExtension: url.pathExtension)
@@ -40,16 +42,21 @@ struct Attachment {
                 guard let jpg = UIImage(data: bytes)?.jpegData(compressionQuality: 0.88) else { throw ServiceError("无法读取这张图片") }
                 return try Attachment(name: url.deletingPathExtension().lastPathComponent + ".jpg", mime: "image/jpeg", data: jpg)
             }
+            let office = ["docx", "xlsx", "pptx"].contains(url.pathExtension.lowercased())
+            if local && documents && (office || type.conforms(to: .pdf)) {
+                guard bytes.count <= Self.documentLimit else { throw ServiceError("手机上的文档不能超过 32 MB") }
+                return try Attachment(name: url.lastPathComponent, mime: type.preferredMIMEType ?? "application/octet-stream", data: bytes)
+            }
             if local && type.conforms(to: .pdf) {
                 guard let text = PDFDocument(data: bytes)?.string?.trimmed.nilIfEmpty, text.utf16.count <= 100000 else {
-                    throw ServiceError("本机仅能提取十万字以内的文字 PDF，请改用电脑 Bot 或拆分文档")
+                    throw ServiceError("PDF 过大或不含文字")
                 }
                 return try Attachment(name: url.lastPathComponent + ".txt", mime: "text/plain", data: Data(text.utf8))
             }
             let isText = type.conforms(to: .text) || type.conforms(to: .json) || type.conforms(to: .sourceCode)
-            if local && !isText { throw ServiceError("本机支持图片、文字 PDF 和文本文件，其他格式请切换电脑 Bot") }
+            if local && !isText { throw ServiceError("本机不支持此格式") }
             if isText && (String(data: bytes, encoding: .utf8)?.utf16.count ?? Int.max) > 100000 {
-                throw ServiceError("文本附件需为 UTF-8，最多十万字")
+                throw ServiceError("文本需为 UTF-8 且不超过十万字")
             }
             let mime = type.preferredMIMEType ?? inferred?.preferredMIMEType ?? "application/octet-stream"
             return try Attachment(name: url.lastPathComponent, mime: isText ? "text/plain" : mime, data: bytes)
@@ -173,7 +180,7 @@ final class SpeechInput {
 }
 
 extension BotPage: PHPickerViewControllerDelegate, UIDocumentPickerDelegate {
-    func attachmentMenu(remaining: Int, computer: Bool, audio: Bool) -> UIMenu {
+    func attachmentMenu(remaining: Int, computer: Bool, documents: Bool, audio: Bool) -> UIMenu {
         var actions = [
             touchAction(title: "照片", image: icon("photo")) { [weak self] _ in
                 guard let self, remaining > 0 else { return }
@@ -192,8 +199,11 @@ extension BotPage: PHPickerViewControllerDelegate, UIDocumentPickerDelegate {
                 actions.append(touchAction(title: "录制原声", image: icon("waveform.badge.mic")) { [weak self] _ in self?.recordClip() })
                 actions.append(touchAction(title: "音频文件", image: icon("waveform")) { [weak self] _ in self?.pickFile([.audio]) })
             }
+        }
+        if documents {
             actions.append(touchAction(title: "PDF 与 Office 文档", image: icon("doc.richtext")) { [weak self] _ in
-                let office = ["doc", "docx", "xls", "xlsx", "ppt", "pptx"].compactMap { UTType(filenameExtension: $0) }
+                // 手机文档引擎只读新格式，旧格式由电脑处理。
+                let office = (["docx", "xlsx", "pptx"] + (computer ? ["doc", "xls", "ppt"] : [])).compactMap { UTType(filenameExtension: $0) }
                 self?.pickFile([.pdf] + office)
             })
         }
@@ -224,7 +234,7 @@ extension BotPage: PHPickerViewControllerDelegate, UIDocumentPickerDelegate {
     }
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        let local = api.device == nil
-        importAttachments(from: controller, items: urls) { try await Attachment.load($0, local: local) }
+        let local = api.device == nil, documents = !room && callsTools
+        importAttachments(from: controller, items: urls) { try await Attachment.load($0, local: local, documents: documents) }
     }
 }

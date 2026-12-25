@@ -65,13 +65,24 @@
 
       <ul v-if="transfers.items.value.length" class="transferList" aria-label="传输进度">
         <li v-for="item in transfers.items.value" :key="item.opId" class="transferItem" :data-status="item.status">
-          <span class="transferLabel" :title="item.error || item.label">{{ item.label }}</span>
-          <span v-if="item.status === 'failed'" class="transferState">{{ item.error }}</span>
-          <span v-else class="transferState">{{ item.status === "done" ? "完成" : `${item.percent}%` }}</span>
-          <span v-if="item.status === 'running'" class="transferBar" aria-hidden="true"><span :style="{ width: `${item.percent}%` }" /></span>
-          <button v-if="item.status !== 'running'" type="button" class="transferClose" aria-label="关闭" @click="transfers.dismiss(item.opId)">
+          <span class="transferLabel" :title="item.note || item.label">{{ item.label }}</span>
+          <span class="transferState">{{ transferState(item) }}</span>
+          <button v-if="item.status === 'failed' && item.canRetry" type="button" class="transferButton" title="重试" aria-label="重试" @click="transfers.retry(item.opId)">
+            <icon-refresh :size="12" aria-hidden="true" />
+          </button>
+          <button
+            v-if="item.status === 'queued' || item.status === 'running'"
+            type="button"
+            class="transferButton"
+            title="取消"
+            aria-label="取消传输"
+            @click="transfers.cancel(item.opId)">
             <icon-x :size="12" aria-hidden="true" />
           </button>
+          <button v-else-if="item.status !== 'cancelling'" type="button" class="transferButton" title="关闭" aria-label="关闭" @click="transfers.dismiss(item.opId)">
+            <icon-x :size="12" aria-hidden="true" />
+          </button>
+          <span v-if="item.status === 'running'" class="transferBar" aria-hidden="true"><span :style="{ width: `${item.percent}%` }" /></span>
         </li>
       </ul>
       <p class="hintLine">从本机拖入文件即可上传；右键可下载到本机或同步目录。</p>
@@ -130,7 +141,7 @@ import { requestGitReview } from "../git/gitEntry";
 import { requestSyncDialog } from "../syncEntry";
 import { dragOut, canDragOut } from "./fileDragOut";
 import { useRemoteFileDrop } from "./fileDropTarget";
-import { useFileTransfers } from "./fileTransfers";
+import { useFileTransfers, type TransferItem } from "./fileTransfers";
 import { deleteRemoteFiles, listRemoteFiles, makeRemoteDir, previewRemoteFile } from "./filesApi";
 import { fileRevealRequest, requestFileReveal, takeFileReveal, type FileRevealRequest } from "./fileReveal";
 import { joinRemote, pathCrumbs } from "./filesFormat";
@@ -316,6 +327,8 @@ async function pickDirectory() {
 
 const transfers = useFileTransfers(session, { hostId: () => hostId.value, refresh: () => void load(path.value), askOverwrite, pickDirectory });
 
+const transferStates = { queued: "等待中", cancelling: "正在取消…", done: "完成", cancelled: "已取消", failed: "失败" };
+const transferState = (item: TransferItem) => item.status === "running" ? `${item.percent}%` : item.note ?? transferStates[item.status];
 const drop = useRemoteFileDrop(rootRef, () => path.value, (dir, paths) => void transfers.upload(dir, paths));
 const hoverDir = drop.hoverDir;
 let stopDrop: (() => void) | undefined;
@@ -755,7 +768,7 @@ watch(fileRevealRequest, () => {
     }
   }
 
-  .transferClose {
+  .transferButton {
     display: grid;
     place-items: center;
     width: 18px;

@@ -22,7 +22,7 @@
 
           <div class="docActions">
             <button
-              v-if="item.kind === 'knowledge'"
+              v-if="item.kind === 'knowledge' && !item.workspaceFile"
               type="button"
               class="pinBtn"
               :class="{ pinned: isPinned }"
@@ -43,7 +43,7 @@
               <span>三审三校</span>
             </button>
 
-            <div ref="exportMenuWrapRef" class="exportMenuWrap">
+            <div v-if="!item.workspaceFile" ref="exportMenuWrapRef" class="exportMenuWrap">
               <button
                 type="button"
                 class="pinBtn"
@@ -105,13 +105,13 @@
 
           <div v-else-if="readOnlyOriginal" key="readonly" class="compatOriginBanner" role="status">
             <span class="compatText">
-              {{ lossyBlockers.length ? `原稿包含${lossyBlockers.join("、")}，为避免丢失原生内容已设为只读；转换副本后可编辑` : "只读原件，转换后可编辑" }}
+              {{ lossyBlockers.length ? `原稿包含${lossyBlockers.join("、")}，为避免丢失原生内容已设为只读；转换副本后可编辑` : item.workspaceFile ? (editableTargetPath ? "只读预览，转换副本后可在文稿中编辑" : "只读预览") : "只读原件，转换后可编辑" }}
             </span>
             <div class="bannerBtnGroup">
-              <button type="button" class="convertMdBtn" :disabled="!isCurrentDocLoaded || saving || upgradingDocx || applyingTrackChanges" @click="convertOriginalToMarkdown">
+              <button v-if="!item.workspaceFile || editableTargetPath" type="button" class="convertMdBtn" :disabled="!isCurrentDocLoaded || saving || upgradingDocx || applyingTrackChanges" @click="convertOriginalToMarkdown">
                 转为 .md
               </button>
-              <button type="button" class="convertMdBtn" :disabled="!isCurrentDocLoaded || saving || upgradingDocx || applyingTrackChanges" @click="upgradeToDocx">
+              <button v-if="!item.workspaceFile" type="button" class="convertMdBtn" :disabled="!isCurrentDocLoaded || saving || upgradingDocx || applyingTrackChanges" @click="upgradeToDocx">
                 {{ upgradingDocx ? "转换中…" : "转为 .docx" }}
               </button>
             </div>
@@ -276,6 +276,15 @@ const pendingInserts = ref<string[]>([]);
 
 const nonMarkdownSourceExts = new Set(["txt", "text", "tex", "latex", "rst", "adoc", "asciidoc", "org"]);
 
+const markdownExts = new Set(["md", "markdown", "mdx"]);
+
+// 按源码显示的纯文本；「其他文件」还包括代码、数据等任意文本。
+function isPlainSource(format: string, mode?: ManuscriptEditMode): boolean {
+  const ext = format.toLowerCase();
+  return nonMarkdownSourceExts.has(ext)
+    || Boolean(props.item?.workspaceFile && mode === "text" && !markdownExts.has(ext));
+}
+
 const exportFormatOptions: readonly { format: ManuscriptExportFormat; label: string; extLabel: string }[] = [
   { format: "docx", label: "Word 文档", extLabel: ".docx" },
   { format: "docxTrackChanges", label: "Word 修订版", extLabel: ".docx" },
@@ -291,7 +300,7 @@ const isDocxExt = computed(() => /^(docx|docm)$/i.test(sourceFormat.value));
 const isCurrentDocLoaded = computed(() =>
   Boolean(props.item && !loading.value && !loadError.value && loadedPath.value === props.item.path),
 );
-const isNonMarkdownSource = computed(() => nonMarkdownSourceExts.has(sourceFormat.value.toLowerCase()));
+const isNonMarkdownSource = computed(() => Boolean(loadedPath.value) && isPlainSource(sourceFormat.value, editMode.value));
 const hasLossyRichMarkdown = computed(() =>
   !isNonMarkdownSource.value && !readOnlyOriginal.value && hasUnsupportedRichMarkdown(bodyContent.value),
 );
@@ -330,7 +339,7 @@ const hasProvenance = computed(() =>
 );
 
 watch(
-  () => [props.directory, props.item?.path] as const,
+  () => [props.directory, props.item?.path, Boolean(props.item?.workspaceFile)] as const,
   ([, path]) => {
     exportMenuOpen.value = false;
     controller?.abort();
@@ -413,10 +422,11 @@ async function loadFile() {
   loading.value = true;
   loadError.value = "";
   try {
-    const res = await scienceApi.readKnowledge(props.directory, props.item.path, controller.signal);
+    const res: Awaited<ReturnType<typeof scienceApi.readKnowledge>> = props.item.workspaceFile
+      ? await scienceApi.readWorkspaceFile(props.directory, props.item.path, controller.signal)
+      : await scienceApi.readKnowledge(props.directory, props.item.path, controller.signal);
     if (seq !== loadSeq) return;
-    const formatLower = (res.sourceFormat ?? "").toLowerCase();
-    const isNonMdText = nonMarkdownSourceExts.has(formatLower);
+    const isNonMdText = isPlainSource(res.sourceFormat ?? "", res.editMode);
     if (isNonMdText) {
       frontmatterPrefix.value = "";
       bodyContent.value = res.content;
@@ -456,7 +466,7 @@ async function loadFile() {
 async function loadSuggestions() {
   const targetDir = props.directory;
   const targetPath = props.item?.path;
-  if (!targetPath || !targetDir || targetDir.startsWith("guidePreview://")) {
+  if (!targetPath || !targetDir || props.item?.workspaceFile || targetDir.startsWith("guidePreview://")) {
     suggestionsSeq += 1;
     suggestions.value = [];
     return;
@@ -547,6 +557,8 @@ async function convertOriginalToMarkdown(): Promise<boolean> {
 
 async function saveFile(silent = false): Promise<boolean> {
   if (!isCurrentDocLoaded.value || !props.item || saving.value || applyingTrackChanges.value) return false;
+  // 「其他文件」只读，保存快捷键不生成副本。
+  if (props.item.workspaceFile) return false;
   if (readOnlyOriginal.value) {
     return convertOriginalToMarkdown();
   }
@@ -686,7 +698,7 @@ function handleRequestRewrite(payload: {
 }) {
   if (!props.item) return;
   if (readOnlyOriginal.value) {
-    toast.info("请先点击上方「转为 .md」或「转为 .docx」后再使用 AI 改写");
+    toast.info(props.item.workspaceFile ? "「其他文件」只读，请先转为文稿副本再使用 AI 改写" : "请先点击上方「转为 .md」或「转为 .docx」后再使用 AI 改写");
     return;
   }
   emit("requestRewrite", { path: props.item.path, ...payload });

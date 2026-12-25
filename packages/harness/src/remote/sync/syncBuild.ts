@@ -32,27 +32,26 @@ async function deliver(status: HarnessSyncStatus, preset: HarnessSyncBuildPreset
   return false;
 }
 
-/** 「同步并在本地构建」：先拉齐远端并核对一致，再把构建请求发给左侧 Harness 对话。 */
+/** 「同步并在本地构建」：先取入远端提交，再把构建请求发给左侧 Harness 对话。 */
 export async function syncAndBuild(status: HarnessSyncStatus, preset: HarnessSyncBuildPreset) {
   const store = useSyncStore();
-  const { toast } = useHost();
+  const { toast, confirmDialog } = useHost();
+  const { remoteChanges } = status.git;
+  if (remoteChanges) {
+    const confirmed = await confirmDialog.confirm(`远端有 ${remoteChanges} 处未提交的改动，不会传过来，构建用的是远端已提交的代码。`, "同步并构建", { confirmButtonText: "继续构建", cancelButtonText: "取消" }).catch(() => null);
+    if (!confirmed) return;
+  }
   const id = status.binding.bindingId;
   const progress = (phase: "syncing" | "sending" | "failed" | "done", message: string) => store.setRecord(store.buildProgress, id, { phase, message });
-  progress("syncing", "正在拉齐远端改动并核对…");
+  progress("syncing", "正在取入远端提交…");
   try {
     const result = await handoff(id, { to: "local" });
-    store.setRecord(store.lastHandoff, id, result);
-    if (result.conflicts.length) {
-      progress("failed", `有 ${result.conflicts.length} 个冲突未处理`);
-      store.openDetail(id, "conflict");
-      return;
-    }
-    if (!result.verified) {
-      progress("failed", "两端未能核对一致，请稍后重试");
+    if (!result.landed) {
+      progress("failed", result.message);
       return;
     }
   } catch (error) {
-    progress("failed", `同步失败：${syncErrorText(error, "未能拉齐远端改动")}`);
+    progress("failed", `同步失败：${syncErrorText(error, "未能取入远端提交")}`);
     return;
   }
   progress("sending", "已同步，正在发给 Harness 对话…");

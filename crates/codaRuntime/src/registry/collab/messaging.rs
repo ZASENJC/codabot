@@ -85,6 +85,7 @@ async fn messageTurn(ctx: &CollabContext, file: &str, relay: Relay) -> Backgroun
         restricted: ctx.restricted,
         connector: None,
         routineId: None,
+        resumed: false,
         sender: None,
         cloudRelay: ctx.cloudRelay.clone(),
         depth: Some(ctx.depth + 1),

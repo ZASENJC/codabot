@@ -10,9 +10,6 @@
 use crate::{
     container::{PatchPlan, ZipPackage, inspectCfbf, normalizeOpcPartName},
     error::DocError,
-    extract::worker::{
-        currentWorkerHeapBytes, enableWorkerHeapLimit, workerMemoryLimitBytes, workerOomExitCode,
-    },
     format::{DocFormat, oleMagic},
     ooxml::{
         ContentTypes, DocProps, DocPropsPatch, applyDocPropsPatchToPlan, readDocProps,
@@ -20,7 +17,6 @@ use crate::{
     },
     sandbox::docSessionWorkerArg,
 };
-use coda_core::supervisor::processGroup;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
@@ -28,7 +24,6 @@ use std::{
     io::{self, Read, Write},
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
-    process::Command,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -37,11 +32,39 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio_util::sync::CancellationToken;
+#[cfg(not(target_os = "ios"))]
+use crate::extract::worker::{
+    currentWorkerHeapBytes, enableWorkerHeapLimit, workerMemoryLimitBytes, workerOomExitCode,
+};
+#[cfg(not(target_os = "ios"))]
+use coda_core::supervisor::processGroup;
+#[cfg(not(target_os = "ios"))]
+use std::process::Command;
+
+type FrameWriter = Box<dyn Write + Send>;
+
+/// iOS 没有独立的子进程，无法单独统计会话的堆用量。
+#[cfg(target_os = "ios")]
+fn currentWorkerHeapBytes() -> usize {
+    0
+}
 
 const frameMagic: &[u8; 4] = b"CDS1";
 const maxFrameHeaderBytes: usize = 4 * 1024 * 1024;
 const maxFramePayloadBytes: usize = 64 * 1024 * 1024;
+#[cfg(not(target_os = "ios"))]
 const maxSessionFileBytes: u64 = 256 * 1024 * 1024;
+#[cfg(all(feature = "pdf", not(target_os = "ios")))]
+const maxTransformFileBytes: usize = 128 * 1024 * 1024;
+#[cfg(all(feature = "pdf", not(target_os = "ios")))]
+const maxTransformTotalBytes: usize = 256 * 1024 * 1024;
+#[cfg(all(feature = "pdf", target_os = "ios"))]
+const maxTransformFileBytes: usize = 32 * 1024 * 1024;
+#[cfg(all(feature = "pdf", target_os = "ios"))]
+const maxTransformTotalBytes: usize = 64 * 1024 * 1024;
+/// iOS 与应用共用内存，没有子进程的堆上限兜底，只接受较小的文档。
+#[cfg(target_os = "ios")]
+const maxSessionFileBytes: u64 = 32 * 1024 * 1024;
 const maxAssetReadBytes: usize = 32 * 1024 * 1024;
 const serializeChunkBytes: usize = 1024 * 1024;
 const heartbeatInterval: Duration = Duration::from_secs(2);
@@ -429,8 +452,14 @@ fn readExactOrEof(reader: &mut dyn Read, buf: &mut [u8]) -> io::Result<bool> {
 // 子进程入口（--coda-doc-session-worker）
 // ---------------------------------------------------------------------------
 
+#[cfg(target_os = "ios")]
+pub fn tryRunDocSessionWorker() -> Option<i32> {
+    None
+}
+
 /// 外壳 `main()` 最开头调用：匹配 `--coda-doc-session-worker` 后立即启用 512 MiB 堆总量上限，
 /// 运行常驻会话帧循环直到宿主关闭 stdin 或发送 `Shutdown`，不初始化 Tauri。
+#[cfg(not(target_os = "ios"))]
 pub fn tryRunDocSessionWorker() -> Option<i32> {
     let mut args = std::env::args_os();
     let _exe = args.next();
@@ -451,7 +480,7 @@ pub fn tryRunDocSessionWorker() -> Option<i32> {
         let _ = libc::setrlimit(libc::RLIMIT_AS, &limit);
     }
 
-    runSessionWorkerLoop();
+    runSessionWorkerLoop(io::stdin(), Box::new(io::stdout()));
     Some(0)
 }
 
@@ -480,8 +509,8 @@ struct ActiveDocState {
     fontCachePath: Option<PathBuf>,
 }
 
-fn runSessionWorkerLoop() {
-    let stdout = Arc::new(Mutex::new(io::stdout()));
+fn runSessionWorkerLoop(mut stdin: impl Read + Send + 'static, stdout: FrameWriter) {
+    let stdout = Arc::new(Mutex::new(stdout));
     let activeReqId = Arc::new(AtomicU64::new(0));
     let cancelledReqId = Arc::new(AtomicU64::new(0));
     let activeCancelFlag = Arc::new(AtomicBool::new(false));
@@ -520,7 +549,6 @@ fn runSessionWorkerLoop() {
     let activeForReader = Arc::clone(&activeReqId);
     let flagForReader = Arc::clone(&activeCancelFlag);
     std::thread::spawn(move || {
-        let mut stdin = io::stdin().lock();
         while let Ok(Some((req, payload))) =
             readFrame::<WorkerRequest>(&mut stdin, maxFramePayloadBytes)
         {
@@ -623,7 +651,7 @@ fn handleWorkerRequest(
     state: &mut Option<ActiveDocState>,
     req: WorkerRequest,
     payload: Vec<u8>,
-    stdout: &Arc<Mutex<io::Stdout>>,
+    stdout: &Arc<Mutex<FrameWriter>>,
     cancelledReqId: &Arc<AtomicU64>,
     activeCancelFlag: &Arc<AtomicBool>,
 ) -> Result<(Value, Vec<u8>), DocError> {
@@ -1175,8 +1203,6 @@ fn handleWorkerRequest(
             };
             #[cfg(feature = "pdf")]
             {
-                const maxTransformFileBytes: usize = 128 * 1024 * 1024;
-                const maxTransformTotalBytes: usize = 256 * 1024 * 1024;
                 let outBytes = match spec {
                     WorkerPdfTransformSpec::ExtractFromSession { pages } => {
                         let doc = state
@@ -1221,7 +1247,10 @@ fn handleWorkerRequest(
                             )?;
                             totalBytes = totalBytes.saturating_add(bytes.len());
                             if totalBytes > maxTransformTotalBytes {
-                                return Err(DocError::tooLarge("合并源 PDF 总大小超过 256 MiB 上限"));
+                                return Err(DocError::tooLarge(format!(
+                                    "合并源 PDF 总大小超过 {} MiB 上限",
+                                    maxTransformTotalBytes / (1024 * 1024)
+                                )));
                             }
                             loaded.push(LoadedMergeSource {
                                 bytes,
@@ -1282,7 +1311,10 @@ fn readFileBoundedForTransform(path: &Path, maxBytes: usize) -> Result<Vec<u8>, 
     if let Ok(meta) = file.metadata()
         && meta.len() > maxBytes as u64
     {
-        return Err(DocError::tooLarge("源 PDF 文件超过 128 MiB 处理上限"));
+        return Err(DocError::tooLarge(format!(
+            "源 PDF 文件超过 {} MiB 处理上限",
+            maxBytes / (1024 * 1024)
+        )));
     }
     let mut buf = Vec::new();
     let mut limited = (&mut file).take((maxBytes as u64).saturating_add(1));
@@ -1290,7 +1322,10 @@ fn readFileBoundedForTransform(path: &Path, maxBytes: usize) -> Result<Vec<u8>, 
         .read_to_end(&mut buf)
         .map_err(|e| DocError::bad(format!("读取源 PDF 文件失败：{e}")))?;
     if buf.len() > maxBytes {
-        return Err(DocError::tooLarge("源 PDF 文件超过 128 MiB 处理上限"));
+        return Err(DocError::tooLarge(format!(
+            "源 PDF 文件超过 {} MiB 处理上限",
+            maxBytes / (1024 * 1024)
+        )));
     }
     Ok(buf)
 }
@@ -1320,7 +1355,10 @@ fn openDocumentState(
         return Err(DocError::bad("文档为空，无法打开"));
     }
     if sizeBytes > maxSessionFileBytes {
-        return Err(DocError::tooLarge("文档体积超过 256 MiB 安全上限"));
+        return Err(DocError::tooLarge(format!(
+            "文档体积超过 {} MiB 安全上限",
+            maxSessionFileBytes / (1024 * 1024)
+        )));
     }
 
     let mut head = [0u8; 4096];
@@ -2621,7 +2659,7 @@ fn readAssetFromState(
 /// 将 `ZipPackage::writePatchedToStream` 产出的字节流按 256 KiB 分块经 stdout 帧发回宿主。
 struct StdoutChunkWriter {
     reqId: u64,
-    stdout: Arc<Mutex<io::Stdout>>,
+    stdout: Arc<Mutex<FrameWriter>>,
     cancelledReqId: Arc<AtomicU64>,
     buf: Vec<u8>,
     seq: u64,
@@ -2697,8 +2735,63 @@ impl Write for StdoutChunkWriter {
 // 宿主侧会话子进程客户端
 // ---------------------------------------------------------------------------
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "ios")))]
 struct SessionChild(processGroup::ShellChild);
+/// iOS 在进程内的线程运行会话。关闭输入管道后线程做完手上的请求自行结束，结果不再被读取。
+#[cfg(target_os = "ios")]
+struct SessionChild;
+
+/// 进程内的单向字节通道。系统管道的对端关闭后再写会触发 SIGPIPE，iOS 应用会因此直接退出。
+#[cfg(target_os = "ios")]
+fn memoryPipe() -> (MemoryReader, MemoryWriter) {
+    let (tx, rx) = mpsc::sync_channel(8);
+    (MemoryReader { rx, chunk: Vec::new(), offset: 0 }, MemoryWriter(tx))
+}
+
+#[cfg(target_os = "ios")]
+struct MemoryWriter(mpsc::SyncSender<Vec<u8>>);
+
+#[cfg(target_os = "ios")]
+impl Write for MemoryWriter {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if !data.is_empty() {
+            self.0
+                .send(data.to_vec())
+                .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
+        }
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "ios")]
+struct MemoryReader {
+    rx: mpsc::Receiver<Vec<u8>>,
+    chunk: Vec<u8>,
+    offset: usize,
+}
+
+#[cfg(target_os = "ios")]
+impl Read for MemoryReader {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if out.is_empty() {
+            return Ok(0);
+        }
+        if self.offset == self.chunk.len() {
+            // 写端全部释放即为流结束。
+            let Ok(next) = self.rx.recv() else { return Ok(0) };
+            self.chunk = next;
+            self.offset = 0;
+        }
+        let count = out.len().min(self.chunk.len() - self.offset);
+        out[..count].copy_from_slice(&self.chunk[self.offset..self.offset + count]);
+        self.offset += count;
+        Ok(count)
+    }
+}
 #[cfg(windows)]
 struct SessionChild(std::process::Child, processGroup::Group);
 #[cfg(windows)]
@@ -2709,6 +2802,7 @@ impl Drop for SessionChild {
     }
 }
 
+#[cfg(not(target_os = "ios"))]
 impl SessionChild {
     fn id(&self) -> u32 {
         #[cfg(unix)]
@@ -2743,7 +2837,7 @@ enum WorkerIncoming {
 /// 单个文档会话对应的常驻隔离工作进程句柄。
 pub struct SessionWorkerClient {
     child: Option<SessionChild>,
-    stdin: Mutex<io::PipeWriter>,
+    stdin: Mutex<FrameWriter>,
     rx: mpsc::Receiver<WorkerIncoming>,
     nextReqId: AtomicU64,
     lastHeapBytes: AtomicU64,
@@ -2751,10 +2845,24 @@ pub struct SessionWorkerClient {
 }
 
 impl SessionWorkerClient {
+    #[cfg(target_os = "ios")]
+    pub fn spawn() -> Result<Self, DocError> {
+        let (stdinReader, stdinWriter) = memoryPipe();
+        let (stdoutReader, stdoutWriter) = memoryPipe();
+        std::thread::Builder::new()
+            .name("docSession".into())
+            // 与主线程默认栈一致，避免解析深层结构时溢出。
+            .stack_size(8 * 1024 * 1024)
+            .spawn(move || runSessionWorkerLoop(stdinReader, Box::new(stdoutWriter)))
+            .map_err(|_| DocError::unavailable())?;
+        Ok(Self::attach(SessionChild, 0, Box::new(stdinWriter), stdoutReader))
+    }
+
+    #[cfg(not(target_os = "ios"))]
     pub fn spawn() -> Result<Self, DocError> {
         let exe = std::env::current_exe().map_err(|_| DocError::unavailable())?;
         let (stdinReader, stdinWriter) = io::pipe().map_err(|_| DocError::unavailable())?;
-        let (mut stdoutReader, stdoutWriter) = io::pipe().map_err(|_| DocError::unavailable())?;
+        let (stdoutReader, stdoutWriter) = io::pipe().map_err(|_| DocError::unavailable())?;
         let (stderrReader, stderrWriter) = io::pipe().map_err(|_| DocError::unavailable())?;
         coda_core::diagnostics::forwardStderr("docSession", stderrReader);
 
@@ -2789,7 +2897,15 @@ impl SessionWorkerClient {
         };
         drop(command);
         let pid = child.id();
+        Ok(Self::attach(child, pid, Box::new(stdinWriter), stdoutReader))
+    }
 
+    fn attach(
+        child: SessionChild,
+        pid: u32,
+        stdinWriter: FrameWriter,
+        mut stdoutReader: impl Read + Send + 'static,
+    ) -> Self {
         let (tx, rx) = mpsc::channel::<WorkerIncoming>();
         std::thread::spawn(move || {
             loop {
@@ -2807,14 +2923,14 @@ impl SessionWorkerClient {
             }
         });
 
-        Ok(Self {
+        Self {
             child: Some(child),
             stdin: Mutex::new(stdinWriter),
             rx,
             nextReqId: AtomicU64::new(1),
             lastHeapBytes: AtomicU64::new(0),
             pid,
-        })
+        }
     }
 
     pub fn pid(&self) -> u32 {
@@ -3296,6 +3412,13 @@ impl SessionWorkerClient {
         Ok(out)
     }
 
+    #[cfg(target_os = "ios")]
+    fn reapAndCheckOom(&mut self) -> bool {
+        self.child = None;
+        false
+    }
+
+    #[cfg(not(target_os = "ios"))]
     fn reapAndCheckOom(&mut self) -> bool {
         let Some(child) = self.child.take() else {
             return false;
@@ -3315,6 +3438,12 @@ impl SessionWorkerClient {
         }
     }
 
+    #[cfg(target_os = "ios")]
+    fn killNow(&mut self) {
+        self.child = None;
+    }
+
+    #[cfg(not(target_os = "ios"))]
     fn killNow(&mut self) {
         if let Some(child) = self.child.take() {
             let _ = child.finish();

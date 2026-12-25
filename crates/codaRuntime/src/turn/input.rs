@@ -31,6 +31,9 @@ pub struct TurnInput {
     /// Work 回合来自 Harness 页面；是否开放本机终端仍由 `Profile::hasHarnessShell` 按来源判定。
     #[serde(default)]
     pub harness: bool,
+    /// 发起页面能代为查询当前位置、附近地点与天气。是否开放仍由 `Profile::hasDevice` 按来源判定。
+    #[serde(default)]
+    pub deviceTools: bool,
     /// 远程联调来信编号（harnessRemoteLinkDesign §9.2）：页面代办投递，宿主按编号取出原文作为本回合的输入，
     /// 不信任页面传来的正文；回合从第一步起带污点。
     pub linkMessageId: Option<String>,
@@ -66,6 +69,7 @@ impl TurnInput {
                 "localKernel",
                 "kernelModel",
                 "kernelEffort",
+                "deviceTools",
             ][..],
             Entry::Work => &[
                 "directory",

@@ -47,7 +47,7 @@ const referrerHeaderValue: &str = "strict-origin-when-cross-origin";
 
 static mobileLocalApiAllowlist: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)^/api/(?:bot(?:/(?:state|list|create|remove|removepreview|intro|avatar/save|model/save|members/save|dock/order|folder/(?:save|remove|move)|timer/(?:save|remove)))?|agent/(?:get|rename|message|answer)|ai/models|usage/(?:daily|activity)|diagnostics/(?:logs|recent|status|export|clear|verbose|previousExit)|ai/media/(?:models|generate|tasks/(?:status|list|cancel|recover))|assets/read|settings/(?:get|save|personalization/(?:get|save|clearmemories|embeddingmodels))|desktop/(?:account/(?:avatar/save|[^/]+)|providers/[^/]+)|workspaces/files/[^/]+)$",
+        r"(?i)^/api/(?:bot(?:/(?:state|list|create|remove|removepreview|clearLocalHistory|intro|avatar/save|model/save|members/save|dock/order|folder/(?:save|remove|move)|timer/(?:save|remove)))?|agent/(?:get|rename|message|answer)|ai/models|usage/(?:daily|activity)|diagnostics/(?:logs|recent|status|export|clear|verbose|previousExit)|ai/media/(?:models|generate|tasks/(?:status|list|cancel|recover))|assets/read|settings/(?:get|save|personalization/(?:get|save|clearmemories|embeddingmodels))|desktop/(?:account/(?:avatar/save|[^/]+)|providers/[^/]+)|workspaces/files/[^/]+)$",
     )
     .expect("valid mobile api regex")
 });
@@ -361,7 +361,8 @@ async fn dispatchHttp(state: &Arc<GatewayState>, req: &mut Request) -> Response 
             if !isApi {
                 return serveStaticOrNotFound(&state.webRoot, &method, &path).await;
             }
-            if trimmedLower.starts_with("/api/desktop/account/")
+            if trimmedLower == "/api/bot/clearlocalhistory"
+                || trimmedLower.starts_with("/api/desktop/account/")
                 || trimmedLower.starts_with("/api/desktop/providers/")
             {
                 let ownedReq = takeRequest(req);

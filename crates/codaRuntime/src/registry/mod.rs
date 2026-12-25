@@ -3,6 +3,7 @@
 
 pub mod collab;
 pub mod control;
+pub(crate) mod device;
 pub(crate) mod discovery;
 pub(crate) mod mcpSource;
 pub(crate) mod mcpTarget;

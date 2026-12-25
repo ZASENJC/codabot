@@ -1,10 +1,10 @@
 //! 工作树镜像同步（设计 §3.1～§3.3、§6）的 [`RemoteHub`] 门面：绑定管理、预检、状态、停止与恢复、手动同步、
-//! 熔断与冲突处理、待审、回收目录与历史回流。引擎在 `sync/` 下，此处只做参数校验与转发。
+//! 联调停顿与冲突处理、待审与回收目录。引擎在 `sync/` 下，此处只做参数校验与转发。
 
-use super::sync::{conflictOrigin, handoff, history, preflight, resolve, worktree, worktreeProject};
+use super::sync::{conflictOrigin, gitSync, handoff, preflight, resolve, worktree, worktreeProject};
 use super::syncApi::{
-    SyncApproveRequest, SyncApproveResult, SyncBindingInput, SyncBindingPatch, SyncConflict, SyncConflictOrigin, SyncConflictOriginsRequest, SyncDiff, SyncDiffRequest, SyncDirection, SyncHandoffRequest, SyncHandoffResult, SyncHistoryRequest,
-    SyncHistoryResult, SyncPending, SyncPreflight, SyncPreflightRequest, SyncResolveConflictRequest, SyncResolvePauseRequest, SyncRestoreRequest, SyncRestoreResult, SyncStatus,
+    SyncApproveRequest, SyncApproveResult, SyncBindingInput, SyncBindingPatch, SyncConflict, SyncConflictOrigin, SyncConflictOriginsRequest, SyncDiff, SyncDiffRequest, SyncHandoffRequest, SyncHandoffResult, SyncOutgoing,
+    SyncPending, SyncPreflight, SyncPreflightRequest, SyncResolveConflictRequest, SyncResolvePauseRequest, SyncRestoreRequest, SyncRestoreResult, SyncStatus,
     SyncTrashBatch, SyncWorktreeDismissRequest, SyncWorktreeList, SyncWorktreeSwitchRequest, SyncWorktreeSwitchResult, SyncArchiveRequest, SyncArchiveResult,
     SyncWorktreeProjectRequest, SyncWorktreeProjectResult, SyncWorktreeProjectSource,
 };
@@ -58,8 +58,13 @@ impl RemoteHub {
         handoff::handoff(&self.arcSelf()?, &rt, request, None).await
     }
 
-    /// 工具推回入口：在同步屏障内核对主人批准的完整待推回清单与内容指纹。
-    pub async fn handoffApproved(&self, bindingId: &str, request: SyncHandoffRequest, approved: handoff::ApprovedPush) -> Result<SyncHandoffResult, RemoteError> {
+    /// 推送前的清单：本机当前分支上远端没有的提交。
+    pub async fn outgoing(&self, bindingId: &str) -> Result<SyncOutgoing, RemoteError> {
+        gitSync::outgoing(self, &self.runtimeFor(bindingId)?).await
+    }
+
+    /// 工具推送入口：`approved` 为主人批准时的本机提交，期间又有新提交则拒绝。
+    pub async fn handoffApproved(&self, bindingId: &str, request: SyncHandoffRequest, approved: String) -> Result<SyncHandoffResult, RemoteError> {
         let rt = self.runtimeFor(bindingId)?;
         if self.connections.epoch(&rt.binding().hostId).is_none() {
             return Err(RemoteError::conflict("NOT_CONNECTED", "主机尚未连接"));
@@ -115,7 +120,8 @@ impl RemoteHub {
     }
 
     pub async fn syncDiff(&self, bindingId: &str, request: SyncDiffRequest) -> Result<SyncDiff, RemoteError> {
-        resolve::diff(self, &self.runtimeFor(bindingId)?, request).await
+        let rt = self.runtimeFor(bindingId)?;
+        tokio::task::spawn_blocking(move || resolve::diff(&rt, request)).await.map_err(|_| RemoteError::new(500, None, "差异读取任务异常"))?
     }
 
     /// 远端仓库的工作树（现场列一次，同时刷新状态里的列表）。
@@ -123,7 +129,7 @@ impl RemoteHub {
         worktree::list(self, &self.runtimeFor(bindingId)?).await
     }
 
-    /// 切换同步的工作树：本机工程改为该工作树的内容，本机 git 跟到同一提交。
+    /// 切换同步的工作树：本机检出跟到该工作树的分支。
     pub async fn switchWorktree(&self, bindingId: &str, request: SyncWorktreeSwitchRequest) -> Result<SyncWorktreeSwitchResult, RemoteError> {
         let rt = self.runtimeFor(bindingId)?;
         worktree::switch(&self.arcSelf()?, &rt, request).await
@@ -146,15 +152,5 @@ impl RemoteHub {
     pub async fn archiveWorktreeProject(&self, bindingId: &str, request: SyncArchiveRequest, source: SyncWorktreeProjectSource) -> Result<SyncArchiveResult, RemoteError> {
         let rt = self.runtimeFor(bindingId)?;
         worktreeProject::archive(&self.arcSelf()?, &rt, request, source).await
-    }
-
-    pub async fn historyPull(&self, bindingId: &str, request: SyncHistoryRequest) -> Result<SyncHistoryResult, RemoteError> {
-        let rt = self.runtimeFor(bindingId)?;
-        let hub = self.arcSelf()?;
-        let _op = rt.op.lock().await;
-        match request.direction {
-            SyncDirection::Pull => history::pullAndFollow(&hub, &rt).await,
-            SyncDirection::Push => history::historyPush(&hub, &rt).await,
-        }
     }
 }

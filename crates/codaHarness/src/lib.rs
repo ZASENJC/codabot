@@ -3,6 +3,7 @@
 
 pub mod acp;
 pub mod codex;
+pub mod kernels;
 pub mod quota;
 pub mod remote;
 

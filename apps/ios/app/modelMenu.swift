@@ -4,6 +4,7 @@ import UIKit
 @MainActor
 final class ModelPicker: UpperMenuAnchor {
     private weak var source: UIButton?
+    private(set) var presentation = UUID()
 
     func align(above button: UIButton) {
         isHidden = true
@@ -22,57 +23,44 @@ final class ModelPicker: UpperMenuAnchor {
 
     func reveal() {
         guard let source, source.window != nil, source.isEnabled, isHidden else { return }
-        let start = source.convert(source.bounds, to: superview)
         configuration = source.configuration
+        transform = .identity
         isHidden = false
-        guard !UIAccessibility.isReduceMotionEnabled else {
-            performPrimaryAction()
-            return
-        }
-        transform = CGAffineTransform(translationX: 0, y: start.midY - center.y)
-        let fade = CAKeyframeAnimation(keyPath: "opacity")
-        fade.values = [0, 0, 1]
-        fade.keyTimes = [0, 0.54, 1]
-        fade.duration = 0.33
-        source.layer.add(fade, forKey: "modelMenuSource")
-        UIView.animate(withDuration: 0.075, delay: 0, options: [.curveEaseIn, .beginFromCurrentState]) {
-            self.transform = .identity
-        } completion: { [weak self] finished in
-            guard let self else { return }
-            guard finished, window != nil, source.isEnabled, !source.isHidden else { reset(); return }
-            performPrimaryAction()
-        }
+        // 由 UIKit 负责菜单的弹出过渡。锚点不再和源按钮同时做位移及透明度动画，
+        // 避免品牌图标在两层之间重叠时产生放大和错位。
+        performPrimaryAction()
     }
 
     private func reset() {
+        presentation = UUID()
         isHidden = true
         transform = .identity
-        source?.layer.removeAnimation(forKey: "modelMenuSource")
     }
 
     override func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
                                          previewForDismissingMenuWithConfiguration configuration: UIContextMenuConfiguration) -> UITargetedPreview? {
         if let source, source.window != nil {
-            source.layer.removeAnimation(forKey: "modelMenuSource")
             return UITargetedPreview(view: source)
         }
         return super.contextMenuInteraction(interaction, previewForDismissingMenuWithConfiguration: configuration)
     }
 }
 
-/// 模型列表每次打开时从当前执行端读取，避免把旧设备或旧会话的选择沿用到新页面。
+/// 菜单动作按当前执行端和会话创建，不复用旧页面的回调。
 @MainActor
 enum ModelMenu {
     static func deferred(_ load: @escaping @MainActor () async throws -> [UIMenuElement]) -> UIDeferredMenuElement {
         UIDeferredMenuElement.uncached { complete in
-            Task { @MainActor in
-                do { complete(try await load()) }
-                catch is CancellationError { complete([]) }
-                catch {
-                    complete([UIAction(title: error.localizedDescription, image: icon("exclamationmark.circle"),
-                                       attributes: .disabled) { _ in }])
-                }
-            }
+            Task { @MainActor in complete(await resolved(load)) }
+        }
+    }
+
+    static func resolved(_ load: @MainActor () async throws -> [UIMenuElement]) async -> [UIMenuElement] {
+        do { return try await load() }
+        catch is CancellationError { return [] }
+        catch {
+            return [UIAction(title: error.localizedDescription, image: icon("exclamationmark.circle"),
+                             attributes: .disabled) { _ in }]
         }
     }
 
@@ -81,7 +69,8 @@ enum ModelMenu {
         let groups = Dictionary(grouping: models, by: \.providerLabel)
         func action(_ model: ClientModel, subtitle: Bool) -> UIAction {
             let item = touchAction(.selection, title: model.label.nilIfEmpty ?? model.modelId,
-                                image: ModelIcon.image(for: model.modelId), state: model.modelId == selected ? .on : .off) { _ in choose(model.modelId) }
+                                image: ModelIcon.image(for: model.modelId) ?? ModelIcon.image(for: model.label),
+                                state: model.modelId == selected ? .on : .off) { _ in choose(model.modelId) }
             if subtitle { item.subtitle = model.providerLabel.nilIfEmpty }
             return item
         }

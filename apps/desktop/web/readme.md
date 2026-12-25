@@ -10,7 +10,7 @@
 
 | 路径 | 职责 |
 | --- | --- |
-| `src/assets/` | 桌面运行壳层与 `macGlass` 双态样式（`main.scss`）、Element Plus 兼容映射（`elementCompat.scss`）、角色头像（`avatars/`）与静态图标图片资源（设计语义 Token 单一真值由 `@coda/tokens` 注入） |
+| `src/assets/` | 桌面运行壳层与 `macGlass` 双态样式（`main.scss`）、Element Plus 兼容映射（`elementCompat.scss`）、角色头像（`avatars/`）、左侧一级入口、分屏、引导页与各模块页内标志共用的深浅色透明 SVG（[moduleLogos](./src/assets/moduleLogos/)）、单聊内核选择器使用的各官方 SVG 图标（[kernelLogos](./src/assets/kernelLogos/)）与静态图标图片资源（设计语义 Token 单一真值由 `@coda/tokens` 注入） |
 | `src/components/` | 公共与领域组件：`ui/`（自有 UI 原语，含 `toast.archive()` / `archiveToast.vue` 归档倒计时可撤销通知动效，跨 Coda Bot / Coda Harness / Coda for Science 共用的会话图片生成色散点阵波纹占位卡 `imageGenCard.vue` / `imageGenMeta.ts`，跨 Coda Harness 与 Coda for Science 共用的多轨分流执行轨迹图 `trajectoryGraph/`——按后端语义轨道动态分道串联、支持真实并发分叉合流、运行中自动展开限高视口与右侧缩略轨、结束后自动折叠，以及跨四大产品共用的沉浸式空间图片编辑器 `imageEditor/`——支持描述修改、蒙版局部重绘、画面标记、打光、多角度与裁切/旋转/翻转/宫格切分，由 `chatImage.vue`、附件/引用预览与各模块宿主桥统一接入）、`agent/`（内置 Agent 对话、历史对话按钮与列表的运行中/未读蓝点提示、Harness 会话归档与已归档恢复、Harness 消息时间与用户复制/改写/回退及模型回复复制/对话分支/删除操作栏、Harness 划词一一对应引用回复托盘与引用回复气泡渲染、工具渲染与 Harness 多轨分流执行轨迹块/Diff/终端块）、`builtinTools/`（按需动态 `import()` 懒加载的内置工具对话卡片、浏览器实时状态/接管浮窗与面板及原生设置配置面板，含 `registry.ts` 注册表、`browser/` 与 `workspace/{cfDeployCard,openWorkspaceCard}.vue`）、`bot/`（Coda 界面、卡牌与折叠分组的运行中/未读蓝点提示、无主持实时群聊房间 `groupRoomChat.vue` / `groupRoomStream.ts`、分段回复气泡切分 `botReplyBubbles.ts`、授权卡、工具标签 `botToolLabels.ts`、新建预设过滤 `botCreate.vue`、`openScience.ts` / `scienceTaskCard.vue` / `openWorkspace.ts`、产品 Mark `workMark`/`harnessMark`/`scienceMark`/`newsMark` 与左侧垂直居中竖向一级入口胶囊 `modeSwitch.vue`）、`news/`（宿主级全局伴随抽屉容器 `newsDrawerHost.vue`，提供可上下移动和左右吸附的入口、与抽屉同步淡入淡出的背景模糊、开关快捷键（默认 `Cmd/Ctrl+Shift+N`）、悬浮时点击外部收起、宽屏停靠与 `v-show` 保活，`settings/panels/news.vue` 可单独关闭边栏）、`remoteDesktop/`（宿主机桌面远程查看器 `remoteDesktopViewer.vue`、连接统计浮层、本机确认弹窗与提示条）、`mobile/`（Android 卡牌舞台 MVP 6 组件：`mobileStage.vue`、`cardRail.vue`、底部设置/关于/更新/启动错误弹层，原「创作」页前端已移除）、`feedback/`（问题反馈弹窗与错误提示条）、`memory/`（Bot、Harness 与 Science 三端共用的分层记忆小卡片与 `.memory/MEMORY.md` 档案组件 `memoryPanel.vue`）、`settings/`（桌面双栏设置中心，侧栏按高频主区「通用 / 账号 / 模型供应商 / 个性化 / 记忆」、能力与扩展「模块 / 插件与 MCP / 设备与工具」与底部沉底「关于」三组组织，右侧采用顶部极简下划线子 Tab、`.settingBlock` 细线分隔与 `.workDialog` 设置子弹窗，各模块专属设置在「模块」内经弹窗配置）、`setupGuide/`（本机首次启动的八步毛玻璃悬浮新手引导，叠在真实界面与 `?guidePreview=1` 只读示例内页上逐页切换入口并聚光灯高亮对应元素；仅当目标模块已安装且启用时切换到对应模块预览页，否则保留在 Coda 预览页），以及登录、模型与思考强度选择（`modelPopover.vue`、`thinkingSlider.vue`、`thinkingLevel.ts`）、设备互联、更新提示等组件 |
 | `src/lib/` | 前端核心基础设施：工作区文件（`workspaceFiles.ts`）、工程清单与占用租约（`projectManifest.ts`、`projectLease.ts`）、线上 Web 会话与账号状态（`webSession.ts`、`cloudClient.ts`）、桌面回环常驻流多路复用（`streamMux.ts`，桌面 `http:` 入口接管只读常驻流 `fetch` 与 `EventSource` 复用单一 WebSocket `/_coda/streamMux`，握手失败时回退原生实现，切换连接时结束旧订阅，单流未消费数据超过 4 MiB 时中断该流）、宿主与内核能力检测（`host.ts`、`platform.ts`、`browserCapabilities.ts`）、桌面构建档产品身份（`appProduct.ts`）、一级入口状态与模块路由（`appMode.ts`、`modeRoute.ts`，含跨模式切换加载态 `loadingMode`、重复点击去重、News 脉搏直达与只预填草稿中转状态）、通用模块包状态与按需加载（`moduleBundleState.ts`、`moduleBundleInstalled.ts`，样式表与 Element Plus 并行拉取并按包并发去重）、工作台 / Harness / Science / News 宿主加载（`workbench*.ts`、`harness*.ts`、`science*.ts`、`news*.ts`）、思考档位展示归一化（`thinkingLevel.ts`）、输入法上屏回车守卫（`imeEnter.ts`）、应用快捷键识别与改键（`appShortcuts.ts`）、菜单命令总线（`menuCommand.ts`）、已打开设置弹窗就地切换分类（`settingsReveal.ts`）与桌面协议/下载/外部链接桥接（`desktopProtocol.ts`、`saveFile.ts`、`externalLinks.ts`） |
 | `src/router/` | Vue Router 路由表（`index.ts`），按 `@coda/contracts/productModules` 模块可用性与独立桌面 App 身份管理 `/coda`、`/work`（兼容 `/home` 重定向）、`/workbench`、`/workspace/:id?`、`/harness`（保留 `/module/*` 重定向）、`/science`、`/news` 与一级入口状态同步；各模块页面分别由 [`@coda/workbench`](../../../packages/workbench/readme.md)（`lib/workbench.ts`）、[`@coda/harness`](../../../packages/harness/readme.md)（`lib/harness.ts`）、[`@coda/science`](../../../packages/science/readme.md)（`lib/science.ts`）与 [`@coda/news`](../../../packages/news/readme.md)（`lib/news.ts`）加载 |
@@ -23,7 +23,7 @@
 
 ## 模块边界
 
-[对话内查找](./src/components/bot/chatFind.vue)按当前角色装配，复用消息定位和应用快捷键。过滤范围见 [Bot](../../../docs/botMode.md#对话内查找)。
+[对话内查找](./src/components/bot/chatFind.vue)按当前角色装配，卡片菜单和应用快捷键共用 [botChat.vue](./src/components/bot/botChat.vue) 的 `openFind`。已隐藏的常驻弹窗不阻止查找。过滤范围见 [Bot](../../../docs/botMode.md#对话内查找)。
 
 [开场建议与草稿](./src/components/agent/conversation.vue)、[对话历史](./src/components/agent/conversation/messageList.vue)的虚拟行测量和首次显示见 [Bot 前端](../../../docs/botMode.md#前端)。
 
@@ -35,9 +35,16 @@
 
 [工作台转接](./src/lib/botWorkbench.ts)承接本地 Bot 与签名手机回合的页面操作，参见[主工作机工作台](../../../docs/botContinuity.md#工作台操作)。
 
+「设置 → 设备与工具 → [设备互联](./src/components/settings/panels/deviceLink.vue)」按宿主能力显示账号接力、配对连接和[远程控制](./src/components/remoteDesktop/readme.md)。连接其他电脑后显示当前连接、切换与断开操作。
+
+- 账号接力区分本机开关、中继连接和主工作区。iPhone 与 iPad 的 [Bot 与 Harness 设备授权](./src/components/harnessRelay.vue)分别批准和撤销，待处理数量合计显示在账号接力入口。Bot 批准前说明[切换账号前的历史也会同步](../../../docs/botContinuity.md#切换账号与接力权限)。
+- 配对连接集中管理网络地址、互联端口和共享工作目录。局域网模式保留公网地址草稿，保存时沿用原公网地址。进入该分区后，已开启共享且当前配置已保存时才自动生成配对码。关闭共享后仍可撤销已配对设备。
+
+[设备屏幕](./src/components/deviceScreen/)是独立页面入口 `deviceScreen.html`，由外壳在虚拟屏上打开，不加载主应用；设置在[设备屏幕面板](./src/components/settings/panels/deviceScreen.vue)。行为见[设计](../../../docs/deviceScreenDesign.md)。
+
 「设置 → 设备互联」下的[设备授权](./src/components/harnessRelay.vue)分别展示 Bot 和 Harness 的批准与撤销入口，见[主工作机](../../../docs/botContinuity.md)。
 
-桌面 Bot 单聊的[内核选择器](./src/components/bot/kernelPicker.vue)通过[菜单状态](./src/components/bot/kernelMenu.ts)按当前会话缓存原生选项和媒体能力，提供[本机安装提示和分享授权管理](../../../docs/botLocalKernelsDesign.md#查看和撤回分享授权)，经共用对话输入栏发送明确选择，并展示宿主对运行中切换的拒绝原因，见[单聊本地内核](../../../docs/botLocalKernelsDesign.md)。不依赖 Harness 前端。宿主模块活动沿用[工具名称](./src/components/bot/botToolLabels.ts)和原有[授权卡](./src/components/bot/permissionCard.vue)，首次使用可只授权一轮。图片、音频和文件复用消息输入栏和 Bot 上传流程，见[附件输入](../../../docs/botLocalKernelsDesign.md#附件输入)。
+桌面 Bot 单聊在输入框左侧使用 [Coda 模型菜单](./src/components/modelPopover.vue)或[原生模型菜单](./src/components/bot/kernelModelPicker.vue)，[菜单状态](./src/components/bot/kernelMenu.ts)按会话和内核统一缓存目录、媒体能力与推理档位。右侧复用共享[思考强度滑块](./src/components/thinkingSlider.vue)调节推理强度，并由使用各官方 Logo（[kernelLogo.vue](./src/components/bot/kernelLogo.vue)）的[内核选择器](./src/components/bot/kernelPicker.vue)提供[本机安装提示和分享授权管理](../../../docs/botLocalKernelsDesign.md#查看和撤回分享授权)，经共用对话输入栏发送明确选择，并展示宿主对运行中切换的拒绝原因，见[单聊本地内核](../../../docs/botLocalKernelsDesign.md)。不依赖 Harness 前端。宿主模块活动沿用[工具名称](./src/components/bot/botToolLabels.ts)和原有[授权卡](./src/components/bot/permissionCard.vue)，首次使用可只授权一轮。图片、音频和文件复用消息输入栏和 Bot 上传流程，见[附件输入](../../../docs/botLocalKernelsDesign.md#附件输入)。
 
 [内置会话组件](./src/components/agent/index.vue) 在发出历史列表和改名请求前读取 [AgentScope](./src/components/agent/scope.ts) 中的可选回调。Harness 借此协调宿主与左栏回执，未提供回调的页面保留本地处理。内置编程对话通过可选的 `AgentScope.sessionStart` 渲染 Harness 提供的新会话视图，不导入模块内部组件。
 

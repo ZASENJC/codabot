@@ -223,7 +223,20 @@ export async function syncSourceCatalog(db: D1Database, now: number): Promise<vo
   const catalogKey = await sha256Hex(JSON.stringify(initialSources));
   if ((await getMeta(db, "sourceCatalog")) === catalogKey) return;
 
-  const statements: D1PreparedStatement[] = initialSources.map(src =>
+  // url 有唯一约束：先让占用目录地址的其他 id（换 id 沿用地址、两个源互换地址）腾出地址，再按 id 写入。
+  const statements: D1PreparedStatement[] = [
+    db
+      .prepare(
+        `UPDATE sources SET url = 'moved:' || id, updatedAt = ?1
+         WHERE EXISTS (
+           SELECT 1 FROM json_each(?2) AS entry
+           WHERE json_extract(entry.value, '$.url') = sources.url
+             AND json_extract(entry.value, '$.id') != sources.id
+         )`,
+      )
+      .bind(now, JSON.stringify(initialSources.map(({ id, url }) => ({ id, url })))),
+  ];
+  statements.push(...initialSources.map(src =>
     db
       .prepare(
         `INSERT INTO sources (id, channelId, name, url, kind, enabled, pollIntervalMs, nextFetchAt, updatedAt)
@@ -243,7 +256,7 @@ export async function syncSourceCatalog(db: D1Database, now: number): Promise<vo
            updatedAt = excluded.updatedAt`,
       )
       .bind(src.id, src.channelId, src.name, src.url, src.kind, src.pollIntervalMs, now),
-  );
+  ));
   statements.push(
     db
       .prepare("UPDATE sources SET enabled = 0, updatedAt = ?1 WHERE enabled = 1 AND id NOT IN (SELECT value FROM json_each(?2))")

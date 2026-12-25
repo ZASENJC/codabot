@@ -73,7 +73,7 @@ final class VoiceClipPage: UIViewController {
         preview.addAction(UIAction { [weak self] _ in self?.listen() }, for: .touchUpInside)
         keep.configuration?.title = "加入草稿"
         keep.configuration?.image = icon("plus")
-        keep.accessibilityHint = "把原声作为附件加入当前对话，稍后可预览或移除"
+        keep.accessibilityHint = "作为附件加入草稿"
         keep.addAction(UIAction { [weak self] _ in
             guard let self, let clip, let action = accept, recorder == nil, permission == nil else { return }
             stopPlayback()
@@ -134,8 +134,7 @@ final class VoiceClipPage: UIViewController {
         keep.isHidden = preview.isHidden
         keep.isEnabled = permission == nil
         preview.isEnabled = permission == nil
-        hint.text = message ?? (recording ? "录音中 · 最长 2 分钟" : playing ? "正在试听" :
-            clip == nil ? "保留原声，最长 2 分钟。录好后可以先试听。" : "原声将作为附件加入草稿，发送后由所选内核处理。")
+        hint.text = message ?? "最长 2 分钟"
         light.set(active: recording || playing, listening: recording)
         showTime(recording || playing ? 0 : duration)
     }
@@ -148,7 +147,7 @@ final class VoiceClipPage: UIViewController {
 
     private func recordingFailed(_ message: String) {
         TouchFeedback.play(.error, from: self)
-        let explanation = clip == nil ? message : message + "。保留了上一段录音，请试听确认后再加入草稿。"
+        let explanation = clip == nil ? message : message + "，已保留上一段"
         update(explanation)
         UIAccessibility.post(notification: .announcement, argument: explanation)
     }
@@ -181,7 +180,7 @@ final class VoiceClipPage: UIViewController {
                 track()
             } catch {
                 releaseRecorder()
-                recordingFailed("无法开始录音，请检查麦克风和本机存储空间")
+                recordingFailed("无法开始录音")
             }
         }
         update("正在准备麦克风…")
@@ -243,7 +242,7 @@ final class VoiceClipPage: UIViewController {
             TouchFeedback.play(.tap)
             update()
             track()
-        } catch { stopPlayback(); TouchFeedback.play(.error); update("无法试听，请检查音频输出设备") }
+        } catch { stopPlayback(); TouchFeedback.play(.error); update("无法试听") }
     }
 
     private func activate(_ category: AVAudioSession.Category) throws {

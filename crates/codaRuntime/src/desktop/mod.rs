@@ -781,6 +781,63 @@ impl DesktopHost {
     ) -> Result<Option<Value>, TurnError> {
         reads::readBotSummary(self, home, file, registry)
     }
+    /// 与 `GET /api/bot/list` 相同的列表，按调用方身份过滤。
+    #[cfg(feature = "harness")]
+    pub(crate) fn botListSync(&self, ctx: &RequestContext) -> Result<Value, TurnError> {
+        reads::botList(self, ctx)
+    }
+    /// 角色列表的低成本指纹：注册表、各会话文件的大小与修改时间，以及正在运行的会话。
+    /// 运行中的会话只计名字，回合进行时不因写入日志反复变化，开始和结束各变一次。
+    /// 只用来决定是否需要重新生成列表，不参与授权。
+    #[cfg(feature = "harness")]
+    pub(crate) fn botListStamp(&self) -> Option<u64> {
+        use std::hash::{Hash, Hasher};
+        let home = self.ensureBotHome().ok()?;
+        let files = ScopedFiles::openUnleased(&home).ok()?;
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        files
+            .stat("bots.json")
+            .ok()
+            .map(|m| (m.size, m.modifiedMs))
+            .hash(&mut hasher);
+        let mut running: Vec<String> = self
+            .runs
+            .files(&home)
+            .iter()
+            .filter_map(|f| Path::new(f).file_name()?.to_str().map(str::to_owned))
+            .collect();
+        running.sort();
+        running.hash(&mut hasher);
+        let busy = |name: &str| {
+            running.iter().any(|f| {
+                name.strip_prefix(f.as_str())
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+            })
+        };
+        let mut sessions: Vec<_> = files
+            .list(".agent/sessions")
+            .ok()?
+            .into_iter()
+            .filter(|e| !busy(&e.name))
+            .map(|e| (e.name, e.size, e.modifiedMs))
+            .collect();
+        sessions.sort();
+        sessions.hash(&mut hasher);
+        Some(hasher.finish())
+    }
+    /// 单聊会话文件的低成本指纹。正在运行时返回 `None`，调用方每次都重新读取。
+    #[cfg(feature = "harness")]
+    pub(crate) fn botSessionStamp(&self, file: &str) -> Option<(u64, u64)> {
+        let home = self.ensureBotHome().ok()?;
+        if self.runs.get(&home, file).is_some() {
+            return None;
+        }
+        let meta = ScopedFiles::openUnleased(&home)
+            .ok()?
+            .stat(&format!(".agent/sessions/{file}"))
+            .ok()?;
+        Some((meta.size, meta.modifiedMs))
+    }
     pub(crate) fn listBotSummariesSync(
         &self,
         home: &Path,

@@ -43,16 +43,18 @@
             选择文件夹
           </actionButton>
         </div>
+        <p v-if="opensExisting" class="folderHint">此文件夹已是论文工作区，将直接打开</p>
+        <p v-else-if="folderHasContent && !createSubfolder" class="folderHint">直接在此文件夹建立工作区，原有文件不会改动</p>
         <div v-if="resolvedDirectory" class="resolvedPreview" :title="resolvedDirectory">
           <icon-folder :size="14" class="folderIcon" aria-hidden="true" />
           <span class="pathText">{{ resolvedDirectory }}</span>
         </div>
         <label class="checkboxRow">
-          <input v-model="createSubfolder" type="checkbox" class="nativeCheck" :disabled="creating" />
+          <input v-model="createSubfolder" type="checkbox" class="nativeCheck" :disabled="creating" @change="subfolderTouched = true" />
           <span class="checkVisual" aria-hidden="true">
             <icon-check v-if="createSubfolder" :size="12" aria-hidden="true" />
           </span>
-          <span class="checkLabel">在所选父文件夹下自动创建独立子文件夹（推荐）</span>
+          <span class="checkLabel">在所选文件夹下新建子文件夹</span>
         </label>
       </div>
 
@@ -78,7 +80,7 @@
 
     <template #footer>
       <actionButton variant="ink" size="medium" compactTouch :loading="creating" :disabled="!canSubmit" @click="submitCreate">
-        创建并进入工作区
+        {{ opensExisting ? "打开工作区" : "创建并进入工作区" }}
       </actionButton>
       <actionButton variant="secondary" size="medium" compactTouch :disabled="creating" @click="visible = false">
         取消
@@ -88,7 +90,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { IconAlertCircle, IconCheck, IconFlask, IconFolder } from "@tabler/icons-vue";
 import { scienceApi, scienceErrorMessage, type ScienceProjectSummary } from "../api";
 import { joinWorkspacePath, sanitizeFolderSlug, stripPathQuotes } from "../format";
@@ -106,6 +108,10 @@ const emit = defineEmits<{ created: [project: ScienceProjectSummary] }>();
 const title = ref("");
 const selectedPath = ref("");
 const createSubfolder = ref(true);
+const subfolderTouched = ref(false);
+const folderHasContent = ref(false);
+const folderIsWorkspace = ref(false);
+const inspecting = ref(false);
 const topicSeed = ref("");
 const pickingDir = ref(false);
 const creating = ref(false);
@@ -118,15 +124,55 @@ const resolvedDirectory = computed(() => {
   return joinWorkspacePath(base, sanitizeFolderSlug(title.value));
 });
 
-const canSubmit = computed(() => Boolean(title.value.trim() && resolvedDirectory.value && !creating.value));
+const opensExisting = computed(() => folderIsWorkspace.value && !createSubfolder.value);
+const canSubmit = computed(() => Boolean((title.value.trim() || opensExisting.value) && resolvedDirectory.value && !creating.value && !inspecting.value));
 
 function resetForm() {
   title.value = "";
   selectedPath.value = "";
   createSubfolder.value = true;
+  subfolderTouched.value = false;
   topicSeed.value = "";
   errorMessage.value = "";
 }
+
+let inspectTimer: ReturnType<typeof setTimeout> | undefined;
+let inspectController: AbortController | undefined;
+
+function cancelInspect() {
+  clearTimeout(inspectTimer);
+  inspectController?.abort();
+}
+
+// 已有内容的文件夹默认直接用作工作区；其下已放着其他工作区时视为父文件夹，仍默认新建子文件夹。用户改过勾选后不再代为切换。
+watch(selectedPath, raw => {
+  cancelInspect();
+  folderHasContent.value = false;
+  folderIsWorkspace.value = false;
+  const directory = stripPathQuotes(raw);
+  inspecting.value = Boolean(directory);
+  if (!directory) return;
+  const current = new AbortController();
+  inspectController = current;
+  inspectTimer = setTimeout(async () => {
+    try {
+      const info = await scienceApi.inspectDirectory(directory, current.signal);
+      if (current.signal.aborted) return;
+      folderHasContent.value = info.hasContent;
+      folderIsWorkspace.value = info.isWorkspace;
+      if (!subfolderTouched.value) {
+        createSubfolder.value = !info.isWorkspace && (!info.hasContent || info.hasWorkspaces);
+      }
+    } catch {
+      // 文件夹尚不存在或无法读取：按新建处理，具体错误由创建时返回。
+      if (!current.signal.aborted && !subfolderTouched.value) createSubfolder.value = true;
+    } finally {
+      if (!current.signal.aborted) inspecting.value = false;
+    }
+  }, 250);
+});
+
+onBeforeUnmount(cancelInspect);
 
 async function pickDirectory() {
   if (pickingDir.value || creating.value) return;
@@ -147,6 +193,13 @@ async function submitCreate() {
   creating.value = true;
   errorMessage.value = "";
   try {
+    // 已有工作区只打开，不用新标题覆盖原名称。
+    if (opensExisting.value) {
+      const opened = await scienceApi.openProject(resolvedDirectory.value);
+      visible.value = false;
+      emit("created", opened);
+      return;
+    }
     const project = await scienceApi.createProject({
       directory: resolvedDirectory.value,
       parentDirectory: createSubfolder.value ? stripPathQuotes(selectedPath.value) : undefined,
@@ -157,7 +210,7 @@ async function submitCreate() {
     visible.value = false;
     emit("created", project);
   } catch (error) {
-    errorMessage.value = scienceErrorMessage(error, "初始化论文工作区失败，请检查目录是否为空或有写入权限");
+    errorMessage.value = scienceErrorMessage(error, "初始化论文工作区失败，请检查目录是否有写入权限");
   } finally {
     creating.value = false;
   }
@@ -226,6 +279,13 @@ async function submitCreate() {
       font-family: var(--uiFontMono);
       font-variant-numeric: tabular-nums slashed-zero;
     }
+  }
+
+  .folderHint {
+    margin: 0;
+    color: var(--uiTextTertiary);
+    font-size: var(--uiFontLabel);
+    line-height: var(--uiLineLabel);
   }
 
   .checkboxRow {

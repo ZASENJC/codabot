@@ -3590,6 +3590,7 @@ impl QqOfficialBackground {
                 intent: isOwner.then(|| text.to_owned()),
                 queryText: Some(text.to_owned()),
                 routineId: None,
+                resumed: false,
             };
 
             let response = (self.inbound.runTurn)(bgTurn).await;

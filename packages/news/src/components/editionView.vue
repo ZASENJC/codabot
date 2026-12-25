@@ -16,7 +16,6 @@
           </span>
         </div>
         <h2 class="editionTitle">{{ edition.title }}</h2>
-        <p v-if="edition.intro" class="editionIntro">{{ edition.intro }}</p>
 
         <div class="progressBlock">
           <div class="progressMeta">
@@ -198,13 +197,6 @@ const isCompleted = computed(() =>
     font-weight: 600;
     line-height: var(--uiLineTitle);
     font-variation-settings: "ROND" var(--uiRondTitle);
-  }
-
-  .editionIntro {
-    margin: 0;
-    color: var(--uiTextSecondary);
-    font-size: var(--uiFontBodySm);
-    line-height: var(--uiLineBodySm);
   }
 
   .progressBlock {

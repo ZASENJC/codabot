@@ -281,6 +281,24 @@ impl History {
         self.appendLine(&row.to_string(), self.reserved())
     }
 
+    /// 一次追加多行宿主格式的主体，整批只审计和落盘一次；任何一行无效时全部不写。
+    pub(crate) fn appendHostBatch(&mut self, rows: Vec<Value>) -> Result<()> {
+        self.writable()?;
+        let mut bytes = self.bytes.clone();
+        let mut leaf = self.leaf().map(str::to_owned);
+        for body in rows {
+            let row = self.hostEntry(body, leaf.as_deref())?;
+            leaf = row["id"].as_str().map(str::to_owned);
+            bytes.extend_from_slice(row.to_string().as_bytes());
+            bytes.push(b'\n');
+        }
+        let size = bytes.len().saturating_add(self.reserved());
+        if size > limit || !self.fitsDecisions(limit - size, None)? {
+            return Err(KernelError("EFBIG"));
+        }
+        self.commit(bytes, Selection::Last)
+    }
+
     /// 活跃 `RoomLog` 单行快速追加：保留单行转换、128 MiB 上限、`SessionFile::push` 实时校验与原子落盘，
     /// 仅跳过 O(N) 全树 `legacy::audit` 复查（见 `botGroupChatDesign` §4.1）。
     pub(crate) fn appendHostFast(&mut self, body: Value) -> Result<String> {

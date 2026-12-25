@@ -25,7 +25,7 @@ use std::time::Duration;
 use uuid::Uuid;
 
 /// Coda 已验证的 `dsh` 版本，新在前；不在表内的版本中枢拒绝启动（`409 DSH_VERSION_UNSUPPORTED`）。
-pub const supportedDshVersions: [&str; 2] = ["0.2.2-rc.5", "0.2.2-rc.4"];
+pub const supportedDshVersions: [&str; 3] = ["0.3.0-rc.4", "0.2.2-rc.5", "0.2.2-rc.4"];
 
 const probeTimeout: Duration = Duration::from_secs(10);
 
@@ -208,8 +208,53 @@ fn launcherFor(binary: &Path) -> Result<Launcher, AcpError> {
     })
 }
 
+/// 运行 `dsh` 子命令用的程序、前置参数与 `PATH`（内核管理的插件命令与安装检查用）。
+pub fn dshCommand(binary: &Path) -> Result<(PathBuf, Vec<String>, String), AcpError> {
+    let launcher = launcherFor(binary)?;
+    Ok((launcher.program, launcher.leadArgs, childPath(binary.parent())))
+}
+
+/// 新装好的 `dsh` 能否以 `acp` 档位启动。用临时 `DSH_HOME`，不碰用户数据。
+pub async fn verifyAcp(binary: &Path, home: &Path) -> Result<(), String> {
+    let (program, mut args, path) = dshCommand(binary).map_err(|err| err.message)?;
+    args.extend(profileArgs());
+    let env = [
+        ("PATH".to_owned(), path),
+        ("DSH_TELEMETRY_DISABLED".to_owned(), "1".to_owned()),
+        ("DSH_HOME".to_owned(), home.to_string_lossy().into_owned()),
+    ];
+    let (process, mut lines) = super::process::ManagedAcpProcess::spawn(&program, &args, &env, Some(home))
+        .map_err(|err| format!("无法启动 dsh：{err}"))?;
+    let hello = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {
+            "protocolVersion": 1,
+            "clientCapabilities": {},
+            "clientInfo": { "name": super::vendor::clientName, "version": env!("CARGO_PKG_VERSION") }
+        }
+    });
+    let sent = process.sendLine(hello.to_string());
+    let reply = tokio::time::timeout(Duration::from_secs(60), async {
+        while let Some(line) = lines.recv().await {
+            let value: serde_json::Value = serde_json::from_str(&line).unwrap_or_default();
+            if value["id"] == 1 {
+                return value["result"].is_object();
+            }
+        }
+        false
+    })
+    .await;
+    let detail = process.stderrSummary();
+    let _ = tokio::task::spawn_blocking(move || process.shutdown()).await;
+    if sent.is_ok() && reply == Ok(true) {
+        return Ok(());
+    }
+    let tail: String = detail.chars().rev().take(300).collect::<Vec<_>>().into_iter().rev().collect();
+    Err(format!("dsh 装好后无法启动：{}", if tail.is_empty() { "没有响应" } else { &tail }))
+}
+
 /// 运行 `dsh --version`（输出就是一行版本号，如 `0.2.2-rc.5`）。
-fn probeVersion(binary: &Path) -> Result<String, AcpError> {
+pub fn probeVersion(binary: &Path) -> Result<String, AcpError> {
     let launcher = launcherFor(binary)?;
     let mut args: Vec<&str> = launcher.leadArgs.iter().map(String::as_str).collect();
     args.push("--version");

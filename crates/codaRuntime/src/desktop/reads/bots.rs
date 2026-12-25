@@ -127,7 +127,18 @@ pub(crate) fn summary(
         last,
     ))
 }
-fn metadata(card: &mut Value, meta: &Value, paired: bool, workbench: bool, names: &HashSet<&str>) {
+/// 默认 Coda 的开场推荐：手机没有本机 Claude Code / Codex 与 Work，用单独的一组。
+fn introKey(host: &DesktopHost, workbench: bool) -> &'static str {
+    if host.isMobile() {
+        "introMobile"
+    } else if workbench {
+        "intro"
+    } else {
+        "introWithoutWork"
+    }
+}
+
+fn metadata(card: &mut Value, meta: &Value, paired: bool, intro: &str, names: &HashSet<&str>) {
     let cards = cardsJson();
     let preset = cards["presets"]
         .as_array()
@@ -142,11 +153,7 @@ fn metadata(card: &mut Value, meta: &Value, paired: bool, workbench: bool, names
         card["preset"] = p["id"].clone();
     }
     if let Some(intro) = if default {
-        cards.get(if workbench {
-            "intro"
-        } else {
-            "introWithoutWork"
-        })
+        cards.get(intro)
     } else {
         meta.get("intro").or_else(|| preset?.get("intro"))
     } {
@@ -308,7 +315,7 @@ fn buildListCards(
         };
         let groupRunning = !paired && groupRunning(host, file, reg["bots"][file]["members"].is_array());
         let mut card = json!({"file":file,"storeId":storeId(file),"name":name,"preview":preview,"modified":modified.as_deref().unwrap_or("1970-01-01T00:00:00.000Z"),"running":running||groupRunning,"timers":[]});
-        metadata(&mut card, &reg["bots"][file], paired, workbench, &names);
+        metadata(&mut card, &reg["bots"][file], paired, introKey(host, workbench), &names);
         bots.push(card);
     }
     bots.sort_by(|a, b| b["modified"].as_str().cmp(&a["modified"].as_str()));
@@ -384,11 +391,11 @@ pub(crate) fn readBotSummary(
     }
     let groupRunning = groupRunning(host, file, meta["members"].is_array());
     let mut card = json!({"file":file,"storeId":storeId(file),"name":name,"preview":preview,"modified":modified.as_deref().unwrap_or("1970-01-01T00:00:00.000Z"),"running":running||groupRunning,"timers":[]});
-    metadata(&mut card, meta, false, workbench, &existingMembers);
+    metadata(&mut card, meta, false, introKey(host, workbench), &existingMembers);
     Ok(Some(card))
 }
 
-pub(super) fn list(host: &DesktopHost, ctx: &RequestContext) -> Result<Value, TurnError> {
+pub(crate) fn list(host: &DesktopHost, ctx: &RequestContext) -> Result<Value, TurnError> {
     let home = host.ensureBotHome()?;
     let reg = ensureRegistry(host)?;
     let paired = matches!(ctx.source, RequestSource::Paired(_));

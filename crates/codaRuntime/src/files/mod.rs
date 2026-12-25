@@ -324,15 +324,14 @@ impl WorkspaceFiles {
             }
             "write" => {
                 let content = args["content"].as_str().ok_or("content 须为字符串")?;
-                self.save(
-                    &target,
-                    content.as_bytes(),
-                    policy,
-                    WriteMode::Atomic,
-                    None,
-                    signal,
-                )?;
-                Ok(text(&format!("Successfully wrote to {path}")))
+                let mode = match args.get("overwrite") {
+                    None | Some(Value::Bool(false)) => WriteMode::Exclusive,
+                    Some(Value::Bool(true)) => WriteMode::Atomic,
+                    _ => return Err("overwrite 须为布尔值".into()),
+                };
+                self.save(&target, content.as_bytes(), policy, mode, None, signal)?;
+                let action = if mode == WriteMode::Exclusive { "created" } else { "wrote to" };
+                Ok(text(&format!("Successfully {action} {path}")))
             }
             "edit" => {
                 self.writable(&target, policy, None)?;
@@ -569,7 +568,13 @@ impl WorkspaceFiles {
         target
             .scope
             .write(&target.relative, bytes, mode, expected)
-            .map_err(error)
+            .map_err(|e| {
+                if mode == WriteMode::Exclusive && e.code() == "EEXIST" {
+                    "EEXIST：目标已存在，已停止写入，未覆盖原文件".into()
+                } else {
+                    error(e)
+                }
+            })
     }
 
     fn statExisting<'a>(&'a self, target: Target<'a>) -> FileResult<(Target<'a>, FileMeta)> {

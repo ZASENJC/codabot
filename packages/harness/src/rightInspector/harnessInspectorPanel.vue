@@ -1,7 +1,7 @@
 <template>
   <aside ref="panelRef" class="rightInspector" :aria-label="remoteFace ? '远程终端与远端文件' : '代码文件、Git 变更、工程记忆与浏览器检视栏'">
     <!-- 右栏两个面：检视面（文件 / 变更 / 记忆）与远程面（终端 / 远端文件，顶栏在 remotePanel 里），各用各的顶栏、互不混排；
-         收放由工作区最右侧固定按钮控制，两面切换由中栏远程开关触发。 -->
+         收放与放大由工作区最右侧固定按钮控制，两面切换由中栏远程开关触发。 -->
     <header
       v-show="!remoteFace"
       class="inspectorTabs"
@@ -78,9 +78,12 @@
         :wideSplit="isWide"
         :isGuidePreview="isGuidePreview"
         :beforeCheckout="beforeCheckout"
+        :beforeDiscard="beforeDiscard"
         @openFile="onOpenFileFromGit"
+        @filesChanged="fileRef?.refreshAfterTurn()"
         @statusSummary="onGitStatusSummary"
-        @branchSwitched="fileRef?.refreshQuietly()" />
+        @branchSwitched="fileRef?.refreshAfterTurn()"
+        @quote="(item, done) => emit('quote', item, done)" />
       <div v-show="activeTab === 'memory'" class="memoryInspectorPane">
         <component
           :is="memoryPanel"
@@ -126,7 +129,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch, type Component } from "vue";
 import { IconBrain, IconBrowser, IconFileCode, IconGitCompare, IconX } from "@tabler/icons-vue";
-import { useHost } from "../host";
+import { useHost, type HarnessQuoteItem } from "../host";
 import { fileRevealRequest } from "../remote/files/fileReveal";
 import remotePanel from "../remote/remotePanel.vue";
 import type { RemotePanelView } from "../remote/remoteSession";
@@ -164,7 +167,6 @@ const props = defineProps<{
   browserRunning?: boolean;
   canSwap?: boolean;
   swapped?: boolean;
-  canMaximize?: boolean;
   maximized?: boolean;
   chatDrawerOpen?: boolean;
   streaming?: boolean;
@@ -174,6 +176,7 @@ const props = defineProps<{
   closable?: boolean;
   panelOpen?: boolean;
   beforeCheckout?: () => Promise<boolean>;
+  beforeDiscard?: () => boolean;
   // 停靠在独立窗口里时顶栏空白处兼作窗口拖动区（窄屏抽屉不用）。
   windowDrag?: boolean;
 }>();
@@ -184,15 +187,14 @@ const emit = defineEmits<{
   closeBrowserTab: [];
   collapse: [];
   toggleSwap: [];
-  toggleMaximize: [];
   toggleChatDrawer: [];
   gitSummary: [summary: GitSummary];
+  quote: [item: HarnessQuoteItem, done?: (accepted: boolean) => void];
 }>();
 
 const remoteFace = computed(() => !props.isGuidePreview && (props.activeTab === "remote" || props.activeTab === "remoteFiles"));
 const dockProps = computed(() => ({
   maximized: props.maximized,
-  canMaximize: props.canMaximize,
   canSwap: props.canSwap,
   swapped: props.swapped,
   chatDrawerOpen: props.chatDrawerOpen,
@@ -201,7 +203,6 @@ const dockProps = computed(() => ({
 }));
 const dockEvents = {
   toggleChatDrawer: () => emit("toggleChatDrawer"),
-  toggleMaximize: () => emit("toggleMaximize"),
   toggleSwap: () => emit("toggleSwap"),
   close: () => emit("collapse"),
 };
@@ -233,10 +234,9 @@ function onOpenFileFromGit(path: string) {
 }
 
 function refreshAfterTurn() {
+  void fileRef.value?.refreshAfterTurn();
   if (props.activeTab === "git" && props.panelOpen !== false) {
     void gitRef.value?.refresh();
-  } else if (props.activeTab === "files") {
-    void fileRef.value?.refreshQuietly();
   } else if (props.activeTab === "memory") {
     memoryRefreshKey.value = String(++refreshCounter);
   }
@@ -316,7 +316,7 @@ defineExpose({
     }
 
     &.reserveRight {
-      padding-right: calc(var(--workspaceToggleInset, var(--uiSpace10)) - var(--harnessRightPlateInset, var(--uiSpace6)) + 28px + var(--uiSpace2));
+      padding-right: calc(var(--workspaceToggleInset, var(--uiSpace10)) - var(--harnessRightPlateInset, var(--uiSpace6)) + var(--workspaceRightTogglesWidth, 28px) + var(--uiSpace2));
     }
 
     .tabButtons {

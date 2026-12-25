@@ -4,6 +4,7 @@ import type { PrimaryEntryId } from "@coda/contracts/productModules";
 import type { AppShortcutId } from "@coda/contracts/appShortcuts";
 import type { AgentSubAgent, SlashActionItem } from "@coda/contracts/agent/types";
 import type { HarnessKernelId } from "@coda/contracts/harnessAcp";
+import type { HarnessKernelPrefs } from "@coda/contracts/harnessKernels";
 
 // Coda Harness 对宿主的全部依赖（harnessHostVersion = 7）：宿主（apps/desktop/web）实现并在加载前安装，
 // 包内只经 useHost() 取用，不导入宿主或工作台源码。
@@ -163,6 +164,8 @@ export type HarnessAgentScope = {
   beginHistoryRead?(directory: string): (listed: HarnessAgentHistory[]) => HarnessAgentHistory[] | undefined;
   beginRename?(directory: string, file: string): (name: string) => boolean;
   sessionStart?: Component;
+  /** 宿主输入框里的 @ 工程文件浮层（`fileMentionMenu.vue`）；旧宿主忽略此项。 */
+  fileMentionMenu?: Component;
   slashActions?(): readonly SlashActionItem[];
   openBrowserInSidebar?(sessionId?: string): boolean;
 };
@@ -190,6 +193,8 @@ export type HarnessRemoteBridge = {
   openExternal(url: string): Promise<void>;
   /** 写入本机剪贴板文本。桌面外壳走原生剪贴板，不受 WebView 只认按键、点击当下写入的限制；不提供时用 `navigator.clipboard`。 */
   writeClipboard?(text: string): Promise<void>;
+  /** 读取本机剪贴板文本（没有文字为空），供终端右键菜单「粘贴」。桌面外壳走原生剪贴板；不提供时用 `navigator.clipboard`。 */
+  readClipboard?(): Promise<string>;
   /** 订阅桌面外壳转发的系统文件拖放（仅桌面外壳提供）；返回取消订阅函数。 */
   onFileDrop?(handler: (event: HarnessFileDropEvent) => void): () => void;
   /** H2a：从远端拖出文件到本机。 */
@@ -288,7 +293,11 @@ export type HarnessHost = {
   leaseClientId?: () => string;
   hostCapabilities: {
     readonly agent: boolean;
+    /** 设置里有「本机内核」（只在电脑本机的桌面窗口提供）。 */
+    readonly kernelManage?: boolean;
   };
+  /** 切换条显示哪些内核与默认内核；旧宿主没有，按全部显示、沿用当前内核处理。 */
+  kernelPrefs?: Readonly<Ref<HarnessKernelPrefs>>;
   hasInsetTitlebar: boolean;
   isStandaloneApp?: boolean;
   narrowScreen: Readonly<Ref<boolean>>;

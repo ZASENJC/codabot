@@ -38,6 +38,8 @@ struct State {
     controls: HashMap<String, Holder>,
     recent: HashMap<Uuid, Instant>,
     applications: Vec<Instant>,
+    /// 手机新建窗口预建、尚未发消息的会话（资源 → 设备公钥），只有预建者能关掉。
+    drafts: HashMap<String, String>,
 }
 
 struct Pending {
@@ -382,6 +384,23 @@ impl Manager {
         let client = state.clients.get_mut(&proof.key).ok_or_else(denied)?;
         client.until = Instant::now() + idleWindow;
         Ok(client.clone())
+    }
+
+    pub(super) fn rememberDraft(&self, client: &Client, resource: String) {
+        let mut state = self.state.lock();
+        if state.drafts.len() >= 256 {
+            state.drafts.clear();
+        }
+        state.drafts.insert(resource, client.key.clone());
+    }
+
+    pub(super) fn takeDraft(&self, client: &Client, resource: &str) -> bool {
+        let mut state = self.state.lock();
+        if state.drafts.get(resource) != Some(&client.key) {
+            return false;
+        }
+        state.drafts.remove(resource);
+        true
     }
 
     pub(super) fn hasHistoryControl(&self, history: &str) -> bool {

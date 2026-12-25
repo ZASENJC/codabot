@@ -12,7 +12,7 @@ use std::time::Duration;
 
 /// 上传文件的保留时长（分钟）。
 const uploadKeepMinutes: u32 = 24 * 60;
-/// 推回暂存批目录的保留时长（分钟）。
+/// 远端暂存批目录的保留时长（分钟）。
 const stageKeepMinutes: u32 = 24 * 60;
 /// 普通终端（键为终端 id）的上传目录在本机已无对应终端时，需闲置这么久才算孤儿：
 /// 其他电脑上的普通终端本机无从知晓，不能一见到就删（tmux 会话名在共享的受管 server 上可查，不受此限）。
@@ -52,7 +52,7 @@ pub(super) async fn resolveRoot(hub: &RemoteHub, hostId: &str) -> Result<String,
     Ok(root)
 }
 
-/// 清扫脚本：删除没有存活会话对应的上传目录、过期上传文件、过期回收内容与过期推回暂存批次。
+/// 清扫脚本：删除没有存活会话对应的上传目录、过期上传文件、过期回收内容与过期暂存批次。
 fn sweepScript(root: &str, liveKeys: &[String]) -> String {
     let live: Vec<&str> = liveKeys.iter().map(String::as_str).filter(|k| validUploadKey(k)).collect();
     format!(

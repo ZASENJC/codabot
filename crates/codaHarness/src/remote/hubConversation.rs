@@ -157,6 +157,11 @@ pub(super) fn sessionIdOf(path: &str) -> String {
 }
 
 impl RemoteHub {
+    /// 终端当前的实时层（最近一次推送的内容）；还没人订阅过该终端的中栏会话时为 `None`，订阅后随事件补上。
+    pub fn liveNow(&self, terminalId: &str) -> Option<super::convApi::LiveView> {
+        self.convTails.lastLive(terminalId)
+    }
+
     /// `GET /terminals/:terminalId/conversation[?before=&limit=]`：`before` 之前（缺省为文件末尾）最近的一页条目。
     pub async fn conversationPage(self: &Arc<Self>, terminalId: &str, before: Option<u64>, limit: Option<usize>) -> Result<ConvPage, RemoteError> {
         let term = self.terminals.get(terminalId)?;

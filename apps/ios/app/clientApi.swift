@@ -22,27 +22,37 @@ enum RelayAction: String {
     case projects
     case kernels
     case list
+    case sessions
     case snapshot
     case events
     case gitStatus
     case gitDiff
+    case commands
     case hosts
     case terminals
     case history
     case conversation
     case create
+    case discard
     case connect
     case open
     case take
+    case rename
+    case archive
+    case remove
+    case fork
+    case login
     case heartbeat
     case release
     case prompt
     case cancel
     case model
+    case config
     case answer
     case elicit
     case input
     case resize
+    case codex
 }
 
 struct Endpoint {
@@ -61,6 +71,8 @@ struct Endpoint {
     static let botGroupStop = Endpoint(method: "POST", path: "/api/bot/group/stop")
     static let botList = Endpoint(method: "GET", path: "/api/bot/list")
     static let botKernelAccess = Endpoint(method: "POST", path: "/api/bot/kernelAccess")
+    static let botKernelCatalog = Endpoint(method: "POST", path: "/api/bot/kernelCatalog")
+    static let botKernelSave = Endpoint(method: "POST", path: "/api/bot/kernel")
     static let botMembersSave = Endpoint(method: "POST", path: "/api/bot/members/save")
     static let botMemoryRead = Endpoint(method: "GET", path: "/api/bot/memory")
     static let botMemoryWrite = Endpoint(method: "PUT", path: "/api/bot/memory")
@@ -68,11 +80,16 @@ struct Endpoint {
     static let botPersonaSave = Endpoint(method: "POST", path: "/api/bot/persona/save")
     static let botRelayManageRead = Endpoint(method: "GET", path: "/api/bot/relay/manage")
     static let botRelayManageWrite = Endpoint(method: "POST", path: "/api/bot/relay/manage")
+    static let botClearLocalHistory = Endpoint(method: "POST", path: "/api/bot/clearLocalHistory")
     static let botRelayPair = Endpoint(method: "POST", path: "/api/bot/relay/pair")
     static let botRelaySync = Endpoint(method: "POST", path: "/api/bot/relay/sync")
     static let botRelayTurn = Endpoint(method: "POST", path: "/api/bot/relay/turn")
     static let botRelayAnswer = Endpoint(method: "POST", path: "/api/bot/relay/answer")
     static let botRelaySnapshot = Endpoint(method: "POST", path: "/api/bot/relay/snapshot")
+    static let botRelayKernelCatalog = Endpoint(method: "POST", path: "/api/bot/relay/kernelCatalog")
+    static let botRelayList = Endpoint(method: "POST", path: "/api/bot/relay/list")
+    static let botRelayKernel = Endpoint(method: "POST", path: "/api/bot/relay/kernel")
+    static let botRelayEvents = Endpoint(method: "POST", path: "/api/bot/relay/events")
     static let botRemove = Endpoint(method: "DELETE", path: "/api/bot/remove")
     static let botRemovePreview = Endpoint(method: "GET", path: "/api/bot/removePreview")
     static let botState = Endpoint(method: "GET", path: "/api/bot/state")
@@ -93,11 +110,19 @@ struct Endpoint {
     static let desktopProvidersRemove = Endpoint(method: "POST", path: "/api/desktop/providers/remove")
     static let desktopProvidersSave = Endpoint(method: "POST", path: "/api/desktop/providers/save")
     static let desktopProvidersTestModel = Endpoint(method: "POST", path: "/api/desktop/providers/testModel")
+    static let desktopWeather = Endpoint(method: "POST", path: "/api/desktop/weather")
+    static let desktopWebSearch = Endpoint(method: "GET", path: "/api/desktop/webSearch")
+    static let desktopWebSearchSave = Endpoint(method: "POST", path: "/api/desktop/webSearch/save")
+    static let desktopWebSearchTest = Endpoint(method: "POST", path: "/api/desktop/webSearch/test")
     static let harnessRelayManageRead = Endpoint(method: "GET", path: "/api/harness/relay/manage")
     static let harnessRelayManageWrite = Endpoint(method: "POST", path: "/api/harness/relay/manage")
     static let harnessRelayPair = Endpoint(method: "POST", path: "/api/harness/relay/pair")
     static let harnessRelayCommand = Endpoint(method: "POST", path: "/api/harness/relay/command")
     static let harnessRelayEvents = Endpoint(method: "POST", path: "/api/harness/relay/events")
+    static let botSessions = Endpoint(method: "GET", path: "/api/bot/sessions")
+    static let botSessionCached = Endpoint(method: "POST", path: "/api/bot/sessions/cached")
+    static let botSessionFile = Endpoint(method: "POST", path: "/api/bot/sessions/file")
+    static let botSessionLocation = Endpoint(method: "POST", path: "/api/bot/sessions/location")
     static let newsBootstrap = Endpoint(method: "GET", path: "/api/news/bootstrap")
     static func newsEditions(_ id: String) -> Endpoint { Endpoint(method: "GET", path: "/api/news/editions/\(id)") }
     static let newsEditionsLatest = Endpoint(method: "GET", path: "/api/news/editions/latest")
@@ -179,6 +204,12 @@ struct ClientKernelAccess: Codable {
     var revision: String
 }
 
+struct ClientKernelQuery: Codable {
+    var sessionFile: String
+    var localKernel: String
+    var kernelModel: String? = nil
+}
+
 struct ClientKernelChoice: Codable {
     var key: String
     var name: String
@@ -186,9 +217,17 @@ struct ClientKernelChoice: Codable {
     var audio: Bool? = nil
 }
 
+struct ClientKernelModel: Codable {
+    var key: String
+    var name: String
+    var image: Bool? = nil
+    var audio: Bool? = nil
+    var levels: [ClientKernelChoice]? = nil
+}
+
 struct ClientKernelCatalog: Codable {
     var kernel: String
-    var models: [ClientKernelChoice]
+    var models: [ClientKernelModel]
     var efforts: [ClientKernelChoice]
     var model: String? = nil
     var effort: String? = nil
@@ -284,6 +323,7 @@ struct NewsCompanion: Codable {
 struct ClientCapabilities: Codable {
     var modules: [ClientModule]
     var nativeRelay: Bool
+    var harnessRelay: Int? = nil
 }
 
 struct ClientModule: Codable {
@@ -332,4 +372,6 @@ struct ClientModel: Codable {
     var label: String
     var providerLabel: String
     var customProviderId: String? = nil
+    var reasoningLevels: [String]? = nil
+    var toolCalls: Bool? = nil
 }

@@ -4,9 +4,10 @@
 use super::agy::augmentedPathEnv;
 use parking_lot::Mutex;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
@@ -84,6 +85,9 @@ pub fn runQuickCommandEnv(
     env: &[(String, String)],
     timeout: Duration,
 ) -> io::Result<QuickOutput> {
+    if kernelHeld(binary) || args.first().is_some_and(|first| kernelHeld(Path::new(first))) {
+        return Err(io::Error::new(io::ErrorKind::ResourceBusy, "内核正在更新，请稍后再试"));
+    }
     let (outRead, outWrite) = io::pipe()?;
     let (errRead, errWrite) = io::pipe()?;
     let mut owned = {
@@ -160,6 +164,156 @@ pub fn runQuickCommandEnv(
     ))
 }
 
+/// 执行安装类命令：逐行回调 stdout 与 stderr，可随时取消，超时或取消都回收整个进程组。
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+pub fn runStreamedCommand(
+    binary: &Path,
+    args: &[String],
+    env: &[(String, String)],
+    cwd: Option<&Path>,
+    timeout: Duration,
+    cancelled: &dyn Fn() -> bool,
+    onLine: Arc<dyn Fn(&str) + Send + Sync>,
+) -> io::Result<bool> {
+    let (outRead, outWrite) = io::pipe()?;
+    let errWrite = outWrite.try_clone()?;
+    let mut owned = {
+        let mut cmd = Command::new(binary);
+        cmd.args(args)
+            .env("PATH", augmentedPathEnv())
+            .envs(env.iter().map(|(key, value)| (key, value)))
+            .stdin(Stdio::null())
+            .stdout(outWrite)
+            .stderr(errWrite);
+        if let Some(dir) = cwd {
+            cmd.current_dir(dir);
+        }
+        OwnedChild::spawn(&mut cmd)?
+    };
+    let reader = thread::spawn(move || {
+        let mut reader = BufReader::new(outRead);
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            // 单行上限 16 KB：异常输出不会撑大内存，超出部分按下一行处理。
+            match reader.by_ref().take(16 * 1024).read_until(b'\n', &mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => onLine(String::from_utf8_lossy(&line).trim_end()),
+            }
+        }
+    });
+    let deadline = Instant::now() + timeout;
+    let stopped = loop {
+        if owned.exited()? {
+            break None;
+        }
+        if cancelled() {
+            break Some(io::ErrorKind::Interrupted);
+        }
+        if Instant::now() >= deadline {
+            break Some(io::ErrorKind::TimedOut);
+        }
+        thread::sleep(Duration::from_millis(50));
+    };
+    let success = if stopped.is_some() {
+        owned.terminate();
+        false
+    } else {
+        #[cfg(unix)]
+        {
+            owned.0.finish().map(|status| status.success()).unwrap_or(false)
+        }
+        #[cfg(windows)]
+        {
+            let status = owned.0.wait().map(|status| status.success()).unwrap_or(false);
+            drop(owned);
+            status
+        }
+    };
+    // 安装程序可能留下脱离进程组、仍占着输出管道的后台进程：最多再等 2 秒，不为它卡住任务。
+    let drained = Instant::now() + Duration::from_secs(2);
+    while !reader.is_finished() && Instant::now() < drained {
+        thread::sleep(Duration::from_millis(20));
+    }
+    match stopped {
+        Some(kind) => Err(io::Error::from(kind)),
+        None => Ok(success),
+    }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+pub fn runStreamedCommand(
+    _binary: &Path,
+    _args: &[String],
+    _env: &[(String, String)],
+    _cwd: Option<&Path>,
+    _timeout: Duration,
+    _cancelled: &dyn Fn() -> bool,
+    _onLine: Arc<dyn Fn(&str) + Send + Sync>,
+) -> io::Result<bool> {
+    Err(io::Error::from(io::ErrorKind::Unsupported))
+}
+
+/// 本应用里在跑的内核进程（程序与首个参数），以及正在被替换的程序。Harness 与 Bot 各有中枢，统一在这里核对；
+/// 两者同一把锁，检查与登记一次完成，替换期间不会有新进程从旧目录启动。
+#[derive(Default)]
+struct KernelUse {
+    live: Vec<(u64, PathBuf, PathBuf)>,
+    held: Vec<(u64, Vec<PathBuf>)>,
+}
+static kernelUse: Mutex<KernelUse> = Mutex::new(KernelUse { live: Vec::new(), held: Vec::new() });
+static nextKernelId: AtomicU64 = AtomicU64::new(1);
+
+fn underAny(roots: &[PathBuf], program: &Path, first: &Path) -> bool {
+    roots.iter().any(|root| program.starts_with(root) || first.starts_with(root))
+}
+
+/// 替换程序文件期间持有；释放后才允许再启动。
+pub struct KernelHold(u64);
+
+impl Drop for KernelHold {
+    fn drop(&mut self) {
+        kernelUse.lock().held.retain(|(id, _)| *id != self.0);
+    }
+}
+
+/// 占住 `roots`（目录或可执行文件）；还有内核进程从里面启动时返回 `None`。
+pub fn holdKernel(roots: Vec<PathBuf>) -> Option<KernelHold> {
+    let mut state = kernelUse.lock();
+    if state.live.iter().any(|(_, program, first)| underAny(&roots, program, first)) {
+        return None;
+    }
+    let id = nextKernelId.fetch_add(1, Ordering::Relaxed);
+    state.held.push((id, roots));
+    Some(KernelHold(id))
+}
+
+/// 程序正在被替换。探测遇到时沿用上次结果，不去运行写到一半的文件。
+pub fn kernelHeld(binary: &Path) -> bool {
+    kernelUse.lock().held.iter().any(|(_, roots)| underAny(roots, binary, binary))
+}
+
+/// 登记一个将要启动的内核进程；程序正在被替换时拒绝。析构即注销。
+struct KernelLive(u64);
+
+impl KernelLive {
+    fn enter(program: &Path, first: PathBuf) -> io::Result<Self> {
+        let mut state = kernelUse.lock();
+        if state.held.iter().any(|(_, roots)| underAny(roots, program, &first)) {
+            return Err(io::Error::new(io::ErrorKind::ResourceBusy, "内核正在更新，请稍后再试"));
+        }
+        let id = nextKernelId.fetch_add(1, Ordering::Relaxed);
+        state.live.push((id, program.to_path_buf(), first));
+        Ok(Self(id))
+    }
+}
+
+impl Drop for KernelLive {
+    fn drop(&mut self) {
+        kernelUse.lock().live.retain(|(id, _, _)| *id != self.0);
+    }
+}
+
 /// 常驻 ACP 内核托管进程：行级 JSON-RPC `stdin`/`stdout` 与有界 `stderr` 环形缓冲。
 pub struct ManagedAcpProcess {
     stdinTx: Mutex<Option<std::sync::mpsc::Sender<String>>>,
@@ -167,6 +321,7 @@ pub struct ManagedAcpProcess {
     #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
     child: Mutex<Option<OwnedChild>>,
     threads: Mutex<Vec<JoinHandle<()>>>,
+    live: Mutex<Option<KernelLive>>,
 }
 
 impl ManagedAcpProcess {
@@ -177,6 +332,7 @@ impl ManagedAcpProcess {
         env: &[(String, String)],
         cwd: Option<&Path>,
     ) -> io::Result<(Self, mpsc::UnboundedReceiver<String>)> {
+        let live = KernelLive::enter(binary, args.first().map(PathBuf::from).unwrap_or_default())?;
         let (childIn, mut hostIn) = io::pipe()?;
         let (hostOut, childOut) = io::pipe()?;
         let (mut hostErr, childErr) = io::pipe()?;
@@ -250,6 +406,7 @@ impl ManagedAcpProcess {
 
         Ok((
             Self {
+                live: Mutex::new(Some(live)),
                 stdinTx: Mutex::new(Some(stdinTx)),
                 stderrTail,
                 child: Mutex::new(Some(owned)),
@@ -300,6 +457,7 @@ impl ManagedAcpProcess {
             }
             child.terminate();
         }
+        self.live.lock().take();
         let handles: Vec<JoinHandle<()>> = std::mem::take(&mut *self.threads.lock());
         for handle in handles {
             let _ = handle.join();

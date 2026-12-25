@@ -570,9 +570,14 @@ function refreshAiModelsOnResume() {
   void refreshAiModels().catch(() => {});
 }
 if (typeof window !== "undefined" && !isWeb) {
-  window.addEventListener("focus", refreshAiModelsOnResume);
+  window.addEventListener("focus", () => {
+    refreshAiModelsOnResume();
+    refreshKernelChoices();
+  });
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") refreshAiModelsOnResume();
+    if (document.visibilityState !== "visible") return;
+    refreshAiModelsOnResume();
+    refreshKernelChoices();
   });
   window.addEventListener("coda:cloud-site-changed", () => {
     clearGatewayModelsFromCache();
@@ -687,10 +692,11 @@ export function saveSettings(update?: (current: Record<string, unknown>) => Reco
       return true;
     }
     const requestedNodeMenu = JSON.stringify(((patch?.general ?? settings.value.general) as { nodeMenu?: unknown } | undefined)?.nodeMenu);
+    // 内核选择按会话单独写入（kernelPicker、已批准的手机），整份保存不带它，宿主保留磁盘上的选择。
+    const body: Record<string, unknown> = { ...settings.value, ...patch };
+    delete body.botLocalKernels;
     const { data } = await axios.put<{ code: number; data: { nodeMenu?: StoredNodeMenuItem[] | null } | null }>(
-      clientApi.settingsSave.path, { settings: { ...settings.value, ...patch } }, {
-        headers: { "x-coda-workspace": "1", ...(patch?.botLocalKernels ? { "x-coda-desktop": "1" } : {}) },
-      },
+      clientApi.settingsSave.path, { settings: body }, { headers: { "x-coda-workspace": "1" } },
     );
     if (data.code !== 200) throw new Error("保存设置失败");
     if (patch) {
@@ -715,6 +721,21 @@ export function saveSettings(update?: (current: Record<string, unknown>) => Reco
   });
   saveQueue = saving.then(() => {}, () => {});
   return saving;
+}
+
+// 已批准的手机可按会话写回内核。回到前台时只刷新这张表，不打断正在编辑的其他设置。
+let kernelsCheckedAt = 0;
+function refreshKernelChoices() {
+  if (!settingsReady || isGuest() || Date.now() - kernelsCheckedAt < 5000) return;
+  kernelsCheckedAt = Date.now();
+  const refreshing = saveQueue.then(async () => {
+    const { data } = await axios.get(clientApi.settingsGet.path, { headers: { "Cache-Control": "no-cache", "x-coda-workspace": "1" } });
+    if (data?.code !== 200 || !data.data || typeof data.data !== "object") return;
+    const next = data.data.botLocalKernels ?? {};
+    if (typeof next !== "object" || Array.isArray(next)) return;
+    if (JSON.stringify(next) !== JSON.stringify(settings.value.botLocalKernels ?? {})) patchLocalSettings({ botLocalKernels: next });
+  });
+  saveQueue = refreshing.then(() => {}, () => {});
 }
 
 // 别的窗口保存了设置：排在本页保存队列之后重新读取，整份替换且不触发自动保存。

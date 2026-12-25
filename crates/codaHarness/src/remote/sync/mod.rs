@@ -1,5 +1,5 @@
-//! 工作树镜像同步引擎（设计 §3.1～§3.3、§6）：绑定存储与状态库、规则集、本机与远端检测（只登记改动，不自动落盘）、
-//! 手动同步的打包传输与落盘、熔断与待审、回收目录与历史回流。对外只经 [`RemoteHub`](super::RemoteHub) 的同步方法暴露。
+//! 工作树镜像同步（设计 §3.1～§3.3、§6）：绑定存储与状态库、两端 Git 状态检测与只传提交的手动同步（`gitSync`）、
+//! 只供联调使用的逐文件直接同步（`handoff::direct` 与 `cycle`）、待审与回收目录。对外只经 [`RemoteHub`](super::RemoteHub) 的同步方法暴露。
 
 pub(crate) mod base;
 pub(crate) mod classify;
@@ -8,14 +8,14 @@ pub(crate) mod cycle;
 pub(crate) mod db;
 pub(crate) mod gitAlign;
 pub(crate) mod gitLocal;
+pub(crate) mod gitSides;
+pub(crate) mod gitSync;
 pub(crate) mod gitTrust;
 pub(crate) mod handoff;
-pub(crate) mod heads;
 pub(crate) mod history;
 pub(crate) mod landing;
 pub(crate) mod lifecycle;
 pub(crate) mod localScan;
-pub(crate) mod localWatch;
 pub(crate) mod loops;
 pub(crate) mod merge3;
 pub(crate) mod model;
@@ -23,9 +23,8 @@ pub(crate) mod names;
 pub(crate) mod pack;
 pub(crate) mod preflight;
 pub(crate) mod push;
-pub(crate) mod record;
 pub(crate) mod remoteScan;
-pub(crate) mod remoteWatch;
+pub(crate) mod remoteTools;
 pub(crate) mod resolve;
 pub(crate) mod rules;
 pub(crate) mod runtime;
@@ -36,7 +35,7 @@ pub(crate) mod worktreeProject;
 
 use super::RemoteHub;
 use parking_lot::{Mutex, RwLock};
-use remoteWatch::Tools;
+use remoteTools::Tools;
 use runtime::Runtime;
 use std::collections::HashMap;
 use std::path::Path;
@@ -48,19 +47,11 @@ pub(crate) struct SyncHub {
     pub runtimes: RwLock<HashMap<String, Arc<Runtime>>>,
     pub weak: OnceLock<Weak<RemoteHub>>,
     pub tools: Mutex<HashMap<String, (u64, Tools)>>,
-    scan: Mutex<HashMap<String, ScanInfo>>,
-}
-
-#[derive(Default, Clone)]
-struct ScanInfo {
-    isGit: bool,
-    dirs: usize,
-    ignored: Vec<String>,
 }
 
 impl SyncHub {
     pub(crate) fn new(harnessDir: &Path) -> Self {
-        Self { store: store::BindingStore::load(harnessDir), runtimes: RwLock::new(HashMap::new()), weak: OnceLock::new(), tools: Mutex::new(HashMap::new()), scan: Mutex::new(HashMap::new()) }
+        Self { store: store::BindingStore::load(harnessDir), runtimes: RwLock::new(HashMap::new()), weak: OnceLock::new(), tools: Mutex::new(HashMap::new()) }
     }
 
     pub(crate) fn runtime(&self, bindingId: &str) -> Option<Arc<Runtime>> {
@@ -71,24 +62,7 @@ impl SyncHub {
         self.runtimes.read().values().cloned().collect()
     }
 
-    pub(crate) fn noteScan(&self, bindingId: &str, isGit: bool, dirs: usize, ignored: Vec<String>) {
-        self.scan.lock().insert(bindingId.to_owned(), ScanInfo { isGit, dirs, ignored });
-    }
-
-    pub(crate) fn isGit(&self, bindingId: &str) -> bool {
-        self.scan.lock().get(bindingId).is_some_and(|s| s.isGit)
-    }
-
-    pub(crate) fn watchDirCount(&self, bindingId: &str) -> usize {
-        self.scan.lock().get(bindingId).map_or(0, |s| s.dirs)
-    }
-
-    pub(crate) fn ignoredDirs(&self, bindingId: &str) -> Vec<String> {
-        self.scan.lock().get(bindingId).map(|s| s.ignored.clone()).unwrap_or_default()
-    }
-
     pub(crate) fn forget(&self, bindingId: &str) {
-        self.scan.lock().remove(bindingId);
         self.runtimes.write().remove(bindingId);
     }
 
@@ -97,13 +71,10 @@ impl SyncHub {
         self.all().into_iter().filter(|rt| rt.binding.lock().hostId == hostId).collect()
     }
 
-    /// 立即检查一次远端改动（只更新待同步列表，见 [`RemoteHub::nudgeSync`]）。
+    /// 尽快检测一次（见 [`RemoteHub::nudgeSync`]）。
     pub(crate) fn nudge(&self, hostId: &str) {
         for rt in self.forHost(hostId) {
-            rt.nudge.notify_one();
-            rt.dirty.lock().headCheck = true;
-            rt.wake.notify_one();
+            rt.requestCheck();
         }
     }
-
 }

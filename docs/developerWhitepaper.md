@@ -48,10 +48,11 @@
 | `coda-harness-agent`（`crates/codaHarness/agent`） | — | Harness 可选远端助手：`[profile.agent]` 静态 musl 二进制，经 `packHarnessAgent.ts` 签名发布，只在主人按主机同意后经 SSH `exec` 运行 |
 | [`coda-science`](../crates/codaScience/readme.md)（`crates/codaScience`） | `coda-contracts`、`coda-core`、`coda-docs` | Coda for Science 原生科研后端（强制论文独立工作区、BibTeX 同步、`rusqlite` FTS5+向量 RRF 索引、四大公开信源、Zotero 只读桥接、分页多模态 OCR、异构圆桌与绘图留痕） |
 | [`coda-news`](../crates/codaNews/readme.md)（`crates/codaNews`） | `coda-core` | Coda News 原生本地资讯与伴读引擎（`<data>/news/news.db` SQLite 离线镜像、RSS/Atom/JSON Feed 与 OPML、`NewsOutbound` SSRF 校验、HTML 转 Clean Markdown 及三口吻/双语缓存，由 `coda-runtime` `news` feature 可选链接） |
-| [`coda-mobile`](../crates/codaMobile/readme.md)（`crates/codaMobile`） | `coda-core`（可选 `relay`） | 移动端协议校验、Android Kotlin 前台服务桥（`MobileHandle`）、iOS 登录与回环接力适配 |
+| [`coda-mobile`](../crates/codaMobile/readme.md)（`crates/codaMobile`） | — | Android 移动端协议校验与 Kotlin 前台服务桥（`MobileHandle`） |
 | [`coda-remote-desktop`](../crates/codaRemoteDesktop/readme.md)（`crates/codaRemoteDesktop`） | — | 宿主机桌面远程控制独立媒体工作进程（Windows、macOS、Linux X11 / Wayland 采集与 H.264 与可选 HEVC / AV1 编码、`str0m` WebRTC 推流及 `control` 数据通道，仅桌面 `product-bot` 档链接，Android/iOS 与独立 App 档零链接） |
+| [`coda-device-screen`](../crates/codaDeviceScreen/readme.md)（`crates/codaDeviceScreen`） | — | 设备屏幕工作进程，为 UU 远程的控制设备建虚拟屏、铺满窗口并翻译触摸手势，含 Windows 虚拟显示驱动的安装。仅桌面 `product-bot` 档链接 |
 | [`coda-runtime`](../crates/codaRuntime/readme.md)（`crates/codaRuntime`） | `contracts`、`core`、`docs`、`host`、`kernel`、`plugin-host` 及可选产品 crate | 桌面、Android 与 iOS 全部业务实现：对话回合与历史、审查与授权卡、模型上下文投影与 `rusqlite` 记忆库、原生内置工具（`builtinTools`）与 CDP/FFmpeg/ASR 执行器、自定义 v2 插件编译安装（`oxc`）、内外部 MCP、媒体任务引擎及全部原生 HTTP 路由 |
-| [`coda-desktop`](../apps/desktop/shell/readme.md)（`apps/desktop/shell`） | 桌面连 `coda-runtime`/`coda-core`/`coda-docs`/`coda-contracts`；移动连 `coda-mobile` | Tauri 2 外壳与**桌面组合根**（`src/native.rs`）：装配全部权威实例、注入静态页与原生路由启动回环网关，管理窗口、菜单、剪贴板、更新交接与幂等停机排空 |
+| [`coda-desktop`](../apps/desktop/shell/readme.md)（`apps/desktop/shell`） | 桌面连 `coda-runtime`/`coda-core`/`coda-docs`/`coda-contracts`；Android 另连 `coda-mobile` | Tauri 2 外壳与**桌面组合根**（`src/native.rs`）：装配全部权威实例、注入静态页与原生路由启动回环网关，管理窗口、菜单、剪贴板、更新交接与幂等停机排空 |
 | [`coda-ios`](../apps/ios/readme.md)（`apps/ios`） | `coda-runtime` 的 `bot` 组合与 `coda-core` | Swift / UIKit 的本机 Rust 静态库，数据目录、任务和签名接力由 Rust 控制 |
 
 ### 2.3 凭据隔离与钥匙串硬错误准则

@@ -30,6 +30,8 @@ final class BotContinuity {
         }
     }
     var changed: ((Set<String>, Bool) -> Void)?
+    /// 电脑的列表变化通知在线时，定时同步只作兜底。
+    var notified = false
 
     deinit { task?.cancel(); pending?.cancel(); merging?.cancel() }
 
@@ -42,7 +44,7 @@ final class BotContinuity {
         bindingState = bound ? .bound : .checking
         guard let next else {
             let paused = status.flag("manualDisconnect") || status.text("mode") == "remote"
-            update(primary == nil ? "未绑定主工作机" : paused ? "主工作机同步已暂停" : "等待连接主工作机 · 可在本机继续", ready: false)
+            update(primary == nil ? "未绑定主工作机" : paused ? "同步已暂停" : "等待主工作机连接", ready: false)
             return
         }
         run(next, bind: false, presenter: nil)
@@ -68,9 +70,9 @@ final class BotContinuity {
     func request(_ connection: API, from presenter: UIViewController, host: String) {
         guard !binding else { return }
         let replaced = primaryDevice != nil && connection.device != primaryDevice
-        let warning = replaced ? "将停止与原工作机自动同步，原电脑的设备授权需单独撤回。\n\n" : ""
+        let warning = replaced ? "原工作机将停止同步。" : ""
         presenter.confirm("绑定「\(host)」为主工作机？",
-            warning + "登录后会自动合并两端的单聊、群聊和附件。删除也会同步，冲突保留副本。电脑会在本机核对校验码，并决定是否允许这台设备使用电脑内核。",
+            warning + "请在电脑上核对校验码。绑定后两端会自动合并本地对话和附件，包括切换账号前的历史。",
             button: "开始绑定") { [weak self, weak presenter] in
             guard let self, let presenter, connection == api else { return }
             stop()
@@ -93,10 +95,19 @@ final class BotContinuity {
         }
     }
 
+    /// 账号切换时清理本机 Coda 历史。仅清理手机，不向原主工作机发删除请求。
+    func clearLocalHistory() async throws {
+        stop()
+        _ = try await API().json(.botClearLocalHistory, [:])
+        primaryDevice = nil
+        bindingState = .checking
+        update("未绑定主工作机", ready: false)
+    }
+
     func forget(from page: UIViewController, beforeForget: @escaping () -> Void) {
         guard let primaryDevice, !binding else { return }
         let client = API(device: primaryDevice)
-        page.confirm("解除主工作机绑定？", "停止自动同步，保留已有对话。此操作只清除当前设备的绑定。可在电脑的设备互联设置中撤销此设备授权。", button: "解除绑定", destructive: true) { [weak self, weak page] in
+        page.confirm("解除主工作机绑定？", "停止同步，已有对话保留。", button: "解除绑定", destructive: true) { [weak self, weak page] in
             guard let self, let page, self.primaryDevice == primaryDevice, !binding else { return }
             beforeForget()
             stop()
@@ -115,7 +126,7 @@ final class BotContinuity {
                 } catch {
                     guard let self, version == token else { return }
                     binding = false
-                    update("无法解除绑定，请检查账号后重试", ready: false)
+                    update("解除失败，请重试", ready: false)
                     throw error
                 }
             }
@@ -157,51 +168,6 @@ final class BotContinuity {
         return try await job.value
     }
 
-    enum HandoffUnavailable: LocalizedError {
-        case offline
-        var errorDescription: String? { "主工作机离线，可继续本机对话，恢复连接后再同步" }
-    }
-
-    private func isOffline(_ connection: API) async -> Bool {
-        guard let id = connection.device, bound,
-              let status = try? await API().json(.connectionDevices), status.flag("signedIn"),
-              let host = status.rows("devices").first(where: { $0.text("deviceId") == id }),
-              host.flag("enabled"), host["online"] as? Bool == false,
-              api == connection, bound, !Task.isCancelled else { return false }
-        return true
-    }
-
-    func prepareHandoff(_ key: String) async throws {
-        guard let api, bound else { throw ServiceError("请先绑定主工作机") }
-        func checkConflict(_ result: ClientBotSync) throws {
-            if result.conflicts > 0 && result.changedKeys.contains(key) {
-                throw ServiceError("已保留冲突副本，请先在会话列表中确认要接续哪一份", status: 409)
-            }
-        }
-        let result: ClientBotSync
-        do {
-            // 在途的索引可能早于刚刚完成的发送。等它退出后至少再读一次新索引。
-            if let ongoing = merging {
-                let prior = transfer
-                let previous = try await ongoing.value
-                try api.validate()
-                try checkConflict(previous)
-                if transfer == prior { merging = nil }
-            }
-            guard ready, self.api == api else { throw ServiceError("主工作机连接尚未就绪") }
-            result = try await synchronize(api)
-        } catch let error as ServiceError {
-            if [0, 502, 503, 504].contains(error.status), await isOffline(api) { throw HandoffUnavailable.offline }
-            throw error
-        }
-        try api.validate()
-        guard self.api == api && ready else { throw CancellationError() }
-        guard !result.pendingKeys.contains(key) else {
-            throw ServiceError("此对话尚未同步，请等待两端的回复或附件处理完成")
-        }
-        try checkConflict(result)
-    }
-
     private func run(_ connection: API, bind: Bool, presenter: UIViewController?) {
         let token = UUID()
         version = token
@@ -228,16 +194,16 @@ final class BotContinuity {
                         if !ready { update("正在同步对话", ready: true) }
                         let result = try await synchronize(connection)
                         guard token == version else { return }
-                        interval = result.pending > 0 || result.conflicts > 0 ? 12 : 45
+                        interval = result.pending > 0 || result.conflicts > 0 ? 12 : notified ? 300 : 45
                     case "pending":
                         bindingState = .checking
                         guard explicit, let presenter, Date().timeIntervalSince(started) < 175 else {
-                            throw ServiceError("请重新绑定主工作机并在电脑批准")
+                            throw ServiceError("请重新绑定主工作机")
                         }
                         let code = pair.text("code")
                         update("等待电脑批准 · \(code)", ready: false)
                         if approval == nil {
-                            let alert = UIAlertController(title: "校验码  \(code)", message: "在电脑的「设置 → 设备互联 → Bot 主工作机」核对并批准。", preferredStyle: .alert)
+                            let alert = UIAlertController(title: "校验码  \(code)", message: "在电脑「设置 → 设备互联」核对并批准", preferredStyle: .alert)
                             alert.addAction(dialogAction(title: "取消", style: .cancel) { [weak self] _ in
                                 self?.stop()
                                 self?.update("绑定已取消", ready: false)
@@ -249,7 +215,7 @@ final class BotContinuity {
                     case "unbound":
                         bindingState = .unbound
                         if primaryDevice == connection.device { primaryDevice = nil }
-                        update(primaryDevice == nil ? "未绑定主工作机" : "已连接其他电脑 · 自动同步暂停", ready: false)
+                        update(primaryDevice == nil ? "未绑定主工作机" : "已连接其他电脑 · 同步暂停", ready: false)
                         task = nil
                         return
                     default:
@@ -259,11 +225,19 @@ final class BotContinuity {
                 } catch is CancellationError { return }
                 catch {
                     guard token == version, !Task.isCancelled else { return }
-                    approval?.dismiss(animated: true)
+                    let alert = approval
                     approval = nil
                     binding = false
                     update(error.localizedDescription, ready: false)
-                    if explicit { presenter?.showError(error); explicit = false }
+                    if explicit {
+                        explicit = false
+                        let report = { [weak self, weak presenter] in
+                            guard self?.version == token else { return }
+                            presenter?.showError(error)
+                        }
+                        if let alert { alert.dismiss(animated: true, completion: report) }
+                        else { report() }
+                    } else { alert?.dismiss(animated: true) }
                     if let failure = error as? ServiceError, [401, 403, 404].contains(failure.status) {
                         bindingState = .checking
                         task = nil

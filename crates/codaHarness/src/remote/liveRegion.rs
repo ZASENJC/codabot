@@ -1479,6 +1479,7 @@ pub(crate) async fn run(hub: &Arc<RemoteHub>, terminalId: &str) {
             }
         } else {
             if unwantedSince.get_or_insert_with(Instant::now).elapsed() >= super::transcriptTail::unwantedGrace {
+                hub.convTails.forgetLive(terminalId);
                 return;
             }
             // 宽限期无人订阅时跳过屏幕解析与推送，避免空耗 CPU
@@ -1500,6 +1501,7 @@ pub(crate) async fn run(hub: &Arc<RemoteHub>, terminalId: &str) {
         }
         sent = true;
         last = live.clone();
+        hub.convTails.rememberLive(terminalId, live.clone());
         let event = Event::TermLive { terminalId: terminalId.to_owned(), seq: seq.fetch_add(1, Ordering::Relaxed) + 1, live: live.map(Box::new) };
         hub.streams.sendConversation(terminalId, &event);
     }

@@ -136,7 +136,8 @@ export interface HarnessRemoteConnectRequest {
   attemptId?: string;
   answers?: string[];
   /**
-   * 已连接时先以 3 秒 keepalive 核实连接仍然可用；失效则立即断开并按正常流程重连。
+   * 已连接时先以 3 秒 keepalive 核实连接仍然可用，失效则转入自动重连并立即重试；正在自动重连时只立即触发下一次重试。
+   * 两种情况都等这次重试有结果再应答，仍连不上返回错误、自动重连照常继续；其他状态按普通连接处理。
    * 前端在窗口重新可见、系统网络恢复时发送，使休眠或切换网络后秒级恢复。
    */
   verify?: boolean;
@@ -585,6 +586,17 @@ export interface HarnessRemoteFileStage {
   bytes: number;
 }
 
+/** `files/cancel`：取消排队中或进行中的传输；已传完的文件保留，半成品清理，原请求以 `TRANSFER_CANCELLED` 结束。 */
+export interface HarnessRemoteFileCancelRequest {
+  /** 文件栏操作的 `opId`，或终端上传 `upload.progress` 的 `uploadId`（取消整次上传）。 */
+  opId: string;
+}
+
+export interface HarnessRemoteFileCancelResult {
+  /** 为假表示没有这项传输（已经结束）。 */
+  cancelled: boolean;
+}
+
 export interface HarnessRemoteFileMkdirRequest {
   path: string;
 }
@@ -652,13 +664,16 @@ export interface HarnessRemoteGitDiff {
   truncated: boolean;
 }
 
+/** 传输状态；`queued` 为同一主机前面还有传输，排队中。 */
+export type HarnessRemoteTransferStatus = "queued" | "running" | "done" | "failed" | "cancelled";
+
 export interface HarnessRemoteFileProgress {
   hostId: string;
   opId: string;
   name: string;
   done: number;
   total: number;
-  status: "running" | "done" | "failed";
+  status: HarnessRemoteTransferStatus;
   error?: string;
 }
 
@@ -681,7 +696,7 @@ export interface HarnessSyncFilter {
   exclude?: string[];
 }
 
-/** 熔断阈值；`enabled: false` 关闭熔断（分支切换暂停不受影响）。 */
+/** 联调直接同步的熔断阈值；`enabled: false` 关闭熔断。 */
 export interface HarnessSyncLimits {
   enabled: boolean;
   addFiles: number;
@@ -725,12 +740,6 @@ export interface HarnessSyncWorktreeOrigin {
   localGit: boolean;
 }
 
-/**
- * 首次初始化方向：以远端为准 / 以本机为准 / 双向合并（不同的进入冲突列表）/ 按 git 对齐（远端是 git 工作树时的默认：
- * 按两端 git 判断哪一端较新，本机旧版本更新为远端版本，只有本机改动的留在「待推回」，两端都改了的才进入冲突；首次对齐不改动远端）。
- */
-export type HarnessSyncInitial = "remote" | "local" | "merge" | "git";
-
 export interface HarnessSyncBindingInput {
   hostId: string;
   remotePath: string;
@@ -738,8 +747,6 @@ export interface HarnessSyncBindingInput {
   landing: HarnessSyncLanding;
   filter: HarnessSyncFilter;
   limits?: HarnessSyncLimits;
-  /** 预检 `needsChoice` 时必填。 */
-  initial?: HarnessSyncInitial;
   buildPresets?: HarnessSyncBuildPreset[];
 }
 
@@ -749,15 +756,12 @@ export interface HarnessSyncBindingPatch {
   buildPresets?: HarnessSyncBuildPreset[];
 }
 
-/**
- * 同步不会自动进行：`idle` 表示正在检测两端改动（远端改动列在 `incoming`，本机改动列入待推回），
- * `syncing` 只在主人点同步、推回或工具交接时出现。
- */
+/** 平时只传提交、只由主人或工具发起：`idle` 表示正在检测两端差几个提交；`syncing` 只在同步或联调执行命令前出现。 */
 export type HarnessSyncState = "initializing" | "syncing" | "idle" | "paused" | "offline" | "error";
-/** `user`：主人手动停止（重启 Coda、重新连接主机后保持停止）；`burst` / `head`：一次同步改动过多或分支切换，等主人确认。 */
-export type HarnessSyncPauseKind = "burst" | "head" | "user" | "lock" | "attention";
+/** `user`：主人手动停止（重启 Coda、重新连接主机后保持停止）；`burst` / `attention`：联调的直接同步改动过多或文件名冲突，等主人确认。 */
+export type HarnessSyncPauseKind = "burst" | "user" | "lock" | "attention";
 
-/** 一次同步要拉取的新增 / 变更或删除超出阈值，先停下等主人确认。 */
+/** 联调的一次直接同步要拉取的新增 / 变更或删除超出阈值，先停下等主人确认。 */
 export interface HarnessSyncBurst {
   kind: "add" | "delete";
   files: number;
@@ -775,20 +779,28 @@ export interface HarnessSyncPause {
   kind: HarnessSyncPauseKind;
   message: string;
   burst?: HarnessSyncBurst;
-  head?: { side: HarnessSyncSide; from?: HarnessGitHead; to?: HarnessGitHead };
 }
 
-/** 检测到、还没同步到本机的远端改动（同步只由主人或工具手动发起）。 */
-export interface HarnessSyncIncoming {
-  added: number;
-  modified: number;
-  deleted: number;
-  /** 本机也改过：同步时先三方合并，合并不了进冲突。 */
-  both: number;
-  /** 新增与变更文件的远端大小合计。 */
-  bytes: number;
-  /** 样本路径（最多 20 条；远端文件名，不可信）。 */
-  samples: string[];
+/**
+ * 两端按 Git 比较的关系：`behind` 只有远端有新提交；`ahead` 只有本机有；`diverged` 两端都有；`rewritten` 远端改写过历史，
+ * 本机停在改写前；`otherBranch` 不在同一分支；`unknown` 尚未查到或有一端不是 Git 仓库。
+ */
+export type HarnessSyncGitRelation = "unknown" | "same" | "behind" | "ahead" | "diverged" | "rewritten" | "otherBranch";
+
+/** 两端的 Git 差异；平时的同步只传提交，未提交的改动只计数。 */
+export interface HarnessSyncGit {
+  relation: HarnessSyncGitRelation;
+  /** 本机多出的提交数。 */
+  ahead: number;
+  /** 远端多出的提交数。 */
+  behind: number;
+  /** 未提交的改动数（含未跟踪文件）。 */
+  localChanges: number;
+  remoteChanges: number;
+  /** 本机做到一半的合并、变基等。 */
+  localOperation?: string;
+  /** 不能按 Git 同步的原因；此时仍可开启联调直接同步文件。 */
+  problem?: string;
 }
 
 /** 一次自动合并记录（两端改动不重叠，已三方合并）。 */
@@ -812,17 +824,14 @@ export interface HarnessSyncStatus {
   hostAlias: string;
   state: HarnessSyncState;
   pause?: HarnessSyncPause;
-  /** `incoming`：还没同步到本机的远端改动数；`pendingPush` 含两端都改了的文件（同步时先合并，合并结果随推回发往远端）。 */
-  counts: { tracked: number; pendingPush: number; pendingReview: number; conflicts: number; incoming: number };
+  /** `conflicts`：联调直接同步留下的未决冲突。 */
+  counts: { pendingReview: number; conflicts: number };
   transfer?: { direction: HarnessSyncDirection; files: number; bytes: number; doneBytes: number; rateBps: number; etaMs?: number };
   lastSyncAt?: number;
   localHead?: HarnessGitHead;
   remoteHead?: HarnessGitHead;
-  /** 远端有而本机没有的提交数（可经 `historyPull` 回流）。 */
-  newRemoteCommits: number;
+  git: HarnessSyncGit;
   error?: string;
-  /** 检测到、还没同步到本机的远端改动。 */
-  incoming: HarnessSyncIncoming;
   /** 两端同时改动且不重叠时的自动合并记录。 */
   merges: HarnessSyncMerges;
   /** 远端仓库的工作树（随 `HEAD` 检查刷新；非 git 目录时为空）。 */
@@ -859,7 +868,7 @@ export interface HarnessSyncWorktreeDismissRequest {
   paths: string[];
 }
 
-/** 切换后本机 git 的跟随结果：只移动 `HEAD`、分支引用与暂存区，从不改动工作区文件。 */
+/** 工作树工程在本机的检出方式。 */
 export interface HarnessSyncGitFollow {
   /** `branch`：本机 `HEAD` 指向同名分支；`detached`：本机同名分支与远端不一致（或远端本身分离），`HEAD` 分离在远端提交上；`skipped`：没有跟随。 */
   outcome: "branch" | "detached" | "skipped";
@@ -869,13 +878,10 @@ export interface HarnessSyncGitFollow {
 
 export interface HarnessSyncWorktreeSwitchResult {
   status: HarnessSyncStatus;
-  /** 从新工作树落到本机（新增或覆盖）的文件数。 */
-  pulled: number;
-  /** 新工作树里没有、已从本机移入回收目录的文件数。 */
-  deleted: number;
-  /** 内容与本机一致、按远端摘要核对后无需传输的文件数。 */
-  unchanged: number;
-  git: HarnessSyncGitFollow;
+  /** git 更新的本机文件数。 */
+  files: number;
+  branch?: string;
+  message: string;
 }
 
 /** 在新工作树中开发（`branch`）或把已有的远端工作树开成工程（`path`），二选一。 */
@@ -915,7 +921,7 @@ export interface HarnessSyncArchiveResult {
   branch?: string;
   /** 并入主工程会话列表的会话数。 */
   sessions: number;
-  /** 没同步到远端、移入归档目录保留的本机文件数（构建缓存目录除外）。 */
+  /** 没有提交（如被忽略的配置）、移入归档目录保留的本机文件数（构建缓存目录除外）。 */
   keptFiles: number;
   /** 主工程 `.agent/archive/worktrees/` 下的归档目录；没有需要保留的内容时缺省。 */
   archiveDirectory?: string;
@@ -938,38 +944,19 @@ export interface HarnessSyncSidePreflight {
   isGit: boolean;
   head?: HarnessGitHead;
   dirtyFiles: number;
-  files: number;
-  bytes: number;
   os?: string;
   arch?: string;
 }
 
-export type HarnessSyncRelation = "bothEmpty" | "localEmpty" | "remoteEmpty" | "identical" | "sameCommit" | "differentCommit" | "diverged";
-
-/** 某端未提交改动与差异文件的交集（样本最多 8 条）。 */
-export interface HarnessSyncDirtyOverlap {
-  count: number;
-  samples: string[];
-}
+/** `clone` 本机空目录，建仓库并检出远端提交；`adopt` 本机已是同一仓库，不动文件；`files` 有一端没有 Git，只能在联调时直接同步文件；`blocked` 不能开启。 */
+export type HarnessSyncPlan = "clone" | "adopt" | "files" | "blocked";
 
 export interface HarnessSyncPreflight {
   local: HarnessSyncSidePreflight;
   remote: HarnessSyncSidePreflight;
-  relation: HarnessSyncRelation;
-  differences?: {
-    onlyLocal: number;
-    onlyRemote: number;
-    differing: number;
-    samples: string[];
-    /** 内容不同的文件里属于本机未提交改动的：选「以远端为准」会覆盖它们（旧版本进回收目录）。 */
-    localDirty: HarnessSyncDirtyOverlap;
-    /** 内容不同的文件里属于远端未提交改动的：选「以本地为准」会覆盖它们（旧版本进远端回收目录）。 */
-    remoteDirty: HarnessSyncDirtyOverlap;
-  };
-  /** 两端非空且有差异、又不能按 git 对齐：必须三选一。 */
-  needsChoice: boolean;
-  /** 远端是 git 工作树（本机不是 git 仓库，或与远端同源）：开启时按 git 对齐，这里是预计结果。 */
-  gitAlign?: HarnessSyncGitAlign;
+  plan: HarnessSyncPlan;
+  /** `blocked` 的原因。 */
+  problem?: string;
   /** 目录已被另一个 Coda App 的同步绑定占用（App 名）。 */
   lockedBy?: string;
   existingBindingId?: string;
@@ -978,39 +965,22 @@ export interface HarnessSyncPreflight {
   suggestedLocalDirectory?: string;
 }
 
-/** 按 git 对齐的预计结果（开启时按当时的两端重新判定）。 */
-export interface HarnessSyncGitAlign {
-  /** 本机是 git 仓库时的 HEAD。 */
-  localHead?: HarnessGitHead;
-  remoteHead?: HarnessGitHead;
-  /** 对齐后本机 git 跟到远端提交（本机 HEAD 是远端 HEAD 的祖先且不同）。 */
-  follow: boolean;
-  /** 本机 git 有远端没有的提交（或两端分叉）：本机 git 不跟随，这些提交改过的文件可能列为冲突。 */
-  localAhead: boolean;
-  same: number;
-  /** 从远端更新：本机缺少或是远端历史里的旧版本。 */
-  pull: number;
-  /** 远端已删除、本机仍是旧版本：删除本机文件（先进回收目录）。 */
-  delete: number;
-  /** 只有本机改了（或只在本机）：保留本机版本，列入「待推回」。 */
-  keep: number;
-  /** 两端都改了：先尝试三方自动合并，合并不了进入冲突列表。 */
-  conflict: number;
-  /** 以上结果中按旧绑定留存的同步记录判断的文件数。 */
-  byRecord: number;
-  /** 用到的同步记录留存时间（旧绑定删除时，毫秒）。 */
-  recordAt?: number;
-  /** 各类样本路径（每类最多 6 条）。 */
-  samples: { pull: string[]; delete: string[]; keep: string[]; conflict: string[] };
-}
-
 export type HarnessSyncChangeKind = "added" | "modified" | "deleted";
 
 export interface HarnessSyncChange {
   relPath: string;
   kind: HarnessSyncChangeKind;
-  size?: number;
-  at: number;
+}
+
+/** `GET …/outgoing`：本机当前分支上远端没有的提交，以及它们改动的文件。 */
+export interface HarnessSyncOutgoing {
+  head: HarnessGitHead;
+  count: number;
+  /** 最多 50 个。 */
+  commits: HarnessSyncCommitRef[];
+  /** 最多 500 个。 */
+  files: HarnessSyncChange[];
+  fileCount: number;
 }
 
 export interface HarnessSyncReviewItem {
@@ -1026,16 +996,18 @@ export interface HarnessSyncReviewItem {
 }
 
 export interface HarnessSyncPending {
-  pushes: HarnessSyncChange[];
   reviews: HarnessSyncReviewItem[];
-  truncated: boolean;
   /** 远端当前 HEAD（待审项按「已提交 / 未提交」分组时给出）。 */
   remoteHead?: HarnessGitHead;
 }
 
-/** 手动同步：`to: "local"` 把远端改动同步到本机并核对一致；`to: "remote"`（默认）同样先同步远端改动、检查冲突，再推回本机待推回的改动。 */
+/** 主人确认后才允许的检出方式：切换到远端所在的分支 / 改用远端改写后的历史。 */
+export type HarnessSyncAllow = "switchBranch" | "useRemoteHistory";
+
+/** 手动同步，只传提交：`to: "local"` 取入远端提交并更新本机工作区；`to: "remote"`（默认）把本机提交推到远端。 */
 export interface HarnessSyncHandoffRequest {
   to?: HarnessSyncSide;
+  allow?: HarnessSyncAllow;
   timeoutMs?: number;
 }
 
@@ -1050,14 +1022,18 @@ export interface HarnessSyncConflict {
 }
 
 export interface HarnessSyncHandoffResult {
-  pushed: number;
-  pulled: number;
-  verified: boolean;
-  conflicts: HarnessSyncConflict[];
+  /** 接收一端的工作区已更新（或本来就包含这些提交）；为假时提交只传到了引用上，见 `message`。 */
+  landed: boolean;
+  commits: number;
+  /** 本机更新的文件数。 */
+  files: number;
+  message: string;
+  /** 确认后带上它重来即可继续。 */
+  needs?: HarnessSyncAllow;
   durationMs: number;
 }
 
-export type HarnessSyncPauseAction = "continue" | "exclude" | "undo" | "preferRemote" | "preferLocal" | "stayPaused";
+export type HarnessSyncPauseAction = "continue" | "exclude" | "undo" | "stayPaused";
 
 export interface HarnessSyncResolvePauseRequest {
   action: HarnessSyncPauseAction;
@@ -1113,7 +1089,7 @@ export interface HarnessSyncConflictOrigin {
 
 export interface HarnessSyncDiffRequest {
   relPath: string;
-  source: "review" | "conflict" | "push";
+  source: "review" | "conflict";
 }
 
 /** 文本对比两侧（各截至 256 KiB）；二进制只给标记。 */
@@ -1145,18 +1121,6 @@ export interface HarnessSyncRestoreResult {
   restored: number;
 }
 
-export interface HarnessSyncHistoryRequest {
-  direction: HarnessSyncDirection;
-}
-
-export interface HarnessSyncHistoryResult {
-  commits: number;
-  branch?: string;
-  /** 拉取后本机 git 已跟到远端提交（本机落后时）；本机有远端没有的提交时为 false，只取入不跟随。 */
-  followed: boolean;
-  message: string;
-}
-
 export type HarnessRemoteEvent =
   | { type: "hello"; streamId: string }
   | { type: "term.snapshot"; terminalId: string; seq: number; cols: number; rows: number; data: string }
@@ -1170,7 +1134,7 @@ export type HarnessRemoteEvent =
   /** 实时层：屏幕上会话记录里还没有的进行中内容；`live` 为空表示没有。 */
   | { type: "term.live"; terminalId: string; seq: number; live: HarnessConvLive | null }
   | { type: "term.portHint"; terminalId: string; hostId: string; port: number; text: string }
-  | { type: "upload.progress"; terminalId: string; uploadId: string; name: string; sent: number; total: number; status: "running" | "done" | "failed"; error?: string }
+  | { type: "upload.progress"; terminalId: string; uploadId: string; name: string; sent: number; total: number; status: HarnessRemoteTransferStatus; error?: string }
   | { type: "forward.state"; forward: HarnessRemoteForward }
   | { type: "forward.removed"; forwardId: string; hostId: string }
   | { type: "host.state"; state: HarnessRemoteHostState }
@@ -1201,7 +1165,9 @@ export type HarnessLinkSettings = {
   sessionDirectory?: string;
   sessionFile?: string;
   sessionTitle?: string;
-  /** 联调期间主会话可持续接管本绑定所在主机上 Coda 打开的终端（`L-D10`）。 */
+  /** 开启联调的终端（`L-D14`，至少一个）：tmux 终端为 `tmux:<sessionName>`，普通终端为 `terminalId`；其他终端的请求一律拒绝。 */
+  terminals: string[];
+  /** 联调期间主会话可持续接管开启联调的终端（`L-D10`）。 */
   takeover: boolean;
   /** 内置排除清单之外追加的读取排除（`.gitignore` 语法，不能以 `!` 放开内置项）。 */
   excludes: string[];
@@ -1217,8 +1183,8 @@ export type HarnessLinkConfig = {
   reviewModelId: string | null;
 };
 
-/** `POST /api/harness/remote/sync/bindings/:bindingId/link`。 */
-export type HarnessLinkEnable = { settings: HarnessLinkSettings; riskAccepted: boolean };
+/** `POST /api/harness/remote/sync/bindings/:bindingId/link`；两端没有按 Git 对齐时返回 `409 LINK_NOT_ALIGNED`，`message` 逐行说明差异，主人确认后带 `allowUnaligned` 重来。 */
+export type HarnessLinkEnable = { settings: HarnessLinkSettings; riskAccepted: boolean; allowUnaligned?: boolean };
 
 export type HarnessLinkRunState = "approval" | "queued" | "running";
 
@@ -1366,6 +1332,7 @@ export type HarnessRemoteErrorCode =
   | "CC_SESSION_ALIVE"
   | "UPLOAD_TOO_LARGE"
   | "UPLOAD_FAILED"
+  | "TRANSFER_CANCELLED"
   | "FORWARD_FAILED"
   | "FORWARD_NOT_FOUND"
   | "CONTROL_RECLAIMED"
@@ -1392,13 +1359,19 @@ export type HarnessRemoteErrorCode =
   | "BINDING_LOCK_UNAVAILABLE"
   | "LOCAL_MISSING"
   | "DIRECTORY_NOT_EMPTY"
-  | "INITIAL_REQUIRED"
   | "SYNC_PAUSED"
   | "SYNC_BUSY"
-  | "SYNC_CONFLICT"
+  | "SYNC_BLOCKED"
+  | "SYNC_LOCAL_CHANGED"
+  | "SYNC_OTHER_BRANCH"
+  | "SYNC_DETACHED"
+  | "SYNC_CHECKOUT_FAILED"
+  | "SYNC_PENDING_CHANGED"
+  | "NOT_PAUSED"
+  | "LINK_ACTIVE"
+  | "LINK_NOT_ALIGNED"
   | "CONFLICT_NOT_FOUND"
   | "TRASH_NOT_FOUND"
-  | "HISTORY_UNAVAILABLE"
   | "NOT_A_REPOSITORY"
   | "WORKTREE_NOT_FOUND"
   | "WORKTREE_MISSING"
@@ -1546,7 +1519,7 @@ export interface HarnessConvCompose {
   message?: string;
   /** 本机附件路径（拖入的文件），由后端上传。 */
   files?: string[];
-  /** 已上传到远端的附件路径（粘贴的图片先经 `POST /terminals/:terminalId/files` 上传）。 */
+  /** 已上传到远端的附件路径（先经 `POST /terminals/:terminalId/files` 上传）：图片粘贴路径，其他文件以「附件：路径」逐行写在正文前。 */
   uploaded?: string[];
   command?: string;
   key?: string;

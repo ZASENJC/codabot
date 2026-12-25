@@ -76,8 +76,7 @@
   transform: translateX(-10px);
 }
 
-.newsDrawerLeft-enter-active,
-.newsDrawerRight-enter-active {
+.newsDrawerLeft-enter-active {
   transition:
     opacity var(--uiDurationSlow) var(--uiEaseOutExpo),
     visibility var(--uiDurationSpringGentle) linear;
@@ -87,8 +86,7 @@
   }
 }
 
-.newsDrawerLeft-leave-active,
-.newsDrawerRight-leave-active {
+.newsDrawerLeft-leave-active {
   transition: opacity var(--uiDurationBase) var(--uiEaseExit);
 
   .drawerSheet {
@@ -102,15 +100,6 @@
 
   .drawerSheet {
     transform: translateX(-100%);
-  }
-}
-
-.newsDrawerRight-enter-from,
-.newsDrawerRight-leave-to {
-  opacity: 0;
-
-  .drawerSheet {
-    transform: translateX(100%);
   }
 }
 
@@ -158,12 +147,8 @@
   .newsSlideX-leave-active,
   .newsDrawerLeft-enter-active,
   .newsDrawerLeft-leave-active,
-  .newsDrawerRight-enter-active,
-  .newsDrawerRight-leave-active,
   .newsDrawerLeft-enter-active .drawerSheet,
   .newsDrawerLeft-leave-active .drawerSheet,
-  .newsDrawerRight-enter-active .drawerSheet,
-  .newsDrawerRight-leave-active .drawerSheet,
   .newsListItem-move,
   .newsListItem-enter-active,
   .newsListItem-leave-active,
@@ -180,8 +165,6 @@
   .newsSlideX-leave-to,
   .newsDrawerLeft-enter-from .drawerSheet,
   .newsDrawerLeft-leave-to .drawerSheet,
-  .newsDrawerRight-enter-from .drawerSheet,
-  .newsDrawerRight-leave-to .drawerSheet,
   .newsListItem-enter-from,
   .newsListItem-leave-to,
   .newsCheckPop-enter-from,

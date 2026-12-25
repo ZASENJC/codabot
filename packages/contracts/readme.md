@@ -4,7 +4,9 @@
 
 ## 公开入口
 
-[设置保存](./frontendApi.json)登记运行中切换内核的占用响应。`ClientKernelAccess` 对应[桌面分享授权](../../docs/botLocalKernelsDesign.md#查看和撤回分享授权)。`ClientLoginProgress` 供两端展示[登录进度](../../docs/botContinuity.md#登录处理)。主工作机的工作台领取和回执使用桌面入口。本机管理和受信设备入口从 C4 清单生成，变更、待同步角色和[缺失附件数量](../../docs/botContinuity.md#存量对话与附件)由 `ClientBotSync` 传递，消息删除、角色移除与保留预览共用 Bot 通道入口，`ClientBotRevision` 逐个绑定删除预览与会话文件，调用位置见[对话同步](../../docs/botContinuity.md)。
+`ClientKernelQuery`、`ClientKernelModel` 与 `ClientKernelCatalog` 对应 [Bot 原生模型](../../docs/botLocalKernelsDesign.md#原生模型与对话)的桌面本机和可信设备入口。回合事件复用同一目录。
+
+[设置保存](./frontendApi.json)与按会话保存内核（桌面 `botKernelSave`、受信设备 `botRelayKernel`）登记运行中切换内核的占用响应。受信设备的 `botRelayList` 返回带内核与修订的会话列表，[接力会话一览](../../docs/botRelaySessionsDesign.md)用它合并本机与远端会话。`ClientKernelAccess` 对应[桌面分享授权](../../docs/botLocalKernelsDesign.md#查看和撤回分享授权)。`ClientLoginProgress` 供两端展示[登录进度](../../docs/botContinuity.md#登录处理)。主工作机的工作台领取和回执使用桌面入口。本机管理和受信设备入口从 C4 清单生成，变更、待同步角色和[缺失附件数量](../../docs/botContinuity.md#存量对话与附件)由 `ClientBotSync` 传递，消息删除、角色移除与保留预览共用 Bot 通道入口，`ClientBotRevision` 逐个绑定删除预览与会话文件，调用位置见[对话同步](../../docs/botContinuity.md)。
 
 | 入口 | 源码 | 职责 |
 | --- | --- | --- |

@@ -1,9 +1,11 @@
 //! 受信原生客户端单独使用的 Harness 接力。普通 ACP、VPS 与设备管理接口仍然只给电脑本机。
 mod access;
+mod attach;
 mod bot;
 mod coda;
 mod kernels;
 mod terminal;
+mod tui;
 pub(super) use coda::checkDesktopInput;
 pub(super) use kernels::key as kernelKey;
 pub(super) use terminal::key as terminalKey;
@@ -36,7 +38,11 @@ pub(super) enum Op {
     BotTurn,
     BotAnswer,
     BotSnapshot,
+    BotKernelCatalog,
     BotSync,
+    BotList,
+    BotKernel,
+    BotEvents,
 }
 impl Op {
     pub(super) fn lookup(method: &Method, path: &str) -> Option<Self> {
@@ -46,8 +52,12 @@ impl Op {
             ("POST", "/api/bot/relay/pair") => Some(Self::BotPair),
             ("POST", "/api/bot/relay/turn") => Some(Self::BotTurn),
             ("POST", "/api/bot/relay/snapshot") => Some(Self::BotSnapshot),
+            ("POST", "/api/bot/relay/kernelcatalog") => Some(Self::BotKernelCatalog),
             ("POST", "/api/bot/relay/answer") => Some(Self::BotAnswer),
             ("POST", "/api/bot/relay/sync") => Some(Self::BotSync),
+            ("POST", "/api/bot/relay/list") => Some(Self::BotList),
+            ("POST", "/api/bot/relay/kernel") => Some(Self::BotKernel),
+            ("POST", "/api/bot/relay/events") => Some(Self::BotEvents),
             ("GET", "/api/harness/relay/manage") => Some(Self::State),
             ("POST", "/api/harness/relay/manage") => Some(Self::Manage),
             ("POST", "/api/harness/relay/pair") => Some(Self::Pair),
@@ -132,7 +142,7 @@ pub(super) async fn handle(
     body: Body,
 ) -> Result<Out, Fail> {
     guard::appRequest(caller)?;
-    let bot = matches!(op, Op::BotState | Op::BotManage | Op::BotPair | Op::BotTurn | Op::BotAnswer | Op::BotSnapshot | Op::BotSync);
+    let bot = matches!(op, Op::BotState | Op::BotManage | Op::BotPair | Op::BotTurn | Op::BotAnswer | Op::BotSnapshot | Op::BotKernelCatalog | Op::BotSync | Op::BotList | Op::BotKernel | Op::BotEvents);
     if bot && (!routes.control.nativeBot || caller.agentOperation) {
         return Err(denied());
     }
@@ -206,7 +216,11 @@ pub(super) async fn handle(
         Op::BotTurn => "botTurn",
         Op::BotAnswer => "botAnswer",
         Op::BotSnapshot => "botSnapshot",
+        Op::BotKernelCatalog => "botKernelCatalog",
         Op::BotSync => "botSync",
+        Op::BotList => "botList",
+        Op::BotKernel => "botKernel",
+        Op::BotEvents => "botEvents",
         Op::Pair => "pair",
         Op::Command => "command",
         Op::Events => "events",
@@ -215,9 +229,6 @@ pub(super) async fn handle(
     proof
         .verify(&snapshot, host, action)
         .map_err(|_| denied())?;
-    if op == Op::BotPair {
-        crate::continuity::claim(&control.data,&snapshot)?;
-    }
     if matches!(op, Op::Pair | Op::BotPair) {
         let mut proof=proof;
         let mut explicit=true;
@@ -330,6 +341,51 @@ async fn stillValid(control: &Control, client: &Client) -> bool {
         .is_some_and(|snapshot| control.harnessRelay.valid(&snapshot, client))
 }
 
+/// 工程会话一览（HD-D3）：各内核并行读取，按最近活动排序。外部内核读不到时只是暂不列出，与桌面左栏一致。
+async fn sessions(routes: &ControlRoutes, caller: &Caller, req: &Command) -> Result<Out, Fail> {
+    use std::hash::{Hash, Hasher};
+    let control = &routes.control;
+    let dir = req.directory.as_str();
+    let (coda, agy, dsh, codex, remote) = tokio::join!(
+        coda::sessions(routes, caller, dir),
+        kernels::sessions(control, AcpVendorId::Agy, dir),
+        kernels::sessions(control, AcpVendorId::Dsh, dir),
+        kernels::sessions(control, AcpVendorId::Codex, dir),
+        tui::sessions(control, dir),
+    );
+    let mut all = coda?;
+    all.extend(agy.into_iter().chain(dsh).chain(codex).chain(remote));
+    // 外部会话的归档表与桌面共用（HD-D10）；Coda 会话自带归档标记。
+    let table = super::settings::harnessArchive::read(control)?;
+    let archived = super::settings::harnessArchive::listed(&table, dir);
+    for row in &mut all {
+        let id = row["sessionId"].as_str().unwrap_or_default();
+        let key = match row["kernel"].as_str().unwrap_or_default() {
+            "coda" => continue,
+            kernel @ ("agy" | "dsh" | "codex") => format!("acp:{kernel}:{id}"),
+            "claudeCode" => format!("tui:claudeCode:{id}"),
+            "tuiCodex" => format!("tui:codex:{id}"),
+            "tuiAgy" => format!("tui:agy:{id}"),
+            _ => continue,
+        };
+        row["archived"] = json!(archived.contains(&key));
+    }
+    let stamp = |row: &Value| {
+        row["modified"]
+            .as_str()
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            .map_or(0, |t| t.timestamp_millis())
+    };
+    all.sort_by_key(|row| std::cmp::Reverse(stamp(row)));
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    serde_json::to_string(&all).unwrap_or_default().hash(&mut hasher);
+    let revision = format!("{:016x}", hasher.finish());
+    if req.input["since"].as_str() == Some(revision.as_str()) {
+        return Ok(Out::Data(json!({"revision":revision,"unchanged":true})));
+    }
+    Ok(Out::Data(json!({"sessions":all,"revision":revision})))
+}
+
 async fn dispatch(
     routes: &ControlRoutes,
     caller: &Caller,
@@ -344,6 +400,14 @@ async fn dispatch(
     if req.action == "kernels" {
         return kernels::available(control).await;
     }
+    if req.action == "hosts" && req.vendor == "tui" {
+        let dir = coda_harness::validateCodingDirectory(&req.directory).map_err(|_| bad())?;
+        let dir = dir.to_str().ok_or_else(bad)?.to_owned();
+        let known = projects(control)?
+            .iter()
+            .any(|p| p["directory"].as_str().is_some_and(|d| Path::new(d) == Path::new(&dir)));
+        return Ok(Out::Data(json!({"hosts":tui::hosts(control, known.then_some(dir.as_str())).await})));
+    }
     if req.vendor != "terminal" {
         let dir = coda_harness::validateCodingDirectory(&req.directory).map_err(|_| bad())?;
         if !projects(control)?
@@ -353,21 +417,33 @@ async fn dispatch(
             return Err(TurnError::forbidden("请先在电脑上打开这个工程").into());
         }
         req.directory = dir.to_str().ok_or_else(bad)?.to_owned();
+        if req.action == "sessions" {
+            return sessions(routes, caller, &req).await;
+        }
     }
     let authority = coda_contracts::clientRoutes::authority(&req.action).ok_or_else(bad)?;
     let write = authority == coda_contracts::clientRoutes::Authority::Holder;
+    // 远程 TUI 会话与它的原始终端共用控制资源。
+    let resource = || {
+        if req.vendor == "tui" {
+            tui::resource(control, &req)
+        } else {
+            req.resource()
+        }
+    };
     if matches!(req.action.as_str(), "release" | "heartbeat") {
-        manager.owner(client, &req.resource()?, req.epoch, req.action == "release")?;
+        manager.owner(client, &resource()?, req.epoch, req.action == "release")?;
         return Ok(Out::Data(json!({"ok":true})));
     }
     let permit = if write {
-        Some(manager.owner(client, &req.resource()?, req.epoch, false)?)
+        Some(manager.owner(client, &resource()?, req.epoch, false)?)
     } else {
         None
     };
     let run = async {
         match req.vendor.as_str() {
             "terminal" => terminal::handle(routes, client, &req).await,
+            "tui" => tui::handle(routes, client, &req).await,
             "coda" => coda::handle(routes, caller, client, &req).await,
             vendor => {
                 kernels::handle(

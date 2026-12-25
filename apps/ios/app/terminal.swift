@@ -8,12 +8,12 @@ final class HostPage: ListPage {
 
     init(_ relay: HarnessRelay) {
         self.relay = relay
-        super.init("远程主机", empty: "请先在电脑上添加主机并完成首次连接")
+        super.init("远程主机", empty: "请先在电脑上添加主机")
         source = { [weak self] in
             guard let self else { return [] }
             let list = try await relay.call(scope, .hosts).rows("hosts")
             return [Section("由电脑连接", list.map { host in
-                Item(host.text("alias"), host.text("status") == "connected" ? "已连接" : "点按连接",
+                Item(host.text("alias"), host.text("status") == "connected" ? "已连接" : "未连接",
                      symbol: "server.rack") { [weak self] in self?.open(host) }
             })]
         }
@@ -23,7 +23,7 @@ final class HostPage: ListPage {
     private func open(_ host: Record) {
         guard !connecting else { return }
         connecting = true
-        navigationItem.prompt = "正在由电脑建立连接…"
+        navigationItem.prompt = "正在连接…"
         performTask { [self] in
             defer { connecting = false; navigationItem.prompt = nil }
             let input: Record = ["hostId": host.text("hostId")]
@@ -72,7 +72,7 @@ final class HostPage: ListPage {
                         let label = launchers.first { $0.1 == row.text("adapter") }?.0 ?? "远程会话"
                         return Item(row.text("title", label), label, symbol: "clock.arrow.circlepath") { [weak page] in
                             guard let page, !creating else { return }
-                            page.confirm("续接远程会话？", "由电脑在原主机上重新打开该对话。", button: "续接") {
+                            page.confirm("续接远程会话？", button: "续接") {
                                 guard !creating else { return }
                                 creating = true
                                 page.performTask {
@@ -88,11 +88,11 @@ final class HostPage: ListPage {
                     }),
                     Section("新建终端", launchers.map { title, kind in
                         Item(title, symbol: "plus.circle") { [weak page] in
-                            page?.choose("终端类型", rows: [Item("普通终端", id: "plain"), Item("持久终端", "需要远端已安装 tmux", id: "tmux")]) { value in
+                            page?.choose("终端类型", rows: [Item("普通终端", id: "plain"), Item("持久终端", "tmux", id: "tmux")]) { value in
                                 start(kind, value.first == "tmux", nil)
                             }
                         }
-                    }, footer: "命令在所选远端主机执行。离开页面仅断开跟看，终端由电脑继续管理。")
+                    })
                 ]
             }
             push(page)
@@ -108,9 +108,9 @@ private final class Screen: TerminalView, HorizontalInput {
     }
 }
 
-private final class TerminalPage: UIViewController, TerminalViewDelegate {
+final class TerminalPage: UIViewController, TerminalViewDelegate {
     let control: SessionControl
-    let screen = Screen(frame: CGRect(x: 0, y: 0, width: 360, height: 520), font: .monospacedSystemFont(ofSize: 12, weight: .regular))
+    fileprivate let screen = Screen(frame: CGRect(x: 0, y: 0, width: 360, height: 520), font: .monospacedSystemFont(ofSize: 12, weight: .regular))
     private var viewTask: Task<Void, Never>?
     private var writing: Task<Void, Never>?
     private var resizing: Task<Void, Never>?
@@ -159,7 +159,7 @@ private final class TerminalPage: UIViewController, TerminalViewDelegate {
             writing = nil
             resizing?.cancel()
             inputSeq = 0
-            navigationItem.prompt = reason
+            navigationItem.prompt = reason.nilIfEmpty ?? (active ? "此设备控制中" : "跟看中")
             button.title = active ? "交还" : "接管"
             if active {
                 _ = screen.becomeFirstResponder()
@@ -245,7 +245,7 @@ private final class TerminalPage: UIViewController, TerminalViewDelegate {
                 self?.control.release()
                 self?.button.isEnabled = false
                 self?.frameSeq = nil
-                self?.navigationItem.prompt = "已断开，正在重新跟看…"
+                self?.navigationItem.prompt = "正在重连…"
                 try? await Task.sleep(for: .seconds(2))
             }
         }
@@ -314,7 +314,7 @@ private final class TerminalPage: UIViewController, TerminalViewDelegate {
                 }
             } catch is CancellationError {
             } catch {
-                if control.epoch == epoch { control.release("输入未确认，请核对终端后重新接管") }
+                if control.epoch == epoch { control.release("输入未确认，请重新接管") }
                 self?.showError(error)
             }
         }

@@ -193,25 +193,58 @@
           </div>
         </div>
 
-        <div v-else class="codeEditorWrap">
-          <div ref="gutterRef" class="lineGutter tabularNums" aria-hidden="true">
-            <div v-for="n in lineCount" :key="n" class="gutterLine">{{ n }}</div>
+        <template v-else>
+          <div v-if="activeTab.conflict && isTabDirty(activeTab)" class="conflictBar" role="alert">
+            <span>{{ activeTab.conflict.missing ? "磁盘上的文件已被删除或移走，你的修改还没保存" : "磁盘上的文件已被改动，你的修改还没保存" }}</span>
+            <div class="conflictActions">
+              <actionButton
+                v-if="activeTab.conflict.disk"
+                variant="secondary"
+                size="compact"
+                :aria-pressed="activeTab.conflict.viewing"
+                @click="activeTab.conflict.viewing = !activeTab.conflict.viewing">
+                {{ activeTab.conflict.viewing ? "返回编辑" : "查看磁盘版本" }}
+              </actionButton>
+              <actionButton
+                v-if="activeTab.conflict.disk || activeTab.conflict.missing"
+                variant="secondary"
+                size="compact"
+                :loading="activeTab.saving"
+                @click="saveTab(activeTab, activeTab.conflict.disk ?? null)">
+                {{ activeTab.conflict.missing ? "重新创建" : "覆盖保存" }}
+              </actionButton>
+              <actionButton
+                variant="danger"
+                size="compact"
+                :disabled="activeTab.saving"
+                @click="activeTab.conflict.missing ? closeTab(activeTab.path) : reloadTab(activeTab)">
+                放弃我的修改
+              </actionButton>
+            </div>
           </div>
-          <textarea
-            ref="textareaRef"
-            :value="activeTab.content"
-            class="codeTextarea"
-            spellcheck="false"
-            autocomplete="off"
-            autocorrect="off"
-            autocapitalize="off"
-            wrap="off"
-            :readonly="Boolean(isGuidePreview)"
-            :aria-label="`编辑文件 ${activeTab.path}`"
-            @input="onEditorInput"
-            @scroll="syncGutterScroll"
-            @keydown="onEditorKeydown" />
-        </div>
+          <div v-if="conflictDiff" class="conflictDiff">
+            <diffView :diff="conflictDiff" />
+          </div>
+          <div v-show="!conflictDiff" class="codeEditorWrap">
+            <div ref="gutterRef" class="lineGutter tabularNums" aria-hidden="true">
+              <div v-for="n in lineCount" :key="n" class="gutterLine">{{ n }}</div>
+            </div>
+            <textarea
+              ref="textareaRef"
+              :value="activeTab.content"
+              class="codeTextarea"
+              spellcheck="false"
+              autocomplete="off"
+              autocorrect="off"
+              autocapitalize="off"
+              wrap="off"
+              :readonly="Boolean(isGuidePreview)"
+              :aria-label="`编辑文件 ${activeTab.path}`"
+              @input="onEditorInput"
+              @scroll="syncGutterScroll"
+              @keydown="onEditorKeydown" />
+          </div>
+        </template>
       </template>
 
       <div v-else class="editorEmpty">
@@ -297,6 +330,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import axios from "axios";
 import {
   IconAlertCircle,
   IconChevronDown,
@@ -313,6 +347,7 @@ import {
 } from "@tabler/icons-vue";
 import { mediaKindForPath, splitFilePath } from "../format";
 import { useHost, type HarnessTextSnapshot, type HarnessWorkspaceEntry } from "../host";
+import diffView from "../remote/sync/diffView.vue";
 import { insertTextareaText } from "../rows/composerExpand";
 import fileDirList from "./fileDirList.vue";
 import { useDirDock } from "./useDirDock";
@@ -331,6 +366,10 @@ type OpenFileTab = {
   releaseMedia?: () => void;
   loading: boolean;
   saving: boolean;
+  /** 回合结束或切分支后还没重读过，切到眼前时补读。 */
+  stale: boolean;
+  /** 保存时发现磁盘内容已不是打开时的版本。disk 是当时读到的磁盘版本，覆盖保存只覆盖这一版。 */
+  conflict?: { disk?: HarnessTextSnapshot; missing?: boolean; viewing?: boolean };
   error: string;
 };
 
@@ -370,6 +409,7 @@ const imageEditorOpen = ref(false);
 const gutterRef = ref<HTMLElement>();
 const textareaRef = ref<HTMLTextAreaElement>();
 
+let dirStale = false;
 let dirLoadSeq = 0;
 let dirAbort: AbortController | undefined;
 const tabLoadSeq = new WeakMap<OpenFileTab, number>();
@@ -473,6 +513,7 @@ async function loadDirectory(subPath: string) {
   const controller = new AbortController();
   dirAbort = controller;
   const seq = ++dirLoadSeq;
+  dirStale = false;
   loadingDir.value = true;
   dirError.value = "";
   const files = useWorkspaceFiles(dir);
@@ -553,10 +594,12 @@ async function loadTabContent(tab: OpenFileTab, dir: string, options?: { quiet?:
     return;
   }
 
+  tab.stale = false;
   // 静默刷新不置 loading 也不提前释放资源，避免卸载编辑器造成闪烁与阅读位置丢失。
   if (!quiet) {
     tab.loading = true;
     tab.error = "";
+    tab.conflict = undefined;
     releaseTabResources(tab);
   }
   const files = useWorkspaceFiles(dir);
@@ -605,6 +648,7 @@ async function loadTabContent(tab: OpenFileTab, dir: string, options?: { quiet?:
 
     const snapshot = await files.readTextSnapshot(tab.path, { maxBytes: maxEditableBytes });
     if (isStale() || isUserEditing()) return;
+    tab.conflict = undefined;
     if (snapshot.text.includes("\0")) {
       releaseTabResources(tab);
       tab.kind = "binary";
@@ -654,7 +698,9 @@ async function loadTabContent(tab: OpenFileTab, dir: string, options?: { quiet?:
     }
   } catch (error) {
     if (isStale() || isUserEditing()) return;
-    if (!quiet) {
+    if (quiet) {
+      tab.stale = true;
+    } else {
       tab.error = error instanceof Error ? error.message : "读取文件失败";
     }
   } finally {
@@ -672,9 +718,8 @@ async function openFile(rawPath: string) {
   const existing = openTabs.value.find(item => item.path === relPath);
   if (existing) {
     activateTab(existing.path);
-    if (!isTabDirty(existing) && !existing.loading && existing.error) {
-      await loadTabContent(existing, dir);
-    }
+    if (existing.error && !isTabDirty(existing) && !existing.loading) await loadTabContent(existing, dir);
+    else await refreshTab(existing, true);
     return;
   }
 
@@ -696,6 +741,7 @@ async function openFile(rawPath: string) {
     mediaUrl: null,
     loading: true,
     saving: false,
+    stale: false,
     error: "",
   };
   openTabs.value = [...openTabs.value, nextTab];
@@ -743,30 +789,62 @@ async function closeTab(path: string) {
   }
 }
 
-async function saveActiveTab() {
-  const tab = activeTab.value;
+function saveActiveTab() {
+  if (activeTab.value?.snapshot) return saveTab(activeTab.value, activeTab.value.snapshot);
+}
+
+// base 是要覆盖的磁盘版本，磁盘已不是这一版时后端拒绝；为空表示文件已不在，按新文件写入。
+async function saveTab(tab: OpenFileTab, base: HarnessTextSnapshot | null) {
   const dir = props.directory;
-  if (!tab || !dir || tab.kind !== "text" || !isTabDirty(tab) || tab.saving || !tab.snapshot) return;
+  if (!dir || tab.kind !== "text" || !isTabDirty(tab) || tab.saving) return;
   tab.saving = true;
   const files = useWorkspaceFiles(dir);
-  const textToSave = tab.content;
-  const snap = tab.snapshot;
+  const text = tab.content;
   try {
-    const newRevision = await files.writeTextSnapshot(tab.path, textToSave, {
-      revision: snap.revision,
-      encoding: snap.encoding,
-    });
+    let saved: HarnessTextSnapshot;
+    if (base) {
+      saved = { ...base, text, revision: await files.writeTextSnapshot(tab.path, text, base) };
+    } else {
+      const parent = tab.path.split("/").slice(0, -1).join("/");
+      if (parent) await files.mkdir(parent, true);
+      await files.write(tab.path, text, true);
+      saved = await files.readTextSnapshot(tab.path, { maxBytes: maxEditableBytes });
+    }
     if (dir !== props.directory) return;
-    tab.snapshot = { ...snap, text: textToSave, revision: newRevision };
-    tab.savedContent = textToSave;
+    tab.snapshot = saved;
+    tab.savedContent = saved.text;
+    tab.conflict = undefined;
     emit("fileSaved", tab.path);
     toast.success(`已保存 ${splitFilePath(tab.path).name}`);
   } catch (error) {
-    toast.error(error instanceof Error ? error.message : "保存文件失败");
+    if (dir !== props.directory) return;
+    // 工程被别处占用也是 409，按错误码区分。连同所在文件夹一起删掉时是 404。
+    const code = axios.isAxiosError<{ data?: { code?: string } }>(error) ? error.response?.data?.data?.code : "";
+    if (code !== "ESTALE" && code !== "EEXIST" && code !== "ENOENT") {
+      toast.error(error instanceof Error ? error.message : "保存文件失败");
+      return;
+    }
+    tab.stale = true;
+    if (tab.conflict) toast.error("磁盘上的文件又变了，请重新确认");
+    try {
+      const disk = await files.readTextSnapshot(tab.path, { maxBytes: maxEditableBytes });
+      tab.conflict = { disk, viewing: tab.conflict?.viewing };
+    } catch (readError) {
+      const missing = axios.isAxiosError(readError) && readError.response?.status === 404;
+      tab.conflict = { missing };
+      if (!missing) toast.error(readError instanceof Error ? readError.message : "读取磁盘版本失败");
+    }
   } finally {
     tab.saving = false;
   }
 }
+
+const conflictDiff = computed(() => {
+  const tab = activeTab.value;
+  const disk = tab?.conflict?.viewing && isTabDirty(tab) ? tab.conflict.disk : undefined;
+  if (!tab || !disk) return;
+  return { relPath: tab.path, beforeLabel: "磁盘版本", afterLabel: "我的修改", binary: false, truncated: false, before: disk.text, after: tab.content };
+});
 
 function onEditorInput(event: Event) {
   const tab = activeTab.value;
@@ -850,17 +928,30 @@ async function openExternal(path: string) {
   }
 }
 
-async function refreshQuietly() {
+// 补上磁盘上的新内容。有未保存修改、正在读写的标签不动。
+// 图片编辑器开着时也不重载：重载会先清空 mediaUrl 卸下编辑器，未保存的版本与进行中的生成随之丢失。
+async function refreshTab(tab: OpenFileTab, force = false) {
   const dir = props.directory;
-  if (!dir || props.isGuidePreview) return;
-  const current = activeTab.value;
-  const dirTask = loadDirectory(currentDirPath.value);
-  // 图片编辑器开着时不重载当前标签：重载会先清空 mediaUrl 卸下编辑器，未保存的版本与进行中的生成随之丢失。
-  if (current && !isTabDirty(current) && !current.loading && !current.saving && !imageEditorOpen.value) {
-    await Promise.all([dirTask, loadTabContent(current, dir, { quiet: true })]);
+  if (!dir || !(tab.stale || force) || isTabDirty(tab) || tab.loading || tab.saving || imageEditorOpen.value) return;
+  // 预览地址在占用期间有缓存，媒体要先释放再读才会更新，因此只在确知过期时重载。
+  if (tab.kind === "media") {
+    if (tab.stale) await loadTabContent(tab, dir);
     return;
   }
-  await dirTask;
+  await loadTabContent(tab, dir, { quiet: true });
+}
+
+// 回合结束或切分支后：目录与所有没改过的标签都算过期，正在看的立即重读，其余等切到眼前再读。
+async function refreshAfterTurn() {
+  if (!props.directory || props.isGuidePreview) return;
+  dirStale = true;
+  for (const tab of openTabs.value) if (!isTabDirty(tab)) tab.stale = true;
+  if (!props.active) return;
+  const current = activeTab.value;
+  await Promise.all([
+    loadDirectory(currentDirPath.value),
+    current && current.kind !== "media" ? refreshTab(current) : undefined,
+  ]);
 }
 
 watch(
@@ -886,6 +977,14 @@ watch(
   () => props.active,
   isActive => {
     if (!isActive) dirPopoverOpen.value = false;
+    else if (dirStale) void loadDirectory(currentDirPath.value);
+  },
+);
+
+watch(
+  () => props.active ? activeTab.value : null,
+  tab => {
+    if (tab) void refreshTab(tab);
   },
 );
 
@@ -898,7 +997,7 @@ onBeforeUnmount(() => {
 const dirtyRevision = computed(() => openTabs.value.filter(isTabDirty).length ? Symbol() : undefined);
 defineExpose({
   openFile,
-  refreshQuietly,
+  refreshAfterTurn,
   isDirty: () => openTabs.value.some(isTabDirty),
   dirtyRevision,
 });
@@ -1227,6 +1326,37 @@ defineExpose({
       .mediaAudio {
         width: min(100%, 360px);
       }
+    }
+
+    .conflictBar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--uiSpace6) var(--uiSpace8);
+      flex-shrink: 0;
+      margin: 0 var(--uiSpace10) var(--uiSpace8);
+      padding: var(--uiSpace6) var(--uiSpace10);
+      border-radius: var(--uiRadiusSm);
+      background: var(--uiFillSubtle);
+      color: var(--uiTextPrimary);
+      font-size: var(--uiFontCaption);
+
+      .conflictActions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--uiSpace4);
+      }
+    }
+
+    .conflictDiff {
+      display: flex;
+      flex: 1;
+      min-height: 0;
+      margin: 0 var(--uiSpace10) var(--uiSpace10);
+
+      :deep(.diffView) { flex: 1; }
+      :deep(.diffBody) { max-height: none; }
     }
 
     .codeEditorWrap {

@@ -13,26 +13,6 @@
       </div>
       <p v-if="loadError" class="notice" role="status">{{ loadError }}</p>
 
-      <section v-else-if="tab === 'push'" class="pane">
-        <div class="paneHead">
-          <p class="paneHint">本机改动不会自动推到远端。点「推回远端」时先把远端改动同步到本机、检查冲突，再推回。</p>
-          <button type="button" class="chip primary" :disabled="Boolean(busy) || !pending?.pushes.length" @click="pushBack">推回远端</button>
-        </div>
-        <ul v-if="pending?.pushes.length" class="rows">
-          <li v-for="item in pending.pushes" :key="item.relPath" class="rowBlock">
-            <button type="button" class="rowMain" @click="toggleDiff('push', item.relPath)">
-              <span class="kindTag" :data-kind="item.kind">{{ kindTexts[item.kind] }}</span>
-              <span class="rowPath" dir="ltr">{{ item.relPath }}</span>
-              <span class="rowMeta">{{ item.size !== undefined ? formatBytes(item.size) : "" }} {{ formatTime(item.at) }}</span>
-            </button>
-            <diffView v-if="openKey === `push:${item.relPath}` && diff" :diff="diff" />
-            <p v-else-if="openKey === `push:${item.relPath}` && diffBusy" class="paneHint">读取对比…</p>
-          </li>
-        </ul>
-        <p v-else class="empty">没有待推回的本机改动。</p>
-        <p v-if="pending?.truncated" class="paneHint">列表已截断，仅显示前一部分。</p>
-      </section>
-
       <section v-else-if="tab === 'review'" class="pane">
         <div class="paneHead">
           <p class="paneHint">远端改动了可执行配置或 Agent 指令文件；确认前本机构建和 Agent 会提示风险。</p>
@@ -65,7 +45,7 @@
 
       <section v-else-if="tab === 'conflict'" class="pane">
         <div class="paneHead">
-          <p class="paneHint">冲突的远端版本保存在同步目录之外，不会被构建工具扫到；本机工作树保留本机版本。</p>
+          <p class="paneHint">联调直接同步时两端都改过的文件。远端版本另存在同步目录之外，本机工作区保留本机版本；处理结果只改本机。</p>
           <button v-if="remoteNewer.length > 1" type="button" class="chip primary" :disabled="Boolean(busy)" @click="takeRemoteNewer">采纳远端较新的 {{ remoteNewer.length }} 项</button>
         </div>
         <ul v-if="conflicts.length" class="rows">
@@ -132,7 +112,7 @@ import type {
 } from "@coda/contracts/harnessRemote";
 import { useHost } from "../../host";
 import diffView from "./diffView.vue";
-import { approveReview, getConflictOrigins, getDiff, getPending, handoff, isNotReady, listConflicts, listTrash, resolveConflict, restoreTrash, syncErrorText } from "./syncApi";
+import { approveReview, getConflictOrigins, getDiff, getPending, isNotReady, listConflicts, listTrash, resolveConflict, restoreTrash, syncErrorText } from "./syncApi";
 import { useSyncAction } from "./syncActions";
 import { formatBytes, formatTime } from "./syncFormat";
 import { useSyncStore, type DetailTab } from "./syncStore";
@@ -170,7 +150,6 @@ const mergeTitle = computed(() =>
 );
 
 const tabs = computed(() => [
-  { key: "push" as const, label: "待推回", count: status.value?.counts.pendingPush ?? 0 },
   { key: "review" as const, label: "待审", count: status.value?.counts.pendingReview ?? 0 },
   { key: "conflict" as const, label: "冲突", count: status.value?.counts.conflicts ?? 0 },
   { key: "trash" as const, label: "回收站", count: 0 },
@@ -182,7 +161,7 @@ async function load() {
   if (!id || !current) return;
   const seq = ++loadSeq;
   try {
-    if (current === "push" || current === "review") {
+    if (current === "review") {
       const next = await getPending(id);
       if (seq !== loadSeq || bindingId.value !== id || tab.value !== current) return;
       pending.value = next;
@@ -225,7 +204,7 @@ watch([bindingId, tab], ([nextId, nextTab], [prevId] = ["", undefined]) => {
 }, { immediate: true });
 watch(() => JSON.stringify(status.value?.counts), () => { if (bindingId.value && tab.value) void load(); });
 
-async function toggleDiff(source: "review" | "conflict" | "push", relPath: string) {
+async function toggleDiff(source: "review" | "conflict", relPath: string) {
   const id = bindingId.value;
   const key = `${source}:${relPath}`;
   if (openKey.value === key) {
@@ -250,15 +229,6 @@ async function toggleDiff(source: "review" | "conflict" | "push", relPath: strin
   } finally {
     if (seq === diffSeq) diffBusy.value = false;
   }
-}
-
-async function pushBack() {
-  const result = await run("push", () => handoff(bindingId.value, { to: "remote" }), "推回远端失败");
-  if (!result) return;
-  store.setRecord(store.lastHandoff, bindingId.value, result);
-  if (result.conflicts.length) switchTab("conflict");
-  else toast.success(`已推回 ${result.pushed} 个文件${result.verified ? "，两端已核对一致" : ""}`);
-  void load();
 }
 
 // 远端是 git 仓库时按「远端已提交 / 未提交」分组，可以一组一次确认（已提交且本机 git 已取到的不会进待审）

@@ -168,6 +168,7 @@ async fn extractFrames(
         pluginId: "biliEyes".to_owned(),
         callId: ctx.toolCallId.to_owned(),
         workspaceId: ctx.trusted.workspaceId.clone(),
+        leaseClient: ctx.trusted.leaseClient.clone(),
         isOwner: ctx.trusted.isOwner,
         restricted: ctx.trusted.restricted,
     };

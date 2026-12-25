@@ -101,6 +101,8 @@ export type ScienceMarkdownItem = {
   format?: string;
   readOnlyOriginal?: boolean;
   nativeRich?: boolean;
+  /** 左栏「其他文件」里的用户文件：只读预览，不参与编辑、固定、修改建议与三审三校。 */
+  workspaceFile?: boolean;
   updatedAt?: number | string;
   createdAt?: string;
   citedPapers?: string[];
@@ -224,6 +226,19 @@ export type FigureDetail = {
   targetVersion?: string;
   scriptDiff?: DiffLine[];
   scriptContent?: string;
+};
+
+export type WorkspaceFileEntry = {
+  name: string;
+  relPath: string;
+  kind: "dir" | "file";
+  size?: number;
+};
+
+export type WorkspaceFileListing = {
+  path: string;
+  entries: WorkspaceFileEntry[];
+  truncated: boolean;
 };
 
 export type ScienceWorkspaceTree = {
@@ -993,6 +1008,23 @@ export const scienceApi = {
     sciencePost<{ removed: boolean }>("/api/science/projects/remove", { directory }, signal),
   getWorkspaceTree: (directory: string, signal?: AbortSignal) =>
     scienceGet<ScienceWorkspaceTree>(clientApi.scienceWorkspaceTree.path, { directory }, signal),
+  inspectDirectory: (directory: string, signal?: AbortSignal) =>
+    scienceGet<{ hasContent: boolean; hasWorkspaces: boolean; isWorkspace: boolean }>(
+      "/api/science/workspace/inspect",
+      { directory },
+      signal,
+    ),
+  listWorkspaceFiles: (directory: string, path: string, signal?: AbortSignal) =>
+    scienceGet<WorkspaceFileListing>("/api/science/workspace/files", { directory, path }, signal),
+  readWorkspaceFile: (directory: string, path: string, signal?: AbortSignal) =>
+    scienceGet<{
+      path: string;
+      content: string;
+      sourceFormat: string;
+      readOnlyOriginal: boolean;
+      editMode: ManuscriptEditMode;
+      editableTargetPath?: string;
+    }>("/api/science/workspace/file", { directory, path }, signal),
 
   // Zotero 只读桥接
   getZoteroStatus: (dataDir?: string, signal?: AbortSignal) =>

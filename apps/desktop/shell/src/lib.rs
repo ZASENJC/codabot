@@ -63,7 +63,7 @@ pub fn runDesktop(options: LaunchOptions) {
 pub fn run() {
     #[cfg(desktop)]
     runDesktop(LaunchOptions::fromCurrentArgs());
-    #[cfg(all(mobile, not(target_os = "ios")))]
+    #[cfg(mobile)]
     coda_runtime::ensureCryptoProvider();
     #[cfg(mobile)]
     mobile::run();

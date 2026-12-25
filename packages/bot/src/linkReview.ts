@@ -42,9 +42,10 @@ export function buildLinkReview(input: LinkReviewInput): LinkReview {
   const command = String(input.command ?? "");
   const blocked = blockedShellCommand(command, input.home, input.cwd, input.protectedPluginPaths);
   if (blocked) return { decision: "blocked", reason: `${blocked}，任何模式下都不执行` };
+  // 完全访问：主人已选择不逐条确认，硬性禁止以外一律执行，删除目标看不准也不弹卡。
+  if (input.mode === "full") return { decision: "allow" };
   const deletion = reviewShellDeletion(command, input.home, input.cwd);
   if (!deletion.allow) return { decision: "confirm", reason: deletion.reason };
-  if (input.mode === "full") return { decision: "allow" };
   if (input.mode !== "smart") return { decision: "confirm", reason: "" };
   const reasons = shellDangerReasons(command, input.workspace);
   const floor = reasons.filter(reason => linkFloorReasons.has(reason));

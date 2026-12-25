@@ -23,6 +23,15 @@
     @drop.capture="dropAttachments">
     <glowField v-if="harnessSurface" ref="harnessGlow" class="inputGlowField" :on="harnessGlowOn" :live="running" />
     <glowField v-else-if="compact && !mobileChat" class="inputGlowField" :on="running" :live="running" />
+    <component
+      :is="scope.fileMentionMenu"
+      v-if="scope.fileMentionMenu"
+      ref="fileMentionRef"
+      :directory="directory"
+      :query="locked ? undefined : mentionQuery"
+      :editor="senderElement?.querySelector('[role=textbox]')"
+      @select="(_path: string, text: string) => insertMentionText(`${text} `)"
+      @dismiss="dismissFileMention" />
     <div :class="harnessSurface ? 'harnessCardShell' : 'composerPassThrough'">
       <div v-if="draggingAttachments" class="attachmentDropHint" role="status">
         <icon-paperclip :size="20" aria-hidden="true" />
@@ -69,7 +78,10 @@
           </div>
           <div class="modelSlot"><modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" v-model:contextLimit="contextLimit" v-model:outputLimit="outputLimit" circle limits :active="active" :disabled="modelDisabled" :fallback="botLastModel" @picked="emit('modelPicked', $event)" /></div>
         </template>
-        <div v-else-if="compact && !nativeModel" class="modelSlot"><modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" v-model:contextLimit="contextLimit" v-model:outputLimit="outputLimit" compact limits hideEffortBadge :active="active" :disabled="modelDisabled" :fallback="botLastModel" @picked="emit('modelPicked', $event)" /></div>
+        <div v-else-if="compact" class="modelSlot">
+          <slot v-if="nativeModel" name="nativeModel" />
+          <modelPopover v-else v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" v-model:contextLimit="contextLimit" v-model:outputLimit="outputLimit" compact limits hideEffortBadge :active="active" :disabled="modelDisabled" :fallback="botLastModel" @picked="emit('modelPicked', $event)" />
+        </div>
         <div class="senderInput" @pointerdown.capture="armVoiceInput" @contextmenu="voiceActive && $event.preventDefault()" @dragstart="voiceActive && $event.preventDefault()">
           <div ref="senderElement" class="senderEditor" @keydown.capture="handleSenderKeydown" @focusin="handleEditorFocus" @click="handleEditorClick"></div>
           <div v-if="voiceActive && !mobileChat" class="voiceOverlay" :class="{ hasTranscript: !!voiceText }" role="status" aria-live="polite">
@@ -80,19 +92,6 @@
             <div v-if="voiceText" class="voiceTranscript"><span>{{ voiceText }}</span></div>
           </div>
         </div>
-        <mentionMenu
-          v-if="harnessSurface && scope.kind === 'project'"
-          ref="mentionMenuRef"
-          hideTrigger
-          :directory="directory"
-          :active="active"
-          :disabled="locked || !directory"
-          :query="mentionQuery"
-          :editor="senderElement"
-          :currentCanvasId="createCanvasContext?.()?.id"
-          @open="captureMentionPosition"
-          @select="insertMentions"
-          @dismiss="mentionQuery = undefined" />
         <skillMenu
           v-if="harnessSurface && scope.kind === 'project'"
           ref="skillMenuRef"
@@ -128,15 +127,15 @@
                     compactTouch
                     :disabled="harnessPlusDisabled"
                     aria-label="更多功能"
-                    title="添加附件、引用上下文或选择操作与技能">
+                    title="添加附件、引用文件或选择操作与技能">
                     <icon-plus :size="16" aria-hidden="true" />
                   </actionButton>
                   <template #dropdown>
                     <dropdownItem command="attachment" :icon="IconPaperclip" :disabled="attachmentLocked">
                       <span class="harnessPlusItemLabel">添加附件</span>
                     </dropdownItem>
-                    <dropdownItem v-if="scope.kind === 'project'" command="mention" :icon="IconAt" :disabled="locked || !directory">
-                      <span class="harnessPlusItemLabel">引用上下文</span>
+                    <dropdownItem v-if="scope.fileMentionMenu" command="mention" :icon="IconAt" :disabled="locked || !directory">
+                      <span class="harnessPlusItemLabel">引用工程文件</span>
                       <kbd class="harnessPlusShortcut" aria-hidden="true">@</kbd>
                     </dropdownItem>
                     <dropdownItem v-if="scope.kind === 'project'" command="skill" :icon="IconBook" :disabled="locked || !directory">
@@ -158,10 +157,11 @@
               <input ref="attachmentInput" type="file" :accept="attachmentAccept" multiple hidden :disabled="attachmentLocked" @change="selectAttachments" />
               <actionButton v-if="!harnessSurface" class="attachButton" iconOnly compactTouch :disabled="attachmentLocked" aria-label="添加附件" title="添加附件" @pointerdown="mobileChat && $event.preventDefault()" @click="attachmentInput?.click()"><icon-paperclip :size="mobileChat ? 20 : 16" aria-hidden="true" /></actionButton>
               <mentionMenu v-if="!harnessSurface && scope.kind === 'project'" ref="mentionMenuRef" :directory="directory" :active="active" :disabled="locked || !directory" :query="mentionQuery" :editor="senderElement" :currentCanvasId="createCanvasContext?.()?.id" @open="captureMentionPosition" @select="insertMentions" @dismiss="mentionQuery = undefined" />
-              <groupMentionMenu v-if="scope.kind === 'bot' && groupMembers.length" ref="groupMentionMenuRef" :members="groupMembers" :active="active" :disabled="locked" :query="mentionQuery" :editor="senderElement" @select="insertGroupMention" @dismiss="mentionQuery = undefined" />
+              <groupMentionMenu v-if="scope.kind === 'bot' && groupMembers.length" ref="groupMentionMenuRef" :members="groupMembers" :active="active" :disabled="locked" :query="mentionQuery" :editor="senderElement" @select="(_member, text) => insertMentionText(text)" @dismiss="mentionQuery = undefined" />
               <skillMenu v-if="!harnessSurface && scope.kind === 'project'" ref="skillMenuRef" :directory="directory" :active="active" :disabled="locked || !directory" :query="skillQuery" :editor="senderElement" @select="selectSkill" @dismiss="skillQuery = undefined" />
+              <slot v-if="!mobileChat && nativeModel" name="nativeThinking" />
               <thinkingSlider
-                v-if="!mobileChat && !nativeModel && showThinkingSlider"
+                v-else-if="!mobileChat && showThinkingSlider"
                 v-model="reasoningEffort"
                 :levels="thinkingLevelsForModel"
                 :active="active"
@@ -270,7 +270,7 @@ import type { AgentAttachment, AgentMessage } from "../types";
 import type { DraftSnapshot } from "./draftMemory";
 import quoteTray from "./quoteTray.vue";
 import { formatQuotedPrompt, maxAttachedQuotes, quoteDedupKey, splitLeadingQuotes, type QuoteReplyItem } from "./quoteReply";
-import { useAgentScope, type GroupMentionMember } from "../scope";
+import { useAgentScope } from "../scope";
 import contextUsagePopover from "./contextUsage.vue";
 import permissionMode from "@/components/bot/permissionMode.vue";
 import groupMentionMenu from "@/components/bot/groupMentionMenu.vue";
@@ -343,6 +343,7 @@ const composerOverlaySelector =
 const skillMenuRef = ref<InstanceType<typeof skillMenu>>();
 const skillQuery = ref<string>();
 const mentionMenuRef = ref<InstanceType<typeof mentionMenu>>();
+const fileMentionRef = ref<{ handleKeydown(event: KeyboardEvent): boolean }>();
 const groupMentionMenuRef = ref<InstanceType<typeof groupMentionMenu>>();
 const groupMembers = computed(() => scope.groupMembers?.() ?? []);
 const mentionQuery = ref<string>();
@@ -473,13 +474,11 @@ function onHarnessPlusCommand(command: unknown) {
   if (command === "mention") {
     if (locked.value || !props.directory) return;
     skillMenuRef.value?.closeMenu();
-    sender?.chatElement.richText.focus({ preventScroll: true });
-    mentionMenuRef.value?.openMenu();
+    void sender?.nextTick(startFileMention);
     return;
   }
   if (command === "skill") {
     if (locked.value || !props.directory) return;
-    mentionMenuRef.value?.closeMenu();
     sender?.chatElement.richText.focus({ preventScroll: true });
     skillMenuRef.value?.openMenu();
   }
@@ -526,6 +525,7 @@ function onHarnessFocusIn() {
 }
 
 function onHarnessFocusOut(event: FocusEvent) {
+  if (scope.fileMentionMenu && senderElement.value?.contains(event.target as Node)) mentionQuery.value = undefined;
   if (!harnessSurface || !harnessEngaged.value) return;
   const nextTarget = event.relatedTarget as HTMLElement | null;
   if (nextTarget && (messageInputRef.value?.contains(nextTarget) || nextTarget.closest(composerOverlaySelector))) {
@@ -693,7 +693,7 @@ function inputPlaceholder() {
         ? translate("可选：补充整体说明…")
         : translate("针对引用内容输入回复，或在上方逐条填写…");
     }
-    return translate("描述开发需求，@ 引用上下文，/ 选择操作或技能…");
+    return translate(scope.fileMentionMenu ? "描述开发需求，@ 引用工程文件，/ 选择操作或技能…" : "描述开发需求，/ 选择操作或技能…");
   }
   return translate(voiceSupported ? "输入消息，长按语音输入，@ 提及节点输出…" : "输入消息，@ 提及节点输出…");
 }
@@ -744,7 +744,7 @@ function handleEditorFocus(event: FocusEvent) {
 function handleEditorClick() {
   if (props.active && (isMobile || touchInput.value) && !keyboardOpen.value) emit("openKeyboard");
   if (historyIndex < 0) suppressedMentionUntilEdit = false;
-  if (scope.kind === "bot" && groupMembers.value.length) void sender?.nextTick(() => updateMentionQuery());
+  if (scope.fileMentionMenu || scope.kind === "bot" && groupMembers.value.length) void sender?.nextTick(() => updateMentionQuery());
 }
 
 watch(keyboardOpen, open => {
@@ -778,16 +778,39 @@ function captureMentionPosition() {
   skillQuery.value = undefined;
 }
 
+function textBeforeCursor(): string {
+  const current = sender?.getCurrentNode();
+  return current?.instance?.type === "Write" ? current.instance.text.slice(0, current.offset) : "";
+}
+
+// Harness 里 @ 引用工程文件：按 Esc 关掉后，同一个 @ 继续写不再弹出，光标离开后恢复。
+let dismissedMentionStart = -1;
+function dismissFileMention() {
+  dismissedMentionStart = textBeforeCursor().length - (mentionQuery.value?.length ?? 0) - 1;
+  mentionQuery.value = undefined;
+}
+
+/** 从「+」菜单进入：在光标处补一个 @。 */
+async function startFileMention() {
+  const instance = sender;
+  if (!instance || locked.value) return;
+  instance.chatElement.richText.focus({ preventScroll: true });
+  endHistoryBrowsing();
+  await instance.setText(/[\w@/]$/.test(textBeforeCursor()) ? " @" : "@");
+}
+
 function updateMentionQuery() {
   if (!sender || insertingMentions || suppressMentionDepth > 0 || suppressedMentionUntilEdit || historyIndex >= 0 || sender.chatEditor.isComposition || !sender.chatElement.richText.contains(sender.getSelection().anchorNode)) return;
-  if (scope.kind === "bot" && !groupMembers.value.length) {
+  if (scope.kind === "bot" ? !groupMembers.value.length : harnessSurface && !scope.fileMentionMenu) {
     mentionQuery.value = undefined;
     return;
   }
-  const current = sender.getCurrentNode();
-  const before = current?.instance?.type === "Write" ? current.instance.text.slice(0, current.offset) : "";
-  const pattern = scope.kind === "bot" ? /(?:^|[^\w@＠])[@＠]([^\s@＠]*)$/ : /(?:^|[^\w@])@([^\s@]*)$/;
-  mentionQuery.value = pattern.exec(before)?.[1];
+  const before = textBeforeCursor();
+  const pattern = scope.kind === "bot" ? /(?:^|[^\w@＠])[@＠]([^\s@＠]*)$/
+    : scope.fileMentionMenu ? /(?:^|[^\w@/])@([^\s@]*)$/ : /(?:^|[^\w@])@([^\s@]*)$/;
+  const query = pattern.exec(before)?.[1];
+  if (query === undefined || before.length - query.length - 1 !== dismissedMentionStart) dismissedMentionStart = -1;
+  mentionQuery.value = dismissedMentionStart < 0 ? query : undefined;
   if (mentionQuery.value !== undefined) captureMentionPosition();
 }
 
@@ -800,6 +823,7 @@ function handleSenderKeydown(event: KeyboardEvent) {
     return;
   }
   if (mentionMenuRef.value?.handleKeydown(event)) return;
+  if (fileMentionRef.value?.handleKeydown(event)) return;
   if (groupMentionMenuRef.value?.handleKeydown(event)) return;
   skillMenuRef.value?.handleKeydown(event);
   if (
@@ -879,7 +903,7 @@ async function insertMentions(mentions: AgentMention[]) {
   }
 }
 
-async function insertGroupMention(_member: GroupMentionMember, insertText: string) {
+async function insertMentionText(insertText: string) {
   const instance = sender;
   if (!instance || locked.value || !props.active) return;
   insertingMentions = true;

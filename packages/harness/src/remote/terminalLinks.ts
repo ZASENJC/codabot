@@ -2,6 +2,7 @@ import type { IBufferCell, IBufferLine, IDisposable, ILink, Terminal } from "@xt
 import { harnessRemoteFileStatMax, type HarnessRemoteFileKind } from "@coda/contracts/harnessRemote";
 import { findPathRuns, resolveAgainst } from "./terminalPaths";
 import { findUrls, loopbackTarget } from "./terminalUrls";
+import { withOpenKey } from "./terminalKeys";
 
 // 远程终端里的链接：http(s) 网址直接做成链接；像路径的片段悬停时经 `files/stat` 核实（相对路径依次接到终端的各个当前目录），
 // 只给远端真实存在的文件或目录加下划线。都要按住 Ctrl（macOS 为 ⌘）点击才打开，单击仍是聚焦与选择。
@@ -207,7 +208,7 @@ export function installTerminalLinks(term: Terminal, options: TerminalLinkOption
         range: { start: { x: first.x + 1, y: first.y + 1 }, end: { x: last.x + last.width, y: last.y + 1 } },
         text: text.slice(item.start, item.end),
         activate(event) {
-          if (!event.ctrlKey && !event.metaKey) return;
+          if (!withOpenKey(event)) return;
           event.preventDefault();
           options.open(target);
         },
@@ -247,7 +248,7 @@ export function installTerminalLinks(term: Terminal, options: TerminalLinkOption
     event.stopPropagation();
   };
   function onDown(event: MouseEvent) {
-    if (event.button !== 0 || (!event.ctrlKey && !event.metaKey)) return;
+    if (event.button !== 0 || !withOpenKey(event)) return;
     const cell = cellAt(event);
     const target = cell && linkAt(cell.x, cell.y);
     if (!target) return;

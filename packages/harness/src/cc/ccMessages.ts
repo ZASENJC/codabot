@@ -1,5 +1,6 @@
 // 远程 Claude Code 会话记录的展示级条目 → 消息列表（设计 harnessTermViewDesign §4.2、§6.4）：用户消息、斜杠命令与分界各成一项，
 // 两条用户消息之间的正文、思考与工具调用合成一条助手消息，工具结果按 `toolUseId` 配回调用，与 `agy` 共用 `rows/messageRows.vue`。
+import { toRaw } from "vue";
 import type { AcpDiffBlock, AcpToolCall, TrajectoryLane } from "@coda/contracts/harnessAcp";
 import type { HarnessConvEntry, HarnessConvLiveTask } from "@coda/contracts/harnessRemote";
 import type { RowMessage } from "../rows/toolMeta";
@@ -283,8 +284,54 @@ function taskIdFromToolArgs(tool: AcpToolCall): string {
   return text(args.task_id) || text(args.bash_id) || text(args.shell_id);
 }
 
-/** 把条目（按偏移升序）转成消息列表与子代理 / 后台任务列表。纯函数：同样的条目得到同样的结果，增量到达时整体重算。 */
-export function buildCcMessages(entries: readonly HarnessConvEntry[]): CcConversationView {
+/**
+ * 去掉不进会话的条目：只改设置的命令与它的输出、空正文、空思考。
+ * 条目到达后不再改动、列表总是整体替换，所以直接读原始对象，省去逐个属性的依赖收集。
+ */
+function* shownEntries(entries: readonly HarnessConvEntry[]): Generator<HarnessConvEntry> {
+  // 上一条是被隐藏的设置命令：紧跟的命令输出一并隐藏
+  let hidingOutput = false;
+  for (const item of toRaw(entries)) {
+    const entry = toRaw(item);
+    const hideThis = hidingOutput;
+    hidingOutput = entry.kind === "command" && settingCommands.has(entry.name);
+    if (hidingOutput) continue;
+    // 上一页末尾的设置命令不在本页时，按输出本身认出来
+    if (entry.kind === "commandOutput" && (hideThis || settingOutput.test(entry.text.trim()))) continue;
+    if ((entry.kind === "text" || entry.kind === "thinking") && !entry.text.trim()) continue;
+    yield entry;
+  }
+}
+
+// 这些条目只更新已有的工具、任务或排队状态，自己不成消息。
+const silentKinds = new Set<Kind>(["toolResult", "taskNotification", "turnEnd", "queue"]);
+
+/** 有没有可显示的消息：遇到第一条就返回，不整表构建。 */
+export function hasCcMessages(entries: readonly HarnessConvEntry[]): boolean {
+  for (const entry of shownEntries(entries)) if (!silentKinds.has(entry.kind)) return true;
+  return false;
+}
+
+/** 逐层比对两次结果：内容相同的部分沿用上一次的对象，不同的部分用新的；不改动入参。 */
+function share<T>(previous: unknown, next: T): T {
+  if (Object.is(previous, next)) return next;
+  if (!previous || !next || typeof previous !== "object" || typeof next !== "object" || Array.isArray(previous) !== Array.isArray(next)) return next;
+  const before = previous as Record<string, unknown>;
+  const out = (Array.isArray(next) ? [...next] : { ...next }) as Record<string, unknown>;
+  const keys = Object.keys(out);
+  let same = keys.length === Object.keys(before).length;
+  for (const key of keys) {
+    out[key] = share(before[key], out[key]);
+    if (!Object.is(out[key], before[key])) same = false;
+  }
+  return (same ? previous : out) as T;
+}
+
+/**
+ * 把条目（按偏移升序）转成消息列表与子代理 / 后台任务列表。同样的条目得到同样的结果，增量到达时整体重算；
+ * 传入上一次的结果时，内容没变的消息沿用原对象，列表据此跳过历史消息的重渲染。
+ */
+export function buildCcMessages(entries: readonly HarnessConvEntry[], previous?: CcConversationView): CcConversationView {
   const messages: RowMessage[] = [];
   const tools = new Map<string, AcpToolCall>();
   let tasks: CcTaskItem[] = [];
@@ -328,13 +375,8 @@ export function buildCcMessages(entries: readonly HarnessConvEntry[]): CcConvers
       if (!item.background && item.status === "running") item.status = status === "failed" ? "stopped" : "completed";
     }
   };
-  // 上一条是被隐藏的设置命令：紧跟的命令输出一并隐藏
-  let hidingOutput = false;
 
-  for (const entry of entries) {
-    const hideThis = hidingOutput && entry.kind === "commandOutput";
-    hidingOutput = false;
-    if (hideThis) continue;
+  for (const entry of shownEntries(entries)) {
     switch (entry.kind) {
       case "user": {
         assistant = undefined;
@@ -345,25 +387,19 @@ export function buildCcMessages(entries: readonly HarnessConvEntry[]): CcConvers
         break;
       }
       case "command":
-        if (settingCommands.has(entry.name)) {
-          hidingOutput = true;
-          break;
-        }
         assistant = undefined;
         messages.push({ id: entry.id, role: "user", text: commandText(entry), createdAt: at(entry), command: true });
         break;
       case "commandOutput": {
-        // 上一页末尾的设置命令不在本页时，按输出本身认出来
-        if (settingOutput.test(entry.text.trim())) break;
         const target = assistantFor(entry);
         target.parts!.push({ type: "text", text: `\`\`\`text\n${entry.text.replace(/```/g, "``​`")}\n\`\`\`` });
         break;
       }
       case "text":
-        if (entry.text.trim()) assistantFor(entry).parts!.push({ type: "text", text: entry.truncated ? `${entry.text}\n\n…（已截断）` : entry.text });
+        assistantFor(entry).parts!.push({ type: "text", text: entry.truncated ? `${entry.text}\n\n…（已截断）` : entry.text });
         break;
       case "thinking":
-        if (entry.text.trim()) assistantFor(entry).parts!.push({ type: "thinking", text: entry.text });
+        assistantFor(entry).parts!.push({ type: "thinking", text: entry.text });
         break;
       case "toolUse": {
         const tool = toolCallOf(entry);
@@ -685,8 +721,8 @@ export function buildCcMessages(entries: readonly HarnessConvEntry[]): CcConvers
         break;
     }
   }
-  // 助手消息只剩空壳（比如只有被跳过的空思考）时不显示
-  return { messages: messages.filter(item => item.role === "user" || item.note || item.parts?.length), pending, tasks, open };
+  const known = new Map(previous?.messages.map(item => [item.id, item]));
+  return { messages: messages.map(item => share(known.get(item.id), item)), pending, tasks, open };
 }
 
 /** 比较用的规范化文本：剥离 Markdown 链接目标、列表/表格装饰符与空白（实时块与会话记录对齐，§5.3）。 */

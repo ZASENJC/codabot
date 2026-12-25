@@ -7,7 +7,7 @@
 
     <template v-if="versionBlocked">
       <p class="dshGuideDesc">
-        请安装已验证的版本，或等待 Coda 更新。
+        请换成已验证的版本，或等待 Coda 更新。
       </p>
       <dl class="dshGuideFacts">
         <div>
@@ -21,15 +21,10 @@
       </dl>
     </template>
     <p v-else class="dshGuideDesc">
-      {{ status?.error || "安装需要 Node.js 24.9 或更高版本。" }}
+      {{ status?.error || "本机还没有安装 DeepSeek Harness。" }}
     </p>
 
-    <div class="dshGuideCommand">
-      <code class="dshGuideCode">{{ installCommand }}</code>
-      <actionButton variant="ghost" size="small" @click="copyCommand">{{ copied ? "已复制" : "复制" }}</actionButton>
-    </div>
-
-    <p class="dshGuideNote">安装后重新检测即可恢复左栏历史会话。</p>
+    <p class="dshGuideNote">可以由 Coda 单独装一份，也可以更新你原有的；历史会话都会保留。</p>
 
     <div class="dshGuidePath">
       <textInput
@@ -38,12 +33,15 @@
         placeholder="dsh 可执行文件的绝对路径"
         aria-label="dsh 可执行文件绝对路径"
         @keydown.enter.prevent="applyPath" />
-      <actionButton variant="ink" size="small" :disabled="store.loadingStatus.value" @click="applyPath">
+      <actionButton variant="secondary" size="small" :disabled="store.loadingStatus.value" @click="applyPath">
         保存并检测
       </actionButton>
     </div>
 
     <div class="dshGuideActions">
+      <actionButton size="small" variant="ink" @click="emit('openSettings', 'kernels')">
+        {{ status?.binaryPath ? "去处理" : "去安装" }}
+      </actionButton>
       <actionButton size="small" variant="secondary" :disabled="store.loadingStatus.value" @click="store.refreshStatus(true)">
         重新检测
       </actionButton>
@@ -65,22 +63,18 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   switchToCoda: [];
+  openSettings: [panel: "kernels"];
 }>();
 
 const {
   toast,
-  remote,
   components: { actionButton, textInput },
 } = useHost();
-
-// 状态里没有支持版本表（还没探测到 dsh）时，引导安装当前首批验证过的版本。
-const fallbackVersion = "0.2.2-rc.5";
 
 const status = computed(() => props.store.status.value);
 const versionBlocked = computed(() => props.store.versionBlocked.value);
 const verified = computed(() => status.value?.versionCheck?.verified ?? []);
 const currentVersion = computed(() => status.value?.versionCheck?.current || status.value?.binaryVersion || "");
-const installCommand = computed(() => `npm i -g @deepseek-ai/dsh@${verified.value[0] ?? fallbackVersion}`);
 const title = computed(() => {
   if (versionBlocked.value) return "当前版本尚未验证";
   return status.value?.binaryPath ? "无法运行 dsh" : "未找到 dsh";
@@ -94,19 +88,6 @@ watch(
   },
   { immediate: true },
 );
-
-const copied = ref(false);
-let copyTimer: ReturnType<typeof setTimeout> | undefined;
-
-async function copyCommand() {
-  try {
-    if (remote.writeClipboard) await remote.writeClipboard(installCommand.value);
-    else await navigator.clipboard.writeText(installCommand.value);
-    copied.value = true;
-    clearTimeout(copyTimer);
-    copyTimer = setTimeout(() => { copied.value = false; }, 1600);
-  } catch { /* 忽略剪贴板异常 */ }
-}
 
 // 绝对路径：POSIX 以 `/` 开头，Windows 为盘符 `C:\` / `C:/` 或 UNC `\\`；留空表示清除、回到自动探测。
 const absolutePath = /^(\/|[A-Za-z]:[\\/]|\\\\)/;
@@ -174,25 +155,6 @@ async function applyPath() {
       min-width: 0;
       color: var(--uiTextPrimary);
       overflow-wrap: anywhere;
-    }
-  }
-
-  .dshGuideCommand {
-    display: flex;
-    align-items: center;
-    gap: var(--uiSpace8);
-    padding: var(--uiSpace6) var(--uiSpace6) var(--uiSpace6) var(--uiSpace12);
-    border-radius: var(--uiRadiusSm);
-    background: var(--uiFillDefault);
-
-    .dshGuideCode {
-      flex: 1;
-      min-width: 0;
-      font-family: var(--uiFontMono);
-      font-size: 12px;
-      color: var(--uiTextPrimary);
-      overflow-wrap: anywhere;
-      user-select: all;
     }
   }
 

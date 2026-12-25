@@ -11,6 +11,7 @@ const relayDenied: &str = "请在电脑本机上完成此操作";
 // 同账号接力等同电脑本机主人，只拦必须在电脑本机完成或会切断接力本身的操作。
 const relayLocalOnly: &[&str] = &[
     "/api/bot/kernelaccess",
+    "/api/bot/kernelcatalog",
     "/api/bot/relay/manage",
     "/api/harness/relay/manage",
     "/mcp",
@@ -20,9 +21,15 @@ const relayLocalOnly: &[&str] = &[
     "/api/diagnostics",
     "/api/mobilelink",
     "/api/connection",
+    "/api/devicescreen",
     "/api/remotedesktop/settings",
     "/api/harness/acp",
+    "/api/harness/kernels",
     "/api/harness/remote",
+    "/api/harness/git/stage",
+    "/api/harness/git/unstage",
+    "/api/harness/git/discard",
+    "/api/harness/git/commit",
     "/api/news/pulse",
     "/api/news/sources",
     "/api/workspaces/selectdirectory",
@@ -48,6 +55,7 @@ const relayLocalOnly: &[&str] = &[
 // 本地配对设备未核验账号身份，按此清单限权。
 const pairedLocalOnly: &[&str] = &[
     "/api/bot/kernelaccess",
+    "/api/bot/kernelcatalog",
     "/api/bot/relay",
     "/api/harness/relay",
     "/mcp",
@@ -61,8 +69,10 @@ const pairedLocalOnly: &[&str] = &[
     "/api/diagnostics",
     "/api/mobilelink",
     "/api/connection",
+    "/api/devicescreen",
     "/api/remotedesktop",
     "/api/harness/acp",
+    "/api/harness/kernels",
     "/api/harness/remote",
     "/api/news/pulse",
     "/api/news/sources",

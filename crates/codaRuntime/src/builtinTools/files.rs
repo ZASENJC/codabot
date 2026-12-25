@@ -58,7 +58,7 @@ const filesReadme: &str = "\
 ## 接口与能力
 
 - 始终提供只读工具：`read`（支持纯文本/代码、图片及桌面端 Office/OpenDocument/RTF/EPUB/PDF 文本层抽取并按行分页）、`ls`、`glob`、`grep`。
-- 非只读模式（`readOnly: false`）额外提供：`write`、`edit`、`downloadImage`（顺序执行，最大 20 MB，校验公网 HTTPS 与图片魔数，拒绝 SVG 与私网/本机地址）。
+- 非只读模式（`readOnly: false`）额外提供：`write`（默认只新建，同名时停止，明确要求整体改写时可传 `overwrite: true`）、`edit`、`downloadImage`（顺序执行，最大 20 MB，校验公网 HTTPS 与图片魔数，拒绝 SVG 与私网/本机地址）。
 
 ## 配置规则
 

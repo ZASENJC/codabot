@@ -157,12 +157,13 @@ export function useRemotePanel(options: PanelOptions) {
     remoteSession.selectHost(mirror.binding.hostId);
   }
 
-  // 中栏 CC 会话的「去终端」：打开右栏远程面并切到该会话的主机与终端（harnessTermViewDesign §6.3、§6.5）。
+  // 中栏 CC 会话的「去终端」：打开右栏远程面、切到该会话的主机与终端并聚焦（harnessTermViewDesign §6.3、§6.5）。
   function openCcTerminal(hostId: string, terminalId: string) {
     inspectorTab.value = "remote";
     expandRight();
     remoteSession.start();
     remoteSession.selectTerminal(terminalId, hostId);
+    remoteSession.requestFocus(terminalId);
   }
 
   // CC 草稿态还没有主机：打开右栏远程面添加主机。
@@ -228,6 +229,7 @@ export function useRemotePanel(options: PanelOptions) {
     if (terminal) {
       if (!hosts.some(item => item.hostId === terminal.hostId)) return false;
       remoteSession.selectTerminal(terminal.terminalId);
+      remoteSession.requestFocus(terminal.terminalId);
       return true;
     }
     if (!focus.terminalId && resolvedHostId && hosts.some(item => item.hostId === resolvedHostId)) {

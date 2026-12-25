@@ -254,6 +254,20 @@ fn parseCompose(req: &ComposeRequest) -> Result<ComposeAct, RemoteError> {
     Ok(ComposeAct::Message { text: req.message.clone().unwrap_or_default(), files: req.files.clone(), uploaded: req.uploaded.clone() })
 }
 
+fn isImagePath(path: &str) -> bool {
+    let lower = path.to_lowercase();
+    imageExts.iter().any(|ext| lower.ends_with(ext))
+}
+
+/// 非图片附件每个一行放在正文之前。带「附件：」前缀，避免消息以 `/` 开头被当作命令，也不会与正文连成一个路径。
+fn withDocuments(documents: &[&String], text: &str) -> String {
+    let mut lines: Vec<String> = documents.iter().map(|p| format!("附件：{}", pasteWord(p))).collect();
+    if lines.is_empty() || !text.trim().is_empty() {
+        lines.push(text.to_owned());
+    }
+    lines.join("\n")
+}
+
 /// 直接切换后的选择器状态。
 struct ModelSwitched {
     model: String,
@@ -687,7 +701,7 @@ impl Flow<'_> {
         let words: Vec<String> = uploaded.files.iter().map(|f| pasteWord(&f.remotePath)).collect();
         let base = self.promptBase();
         self.paste(&words.join(" ")).await?;
-        let imageSent = uploaded.files.iter().any(|f| imageExts.iter().any(|e| f.remotePath.to_lowercase().ends_with(e)));
+        let imageSent = uploaded.files.iter().any(|f| isImagePath(&f.remotePath));
         if imageSent && matches!(self.adapter(), Adapter::ClaudeCode | Adapter::Agy) {
             // 图片路径被识别为附件后出现编号更大的 `[Image #n]`（CC）或输入框上方 `N media attached`（agy）；未确认时保留文字路径
             let before = base.map_or(0, |b| b.imageMax);
@@ -966,11 +980,17 @@ impl Flow<'_> {
         if !files.is_empty() {
             self.files(files).await?;
         }
-        if !uploaded.is_empty() {
-            let words: Vec<String> = uploaded.iter().map(|p| pasteWord(p)).collect();
+        // 图片单独粘贴路径，由 CLI 识别为附件；其他文件逐行写在正文最前，随正文一起核对回显与会话记录
+        let (images, documents): (Vec<&String>, Vec<&String>) = uploaded.iter().partition(|p| isImagePath(p));
+        if !images.is_empty() {
+            let words: Vec<String> = images.iter().map(|p| pasteWord(p)).collect();
             self.paste(&words.join(" ")).await?;
         }
-        let sent = guardLeading(sanitize(text));
+        let mut sent = guardLeading(sanitize(&withDocuments(&documents, text)));
+        if !images.is_empty() && !documents.is_empty() {
+            // 图片没被识别时会保留为文字路径，换行避免与文档行连成一个路径
+            sent.insert(0, '\n');
+        }
         for segment in splitSegments(&sent).into_iter().filter(|s| !s.is_empty()) {
             let base = self.promptBase();
             self.pasteMessage(&segment).await?;

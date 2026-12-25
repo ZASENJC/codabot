@@ -47,13 +47,14 @@ import textInput from "@/components/ui/textInput.vue";
 import { toast } from "@/components/ui/toast";
 import { confirmDialog } from "@/components/ui/confirmDialog";
 import useWorkspaceFiles, { isMediaFile } from "@/lib/workspaceFiles";
-import { writeClipboardText } from "@/lib/clipboard";
+import { readClipboardText, writeClipboardText } from "@/lib/clipboard";
 import { openExternalUrl } from "@/lib/externalLinks";
 import { clientId } from "@/lib/projectLease";
 import { useHarnessWorkspaceStore } from "@/stores/harnessWorkspace";
 import { isStandaloneApp } from "@/lib/appProduct";
 import { hostCapabilities } from "@/lib/host";
-import { hasInsetTitlebar } from "@/lib/platform";
+import { kernelPrefs } from "@/lib/kernelPrefs";
+import { hasInsetTitlebar, isDesktop, isRemoteConnection } from "@/lib/platform";
 import { paneContext, paneNarrowScreen } from "@/lib/paneContext";
 import { appMode, pendingHarnessDirectory, pendingHarnessNewsDraft, pendingHarnessPulseTarget } from "@/lib/appMode";
 import { appShortcutHintFor, matchAppShortcut } from "@/lib/appShortcuts";
@@ -137,6 +138,7 @@ const remote: HarnessRemoteBridge = {
   revealInFileManager: path => useWorkspaceFiles().reveal(path),
   openExternal,
   writeClipboard: writeClipboardText,
+  readClipboard: readClipboardText,
   onFileDrop,
   // 经本机运行时让桌面外壳发起系统拖拽；请求在拖拽会话结束（放下或取消）后才返回，失败会 reject。
   startFileDrag: async paths => { await remoteRequest("POST", "/stages/drag", { paths }); },
@@ -268,7 +270,11 @@ function createHarnessHost(): HarnessHost {
     useWorkspaceFiles,
     isMediaFile,
     leaseClientId: clientId,
-    hostCapabilities,
+    hostCapabilities: {
+      agent: hostCapabilities.agent,
+      kernelManage: isDesktop && !isRemoteConnection,
+    },
+    kernelPrefs,
     hasInsetTitlebar,
     isStandaloneApp,
     narrowScreen: paneNarrowScreen("harness"),

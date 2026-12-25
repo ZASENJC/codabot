@@ -964,8 +964,15 @@ pub fn streamFilteredIncoming(
                         .await;
                     return;
                 }
-                if combined.len() > holdbackLen {
-                    let emitEnd = combined.len() - holdbackLen;
+                // 行内保留固定窗口，避免分块长度暴露凭据前缀。无换行的请求头凭据
+                // 不可能跨行匹配，完整 NDJSON 授权卡可立即发出。
+                let mut emitEnd = combined.len().saturating_sub(holdbackLen);
+                if !secret.as_bytes().contains(&b'\n')
+                    && let Some(end) = combined[emitEnd..].iter().rposition(|&b| b == b'\n')
+                {
+                    emitEnd += end + 1;
+                }
+                if emitEnd > 0 {
                     let emit = Bytes::copy_from_slice(&combined[..emitEnd]);
                     tail.clear();
                     tail.extend_from_slice(&combined[emitEnd..]);

@@ -187,7 +187,7 @@ impl RemoteHub {
         self.connections.connect(&self.hosts, record, request).await
     }
 
-    /// 断开连接（该主机上的终端随通道关闭而结束）。
+    /// 断开连接：普通终端随通道关闭而结束；tmux 终端留着，再次连上时接回。
     pub async fn disconnect(&self, hostId: &str) -> Result<(), RemoteError> {
         self.hosts.get(hostId).await?;
         self.connections.disconnect(hostId).await;

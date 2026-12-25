@@ -31,6 +31,8 @@ const manifestName = productTargets[target].manifest!;
 const archiveName = releaseArchive(manifestName, profile.product);
 const baseUrl = desktopConfig.release.baseUrl.replace(/\/+$/, "");
 
+if (process.env.CODA_LOCAL_MODULES === "1") throw new Error("CODA_LOCAL_MODULES 只用于本机自用构建，不能用于发布");
+
 async function previousRelease() {
   if (values.initial || values.packageOnly) return;
   if (!baseUrl) throw new Error("增量构建需要配置 Tauri 更新源，首次完整构建请使用 --initial。");

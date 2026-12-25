@@ -66,10 +66,10 @@
   {
     "name": "write",
     "label": "write",
-    "description": "Write content to a file. Creates the file if it doesn't exist, overwrites if it does. Automatically creates parent directories.",
-    "promptSnippet": "Create or overwrite files",
+    "description": "Create a file and any missing parent directories. By default, creation atomically fails with EEXIST if the file already exists, leaving it unchanged.",
+    "promptSnippet": "Create files without overwriting by default",
     "promptGuidelines": [
-      "Use write only for new files or complete rewrites."
+      "For create-only requests, leave overwrite false and stop on EEXIST. Never retry with overwrite or edit. For a complete rewrite explicitly requested by the user, read the file first and set overwrite to true."
     ],
     "parameters": {
       "type": "object",
@@ -85,6 +85,10 @@
         "content": {
           "type": "string",
           "description": "Content to write to the file"
+        },
+        "overwrite": {
+          "type": "boolean",
+          "description": "Allow replacing an existing file only for an explicitly requested rewrite. Defaults to false."
         }
       }
     },

@@ -8,6 +8,7 @@ mod companion;
 mod exports;
 mod gateway;
 mod native;
+mod sessions;
 mod signing;
 mod studio;
 mod update;
@@ -16,6 +17,7 @@ use crate::{
     dispatch::NativeDispatch,
     media::{BackgroundActivityHost, MediaTaskEngine, NativeMediaTasks},
     model::ModelAuthority,
+    plugins::{NativeServicesConfig, PluginRuntime, PluginRuntimeConfig, PluginServices},
     routes::{
         Control, ControlRoutes, LocalUpdateInfo, MusicPulseFrame, RemoteClient, RemoteClientConfig,
         Shell, UpdateFault, UpdateProgressEvent, UpdateTarget, WorkbenchSource,
@@ -364,6 +366,31 @@ impl MobileHost {
             mediaEngine.clone(),
             Some((config.dataDir.clone(), settings.clone())),
         );
+        let vaultProfile = lanTls::deriveVaultProfile(&config.dataDir, false)
+            .map_err(|err| io::Error::other(format!("无法初始化安全存储配置：{}", err.code())))?;
+        // 原生 iOS 的本机单聊可用随应用编译的内置工具，不加载插件包，也没有浏览器、FFmpeg 与后台实例。
+        let plugins = (native && cfg!(target_os = "ios")).then(|| {
+            let runtime = PluginRuntime::new(
+                PluginRuntimeConfig {
+                    builtins: crate::builtinTools::catalog,
+                    installDir: config.dataDir.join("toolsV2"),
+                    productBundle: None,
+                    builtinDir: None,
+                    dataRoot: config.dataDir.clone(),
+                },
+                PluginServices::native(NativeServicesConfig {
+                    dataRoot: config.dataDir.clone(),
+                    account: account.clone(),
+                    providers: Some(providers.clone()),
+                    model: model.clone(),
+                    media: Some(mediaService.clone()),
+                    overlay: None,
+                    profile: vaultProfile.clone(),
+                }),
+            );
+            runtime.setProtectedRoots(config.botHome.clone(), vec![config.webRoot.clone()]);
+            runtime
+        });
         let (dispatch, desktopHost) = crate::desktop::routesWithRegistry(
             config.dataDir.clone(),
             config.botHome.clone(),
@@ -373,7 +400,7 @@ impl MobileHost {
             config.appVersion.clone(),
             memory.clone(),
             None,
-            None,
+            plugins.clone(),
             None,
             Some(mediaService),
         )
@@ -405,8 +432,6 @@ impl MobileHost {
             },
         });
 
-        let vaultProfile = lanTls::deriveVaultProfile(&config.dataDir, false)
-            .map_err(|err| io::Error::other(format!("无法初始化安全存储配置：{}", err.code())))?;
         let device = Arc::new(RwLock::new(ExecutionDevice::Local));
         let busyMedia = mediaEngine.clone();
         let remoteClient = RemoteClient::open(RemoteClientConfig {
@@ -445,6 +470,15 @@ impl MobileHost {
             true,
         );
         controlCore.setRemoteClient(remoteClient.clone());
+        // 只供联网搜索设置使用。`enabled` 为假，插件管理路由仍不开放。
+        controlCore.setPluginAdminConfig(crate::routes::PluginAdminConfig {
+            enabled: false,
+            runtime: plugins,
+            productToolsDir: None,
+            v2BuiltinDir: None,
+            nodesDir: None,
+            extDir: None,
+        });
 
         let innerRoutes: Arc<dyn NativeRoutes> = dispatch.clone();
         let controlRoutes = ControlRoutes::new(controlCore, dispatch.clone(), innerRoutes);

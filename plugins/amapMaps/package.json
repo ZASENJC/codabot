@@ -1,0 +1,8 @@
+{
+  "name": "@coda/amap-maps-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "description": "高德地图官方 MCP Server 的独立接入配置包",
+  "license": "MIT",
+  "type": "module"
+}

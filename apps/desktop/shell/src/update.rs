@@ -20,6 +20,8 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 /// 普通退出的原生宿主排空总时限，超时后释放工程租约并保底退出；新版确认就绪前的退出（含回滚）
 /// 与更新换包仍严格确认排空。
 const EXIT_DRAIN_TIMEOUT: Duration = Duration::from_secs(12);
+/// 正在更新内核时，退出时限最多顺延到这么久：略大于运行时自己的等待上限（120 秒），避免把用户的程序换到一半就强停。
+const KERNEL_DRAIN_TIMEOUT: Duration = Duration::from_secs(135);
 /// 排空未完成时，`app.exit` 触发后等待事件循环自然结束的宽限时间，超时则直接终止进程。
 const FORCE_EXIT_GRACE: Duration = Duration::from_secs(3);
 
@@ -169,9 +171,23 @@ pub struct Updater {
     handoff: Mutex<Option<ActiveHandoff>>,
     reserved: AtomicBool,
     exit_ready: AtomicBool,
+    /// 系统退出请求正在等待停服后的答复
+    #[cfg(target_os = "macos")]
+    terminating: AtomicBool,
     unconfirmed: AtomicBool,
     recovering: AtomicBool,
 }
+/// 对系统退出请求的答复。
+#[cfg(target_os = "macos")]
+pub enum Terminate {
+    /// 已停服，可以立即结束
+    Now,
+    /// 开始停服，完成后经 `window::terminate::reply` 答复
+    Later,
+    /// 已在退出或正在换装，由原流程结束进程
+    Busy,
+}
+
 impl Updater {
     pub fn new(layout: &Layout, transaction: Option<String>) -> Self {
         Self {
@@ -182,6 +198,8 @@ impl Updater {
             handoff: Default::default(),
             reserved: AtomicBool::new(false),
             exit_ready: AtomicBool::new(false),
+            #[cfg(target_os = "macos")]
+            terminating: AtomicBool::new(false),
             recovering: AtomicBool::new(false),
         }
     }
@@ -213,6 +231,29 @@ impl Updater {
         }
         true
     }
+    /// macOS 系统要求退出（见 `macTerminate.rs`）。
+    #[cfg(target_os = "macos")]
+    pub fn guard_terminate(&self, app: &AppHandle) -> Terminate {
+        if self.exit_ready.load(Ordering::SeqCst) {
+            return Terminate::Now;
+        }
+        if self.reserved.swap(true, Ordering::SeqCst) {
+            return Terminate::Busy;
+        }
+        self.terminating.store(true, Ordering::SeqCst);
+        let app = app.clone();
+        thread::spawn(move || app.state::<Self>().stop_before_exit(&app, 0));
+        Terminate::Later
+    }
+    /// 有等待答复的系统退出请求时答复它。
+    #[cfg(target_os = "macos")]
+    fn answer_terminate(&self, app: &AppHandle, ok: bool) -> bool {
+        let waiting = self.terminating.swap(false, Ordering::SeqCst);
+        if waiting {
+            crate::window::terminate::reply(app, ok);
+        }
+        waiting
+    }
     pub fn is_recovering(&self) -> bool {
         self.recovering.load(Ordering::Acquire)
     }
@@ -237,6 +278,8 @@ impl Updater {
             // 必須確認原生服務完整排空才退出，出錯時保留進程，不套普通退出的時限與保底。
             if let Err(error) = app.state::<Backend>().stop() {
                 tracing::warn!("保留目前安裝：{error}");
+                #[cfg(target_os = "macos")]
+                self.answer_terminate(app, false);
                 app.dialog()
                     .message("無法確認桌面服務已全部退出，未更換應用程式。請先結束受管服務。")
                     .title(crate::native::currentAppName())
@@ -263,6 +306,10 @@ impl Updater {
             });
             let released = coda_core::lease::Leases::releaseAll();
             tracing::info!(releasedLeases = released, "超时退出已释放本进程持有的工程租约");
+        }
+        #[cfg(target_os = "macos")]
+        if self.answer_terminate(app, true) {
+            return;
         }
         app.exit(code);
     }
@@ -637,7 +684,23 @@ fn drain_within_limit(app: &AppHandle, code: i32) -> bool {
         let _ = tx.send(worker_app.state::<Backend>().stop());
     });
     let elapsed_ms = || started.elapsed().as_millis() as u64;
-    match rx.recv_timeout(EXIT_DRAIN_TIMEOUT) {
+    let mut deadline = started + EXIT_DRAIN_TIMEOUT;
+    let outcome = loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(left.min(Duration::from_millis(500))) {
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                // 内核还在替换时顺延，结束后仍给后面的排空步骤留一份常规时限。
+                if started.elapsed() < KERNEL_DRAIN_TIMEOUT && coda_runtime::routes::kernelJobCritical() {
+                    deadline = Instant::now() + EXIT_DRAIN_TIMEOUT;
+                }
+                if Instant::now() >= deadline {
+                    break Err(mpsc::RecvTimeoutError::Timeout);
+                }
+            }
+            other => break other,
+        }
+    };
+    match outcome {
         Ok(Ok(_)) => {
             tracing::info!(elapsedMs = elapsed_ms(), code, "桌面退出排空完成");
             true
@@ -653,7 +716,7 @@ fn drain_within_limit(app: &AppHandle, code: i32) -> bool {
         Err(mpsc::RecvTimeoutError::Timeout) => {
             tracing::warn!(
                 step = app.state::<Backend>().currentStopStep(),
-                timeoutSecs = EXIT_DRAIN_TIMEOUT.as_secs(),
+                timeoutSecs = started.elapsed().as_secs(),
                 code,
                 "桌面退出排空超时，尝试释放工程租约后强制退出"
             );

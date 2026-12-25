@@ -26,6 +26,12 @@ const lightAnsi: ITheme = {
 // 白色与浅灰文字）由 xterm 逐格压暗到可读；暗淡（SGR 2）文字按一半比例要求。深色模式保持 xterm 原样。
 const lightContrastRatio = 4.5;
 
+/** 查找命中的底色（xterm 只收 `#RRGGBB`）；当前命中由选区色显示。 */
+export function searchColors(element: HTMLElement) {
+  const match = getComputedStyle(element).colorScheme === "light" ? "#BBD8F2" : "#22384B";
+  return { matchBackground: match, matchOverviewRuler: match, activeMatchColorOverviewRuler: match };
+}
+
 /** 按当前主题读终端配色：底色、前景与选区跟随设计 token，浅色模式另换 ANSI 色板并开启最低对比度。 */
 export function terminalAppearance(element: HTMLElement): { theme: ITheme; minimumContrastRatio: number } {
   const style = getComputedStyle(element);
@@ -37,6 +43,7 @@ export function terminalAppearance(element: HTMLElement): { theme: ITheme; minim
     // xterm 把不透明的选区色按 30% 叠在底板上：取品牌主色，浅深两色下选区都清楚可见（淡蓝容器色叠出来几乎看不见）。
     selectionBackground: read("--uiBrand", "#86c5fa"),
   };
-  if (style.colorScheme !== "light") return { theme, minimumContrastRatio: 1 };
+  // 深色下品牌色偏亮，选中的文字改用底板色才看得清；浅色由下面的最低对比度兜底。
+  if (style.colorScheme !== "light") return { theme: { ...theme, selectionForeground: theme.background }, minimumContrastRatio: 1 };
   return { theme: { ...theme, ...lightAnsi }, minimumContrastRatio: lightContrastRatio };
 }

@@ -27,7 +27,7 @@
       <ul class="keepList">
         <li>分支与提交两端都保留，之后可在工作树菜单里重新打开</li>
         <li>本工程的会话并入主工程 {{ parentName }} 的会话列表</li>
-        <li>没同步到远端的本机文件（如 .env）移入主工程的 .agent/archive/worktrees/，构建缓存（target/、node_modules/ 等）直接删除</li>
+        <li>没有提交的本机文件（如被忽略的 .env）移入主工程的 .agent/archive/worktrees/，构建缓存（target/、node_modules/ 等）直接删除</li>
       </ul>
 
       <p v-if="blockedText" class="notice" role="status">{{ blockedText }}</p>
@@ -82,9 +82,9 @@ const hostAlias = computed(() => session.hosts.value.find(item => item.hostId ==
 const blockedText = computed(() => {
   const value = status.value;
   if (!value) return "";
-  if (session.hostStates.value[value.binding.hostId]?.status !== "connected") return `需要先连接主机 ${hostAlias.value}：归档前要核对两端已同步。`;
+  if (session.hostStates.value[value.binding.hostId]?.status !== "connected") return `需要先连接主机 ${hostAlias.value}：归档前要核对远端工作树。`;
   const parts: string[] = [];
-  if (value.counts.pendingPush) parts.push(`${value.counts.pendingPush} 个本机改动未推回远端`);
+  if (value.git.localChanges) parts.push(`${value.git.localChanges} 处本机未提交的改动`);
   if (value.counts.conflicts) parts.push(`${value.counts.conflicts} 个冲突未解决`);
   if (value.counts.pendingReview) parts.push(`${value.counts.pendingReview} 个待审改动`);
   if (parts.length) return `还有${parts.join("、")}，请先处理再归档。`;

@@ -7,12 +7,12 @@
         size="small"
         :disabled="locked"
         :loading="saving"
-        :title="triggerLabel"
-        :aria-label="'切换对话内核，当前为' + triggerLabel"
+        :title="kernelLabels[model]"
+        :aria-label="'切换对话内核，当前为' + kernelLabels[model]"
         @keydown.down.prevent="open = true"
         @keydown.up.prevent="open = true">
-        <component :is="icons[model]" v-if="!saving" :size="16" aria-hidden="true" />
-        <span>{{ model === "codexCoda" ? "Codex · Coda" : kernelLabels[model] }}</span>
+        <kernelLogo v-if="!saving" :kernel="model" :size="16" />
+        <span class="kernelLabel">{{ model === "codexCoda" ? "Codex · Coda" : kernelLabels[model] }}</span>
         <icon-chevron-down class="caret" :size="12" aria-hidden="true" />
       </actionButton>
     </template>
@@ -21,7 +21,7 @@
         <actionButton v-if="page !== 'kernels'" iconOnly aria-label="返回内核列表" @click="show('kernels')">
           <icon-chevron-left :size="17" aria-hidden="true" />
         </actionButton>
-        <span>{{ heading }}</span>
+        <span>{{ page === "kernels" ? "对话内核" : "外部内核授权" }}</span>
       </div>
       <div v-if="page === 'kernels'" role="group" aria-label="可用内核">
         <button
@@ -32,7 +32,7 @@
           :aria-pressed="id === model"
           :disabled="locked || unavailable(id)"
           @click="choose(id)">
-          <span class="mark"><component :is="icons[id]" :size="19" aria-hidden="true" /></span>
+          <span class="mark"><kernelLogo :kernel="id" :size="18" /></span>
           <span class="choiceText">
             <strong>{{ kernelLabels[id] }}</strong>
             <span>{{ describe(id) }}</span>
@@ -40,18 +40,6 @@
           <icon-check v-if="id === model" :size="17" class="check" aria-hidden="true" />
         </button>
         <div class="settings">
-          <button v-if="native" type="button" class="kernelRow" :disabled="locked" @click="show('models')">
-            <icon-cpu :size="16" aria-hidden="true" />
-            <span>原生模型</span>
-            <span class="summary">{{ modelName }}</span>
-            <icon-chevron-right :size="15" aria-hidden="true" />
-          </button>
-          <button v-if="native && efforts.length" type="button" class="kernelRow" :disabled="locked" @click="show('efforts')">
-            <icon-adjustments-horizontal :size="16" aria-hidden="true" />
-            <span>推理强度</span>
-            <span class="summary">{{ effortName }}</span>
-            <icon-chevron-right :size="15" aria-hidden="true" />
-          </button>
           <button type="button" class="kernelRow" :disabled="locked" @click="show('privacy')">
             <icon-shield-lock :size="16" aria-hidden="true" />
             <span>外部内核授权</span>
@@ -60,7 +48,7 @@
           </button>
         </div>
       </div>
-      <div v-else-if="page === 'privacy'" role="group" aria-label="此角色的分享授权">
+      <div v-else role="group" aria-label="此角色的分享授权">
         <p v-if="loading" class="note" role="status">正在核对此角色的授权…</p>
         <button v-else-if="failed" type="button" class="kernelRow" @click="refreshAccess">
           <icon-refresh :size="16" aria-hidden="true" />重新读取授权
@@ -72,20 +60,12 @@
           class="kernelRow"
           :disabled="locked || !remembered(item)"
           @click="forget(item)">
-          <span class="mark"><component :is="icons[item.kernel]" :size="19" aria-hidden="true" /></span>
+          <span class="mark"><kernelLogo :kernel="item.kernel" :size="18" /></span>
           <span class="choiceText">
             <strong>{{ kernelLabels[item.kernel] }}</strong>
             <span>{{ accessDetail(item) }}</span>
           </span>
           <span v-if="remembered(item)" class="forget">撤回</span>
-        </button>
-      </div>
-      <div v-else class="options" role="group" :aria-label="heading">
-        <button v-for="option in options" :key="option.key" type="button" class="kernelRow" :aria-pressed="activeKey === option.key" :disabled="locked" @click="selectOption(option.key)">
-          <span class="choiceText">{{ option.name }}</span>
-          <icon-photo v-if="option.image" class="mediaIcon" :size="15" role="img" aria-label="支持图片" />
-          <icon-wave-sine v-if="option.audio" class="mediaIcon" :size="16" role="img" aria-label="支持音频" />
-          <icon-check v-if="activeKey === option.key" class="check" :size="17" aria-hidden="true" />
         </button>
       </div>
       <p class="note">{{ note }}</p>
@@ -96,20 +76,19 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import {
-  IconAdjustmentsHorizontal, IconCheck, IconChevronDown, IconChevronLeft, IconChevronRight,
-  IconCpu, IconLayersLinked, IconPhoto, IconPlanet, IconRefresh, IconShieldLock, IconSparkles, IconTerminal2, IconWaveSine,
+  IconCheck, IconChevronDown, IconChevronLeft, IconChevronRight,
+  IconRefresh, IconShieldLock,
 } from "@tabler/icons-vue";
 import type { BotKernel } from "@coda/contracts/agent/types";
-import type { ClientKernelChoice } from "@coda/contracts/clientPolicy";
 import actionButton from "@/components/ui/actionButton.vue";
 import popoverPanel from "@/components/ui/popoverPanel.vue";
-import { saveSettings } from "@/stores/settings";
+import { patchLocalSettings } from "@/stores/settings";
 import { toast } from "@/components/ui/toast";
 import { confirmDialog } from "@/components/ui/confirmDialog";
 import { errorMessage } from "./botState";
-import { kernelLabels, readKernelAccess, type KernelAccess, type NativeSelection } from "./kernelMenu";
+import kernelLogo from "./kernelLogo.vue";
+import { kernelLabels, readKernelAccess, saveKernelChoice, type KernelAccess } from "./kernelMenu";
 
-const icons = { codacli: IconSparkles, codex: IconTerminal2, codexCoda: IconLayersLinked, agy: IconPlanet };
 const descriptions = {
   codacli: "内置 codacli · 使用所选模型",
   codex: "通过本机 Codex 账号运行",
@@ -119,11 +98,10 @@ const descriptions = {
 const kernelIds = Object.keys(kernelLabels) as BotKernel[];
 const props = defineProps<{ file: string; model: BotKernel; disabled: boolean }>();
 const saving = defineModel<boolean>("saving", { required: true });
-const selection = defineModel<NativeSelection>("selection", { required: true });
 const locked = computed(() => props.disabled || saving.value);
 const open = ref(false);
 const panel = ref<HTMLDivElement>();
-type Page = "kernels" | "models" | "efforts" | "privacy";
+type Page = "kernels" | "privacy";
 const page = ref<Page>("kernels");
 const access = ref<KernelAccess[]>([]);
 const loading = ref(false);
@@ -196,25 +174,9 @@ onBeforeUnmount(() => {
   disposed = true;
   request?.abort();
 });
-const native = computed(() => props.model === "codex" || props.model === "agy");
-const models = computed<ClientKernelChoice[]>(() => [
-  { key: "", name: "沿用内核当前模型" },
-  { key: "ask", name: "发送前选择" },
-  ...(selection.value.catalog?.models ?? []),
-]);
-const efforts = computed(() => selection.value.model && selection.value.model === selection.value.catalog?.model
-  ? selection.value.catalog?.efforts ?? [] : []);
-const modelName = computed(() => models.value.find(item => item.key === (selection.value.model ?? ""))?.name ?? "沿用内核当前模型");
-const effortName = computed(() => efforts.value.find(item => item.key === selection.value.effort)?.name ?? "默认");
-const options = computed(() => page.value === "models" ? models.value : efforts.value);
-const activeKey = computed(() => (page.value === "models" ? selection.value.model : selection.value.effort) ?? "");
-const heading = computed(() => ({ kernels: "对话内核", models: "原生模型", efforts: "推理强度", privacy: "外部内核授权" })[page.value]);
-const triggerLabel = computed(() => kernelLabels[props.model] + (native.value ? " · " + modelName.value : ""));
 const note = computed(() => {
   if (page.value === "privacy") return "授权允许向所选服务分享必要的单聊、记忆、附件和工具结果。这里可以撤回已记住的决定。";
-  if (page.value === "models") return "图标标出图片和音频支持。「发送前选择」会从本机内核读取最新列表。";
-  if (page.value === "efforts") return "按当前模型提供的档位选择。更换模型后会更新列表。";
-  return "这个角色会记住选择。切换保留聊天记录，发送时再交接必要内容。";
+  return "切换后在输入框左侧选择模型，右侧调节思考强度。保留聊天记录，发送时再交接必要内容。";
 });
 
 function focusCurrent() {
@@ -249,29 +211,13 @@ watch(open, visible => {
   }
 });
 
-function selectOption(key: string) {
-  if (locked.value || !native.value) return;
-  if (page.value === "models") {
-    const catalog = selection.value.catalog;
-    selection.value = { catalog, model: key || undefined, effort: key === catalog?.model ? catalog.effort ?? undefined : undefined };
-  } else {
-    selection.value = { ...selection.value, effort: key };
-  }
-  show("kernels");
-}
-
 async function choose(id: BotKernel) {
   open.value = false;
   if (locked.value || props.model === id || unavailable(id)) return;
   const file = props.file;
   saving.value = true;
   try {
-    await saveSettings(current => {
-      const next = { ...(current.botLocalKernels as Record<string, string> | undefined) };
-      if (id === "codacli") delete next[file];
-      else next[file] = id;
-      return { botLocalKernels: next };
-    });
+    patchLocalSettings({ botLocalKernels: await saveKernelChoice(file, id) });
   } catch (error) {
     toast.error(errorMessage(error, "无法保存内核选择，请稍后再试"));
   } finally {
@@ -291,12 +237,12 @@ async function choose(id: BotKernel) {
   @container botComposer (max-width: 620px) {
     width: 32px;
     padding: 0;
-    span, .caret { display: none; }
+    .kernelLabel, .caret { display: none; }
   }
   @media (max-width: 760px) {
     width: 36px;
     padding: 0;
-    span, .caret { display: none; }
+    .kernelLabel, .caret { display: none; }
   }
 }
 .kernelMenu {
@@ -352,7 +298,6 @@ async function choose(id: BotKernel) {
       background: var(--uiFillDefault);
     }
     &[aria-pressed="true"] .mark { color: var(--uiAccent); background: var(--uiFillStrong); }
-    .mediaIcon { color: var(--uiTextSecondary); }
     .check { color: var(--uiAccent); }
     .forget { color: var(--uiTextSecondary); font-size: var(--uiFontBodySm); }
     .choiceText {
@@ -380,7 +325,6 @@ async function choose(id: BotKernel) {
     padding-top: var(--uiSpace8);
     border-top: 1px solid var(--uiBorderSubtle);
   }
-  .options { overflow-y: auto; overscroll-behavior: contain; }
   .note {
     margin: var(--uiSpace8) var(--uiSpace12) var(--uiSpace4);
     color: var(--uiTextTertiary);

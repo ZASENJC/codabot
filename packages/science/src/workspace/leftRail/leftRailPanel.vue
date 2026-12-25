@@ -264,6 +264,13 @@
           </li>
         </ul>
       </section>
+
+      <!-- 4. 用户自己的文件（只读） -->
+      <otherFilesGroup
+        :directory="directory"
+        :refreshKey="tree"
+        :activePath="activeKind === 'markdown' ? activeId : null"
+        @select="item => emit('selectMarkdown', item)" />
     </div>
 
     <importPaperModal v-model="importOpen" :directory="directory" @imported="onImportedPaper" />
@@ -303,6 +310,7 @@ import {
 import { formatScienceTime, sanitizeFolderSlug } from "../../format";
 import { useScienceHost } from "../../host";
 import importPaperModal from "./importPaperModal.vue";
+import otherFilesGroup from "./otherFilesGroup.vue";
 import topicRadarModal from "./topicRadarModal.vue";
 
 const { appShortcutHint, confirmDialog, toast, components: { spinnerIcon } } = useScienceHost();

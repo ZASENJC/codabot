@@ -34,7 +34,12 @@ pub(crate) fn collectProtectedPaths(
     settingsEditable: bool,
 ) -> Result<ProtectedSnapshot> {
     let data = ScopedFiles::openUnleased(dataRoot)?;
-    let mut paths = BTreeSet::new();
+    // 设备绑定和同步记录只允许宿主写入，保留对旧版数据目录的写保护。
+    let mut paths = BTreeSet::from([
+        dataRoot.join("botContinuity"),
+        dataRoot.join("botSpaces"),
+        dataRoot.join("account"),
+    ]);
     let mut builtinNames = BTreeMap::new();
     for (kind, folder) in [
         (BuiltinKind::Tool, "tools"),

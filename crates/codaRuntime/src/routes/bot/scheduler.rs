@@ -416,6 +416,7 @@ async fn runTimerBackground(
         intent: Some(timer.prompt.clone()),
         queryText: None,
         routineId: Some(id.to_owned()),
+        resumed: resume.is_some(),
     };
 
     let response = dispatch.background(BackgroundRequest::Run(Box::new(bgTurn))).await;

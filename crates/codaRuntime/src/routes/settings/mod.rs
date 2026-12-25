@@ -6,6 +6,7 @@
 //! - `GET /api/settings/personalization/get`、`PUT /api/settings/personalization/save`
 //! - `POST /api/settings/personalization/clearMemories`、`GET /api/settings/personalization/embeddingModels`
 //! - `POST /api/audioTranscription/config`
+pub(crate) mod harnessArchive;
 mod memory;
 mod personalization;
 mod restricted;
@@ -53,6 +54,8 @@ pub(super) enum Op {
     MemoryEntries,
     MemoryPromote,
     AudioTranscriptionConfig,
+    HarnessArchivedGet,
+    HarnessArchivedSave,
 }
 
 impl Op {
@@ -73,6 +76,8 @@ impl Op {
                 | Self::MemoryConsolidate
                 | Self::MemoryEntries
                 | Self::MemoryPromote
+                | Self::HarnessArchivedGet
+                | Self::HarnessArchivedSave
         )
     }
 }
@@ -111,6 +116,8 @@ pub(super) async fn handle(
     match op {
         Op::Get => getSettings(control, caller).await,
         Op::Save => saveSettings(control, caller, lease, locale, input).await,
+        Op::HarnessArchivedGet => harnessArchive::handle(false, control, caller, input).await,
+        Op::HarnessArchivedSave => harnessArchive::handle(true, control, caller, input).await,
         Op::KernelStatus => kernelStatus(caller),
         Op::SystemPrompt => systemPrompt(caller),
         Op::PersonalizationGet => personalization::get(control, caller, locale, input).await,
@@ -174,6 +181,9 @@ async fn getSettings(control: &Control, caller: &Caller) -> Reply {
         if caller.agentOperation || !matches!(caller.source, RequestSource::Local) {
             obj.remove("botLocalKernels");
         }
+        if caller.agentOperation || !caller.allowLocalCustom() {
+            obj.remove(crate::settings::harnessArchivedKey);
+        }
         if !caller.allowLocalCustom()
             && let Some(stores) = obj.get_mut("stores").and_then(Value::as_object_mut)
         {
@@ -202,15 +212,16 @@ fn checkKernelChange(
     if current.get(field) == next.get(field) {
         return Ok(());
     }
-    if !canPick {
-        if next.contains_key(field) {
-            return Err(StoreError::forbidden("仅限桌面本机切换内核"));
-        }
-        // 普通接力和工具的设置快照不带此字段，保存其他选项时仍保留电脑的选择。
+    // 完整的设置快照不带此字段：桌面页面、普通接力和工具保存其他选项时保留磁盘上的选择，
+    // 避免旧快照覆盖已批准手机或另一窗口按会话写入的内核。
+    if !next.contains_key(field) {
         if let Some(saved) = current.get(field) {
             next.insert(field.into(), saved.clone());
         }
         return Ok(());
+    }
+    if !canPick {
+        return Err(StoreError::forbidden("仅限桌面本机切换内核"));
     }
     let empty = Map::new();
     let before = current.get(field).and_then(Value::as_object).unwrap_or(&empty);
@@ -236,6 +247,54 @@ fn checkKernelChange(
         }
     }
     Ok(())
+}
+
+/// 按会话写入单聊内核，供电脑本机主人和已批准的 Bot 设备共用。返回写入后的完整选择表。
+#[cfg(feature = "harness")]
+pub(crate) async fn saveBotKernel(control: &Control, file: &str, kernel: &str) -> Result<Value, Fail> {
+    let host = control.desktopHost.clone();
+    if !control.nativeBot || host.isMobile() {
+        return Err(TurnError::forbidden("仅限桌面本机切换内核").into());
+    }
+    if !crate::bot::registry::isValidBotFile(file)
+        || !matches!(kernel, "codacli" | "codex" | "codexCoda" | "agy")
+    {
+        return Err(TurnError::bad("内核选择无效").into());
+    }
+    let store = control.settings.clone();
+    let (file, kernel) = (file.to_owned(), kernel.to_owned());
+    tokio::task::spawn_blocking(move || -> Result<Value, StoreError> {
+        // 与完整保存相同：先读登记再进设置写队列。
+        let registry = host
+            .botRegistry()
+            .read()
+            .map_err(|_| StoreError::bad("读取角色列表失败"))?;
+        store.update(|map| {
+            let current = map
+                .get("settings")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            let mut next = current.clone();
+            let mut choices = current
+                .get("botLocalKernels")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            if kernel == "codacli" {
+                choices.remove(&file);
+            } else {
+                choices.insert(file.clone(), json!(kernel));
+            }
+            next.insert("botLocalKernels".into(), Value::Object(choices.clone()));
+            checkKernelChange(&host, &current, &mut next, true, Some(&registry))?;
+            map.insert("settings".into(), Value::Object(next));
+            Ok(Value::Object(choices))
+        })
+    })
+    .await
+    .map_err(|_| super::unavailable())?
+    .map_err(storeFail)
 }
 
 async fn saveSettings(
@@ -315,6 +374,11 @@ async fn saveSettings(
                 }
             };
             checkKernelChange(&host, &currentStored, &mut next, canPickKernel, registry.as_ref())?;
+            // 外部会话归档只经专门入口写入：完整保存一律保留磁盘上的表，避免旧快照覆盖手机或另一窗口的改动。
+            next.remove(crate::settings::harnessArchivedKey);
+            if let Some(saved) = currentStored.get(crate::settings::harnessArchivedKey) {
+                next.insert(crate::settings::harnessArchivedKey.into(), saved.clone());
+            }
             restricted::sanitizePersistedBotLastModel(&mut next, &currentStored);
             store::stripLegacyKeys(&mut next);
             restricted::cleanNodeMenu(&mut next, store.dataDir())?;

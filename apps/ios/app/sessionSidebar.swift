@@ -32,15 +32,11 @@ final class SessionSidebar: NSObject, UIViewControllerTransitioningDelegate, UIV
     }
 
     func open() {
-        guard panel == nil, let root, root.sessionEntryView != nil, let bot = root.sessionOwner,
-              (try? bot.api.validate()) != nil else { return }
-        let page = bot.sessionPanel(column: false)
-        page.perform = { [weak root, weak bot, weak page] destination in
+        guard panel == nil, let root, root.sessionEntryView != nil else { return }
+        let page = root.sessionPanel(column: false)
+        page.perform = { [weak root, weak page] destination in
             guard let page, page.transitionCoordinator == nil else { return }
-            page.dismiss(animated: true) {
-                guard let root, let bot, root.sessionOwner === bot else { return }
-                root.routeSession(destination, from: bot)
-            }
+            page.dismiss(animated: true) { root?.routeSession(destination) }
         }
         panel = page
         page.modalPresentationStyle = .custom

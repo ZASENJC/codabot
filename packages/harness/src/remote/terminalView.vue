@@ -22,7 +22,17 @@
         class="terminalScreen"
         :class="{ isScrolling: terminalScrolling }"
         :aria-label="`远程终端 ${terminal.title}`"
-        @contextmenu="onContextMenu" />
+        @contextmenu="openMenu($event, term?.getSelection() || pressedText)" />
+      <terminalFind
+        v-if="finding"
+        ref="findRef"
+        :live="finding"
+        :tmux="isTmux()"
+        :terminalId="terminal.terminalId"
+        @close="closeFind"
+        @copy="copyText"
+        @menu="openMenu"
+        @notice="notice = $event" />
     </div>
     <!-- 挂到 body：侧栏外框的 transform 与 contain 会让 fixed 改按外框定位，菜单被推出侧栏并裁掉 -->
     <Teleport to="body">
@@ -33,12 +43,15 @@
         :text="selectionMenuState.text"
         :title="terminal.title"
         :hostAlias="hostAlias"
+        :canSendCtrlV="!isMac"
+        @paste="pasteFromMenu"
+        @sendCtrlV="sendCtrlV"
         @close="selectionMenuState = null" />
     </Teleport>
     <div v-if="linkTip" class="linkTip" :style="{ left: `${linkTip.x}px`, top: `${linkTip.y}px` }" aria-hidden="true">{{ linkTip.text }}</div>
     <fileViewer :hostId="terminal.hostId" :target="viewing" @close="closeViewer" @navigate="viewing = $event" />
     <div v-if="terminal.status === 'reconnecting'" class="terminalOverlay" role="status">
-      <span class="overlayDot" aria-hidden="true" />连接中断，正在重连…重连前输入已暂停
+      <span class="overlayDot" aria-hidden="true" />{{ hostAway ? "主机已断开，终端仍在服务端运行，重新连接后自动接回" : "连接中断，正在重连…重连前输入已暂停" }}
     </div>
     <div v-if="hints.length || uploadList.length || openRequests.length || copyRequest" class="terminalStrips">
       <div v-if="copyRequest" class="stripItem" data-copy-request>
@@ -59,8 +72,9 @@
       <div v-for="item in uploadList" :key="item.uploadId" class="stripItem" :data-status="item.status">
         <span class="stripText">
           {{ item.name }} ·
-          {{ item.status === "done" ? "已上传" : item.status === "failed" ? `上传失败${item.error ? `：${item.error}` : ""}` : `${item.percent}%` }}
+          {{ uploadState(item) }}
         </span>
+        <button v-if="(item.status === 'queued' || item.status === 'running') && !cancelling.has(item.uploadId)" type="button" class="stripButton" @click="cancelUpload(item.uploadId)">取消</button>
         <button v-if="item.status === 'failed'" type="button" class="stripButton" @click="session.dismissUpload(terminal.terminalId, item.uploadId)">关闭</button>
       </div>
     </div>
@@ -72,7 +86,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
@@ -83,10 +97,12 @@ import { useHost } from "../host";
 import { createControlGate } from "./controlGate";
 import fileViewer from "./files/fileViewer.vue";
 import { requestFileReveal } from "./files/fileReveal";
-import { statRemoteFiles } from "./files/filesApi";
+import { cancelRemoteTransfer, statRemoteFiles } from "./files/filesApi";
 import { errorMessage, resizeTerminal, terminalHistory } from "./remoteApi";
-import { dismissedOpenedBars, useRemoteSession, type PortHint, type TerminalFeedEvent } from "./remoteSession";
-import { decodeOsc52, isOnScreen } from "./terminalClipboard";
+import { dismissedOpenedBars, useRemoteSession, type PortHint, type TerminalFeedEvent, type UploadItem } from "./remoteSession";
+import { cleanPaste, decodeOsc52, isOnScreen } from "./terminalClipboard";
+import terminalFind from "./terminalFind.vue";
+import { isCopyKey, isFindKey, isMac, isPasteKey, withOpenKey } from "./terminalKeys";
 import { installReplyGuards } from "./terminalGuards";
 import { installImeText } from "./terminalIme";
 import { classifyOrigin, createInputQueue } from "./terminalInput";
@@ -102,6 +118,8 @@ import { installWheelBoost } from "./terminalWheel";
 
 const props = defineProps<{ terminal: HarnessRemoteTerminal }>();
 const session = useRemoteSession();
+/** 主机已断开且没有在自动重连（用户断开或连接失败）。 */
+const hostAway = computed(() => ["disconnected", "failed"].includes(session.hostStates.value[props.terminal.hostId]?.status ?? "disconnected"));
 const { remote, toast, isAppShortcut } = useHost();
 
 const rootRef = ref<HTMLElement>();
@@ -117,16 +135,15 @@ const uploadList = computed(() => session.uploads.value[props.terminal.terminalI
 const isTmux = () => props.terminal.persistence === "tmux";
 const inputBlocked = () => props.terminal.status === "ended" || props.terminal.status === "reconnecting";
 const resizeDebounceMs = 120;
-// 选中文字后的右键菜单（发到 Harness 对话 / 复制）。
+// 右键菜单：选中文字时可发到 Harness 对话、复制；任何时候都能粘贴。
 const selectionMenuState = ref<{ x: number; y: number; text: string } | null>(null);
 const hostAlias = computed(() => session.hosts.value.find(item => item.hostId === props.terminal.hostId)?.alias ?? "远端主机");
 const menuWidth = 170;
-const menuHeight = 72;
+const menuItemHeight = 42;
 
 // 输出里的链接（网址与文件路径）：悬停提示与点开后的查看框。
 const viewing = ref<PathTarget | null>(null);
 const linkTip = ref<{ x: number; y: number; text: string } | null>(null);
-const isMac = /Mac/i.test(navigator.platform);
 const openKey = isMac ? "⌘" : "Ctrl";
 const tipWidth = 220;
 // 停留一会儿才出提示，鼠标扫过整屏输出时不闪。
@@ -164,20 +181,96 @@ const wheelWindowMs = 120;
 let lastWheelAt = 0;
 const wheelKeys = new Set(["\x1b[A", "\x1b[B", "\x1bOA", "\x1bOB", "\x1b[5~", "\x1b[6~"]);
 
-function onContextMenu(event: MouseEvent) {
-  const text = term?.getSelection() ?? "";
-  if (!text.trim()) return;
+// 右键按下时选中的文字：查找开着时右键会让焦点回到终端、命中处随之取消选中，菜单仍要能复制它。
+let pressedText = "";
+
+function openMenu(event: MouseEvent, text: string) {
   event.preventDefault();
+  pressedText = "";
+  // xterm 右键时把选中文字放进隐藏输入框，留着会让随后输入法上屏的字被截掉。
+  if (term?.textarea) term.textarea.value = "";
+  const items = (text.trim() ? 2 : 0) + (isMac ? 1 : 2);
   selectionMenuState.value = {
     x: Math.min(event.clientX, window.innerWidth - menuWidth),
-    y: Math.min(event.clientY, window.innerHeight - menuHeight),
+    y: Math.min(event.clientY, window.innerHeight - items * menuItemHeight),
     text,
   };
+}
+
+// 点菜单时 WebView 不会给粘贴事件，文字经宿主剪贴板读取；宿主读不到图片，图片仍用粘贴键。
+async function pasteFromMenu() {
+  closeSelectionMenu();
+  closeFind();
+  const key = isMac ? "⌘V" : "Ctrl+V";
+  let text: string;
+  try {
+    text = await (remote.readClipboard ? remote.readClipboard() : navigator.clipboard.readText());
+  } catch {
+    toast.error(`读取剪贴板失败，请按 ${key} 粘贴`);
+    return;
+  }
+  if (!text) {
+    toast.info(`剪贴板里没有文字，图片请按 ${key} 粘贴`);
+    return;
+  }
+  if (!disposed) pasteText(text);
+}
+
+function pasteText(text: string) {
+  const clean = cleanPaste(text);
+  // 没有可粘贴的内容时不向远端发出一对空的粘贴标记。
+  if (!clean) {
+    toast.info("剪贴板里没有可粘贴的文字或图片");
+    return;
+  }
+  pasting = true;
+  term?.paste(clean);
+  pasting = false;
+}
+
+function sendCtrlV() {
+  closeSelectionMenu();
+  closeFind();
+  routeInput("\x16", "utf8");
+}
+
+// 查找条：打开时持有所在终端，关闭后焦点还给终端。
+const finding = shallowRef<Terminal | null>(null);
+const findRef = ref<InstanceType<typeof terminalFind>>();
+
+function closeFind() {
+  finding.value = null;
+  term?.focus();
+}
+
+function handleFindKey(event: KeyboardEvent) {
+  if (!isFindKey(event)) return false;
+  if (event.type !== "keydown") return true;
+  event.preventDefault();
+  if (finding.value) findRef.value?.focus();
+  else finding.value = term ?? null;
+  return true;
 }
 
 function closeSelectionMenu() {
   selectionMenuState.value = null;
 }
+
+// 右键菜单开着时焦点仍在终端：Esc 只关菜单，不发往远端；按其他键先收起菜单再照常处理。
+function onMenuKey(event: KeyboardEvent) {
+  if (event.key !== "Escape") {
+    if (!(event.target instanceof Element && event.target.closest(".selectionMenu"))) closeSelectionMenu();
+    return;
+  }
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  closeSelectionMenu();
+}
+watch(selectionMenuState, (open, before) => {
+  if (Boolean(open) === Boolean(before)) return;
+  if (open) window.addEventListener("keydown", onMenuKey, true);
+  else window.removeEventListener("keydown", onMenuKey, true);
+}, { flush: "sync" });
 
 function dismissOpenedBar() {
   dismissedOpenedBars.add(props.terminal.terminalId);
@@ -195,17 +288,6 @@ function routeInput(data: string, encoding: "utf8" | "binary") {
   gate.feed(wheeled ? "mouse" : classifyOrigin(data, pasting), encoding, data);
 }
 
-// 复制键：macOS 为 ⌘C；其他系统为 Ctrl+Shift+C、Ctrl+Insert，有选中内容时 Ctrl+C 也复制并清掉选区（再按一次即中断），与 Windows Terminal 一致。
-// 由这里直接写剪贴板：WebView2 里 Ctrl+Shift+C 不会触发浏览器复制，WKWebView 在终端的隐藏输入框里也没有可复制的选区。
-// 复制键一律不进终端输入，也就不会触发收回；没有选中内容时，只有 Ctrl+C 照常作为中断发给远端。
-function copyKey(event: KeyboardEvent) {
-  const key = event.key.toLowerCase();
-  if (isMac) return event.metaKey && !event.ctrlKey && !event.altKey && key === "c";
-  if (!event.ctrlKey || event.altKey || event.metaKey) return false;
-  if (key === "insert") return !event.shiftKey;
-  return key === "c" && (event.shiftKey || Boolean(term?.hasSelection()));
-}
-
 // Ctrl / ⌘ + `=` / `-` / `0` 调整字号（全局，所有终端一起变），按键不送到远端。
 function handleFontKey(event: KeyboardEvent) {
   const step = fontKeyStep(event);
@@ -217,8 +299,9 @@ function handleFontKey(event: KeyboardEvent) {
   return true;
 }
 
+// 复制键一律不进终端输入，也就不会触发收回；没有选中内容时，只有 Ctrl+C 照常作为中断发给远端。Ctrl+C 复制后清掉选区，再按一次即中断。
 function handleCopyKey(event: KeyboardEvent) {
-  if (!copyKey(event)) return false;
+  if (!isCopyKey(event, Boolean(term?.hasSelection()))) return false;
   if (event.type !== "keydown") return true;
   event.preventDefault();
   const text = term?.getSelection() ?? "";
@@ -303,6 +386,7 @@ function applyTheme() {
   lastThemeKey = key;
   term.options.theme = theme;
   term.options.minimumContrastRatio = minimumContrastRatio;
+  findRef.value?.syncTheme();
 }
 
 // 输出缺口（丢包或背压）时放弃增量，等服务端重发快照。
@@ -394,8 +478,6 @@ async function syncSize() {
     notice.value = error instanceof Error ? error.message : "调整终端尺寸失败";
   }
 }
-
-const withOpenKey = (event: MouseEvent) => event.ctrlKey || event.metaKey;
 
 function openTarget(target: LinkTarget) {
   hideLinkTip();
@@ -553,6 +635,13 @@ function createTerminal(element: HTMLElement) {
   });
   // 注册在链接拦截之后：被拦下的 Ctrl / ⌘ 点击已 preventDefault，不算作放行远端打开请求与剪贴板写入的手势
   element.addEventListener("mousedown", event => {
+    // 右键（macOS 含 Control 加单击）用来开菜单，不再同时上报给接管鼠标的远端程序；保住焦点，免得远端收到失焦又聚焦。
+    if (event.button === 2 || isMac && event.button === 0 && event.ctrlKey) {
+      pressedText = created.getSelection();
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     if (event.button !== 0 || event.defaultPrevented) return;
     lastGesture = Date.now();
     notePress(created, event);
@@ -581,6 +670,8 @@ function bindInput(created: Terminal) {
     const pass = imeText?.onKey(event) ?? true;
     if (handleFontKey(event)) return false;
     if (handleCopyKey(event)) return false;
+    if (isPasteKey(event)) return false;
+    if (handleFindKey(event)) return false;
     // 应用快捷键（如 Ctrl+Tab 切换会话、Ctrl+` 终端面板）交给宿主，不发往远端；不带其他修饰键的 Ctrl+字母等控制字符宿主不认领，照常进终端。
     return event.type === "keydown" && isAppShortcut?.(event) ? false : pass;
   });
@@ -598,17 +689,16 @@ function bindInput(created: Terminal) {
   created.element?.addEventListener("paste", onPaste, true);
 }
 
-// 粘贴内容含图片时先经收回闸门收回控制权，再上传到远端并插入路径；纯文本粘贴保持原样交给 xterm。
+// 粘贴内容含图片时先经收回闸门收回控制权，再上传到远端并插入路径；文字清掉控制字符后由 xterm 按粘贴送出。
+// Windows / Linux 上从表格等复制会同时带文字与截图，有文字就按文字粘贴。
 function onPaste(event: ClipboardEvent) {
+  event.preventDefault();
+  event.stopPropagation();
+  const text = event.clipboardData?.getData("text/plain");
   const images = Array.from(event.clipboardData?.files ?? []).filter(file => file.type.startsWith("image/"));
-  if (images.length && !inputBlocked()) {
-    event.preventDefault();
-    event.stopPropagation();
-    void pasteImages(images);
-    return;
-  }
-  pasting = true;
-  setTimeout(() => { pasting = false; });
+  if (images.length && (isMac || !text)) {
+    if (!inputBlocked()) void pasteImages(images);
+  } else pasteText(text ?? "");
 }
 
 async function pasteImages(images: File[]) {
@@ -618,6 +708,27 @@ async function pasteImages(images: File[]) {
   }
   const message = await uploadBlobFiles(props.terminal.terminalId, images);
   if (message && !disposed) notice.value = message;
+}
+
+const cancelling = ref(new Set<string>());
+
+function uploadState(item: UploadItem) {
+  if (item.status === "done") return "已上传";
+  if (item.status === "failed") return `上传失败${item.error ? `：${item.error}` : ""}`;
+  if (cancelling.value.has(item.uploadId)) return "正在取消…";
+  return item.status === "queued" ? "等待中" : `${item.percent}%`;
+}
+
+// 取消整次上传：同一次粘贴或拖入的其余文件也不再传，路径不插入。
+async function cancelUpload(uploadId: string) {
+  cancelling.value.add(uploadId);
+  try {
+    const { cancelled } = await cancelRemoteTransfer(props.terminal.hostId, uploadId);
+    if (!cancelled) cancelling.value.delete(uploadId);
+  } catch (error) {
+    cancelling.value.delete(uploadId);
+    notice.value = errorMessage(error, "取消失败");
+  }
 }
 
 async function forwardHint(hint: PortHint) {
@@ -633,11 +744,24 @@ async function forwardHint(hint: PortHint) {
   }
 }
 
+// 右栏收起或停在别的面时终端还没显示，聚焦不会生效：登记留着，等显示出来（尺寸变化）再取用。
+function focusIfRequested() {
+  if (term && screenRef.value?.clientWidth && session.takeFocus(props.terminal.terminalId)) term.focus();
+}
+
+// 点的就是已经显示的终端（如再点一次当前标签）时没有重新挂载，在这里取用。
+watch(session.focusRequest, focusIfRequested, { flush: "post" });
+
 onMounted(async () => {
   const element = screenRef.value as HTMLElement;
   term = createTerminal(element);
   bindInput(term);
-  observer = new ResizeObserver(scheduleResize);
+  // 自动重连、换标签与跟随会话都会重新挂载：没有用户主动操作的登记就不抢焦点。
+  focusIfRequested();
+  observer = new ResizeObserver(() => {
+    scheduleResize();
+    focusIfRequested();
+  });
   observer.observe(element);
   themeObserver = new MutationObserver(applyTheme);
   themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "style"] });
@@ -649,7 +773,6 @@ onMounted(async () => {
   window.addEventListener("mouseup", onPointerRelease, true);
   stopControlGate = session.registerControlGate(props.terminal.terminalId, gate);
   detach = session.attachTerminal(props.terminal.terminalId, onFeed);
-  if (props.terminal.openedBy !== "harness") term.focus();
 });
 
 // 字号变了：重排并按新的行列数同步远端 PTY。
@@ -665,6 +788,7 @@ watch(() => props.terminal.status, status => {
 
 onBeforeUnmount(() => {
   disposed = true;
+  closeSelectionMenu();
   document.removeEventListener("pointerdown", closeSelectionMenu);
   window.removeEventListener("mouseup", onPointerRelease, true);
   if (resizeTimer) clearTimeout(resizeTimer);
@@ -698,6 +822,7 @@ defineExpose({ focus: () => term?.focus() });
 
   // 四周留白放在外层：FitAddon 按挂载点的尺寸算行列，挂载点本身不带内边距才不会多算一行。
   .terminalFrame {
+    position: relative;
     display: flex;
     flex: 1;
     min-height: 0;
@@ -710,6 +835,8 @@ defineExpose({ focus: () => term?.focus() });
     min-width: 0;
     min-height: 0;
     overflow: hidden;
+    // xterm 内部各层自带 z-index：不自成一层就会盖在查找条与历史上面，点击、滚轮落到看不见的原终端。
+    isolation: isolate;
 
     :deep(.xterm) {
       height: 100%;

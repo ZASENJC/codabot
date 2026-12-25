@@ -3,6 +3,7 @@
 
 use super::api::{Event, UploadStatus};
 use super::browseOps::{baseName, joinPath, kindOf, lstatOpt, mapError, pathInvalid, readDirAll, stat};
+use super::opCancel::{CancelSignal, cancelledAfter, isCancelled};
 use super::sftp::{self, Governor, SftpLink};
 use super::syncApi::{FileProgress, FileSkip, FileSkipReason, FileTransferItem, FileTransferResult, RemoteFileKind};
 use super::uploads::spawnDiskReader;
@@ -44,7 +45,7 @@ impl<'a> OpProgress<'a> {
         Self { hub, hostId, opId, total, base: 0, last: Instant::now() - progressInterval, name: String::new() }
     }
 
-    fn emit(&mut self, name: &str, done: u64, status: UploadStatus, error: Option<String>) {
+    pub(super) fn emit(&mut self, name: &str, done: u64, status: UploadStatus, error: Option<String>) {
         let Some(opId) = self.opId else { return };
         if status == UploadStatus::Running && self.last.elapsed() < progressInterval {
             return;
@@ -69,7 +70,10 @@ impl<'a> OpProgress<'a> {
         let name = self.name.clone();
         match result {
             Ok(()) => self.emit(&name, self.total, UploadStatus::Done, None),
-            Err(error) => self.emit(&name, self.base, UploadStatus::Failed, Some(error.message.clone())),
+            Err(error) => {
+                let status = if isCancelled(error) { UploadStatus::Cancelled } else { UploadStatus::Failed };
+                self.emit(&name, self.base, status, Some(error.message.clone()));
+            }
         }
     }
 }
@@ -158,10 +162,29 @@ fn walkChildren(dir: &Path, rel: &str, plan: &mut LocalPlan) {
 // ---- 上传：执行 ----
 
 impl RemoteHub {
-    /// 按计划把本机节点写到远端目录（目录先建，文件逐个传，同名按 `overwrite` 处理）。
-    pub(super) async fn runUpload<F: Fn() -> bool>(&self, link: &SftpLink, destDir: &str, plan: LocalPlan, overwrite: bool, governor: &mut Governor<F>, progress: &mut OpProgress<'_>) -> Result<FileTransferResult, RemoteError> {
-        let (mut done, mut skipped, mut blocked): (Vec<FileTransferItem>, Vec<FileSkip>, Vec<String>) = (Vec::new(), plan.skipped, Vec::new());
-        for node in plan.nodes {
+    /// 按计划上传；取消时已传完的文件保留，本次新建而仍为空的远端目录删掉。
+    pub(super) async fn runUpload<F: Fn() -> bool>(&self, link: &SftpLink, destDir: &str, mut plan: LocalPlan, overwrite: bool, governor: &mut Governor<F>, progress: &mut OpProgress<'_>) -> Result<FileTransferResult, RemoteError> {
+        let mut result = FileTransferResult { done: Vec::new(), skipped: std::mem::take(&mut plan.skipped) };
+        let mut made: Vec<String> = Vec::new();
+        match self.putNodes(link, destDir, plan.nodes, overwrite, governor, progress, &mut result, &mut made).await {
+            Ok(()) => Ok(result),
+            Err(error) if isCancelled(&error) => {
+                for dir in made.into_iter().rev() {
+                    let _ = link.raw.rmdir(dir).await;
+                }
+                Err(cancelledAfter(result.done.len()))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// 逐个把本机节点写到远端目录（目录先建，同名按 `overwrite` 处理）；新建的目录记入 `made`。
+    #[allow(clippy::too_many_arguments)]
+    async fn putNodes<F: Fn() -> bool>(&self, link: &SftpLink, destDir: &str, nodes: Vec<LocalNode>, overwrite: bool, governor: &mut Governor<F>, progress: &mut OpProgress<'_>, result: &mut FileTransferResult, made: &mut Vec<String>) -> Result<(), RemoteError> {
+        let FileTransferResult { done, skipped } = result;
+        let mut blocked: Vec<String> = Vec::new();
+        for node in nodes {
+            governor.cancel().check()?;
             if blocked.iter().any(|rel| node.rel.starts_with(&format!("{rel}/"))) {
                 continue;
             }
@@ -171,7 +194,8 @@ impl RemoteHub {
             match node.kind {
                 LocalKind::Dir => match existing {
                     None => {
-                        link.raw.mkdir(remote, FileAttributes::empty()).await.map_err(|e| mapError(e, Some("UPLOAD_FAILED")))?;
+                        link.raw.mkdir(remote.clone(), FileAttributes::empty()).await.map_err(|e| mapError(e, Some("UPLOAD_FAILED")))?;
+                        made.push(remote);
                     }
                     Some(attrs) if kindOf(&attrs) == RemoteFileKind::Dir => {}
                     Some(_) => {
@@ -191,7 +215,7 @@ impl RemoteHub {
                 }
             }
         }
-        Ok(FileTransferResult { done, skipped })
+        Ok(())
     }
 
     /// 单个文件：写临时名、改名为最终名；失败时清掉临时文件，传输类错误丢弃 SFTP 会话以便下次重建。
@@ -275,7 +299,7 @@ fn checkLocalDir(localDir: &str) -> Result<PathBuf, RemoteError> {
 
 /// 遍历要下载的远端路径（已是绝对路径），生成计划；不下载任何内容。
 /// 累计大小一旦超过 `limit` 即停止遍历（拖出暂存据此尽早拒绝，不把整棵大目录走完）。
-pub(super) async fn planDownload(link: &SftpLink, remotePaths: &[String], localDir: &str, overwrite: bool, limit: u64) -> Result<DownPlan, RemoteError> {
+pub(super) async fn planDownload(link: &SftpLink, remotePaths: &[String], localDir: &str, overwrite: bool, limit: u64, cancel: &CancelSignal) -> Result<DownPlan, RemoteError> {
     let root = checkLocalDir(localDir)?;
     let mut plan = DownPlan::default();
     for remote in remotePaths {
@@ -294,13 +318,13 @@ pub(super) async fn planDownload(link: &SftpLink, remotePaths: &[String], localD
             }
             Err(error) => return Err(error),
         };
-        planNode(link, remote, root.join(name), &attrs, overwrite, &mut plan, true, limit).await?;
+        planNode(link, remote, root.join(name), &attrs, overwrite, &mut plan, true, limit, cancel).await?;
     }
     Ok(plan)
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn planNode(link: &SftpLink, remote: &str, local: PathBuf, attrs: &FileAttributes, overwrite: bool, plan: &mut DownPlan, top: bool, limit: u64) -> Result<(), RemoteError> {
+async fn planNode(link: &SftpLink, remote: &str, local: PathBuf, attrs: &FileAttributes, overwrite: bool, plan: &mut DownPlan, top: bool, limit: u64, cancel: &CancelSignal) -> Result<(), RemoteError> {
     let kind = kindOf(attrs);
     match kind {
         RemoteFileKind::File | RemoteFileKind::Dir => {}
@@ -329,6 +353,7 @@ async fn planNode(link: &SftpLink, remote: &str, local: PathBuf, attrs: &FileAtt
         if plan.total > limit {
             break;
         }
+        cancel.check()?;
         for (name, child) in readDirAll(link, &dir).await? {
             let (childRemote, childLocal) = (joinPath(&dir, &name), localDir.join(&name));
             if !safeName(&name) {
@@ -404,15 +429,39 @@ fn setLocalMode(_path: &Path, _remoteMode: u32) -> std::io::Result<()> {
     Ok(())
 }
 
+/// 建好计划里的本机目录（上级在前），返回其中原本不存在的。
+fn makeLocalDirs(dirs: Vec<PathBuf>) -> std::io::Result<Vec<PathBuf>> {
+    let mut made = Vec::new();
+    for dir in dirs {
+        let fresh = !dir.exists();
+        std::fs::create_dir_all(&dir)?;
+        if fresh {
+            made.push(dir);
+        }
+    }
+    Ok(made)
+}
+
 impl RemoteHub {
-    /// 按计划下载：先建目录，再逐个文件边读边写。
+    /// 按计划下载：先建目录，再逐个文件边读边写。取消时已下完的文件保留，本次新建而仍为空的本机目录删掉。
     pub(super) async fn runDownload<F: Fn() -> bool>(&self, link: &SftpLink, plan: DownPlan, governor: &mut Governor<F>, progress: &mut OpProgress<'_>) -> Result<Vec<FileTransferItem>, RemoteError> {
         let dirs = plan.dirs;
-        tokio::task::spawn_blocking(move || dirs.iter().try_for_each(std::fs::create_dir_all)).await.map_err(|_| RemoteError::new(500, None, "创建本机目录被中断"))?.map_err(|_| RemoteError::new(500, None, "无法创建本机目录，请确认有写入权限"))?;
+        let made = tokio::task::spawn_blocking(move || makeLocalDirs(dirs)).await.map_err(|_| RemoteError::new(500, None, "创建本机目录被中断"))?.map_err(|_| RemoteError::new(500, None, "无法创建本机目录，请确认有写入权限"))?;
         let mut done = Vec::with_capacity(plan.files.len());
         for file in plan.files {
             let name = baseName(&file.remote).to_owned();
-            self.getFile(link, &file, governor, |got| progress.running(&name, got)).await?;
+            let got = match governor.cancel().check() {
+                Ok(()) => self.getFile(link, &file, governor, |got| progress.running(&name, got)).await,
+                Err(error) => Err(error),
+            };
+            if let Err(error) = got {
+                if !isCancelled(&error) {
+                    return Err(error);
+                }
+                // 只删得掉空目录，已有下完文件的目录不受影响
+                let _ = tokio::task::spawn_blocking(move || made.iter().rev().for_each(|dir| drop(std::fs::remove_dir(dir)))).await;
+                return Err(cancelledAfter(done.len()));
+            }
             progress.fileDone(file.size);
             done.push(FileTransferItem { localPath: file.local.to_string_lossy().into_owned(), remotePath: file.remote, size: file.size });
         }

@@ -1,6 +1,6 @@
 import { harnessRemoteStageBytesMax } from "@coda/contracts/harnessRemote";
 import { useHost } from "../../host";
-import { errorCode, errorMessage } from "../remoteApi";
+import { errorCode, errorMessage, isTransferCancelled } from "../remoteApi";
 import { dropRemoteStage, stageRemoteFiles } from "./filesApi";
 import type { FileTransfers } from "./fileTransfers";
 import { baseName } from "./filesFormat";
@@ -24,10 +24,11 @@ export async function dragOut(hostId: string, paths: string[], knownBytes: numbe
   let released = false;
   const onUp = () => { released = true; };
   window.addEventListener("pointerup", onUp, { once: true, capture: true });
-  const opId = transfers.begin(`准备拖出 ${baseName(paths[0]!)}${paths.length > 1 ? ` 等 ${paths.length} 项` : ""}`);
+  const opId = transfers.begin(hostId, `准备拖出 ${baseName(paths[0]!)}${paths.length > 1 ? ` 等 ${paths.length} 项` : ""}`);
   let stageId = "";
   try {
-    const stage = await stageRemoteFiles(hostId, { paths, opId });
+    const stage = await transfers.run(opId, () => stageRemoteFiles(hostId, { paths, opId }));
+    if (!stage) return;
     stageId = stage.stageId;
     transfers.finish(opId);
     if (released) {
@@ -36,6 +37,10 @@ export async function dragOut(hostId: string, paths: string[], knownBytes: numbe
     }
     await remote.startFileDrag(stage.localPaths);
   } catch (error) {
+    if (isTransferCancelled(error)) {
+      transfers.fail(opId, error, "已取消");
+      return;
+    }
     transfers.dismiss(opId);
     toast.error(errorCode(error) === "STAGE_TOO_LARGE" ? tooLargeHint : errorMessage(error, "拖出失败"));
   } finally {

@@ -828,7 +828,7 @@ impl Terminal {
         self.control().close().await;
     }
 
-    /// 连接中断：tmux 终端进入「重连中」，重连后接回同一会话。
+    /// 连接中断或被用户断开：tmux 终端进入 `reconnecting`，再次连上后接回同一会话。
     pub(crate) fn setReconnecting(&self) {
         let view = {
             let mut st = self.state.lock();
@@ -1171,9 +1171,9 @@ impl TerminalRegistry {
         }
     }
 
-    /// 同上，只限一台主机上的终端。
-    pub(crate) fn rekeyRunOnHost(&self, from: &str, to: &str, hostId: &str) {
-        let terms: Vec<Arc<Terminal>> = self.terminals.lock().values().filter(|t| t.hostId() == hostId).cloned().collect();
+    /// 同上，只限符合条件的终端。
+    pub(crate) fn rekeyRunWhere(&self, from: &str, to: &str, keep: impl Fn(&Terminal) -> bool) {
+        let terms: Vec<Arc<Terminal>> = self.terminals.lock().values().filter(|t| keep(t)).cloned().collect();
         for term in terms {
             term.rekeyControl(from, to);
         }

@@ -1,341 +1,215 @@
-//! 手动同步与推回（设计 §6.2）：`handoff` 是唯一落地远端改动的入口（「同步到本机」「推回远端」「同步并在本地构建」与
-//! `vpsSyncHandoff`），依次拉齐远端、检测冲突、（`to=remote` 时）推回、核对两端摘要；本机待推回改动经远端暂存区就位。
+//! 手动同步的入口与联调的直接同步。`handoff` 只传提交（「同步到本机」「推到远端」与 `vpsSyncHandoff`）；
+//! `direct` 只供联调选中的终端执行本机命令前调用（`L-D14`）：把远端未提交的改动也直接传过来，再让本机 git 跟上远端提交。
 
 use super::super::syncApi::*;
+use super::super::link::Cancel;
 use super::super::{RemoteError, RemoteHub};
-use super::cycle::{CycleOptions, runCycle, toolsFor};
+use super::cycle::runCycle;
 use super::db::FileRow;
+use super::gitSync::{self, Landing};
 use super::localScan::{hashEntry, statLocal};
-use super::model::{Entry, EntryKind, nowMs};
-use super::pack::Progress;
-use super::push::{PushEnv, PushItem, pushItems};
-use super::remoteScan::{hashPaths, statPaths};
-use super::runtime::{Runtime, TransferGuard, TransferInfo};
-use std::collections::HashMap;
-use std::path::Path;
+use super::model::EntryKind;
+use super::remoteScan::hashPaths;
+use super::runtime::Runtime;
+use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const handoffDefault: Duration = Duration::from_secs(180);
 const handoffMinMs: u64 = 1000;
 const handoffMaxMs: u64 = 600_000;
-/// 超过此大小的普通文件在推回批准核对中退化为比对元数据（类型、大小、修改时间、可执行位），避免对超大文件重复算全量摘要。
-/// ACT: 常规源码与配置文件均在 4 MiB 以内，超出时仅核对元数据。
-const stampHashMax: u64 = 4 << 20;
 
-/// 主人批准推回时对应单条路径的本机快照指纹，用于在同步屏障内核对清单与内容未被篡改或新增。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum PushEntryStamp {
-    Deleted,
-    Present { kind: EntryKind, size: u64, mtimeMs: i64, exec: bool, linkTarget: Option<String>, sha: Option<String> },
-}
+/// 同步在正常返回、出错或任务异常时都复位占用状态并唤醒检测。
+struct BusyGuard(Arc<Runtime>);
 
-impl PushEntryStamp {
-    pub(crate) fn matches(&self, actual: &Self) -> bool {
-        match (self, actual) {
-            (Self::Deleted, Self::Deleted) => true,
-            (
-                Self::Present { kind: ek, size: es, mtimeMs: em, exec: ex, linkTarget: el, sha: esha },
-                Self::Present { kind: ak, size: as_, mtimeMs: am, exec: ax, linkTarget: al, sha: asha },
-            ) => {
-                if ek != ak || es != as_ || ex != ax || el != al {
-                    return false;
-                }
-                if *ek == EntryKind::File {
-                    match (esha, asha) {
-                        (Some(a), Some(b)) => a == b,
-                        (None, None) => em == am,
-                        _ => false,
-                    }
-                } else {
-                    true
-                }
+impl BusyGuard {
+    fn acquire(rt: &Arc<Runtime>) -> Result<Self, RemoteError> {
+        {
+            let mut st = rt.st.lock();
+            if st.userPaused || st.pause.is_some() {
+                return Err(syncPaused());
             }
-            _ => false,
+            if st.handoffBusy || st.state == SyncState::Initializing {
+                return Err(syncBusy());
+            }
+            st.handoffBusy = true;
+            st.state = SyncState::Syncing;
         }
+        rt.emit();
+        Ok(Self(rt.clone()))
     }
 }
 
-/// 工具推回前由主人确认过的完整待推回指纹清单（不透明封装，未截断）；空清单同样受核对以防空快照绕过。
-#[derive(Clone, Debug, Default)]
-pub struct ApprovedPush {
-    pub(crate) entries: HashMap<String, PushEntryStamp>,
-}
-
-pub(crate) fn stampForLocal(root: &Path, rel: &str, entry: &Entry, row: Option<&FileRow>) -> Option<PushEntryStamp> {
-    let exec = if cfg!(unix) { entry.exec() } else { row.is_some_and(|r| r.mode & 0o111 != 0) };
-    let sha = if entry.kind == EntryKind::File && entry.size <= stampHashMax { Some(hashEntry(root, rel, entry)?) } else { None };
-    Some(PushEntryStamp::Present { kind: entry.kind, size: entry.size, mtimeMs: entry.mtimeMs, exec, linkTarget: entry.linkTarget.clone(), sha })
-}
-
-pub(crate) fn stampForRow(root: &Path, row: &FileRow) -> Option<PushEntryStamp> {
-    if row.pushState == "deleted" {
-        return Some(PushEntryStamp::Deleted);
-    }
-    match statLocal(root, &row.relPath) {
-        Ok(Some(entry)) => stampForLocal(root, &row.relPath, &entry, Some(row)),
-        Ok(None) => Some(PushEntryStamp::Deleted),
-        Err(_) => None,
-    }
-}
-
-fn pendingChanged() -> RemoteError {
-    RemoteError::conflict("SYNC_PENDING_CHANGED", "授权期间本机待推回改动已变化，请重新确认最新清单")
-}
-
-fn verifyRowsApproved(root: &Path, rows: &[FileRow], approved: &ApprovedPush) -> Result<(), RemoteError> {
-    for row in rows {
-        let Some(expected) = approved.entries.get(&row.relPath) else { return Err(pendingChanged()) };
-        let Some(actual) = stampForRow(root, row) else { return Err(pendingChanged()) };
-        if !expected.matches(&actual) {
-            return Err(pendingChanged());
-        }
-    }
-    Ok(())
-}
-
-/// 保证同步交接在正常返回、出错、超时或 future 被取消丢弃时都复位占用状态并唤醒检测循环。
-struct HandoffGuard<'a> {
-    rt: &'a Arc<Runtime>,
-    completed: bool,
-}
-
-impl<'a> HandoffGuard<'a> {
-    fn acquire(rt: &'a Arc<Runtime>) -> Result<Self, RemoteError> {
-        let mut st = rt.st.lock();
-        if st.handoffBusy || st.state == SyncState::Initializing {
-            return Err(syncBusy());
-        }
-        st.handoffBusy = true;
-        Ok(Self { rt, completed: false })
-    }
-}
-
-impl Drop for HandoffGuard<'_> {
+impl Drop for BusyGuard {
     fn drop(&mut self) {
-        let resetState = {
-            let mut st = self.rt.st.lock();
+        {
+            let mut st = self.0.st.lock();
             st.handoffBusy = false;
-            if matches!(st.state, SyncState::Syncing | SyncState::Initializing) && st.pause.is_none() {
+            if st.state == SyncState::Syncing {
                 st.state = SyncState::Idle;
-                true
-            } else {
-                false
             }
-        };
-        if self.completed {
-            self.rt.wake.notify_one();
-        } else {
-            // 超时或 future 被丢弃时，内层 `runCycle` 可能已取出脏集合，补一次全量标记再唤醒检测循环
-            self.rt.requestFull();
         }
-        if resetState {
-            self.rt.emit();
-        }
+        self.0.emit();
+        self.0.requestCheck();
     }
 }
 
 pub(crate) fn syncPaused() -> RemoteError {
-    RemoteError::conflict("SYNC_PAUSED", "同步已停止，或在等主人确认（改动过多、分支切换），请先在同步提示里处理")
+    RemoteError::conflict("SYNC_PAUSED", "同步已停止，或联调中有一批改动在等主人确认，请先在同步提示里处理")
 }
 
 pub(crate) fn syncBusy() -> RemoteError {
     RemoteError::conflict("SYNC_BUSY", "另一次同步正在进行")
 }
 
-/// 推回结果：已推数量与摘要核对是否一致。
-pub(crate) struct PushReport {
-    pub pushed: u32,
+/// 在独立任务里执行：超时只是不再等，检出等本机操作照常做完并放开占用，不会停在半路。
+async fn guarded<T: Send + 'static>(rt: &Arc<Runtime>, timeoutMs: Option<u64>, work: impl Future<Output = Result<T, RemoteError>> + Send + 'static) -> Result<T, RemoteError> {
+    let guard = BusyGuard::acquire(rt)?;
+    let owner = rt.clone();
+    let task = tokio::spawn(async move {
+        let _guard = guard;
+        let _op = owner.op.lock().await;
+        work.await
+    });
+    let timeout = timeoutMs.map_or(handoffDefault, |ms| Duration::from_millis(ms.clamp(handoffMinMs, handoffMaxMs)));
+    match tokio::time::timeout(timeout, task).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(_)) => Err(RemoteError::new(500, None, "同步任务异常")),
+        Err(_) => Err(RemoteError::new(504, None, "同步超时，仍在后台进行")),
+    }
+}
+
+/// 手动同步：`to: local` 取入远端提交并更新本机工作区，`to: remote`（默认）把本机提交推到远端。
+/// `approved` 为工具推送时主人看过清单的本机提交。
+pub(crate) async fn handoff(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, request: SyncHandoffRequest, approved: Option<String>) -> Result<SyncHandoffResult, RemoteError> {
+    let started = Instant::now();
+    let (hub, rt2, to, allow) = (hub.clone(), rt.clone(), request.to.unwrap_or(SyncSide::Remote), request.allow);
+    let landing = guarded(rt, request.timeoutMs, async move {
+        let landing = match to {
+            SyncSide::Local => gitSync::land(&hub, &rt2, &rt2.binding().remotePath, allow, false).await?,
+            SyncSide::Remote => gitSync::push(&hub, &rt2, approved.as_deref()).await?,
+        };
+        let _ = gitSync::detect(&hub, &rt2, true).await;
+        Ok(landing)
+    })
+    .await?;
+    let Landing { landed, commits, files, message, needs, .. } = landing;
+    Ok(SyncHandoffResult { landed, commits, files, message, needs, durationMs: started.elapsed().as_millis() as u64 })
+}
+
+/// 联调直接同步的结果。
+pub(crate) struct Direct {
     pub verified: bool,
+    /// 没能一致时第一个失败的原因。
+    pub error: Option<String>,
+    pub conflicts: Vec<SyncConflict>,
+    /// 本机 git 没跟上远端提交的原因（不影响文件一致）。
+    pub note: Option<String>,
 }
 
-struct PreparedPush {
-    files: Vec<PushItem>,
-    deletes: Vec<String>,
-    done: Vec<FileRow>,
-}
-
-/// 推回本机全部待推回改动（跳过有冲突的路径）。调用方须持有 `rt.op`。
-/// 传入 `approved` 时，在 `guardRemoteUnchanged` 前后核对待推回路径与指纹均未超出主人批准清单。
-pub(crate) async fn pushPending(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, reason: SyncTrashReason, approved: Option<&ApprovedPush>) -> Result<PushReport, RemoteError> {
-    let b = rt.binding();
-    let rows: Vec<FileRow> = rt.db.pushes()?.into_iter().filter(|r| !r.hasConflict()).collect();
-    if rows.is_empty() {
-        return Ok(PushReport { pushed: 0, verified: true });
-    }
-    let root = rt.root();
-    if let Some(ap) = approved {
-        let (checkRoot, checkRows, checkApproved) = (root.clone(), rows.clone(), ap.clone());
-        tokio::task::spawn_blocking(move || verifyRowsApproved(&checkRoot, &checkRows, &checkApproved))
-            .await
-            .map_err(|_| RemoteError::new(500, None, "待推回核对任务异常"))??;
-    }
-    let rows = guardRemoteUnchanged(hub, rt, &b.hostId, &b.remotePath, rows).await?;
-    if rows.is_empty() {
-        return Ok(PushReport { pushed: 0, verified: true });
-    }
-    let buildRoot = root.clone();
-    let buildApproved = approved.cloned();
-    let PreparedPush { files, deletes, done } = tokio::task::spawn_blocking(move || -> Result<PreparedPush, RemoteError> {
-        let (mut files, mut deletes, mut done) = (Vec::new(), Vec::new(), Vec::new());
-        for row in rows {
-            let actualStamp = if row.pushState == "deleted" {
-                deletes.push(row.relPath.clone());
-                Some(PushEntryStamp::Deleted)
-            } else {
-                match statLocal(&buildRoot, &row.relPath) {
-                    Ok(Some(entry)) => {
-                        let stamp = stampForLocal(&buildRoot, &row.relPath, &entry, Some(&row));
-                        let exec = if cfg!(unix) { entry.exec() } else { row.mode & 0o111 != 0 };
-                        files.push(PushItem { rel: row.relPath.clone(), entry, exec });
-                        stamp
-                    }
-                    Ok(None) => {
-                        deletes.push(row.relPath.clone());
-                        Some(PushEntryStamp::Deleted)
-                    }
-                    Err(_) if buildApproved.is_some() => return Err(pendingChanged()),
-                    Err(_) => {
-                        deletes.push(row.relPath.clone());
-                        None
-                    }
-                }
-            };
-            if let Some(ap) = &buildApproved {
-                let matched = actualStamp.as_ref().is_some_and(|actual| ap.entries.get(&row.relPath).is_some_and(|expected| expected.matches(actual)));
-                if !matched {
-                    return Err(pendingChanged());
-                }
-            }
-            done.push(row);
+/// 联调执行命令前：把远端工作区的改动（含未提交的）直接同步到本机并核对，再让本机 git 跟上远端提交。
+/// `stop` 置位（联调停止）后不再写剩下的文件。
+pub(crate) async fn direct(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, unaligned: bool, stop: Cancel, timeout: Duration) -> Result<Direct, RemoteError> {
+    let (hub, rt2) = (hub.clone(), rt.clone());
+    guarded(rt, Some(timeout.as_millis() as u64), async move {
+        let rt = &rt2;
+        let stopped = || RemoteError::conflict("LINK_NOT_ACTIVE", "联调已停止，没有继续同步");
+        if stop.isCancelled() {
+            return Err(stopped());
         }
-        Ok(PreparedPush { files, deletes, done })
+        *rt.directStop.lock() = Some(stop.clone());
+        gitSync::detect(&hub, rt, false).await?;
+        let (local, remote) = {
+            let st = rt.st.lock();
+            (st.localHead.clone(), st.remoteHead.clone())
+        };
+        // 对齐后开启的联调，途中有一端换了分支就停下：否则会把整个分支的差异当成文件改动传过来
+        let sameBranch = matches!((&local, &remote), (Some(l), Some(r)) if l.branch == r.branch);
+        if !sameBranch && !unaligned {
+            let name = |h: &Option<GitHead>| h.as_ref().map_or("没有提交".to_owned(), gitSync::headName);
+            return Err(RemoteError::conflict("SYNC_OTHER_BRANCH", format!("远端在 {}，本机在 {}：请让两边回到同一分支，或停止联调后重新开启", name(&remote), name(&local))));
+        }
+        let report = runCycle(&hub, rt, false).await?;
+        if report.paused || rt.isPaused() {
+            return Err(syncPaused());
+        }
+        let conflicts = listConflicts(rt);
+        let mut note = None;
+        let checked = verifyPulled(&hub, rt, &report.touched).await;
+        let verified = report.retry == 0 && *checked.as_ref().unwrap_or(&false);
+        let mut seeded = Ok(());
+        if !stop.isCancelled() && conflicts.is_empty() && verified && sameBranch && local != remote {
+            match gitSync::land(&hub, rt, &rt.binding().remotePath, None, true).await {
+                // git 改写过文件（引擎不管的路径）后，记录要按新内容重记
+                Ok(landing) if landing.files > 0 => seeded = super::gitAlign::seed(&hub, rt).await,
+                Ok(landing) if !landing.landed => note = Some(landing.message),
+                Ok(_) => {}
+                Err(e) => note = Some(e.message),
+            }
+        }
+        if stop.isCancelled() {
+            clearDirect(rt)?;
+            settleState(&hub, rt);
+            return Err(stopped());
+        }
+        checked?;
+        seeded?;
+        Ok(Direct { verified, error: report.error, conflicts, note })
     })
     .await
-    .map_err(|_| RemoteError::new(500, None, "待推回准备任务异常"))??;
-    let tools = toolsFor(hub, &b.hostId).await?;
-    let progress = Arc::new(Progress::default());
-    let bytes: u64 = files.iter().map(|f| f.entry.size).sum();
-    let _transfer = TransferGuard::start(rt, TransferInfo { direction: SyncDirection::Push, files: files.len() as u32, bytes, progress: progress.clone(), started: Instant::now() });
-    let env = PushEnv { hub, hostId: &b.hostId, root: &b.remotePath, localRoot: root.clone(), bindingId: &rt.id, tools, progress: &progress, reason };
-    let result = pushItems(&env, files.clone(), deletes.clone()).await;
-    drop(_transfer);
-    result?;
-    let verified = settlePushed(hub, rt, &b.hostId, &b.remotePath, &done, &files, &deletes).await?;
-    Ok(PushReport { pushed: done.len() as u32, verified })
 }
 
-/// 推回前确认远端自上次同步后没有再变（变了则转为冲突，不覆盖）。
-async fn guardRemoteUnchanged(hub: &RemoteHub, rt: &Arc<Runtime>, hostId: &str, root: &str, rows: Vec<FileRow>) -> Result<Vec<FileRow>, RemoteError> {
-    let paths: Vec<String> = rows.iter().map(|r| r.relPath.clone()).collect();
-    let (now, _, _) = statPaths(hub, hostId, root, &paths).await?;
-    let mut keep = Vec::new();
-    let mut conflicted = Vec::new();
-    for mut row in rows {
-        let current = now.get(&row.relPath);
-        let same = match (current, row.remoteMtime) {
-            (None, None) => true,
-            (Some(e), Some(m)) => e.mtimeMs == m && Some(e.size as i64) == row.remoteSize,
-            _ => row.pushState == "deleted" && current.is_none(),
-        };
-        if same {
-            keep.push(row);
+/// 开启联调：清掉上次的残留，记下逐文件同步的起点。
+pub(crate) async fn startDirect(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>) -> Result<(), RemoteError> {
+    {
+        let _op = rt.op.lock().await;
+        clearDirect(rt)?;
+        *rt.directStop.lock() = None;
+    }
+    let (hub, rt2) = (hub.clone(), rt.clone());
+    guarded(rt, None, async move { super::gitAlign::seed(&hub, &rt2).await }).await
+}
+
+/// 只留待审标记的记录：逐文件同步的内容清掉，主人确认前待审不丢。
+pub(crate) fn reviewOnly(row: FileRow) -> FileRow {
+    let mut kept = FileRow::new(&row.relPath, &row.kind);
+    (kept.reviewState, kept.reviewCategory, kept.reviewKind, kept.reviewAt) = (row.reviewState, row.reviewCategory, row.reviewKind, row.reviewAt);
+    kept
+}
+
+/// 联调结束（或启动时发现上次没收尾）：清掉逐文件同步的记录与它留下的停顿，只留待审。两端文件都不动。
+pub(crate) fn clearDirect(rt: &Arc<Runtime>) -> Result<(), RemoteError> {
+    let (mut keep, mut remove) = (Vec::new(), Vec::new());
+    for (rel, row) in rt.db.all()? {
+        if row.reviewState == "pending" {
+            keep.push(reviewOnly(row));
         } else {
-            row.conflictState = "bothModified".to_owned();
-            row.conflictAt = Some(nowMs());
-            row.conflictRemoteSize = current.map(|e| e.size as i64);
-            conflicted.push(row);
+            remove.push(rel);
         }
     }
-    // 远端的新版本再走一轮对账：两端文本改动不重叠时在那里自动合并
-    rt.markDirtyRemote(conflicted.iter().map(|r| r.relPath.clone()));
-    rt.db.putMany(&conflicted)?;
-    Ok(keep)
-}
-
-/// 推回后：取远端新状态与摘要，核对一致并更新基准。
-async fn settlePushed(hub: &RemoteHub, rt: &Arc<Runtime>, hostId: &str, root: &str, rows: &[FileRow], files: &[PushItem], deletes: &[String]) -> Result<bool, RemoteError> {
-    let localRoot = rt.root();
-    let paths: Vec<String> = files.iter().map(|f| f.rel.clone()).collect();
-    let (remote, _, _) = statPaths(hub, hostId, root, &paths).await?;
-    let regular: Vec<String> = files.iter().filter(|f| f.entry.kind == EntryKind::File).map(|f| f.rel.clone()).collect();
-    let hashes = hashPaths(hub, hostId, root, &regular).await?;
-    let (mut verified, mut update, mut remove): (bool, Vec<FileRow>, Vec<String>) = (true, Vec::new(), deletes.to_vec());
-    let byRel: HashMap<&str, &FileRow> = rows.iter().map(|r| (r.relPath.as_str(), r)).collect();
-    for f in files {
-        let local = hashEntry(&localRoot, &f.rel, &f.entry);
-        let ok = match f.entry.kind {
-            EntryKind::File => local.is_some() && hashes.get(&f.rel) == local.as_ref(),
-            _ => remote.get(&f.rel).is_some_and(|r| r.linkTarget == f.entry.linkTarget),
-        };
-        verified &= ok;
-        let (Some(row), Some(r)) = (byRel.get(f.rel.as_str()), remote.get(&f.rel)) else { continue };
-        if ok {
-            if let Some(sha) = &local {
-                super::base::BaseStore::new(&rt.dir).capture(&localRoot.join(&f.rel), sha);
-            }
-            let mut n = (*row).clone();
-            n.kind = f.entry.kind.text().to_owned();
-            n.linkTarget = r.linkTarget.clone();
-            (n.baseSha, n.size, n.pushState, n.pushAt, n.origin) = (local, f.entry.size as i64, "none".to_owned(), None, "both".to_owned());
-            (n.localMtime, n.localSize, n.remoteMtime, n.remoteSize) = (Some(f.entry.mtimeMs), Some(f.entry.size as i64), Some(r.mtimeMs), Some(r.size as i64));
-            update.push(n);
-        }
-    }
-    let gone = if deletes.is_empty() { Vec::new() } else { statPaths(hub, hostId, root, deletes).await?.1 };
-    verified &= gone.len() == deletes.len();
-    remove.retain(|d| gone.contains(d));
-    rt.db.putMany(&update)?;
+    rt.db.putMany(&keep)?;
     rt.db.removeMany(&remove)?;
-    // 推回改了基准摘要，待审列表的版本标记要跟着库刷新，否则信任门确认会一直判为已变化
-    rt.reloadReviews();
-    Ok(verified)
-}
-
-/// 手动同步（`to: remote` 默认）：暂停检测 → 拉齐远端（先过熔断检查）→ 检测冲突（不覆盖）→ 推回 → 核对两端摘要 → 恢复检测。
-pub(crate) async fn handoff(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, request: SyncHandoffRequest, approved: Option<ApprovedPush>) -> Result<SyncHandoffResult, RemoteError> {
-    let started = Instant::now();
-    let timeout = request.timeoutMs.map_or(handoffDefault, |ms| Duration::from_millis(ms.clamp(handoffMinMs, handoffMaxMs)));
-    if rt.isPaused() {
-        return Err(syncPaused());
-    }
-    let mut guard = HandoffGuard::acquire(rt)?;
-    let outcome = tokio::time::timeout(timeout, barrier(hub, rt, request.to.unwrap_or(SyncSide::Remote), approved.as_ref())).await;
-    let mut result = match outcome {
-        Ok(r) => {
-            guard.completed = r.is_ok();
-            drop(guard);
-            r?
-        }
-        Err(_) => {
-            drop(guard);
-            return Err(RemoteError::new(504, None, "同步超时"));
-        }
+    let waiting = {
+        let mut st = rt.st.lock();
+        st.heldBatch.clear();
+        st.pause.as_ref().is_some_and(|p| matches!(p.kind, SyncPauseKind::Burst | SyncPauseKind::Attention))
     };
-    result.durationMs = started.elapsed().as_millis() as u64;
-    Ok(result)
+    if waiting {
+        rt.clearPause();
+    }
+    rt.emit();
+    Ok(())
 }
 
-async fn barrier(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, to: SyncSide, approved: Option<&ApprovedPush>) -> Result<SyncHandoffResult, RemoteError> {
-    let _op = rt.op.lock().await;
-    rt.requestFull();
-    let report = runCycle(hub, rt, CycleOptions::landing(false)).await?;
-    if report.paused || rt.isPaused() {
-        return Err(syncPaused());
+/// 停顿清掉后按连接状态显示：停顿期间断线的不能显示成在线。
+pub(crate) fn settleState(hub: &RemoteHub, rt: &Arc<Runtime>) {
+    if !rt.isPaused() && hub.connections.epoch(&rt.binding().hostId).is_none() {
+        rt.setState(SyncState::Offline);
     }
-    let conflicts = listConflicts(rt);
-    let mut pushed = 0;
-    let mut verified = report.retry == 0;
-    if to == SyncSide::Remote && conflicts.is_empty() {
-        let p = pushPending(hub, rt, SyncTrashReason::Overwrite, approved).await?;
-        (pushed, verified) = (p.pushed, verified && p.verified);
-    }
-    verified &= conflicts.is_empty() && verifyPulled(hub, rt, &report.touched).await?;
-    Ok(SyncHandoffResult { pushed, pulled: report.pulled + report.deleted, verified, conflicts, durationMs: 0 })
 }
 
 /// 核对本轮拉取的文件两端摘要一致。
-pub(crate) async fn verifyPulled(hub: &RemoteHub, rt: &Arc<Runtime>, touched: &[String]) -> Result<bool, RemoteError> {
+async fn verifyPulled(hub: &RemoteHub, rt: &Arc<Runtime>, touched: &[String]) -> Result<bool, RemoteError> {
     if touched.is_empty() {
         return Ok(true);
     }

@@ -50,6 +50,7 @@ private final class MarkdownPiece: UIView {
     private let scroll: UIScrollView?
     private let language: UILabel?
     private let copyButton: UIButton?
+    private var gallery: ImageRail?
     private var measuredWidth: CGFloat = 0
     private var measuredHeight: CGFloat = 0
     private var lineWidth: CGFloat = 0
@@ -68,6 +69,12 @@ private final class MarkdownPiece: UIView {
         super.init(frame: .zero)
         if kind == .rule {
             isUserInteractionEnabled = false
+            return
+        }
+        if case .images(let links) = kind {
+            let rail = ImageRail(links)
+            addSubview(rail)
+            gallery = rail
             return
         }
         text.isScrollEnabled = false
@@ -123,10 +130,11 @@ private final class MarkdownPiece: UIView {
     func update(_ block: MessageMarkdown.Block, mine: Bool, selectable: Bool,
                 delegate: UITextViewDelegate, reset: Bool) {
         if kind == .rule {
-            backgroundColor = mine ? UIColor.white.withAlphaComponent(0.55) : .separator
+            backgroundColor = mine ? .onBrandContainer.withAlphaComponent(0.3) : .separator
             preferredWidth = 220
             return
         }
+        if let gallery { preferredWidth = gallery.preferredWidth; return }
         text.delegate = delegate
         text.isSelectable = selectable
         if reset {
@@ -135,19 +143,18 @@ private final class MarkdownPiece: UIView {
             restoreIcon?.cancel()
             showCopied(false)
         }
-        if let scroll {
-            backgroundColor = mine ? UIColor.black.withAlphaComponent(0.17) : .tertiarySystemFill
-            scroll.indicatorStyle = mine ? .white : .default
+        if scroll != nil {
+            backgroundColor = mine ? .onBrandContainer.withAlphaComponent(0.1) : .tertiarySystemFill
             if case .code(let name) = kind {
                 language?.text = name
-                language?.textColor = mine ? .white : .secondaryLabel
-                copyButton?.tintColor = mine ? .white : .label
+                language?.textColor = .secondaryLabel
+                copyButton?.tintColor = .label
                 copyButton?.isEnabled = block.text.length > 0
             }
         }
         guard reset || previous?.isEqual(to: block.text) != true else { return }
         previous = block.text
-        text.linkTextAttributes = [.foregroundColor: mine ? UIColor.white : UIColor.link,
+        text.linkTextAttributes = [.foregroundColor: mine ? UIColor.onBrandContainer : UIColor.link,
                                    .underlineStyle: NSUnderlineStyle.single.rawValue]
         text.attributedText = block.text
         measuredWidth = 0
@@ -176,6 +183,7 @@ private final class MarkdownPiece: UIView {
 
     func height(for width: CGFloat) -> CGFloat {
         if kind == .rule { return 1 }
+        if let gallery { return gallery.height }
         let fit = textWidth(width)
         if measuredWidth != fit {
             measuredWidth = fit
@@ -188,6 +196,7 @@ private final class MarkdownPiece: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        if let gallery { gallery.frame = bounds; return }
         guard kind != .rule, bounds.width > 0 else { return }
         guard let scroll else { text.frame = bounds; return }
         let width = textWidth(bounds.width)

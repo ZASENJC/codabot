@@ -50,6 +50,9 @@ pub(super) enum Command {
     Block {
         offset: usize,
         data: String,
+        /// 补传文件与对话同步可以同时进行，暂存区分开。
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        file: bool,
     },
     Asset {
         path: String,
@@ -72,6 +75,33 @@ pub(super) enum Command {
         extension: Option<(String, String)>,
         digest: String,
     },
+    /// 手机列出自己生成的文件，电脑回复其中需要的路径。
+    Offer {
+        key: String,
+        items: Vec<made::Item>,
+    },
+    /// 把刚暂存的内容写成角色文件夹里的文件。
+    Place {
+        key: String,
+        path: String,
+        digest: String,
+    },
+}
+
+impl Command {
+    pub(super) fn name(&self) -> &'static str {
+        match self {
+            Self::Index => "Index",
+            Self::Read { .. } => "Read",
+            Self::Block { .. } => "Block",
+            Self::Asset { .. } => "Asset",
+            Self::Ack { .. } => "Ack",
+            Self::Remove { .. } => "Remove",
+            Self::Apply { .. } => "Apply",
+            Self::Offer { .. } => "Offer",
+            Self::Place { .. } => "Place",
+        }
+    }
 }
 
 fn staleAck() -> TurnError {
@@ -107,13 +137,12 @@ fn asset(files: &ScopedFiles, path: &str, bytes: &[u8]) -> Result<(), TurnError>
 
 fn run(
     host: &DesktopHost,
-    owner: &str,
     peer: &str,
     cancel: &CancellationToken,
     request: Command,
 ) -> Result<Vec<u8>, TurnError> {
     let data = storage(host.dataDir())?;
-    if data.read("owner", 128).map_err(turnError)? != owner.as_bytes() || cancel.is_cancelled() {
+    if cancel.is_cancelled() {
         return Err(store::stale());
     }
     let record = |key: &str, kind: &str| -> Result<String, TurnError> {
@@ -132,8 +161,9 @@ fn run(
             .is_some_and(|proof| proof.matches(prefix)))
     };
     let stage = format!("part{}", digest(peer.as_bytes()));
-    let load = |sha: &str, limit: usize| -> Result<Vec<u8>, TurnError> {
-        let bytes = data.read(&stage, limit).map_err(turnError)?;
+    let fileStage = format!("file{}", digest(peer.as_bytes()));
+    let load = |stage: &str, sha: &str, limit: usize| -> Result<Vec<u8>, TurnError> {
+        let bytes = data.read(stage, limit).map_err(turnError)?;
         if sha != digest(&bytes) || cancel.is_cancelled() {
             return Err(invalid());
         }
@@ -192,7 +222,9 @@ fn run(
         Command::Block {
             offset,
             data: encoded,
+            file,
         } => {
+            let stage = if file { &fileStage } else { &stage };
             let bytes = STANDARD.decode(encoded).map_err(|_| invalid())?;
             if bytes.is_empty()
                 || bytes.len() > chunk
@@ -203,16 +235,47 @@ fn run(
             let mode = if offset == 0 {
                 WriteMode::Atomic
             } else {
-                if data.stat(&stage).map_err(turnError)?.size != offset as u64 {
+                if data.stat(stage).map_err(turnError)?.size != offset as u64 {
                     return Err(store::stale());
                 }
                 WriteMode::Append
             };
-            data.write(&stage, &bytes, mode, None).map_err(turnError)?;
+            data.write(stage, &bytes, mode, None).map_err(turnError)?;
         }
         Command::Asset { path, digest } => {
-            asset(&fileStore(host)?, &path, &load(&digest, maxAsset)?)?;
+            asset(&fileStore(host)?, &path, &load(&stage, &digest, maxAsset)?)?;
             let _ = data.remove(&stage, false);
+        }
+        Command::Offer { key, items } => {
+            if items.len() > made::maxItems {
+                return Err(invalid());
+            }
+            let known = made::received(&data, &record(&key, "received")?)?;
+            let answer = made::Target::open(host, &key)
+                .map_err(|_| store::stale())?
+                .answer(&items, &known);
+            return serde_json::to_vec(&answer).map_err(turnError);
+        }
+        Command::Place { key, path, digest } => {
+            let name = record(&key, "received")?;
+            let mut known = made::received(&data, &name)?;
+            let bytes = load(&fileStage, &digest, maxAsset)?;
+            let _ = data.remove(&fileStage, false);
+            // 单个文件没有权限或被占用，不能以失权状态返回，否则手机会断开接力。
+            let written = made::Target::open(host, &key)
+                .and_then(|target| target.write(&path, &bytes, &known))
+                .map_err(|_| store::stale())?;
+            if written {
+                // 记下收到的内容，之后手机再改同一文件时，只在电脑没动过它时更新。
+                known.insert(path, digest);
+                data.write(
+                    &name,
+                    &serde_json::to_vec(&known).map_err(turnError)?,
+                    WriteMode::Atomic,
+                    None,
+                )
+                .map_err(turnError)?;
+            }
         }
         Command::Ack {
             key,
@@ -262,7 +325,7 @@ fn run(
             extension,
             digest: sha,
         } => {
-            let bytes = load(&sha, maxSession)?;
+            let bytes = load(&stage, &sha, maxSession)?;
             let mut doc: Document = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
             doc.validate()?;
             if doc.key != key {
@@ -318,7 +381,6 @@ fn run(
 
 pub(crate) async fn exchange(
     host: Arc<DesktopHost>,
-    owner: String,
     peer: String,
     cancel: CancellationToken,
     body: serde_json::Value,
@@ -327,7 +389,7 @@ pub(crate) async fn exchange(
     let guard = writes.lock().await;
     tokio::task::spawn_blocking(move || {
         let _guard = guard;
-        run(&host, &owner, &peer, &cancel, request)
+        run(&host, &peer, &cancel, request)
     })
     .await
     .map_err(turnError)?

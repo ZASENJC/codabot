@@ -35,28 +35,16 @@ async fn state(
         json!({"directory":dir,"sessionFile":file}),
     )
     .await?;
-    let limited = detail.get("parentFile").is_some()
-        || detail["modelId"]
-            .as_str()
-            .is_some_and(|m| m.starts_with("custom:"))
-        || detail["providerId"]
-            .as_str()
-            .is_some_and(|p| p.starts_with("custom:"));
+    // 子代理会话由父会话驱动，只读。自定义供应商模型与电脑本机同权（HD-D11）。
+    let limited = detail.get("parentFile").is_some();
     detail["sessionId"] = json!(file);
     detail["title"] = detail["name"].clone();
     detail["readOnly"] = json!(limited);
+    // 授权卡原样下发，含长期授权选项（HD-D11）；只有没有提问编号的卡无法答复。
     let projectCard = |card: &mut Value| {
-        if card["permission"] != true {
-            return;
-        }
-        if card["callId"]
-            .as_str()
-            .is_none_or(|id| control.desktopHost.interactions().desktopOnly(id))
-        {
-            *card = json!({"callId":card["callId"],"title":"仅限电脑审批","permission":true,
-                "desktopOnly":true,"question":"请交还控制权，在电脑上核对并处理此请求。"});
-        } else if let Some(list) = card["options"].as_array_mut() {
-            list.retain(|item| matches!(item.as_str(), Some("允许" | "拒绝")));
+        if card["permission"] == true && card["callId"].as_str().is_none() {
+            *card = json!({"title":"仅限电脑审批","permission":true,"desktopOnly":true,
+                "question":"请在电脑上核对并处理此请求。"});
         }
     };
     if let Some(messages) = detail["messages"].as_array_mut() {
@@ -165,6 +153,82 @@ async fn git(control: &Control, caller: &Caller, req: &Command) -> Result<Out, F
     harnessGit::handle(op, control, caller, &parts, body).await
 }
 
+/// 工程会话一览（HD-D3），沿用桌面左栏规则：隐藏已归档与没有消息且未运行的会话。
+pub(super) async fn sessions(
+    routes: &ControlRoutes,
+    caller: &Caller,
+    dir: &str,
+) -> Result<Vec<Value>, Fail> {
+    let control = &routes.control;
+    let ctx = context(routes, caller);
+    let data = management::handle(
+        control.desktopHost.clone(),
+        WorkAction::List,
+        &ctx,
+        json!({"directory":dir}),
+    )
+    .await?;
+    let running: Vec<String> = control
+        .desktopHost
+        .activeRunsSnapshot()
+        .into_iter()
+        .filter(|run| !run.isBot && run.workspace == Path::new(dir))
+        .map(|run| run.file)
+        .collect();
+    Ok(data
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            let file = item["file"].as_str()?;
+            let live = running
+                .iter()
+                .any(|f| f == file || f.ends_with(&format!("/{file}")));
+            if item["messageCount"].as_u64().unwrap_or(0) == 0 && !live {
+                return None;
+            }
+            Some(json!({"kernel":"coda","sessionId":file,"title":item["name"],
+                "modified":item["modified"],"running":live,"attention":false,
+                "archived":item["archived"] == true}))
+        })
+        .collect())
+}
+
+/// 会话管理（HD-D10），与桌面左栏相同：重命名、归档 / 恢复，以及删除会话文件。进行中的对话不能归档或删除。
+async fn manage(control: &Control, ctx: &RequestContext, req: &Command) -> Result<Out, Fail> {
+    let (dir, file) = (&req.directory, &req.sessionId);
+    req.resource()?;
+    let detail = state(control, ctx, dir, file).await?;
+    let running = detail["running"] == true;
+    let host = control.desktopHost.clone();
+    match req.action.as_str() {
+        "rename" => {
+            let name = req.input["name"].as_str().ok_or_else(bad)?;
+            management::handle(host, WorkAction::Rename, ctx,
+                json!({"directory":dir,"sessionFile":file,"name":name})).await?;
+        }
+        "archive" => {
+            let archived = req.input["archived"].as_bool().ok_or_else(bad)?;
+            if archived && running {
+                return Err(TurnError::busy("对话正在进行中，请等待结束后再归档").into());
+            }
+            management::handle(host, WorkAction::Archive, ctx,
+                json!({"directory":dir,"sessionFile":file,"archived":archived})).await?;
+        }
+        _ => {
+            if running {
+                return Err(TurnError::busy("对话正在进行中，请等待结束后再删除").into());
+            }
+            let root = coda_core::path::canonicalizePath(Path::new(dir)).map_err(|_| bad())?;
+            let path = root.join(".agent/sessions").join(file);
+            let _guard = super::super::files::fsPath::writeLock(&[&path])?;
+            super::super::files::fsPath::assertLease(&root, Some(control.desktopHost.internalClient()))?;
+            std::fs::remove_file(&path).map_err(|_| TurnError::bad("移除历史对话失败"))?;
+        }
+    }
+    Ok(Out::Data(json!({"ok":true})))
+}
+
 pub(super) async fn handle(
     routes: &ControlRoutes,
     caller: &Caller,
@@ -199,6 +263,15 @@ pub(super) async fn handle(
             json!({"sessionId":data["file"],"title":data["name"]})
         }));
     }
+    if matches!(action, "rename" | "archive" | "remove") {
+        return manage(control, &ctx, req).await;
+    }
+    if action == "commands" {
+        // 与桌面技能菜单相同：工作区技能在前，再列未停用的全局技能，选中后以 `/skill:<名称>` 写入正文。
+        let cwd = coda_core::path::canonicalizePath(Path::new(dir)).map_err(|_| bad())?;
+        let skills = super::super::agent::skills::visible(control, cwd, true).await?;
+        return Ok(Out::Data(json!({"skills":skills})));
+    }
     let resource = req.resource()?;
     let detail = state(control, &ctx, dir, file).await?;
     if matches!(action, "snapshot" | "open") {
@@ -223,6 +296,10 @@ pub(super) async fn handle(
         return Err(bad());
     }
     let turns = routes.dispatch.turns();
+    let attached = req.input["attachments"].as_array().is_some_and(|a| !a.is_empty());
+    if action == "prompt" && detail["running"] == true && attached {
+        return Err(TurnError::busy("回复进行中只能追加文字，附件请等这轮结束后再发").into());
+    }
     if action != "prompt" || detail["running"] == true {
         turns
             .controlHarness(
@@ -238,23 +315,26 @@ pub(super) async fn handle(
     }
     let model = req.input["modelId"]
         .as_str()
-        .filter(|s| !s.is_empty() && !s.starts_with("custom:"))
+        .filter(|s| !s.is_empty())
         .ok_or_else(bad)?;
+    let attachments = super::attach::parse(dir, &req.input)?;
     let text = req.input["text"]
         .as_str()
-        .filter(|s| !s.trim().is_empty() && s.len() <= 128000)
+        .filter(|s| (!attachments.is_empty() || !s.trim().is_empty()) && s.len() <= 128000)
         .ok_or_else(bad)?;
     // 账号仍由原接力上下文约束。运行中另带宿主核验的控制代次，普通接力不能接续此回合。
     ctx.harnessEpoch = Some(req.epoch.ok_or_else(expired)?);
-    let response = turns
-        .handle(
-            Entry::Work,
-            ctx,
-            json!({
-                "directory":dir,"sessionFile":file,"harness":true,"modelId":model,"prompt":text
-            }),
-        )
-        .await;
+    let mut body = json!({
+        "directory":dir,"sessionFile":file,"harness":true,"modelId":model,"prompt":text
+    });
+    if !attachments.is_empty() {
+        body["attachments"] = attachments.iter().map(super::attach::Attached::work).collect();
+    }
+    // 档位由回合入口统一校验。
+    if let Some(level) = req.input["thinkingLevel"].as_str().filter(|s| !s.is_empty()) {
+        body["thinkingLevel"] = json!(level);
+    }
+    let response = turns.handle(Entry::Work, ctx, body).await;
     if !response.status().is_success() {
         return Ok(Out::Raw(response));
     }

@@ -58,7 +58,7 @@ export const appShortcuts = [
   { id: "harness.refreshSessions", scope: "harness", label: "刷新会话列表", binding: "" },
   { id: "harness.pickDirectory", scope: "harness", label: "打开工程目录", binding: "" },
   { id: "science.toggleMaximize", scope: "science", label: "放大右栏 / 还原三栏", binding: `${shiftMod}+KeyM` },
-  { id: "news.toggleMaximize", scope: "news", label: "放大阅读区 / 还原三栏", binding: `${shiftMod}+KeyM` },
+  { id: "news.toggleMaximize", scope: "news", label: "切换阅读与列表视图", binding: `${shiftMod}+KeyM` },
   { id: "news.toggleDrawer", scope: "news", label: "Coda News 伴随抽屉", binding: `${shiftMod}+KeyN`, description: "在其他页面打开或收起", anywhere: true },
 ] as const satisfies readonly AppShortcutSpec[];
 
@@ -95,6 +95,7 @@ export const reservedAppShortcuts: readonly { binding: string; label: string }[]
     { binding: "Ctrl+KeyA", label: "全选" },
     { binding: "Ctrl+Shift+KeyC", label: "终端复制" },
     { binding: "Ctrl+Shift+KeyV", label: "终端粘贴" },
+    { binding: "Ctrl+Shift+KeyF", label: "终端查找" },
   ];
 
 const modifierNames = ["Ctrl", "Alt", "Shift", "Meta"];

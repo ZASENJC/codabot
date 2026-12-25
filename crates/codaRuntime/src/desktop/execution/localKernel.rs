@@ -5,6 +5,7 @@ mod audio;
 mod handoff;
 mod native;
 mod options;
+mod preview;
 mod questions;
 use super::super::recall::{Injector, Recall};
 use super::*;
@@ -122,6 +123,26 @@ impl Execution {
 }
 
 impl LocalTurn<'_> {
+    async fn auxiliary(&self, offline: bool) -> Option<Arc<crate::model::BoundModel>> {
+        let id = self.request.input.modelId.as_deref()?;
+        let custom = id.starts_with("custom:");
+        if offline && !custom {
+            return None;
+        }
+        let exec = self.exec;
+        let inputs = exec.host
+            .modelInputs(&self.request.context, &exec.workspace, id, None, false)
+            .ok()?;
+        let bind = exec.host.model()?.openAuxiliary(inputs, exec.workspace.to_str()?);
+        let result = if !custom && self.kernel != "codexCoda" {
+            // 原生账号不依赖 Coda 网关。辅助绑定超时沿用无模型时的原文交接和逐次确认。
+            tokio::time::timeout(Duration::from_secs(3), bind).await.ok()?
+        } else {
+            bind.await
+        };
+        result.ok().map(Arc::new)
+    }
+
     // 页面只保存选择。授权由本机主人答卡后写入宿主，不能由请求正文代答。
     async fn authorize(
         &self,
@@ -282,17 +303,13 @@ impl LocalTurn<'_> {
             result=self.authorize(&consentRoot, pages.question.as_deref(), &bot.name, full)=>result?,
         }
         let handoff = exec.withDirectHistory(|h| Handoff::load(&root, h, &work, &exec.file))?;
-        let model = if let Some(id) = input
-            .modelId
-            .as_deref()
-            .filter(|id| !handoff.offline || id.starts_with("custom:"))
-        {
-            exec.host
-                .bindModel(ctx, &exec.workspace, id, None, cancel)
-                .await
-                .ok()
-        } else {
-            None
+        let (scope, model) = tokio::select! {biased;
+            _=revoked.cancelled()=>bail!("主工作机授权已撤销"),
+            _=cancel.cancelled()=>bail!("回复已停止"),
+            _=self.signals.leaseLost.cancelled()=>bail!("工作区已被接管"),
+            result=async {
+                tokio::join!(biased; catalog::Scope::capture(&exec.host, Some(ctx)), self.auxiliary(handoff.offline))
+            }=>result,
         };
         let plan = sidecar::SidecarTurnPlan::prepare(sidecar::SidecarPrepare {
             exec,
@@ -315,7 +332,7 @@ impl LocalTurn<'_> {
             .context("本机工具服务尚未就绪")?;
         let moduleCatalog = catalog::forKernel(
             catalog::CatalogInput {
-                scope: catalog::Scope::capture(&exec.host, Some(ctx)).await,
+                scope,
                 file: Some(exec.file.clone()),
                 profile: resource.profile.clone(),
                 target,
@@ -364,10 +381,12 @@ impl LocalTurn<'_> {
             agy.setMcpInjector(injector.clone());
             KernelHub::Acp(agy)
         } else {
-            let codex = CodexHub::new(root, version);
-            if self.kernel == "codexCoda" {
-                codex.setModelHost(ModelBridge::new(exec.host.model().cloned()));
-            }
+            let bridge = if self.kernel == "codexCoda" {
+                Some(ModelBridge::new(exec.host.model().cloned()) as Arc<dyn coda_harness::codex::CodexModelHost>)
+            } else {
+                None
+            };
+            let codex = CodexHub::forBot(root, version, bridge);
             codex.setMcpInjector(injector.clone());
             KernelHub::Codex(codex)
         };

@@ -1,7 +1,10 @@
 import UIKit
 
 enum SessionDestination: Equatable {
+    /// 本机会话，参数是手机上的会话文件。
     case conversation(String)
+    /// 远端会话，参数是主工作机上的会话文件。
+    case remote(String)
     case create
     case settings
 }
@@ -9,6 +12,12 @@ enum SessionDestination: Equatable {
 /// 浮层和宽屏左栏共用一套卡片。头像、加载取消与重试沿用通用列表。
 final class SessionCards: ListPage {
     private var times: [String: String] = [:]
+    private var remoteRows = Set<String>()
+    private var offlineRows = Set<String>()
+    /// 远端会话的头像从主工作机读取。
+    var remotePortraits: BotPortraits?
+    var choose: ((SessionDestination) -> Void)?
+    private static let kernelNames = ["codex": "Codex", "codexCoda": "Codex · Coda 模型", "agy": "Antigravity"]
 
     init() { super.init("会话", style: .plain) }
     required init?(coder: NSCoder) { nil }
@@ -23,17 +32,38 @@ final class SessionCards: ListPage {
         tableView.showsVerticalScrollIndicator = false
     }
 
-    func entries(_ bots: [Record], current: String, choose: @escaping (String) -> Void) -> [Section] {
+    /// 本机与远端合并后的会话，行标识为「执行端:会话标识」。远端卡片写明电脑名和外部内核，
+    /// 电脑离线时置灰并提示可改到本机继续。
+    func entries(_ sessions: [Record], current: String, computer: String) -> [Section] {
         times.removeAll(keepingCapacity: true)
-        let items = bots.compactMap { bot -> Item? in
-            guard let file = bot.text("file").nilIfEmpty else { return nil }
+        remoteRows.removeAll(keepingCapacity: true)
+        offlineRows.removeAll(keepingCapacity: true)
+        let items = sessions.compactMap { bot -> Item? in
+            guard let file = bot.text("file").nilIfEmpty, let key = bot.text("key").nilIfEmpty else { return nil }
+            let remote = bot.text("side") == "remote"
+            let id = (remote ? "remote:" : "local:") + key
             let members = bot["members"] as? [String]
             let avatar = members == nil ? bot.text("avatar", "codaAvatar") : "person.2.fill"
             let preview = bot.text("preview").trimmed.nilIfEmpty ?? members.map { "群聊 · \($0.count) 位成员" }
                 ?? bot.object("intro").text("greeting")
-            times[file] = bot.flag("running") ? "回复中" : Self.time(bot.text("modified"))
-            return Item(bot.text("name", "Coda"), preview, symbol: avatar, id: file,
-                        accessory: file == current ? .checkmark : UITableViewCell.AccessoryType.none) { choose(file) }
+            var detail = preview
+            if remote {
+                remoteRows.insert(id)
+                let place: String
+                if bot.flag("offline") {
+                    offlineRows.insert(id)
+                    place = "离线"
+                } else {
+                    place = [computer, Self.kernelNames[bot.text("kernel")]].compactMap { $0 }.joined(separator: " · ")
+                }
+                detail = preview.isEmpty ? place : place + "\n" + preview
+            }
+            times[id] = bot.flag("running") ? "回复中" : Self.time(bot.text("modified"))
+            let destination: SessionDestination = remote ? .remote(file) : .conversation(file)
+            return Item(bot.text("name", "Coda"), detail, symbol: avatar, id: id,
+                        accessory: id == current ? .checkmark : UITableViewCell.AccessoryType.none) { [weak self] in
+                self?.choose?(destination)
+            }
         }
         return [Section("", items)]
     }
@@ -71,6 +101,19 @@ final class SessionCards: ListPage {
             content.textProperties.numberOfLines = large ? 0 : 1
             content.secondaryTextProperties.font = .preferredFont(forTextStyle: .subheadline)
             content.secondaryTextProperties.numberOfLines = large ? 3 : 2
+            if offlineRows.contains(row.id) { content.textProperties.color = .secondaryLabel }
+            if remoteRows.contains(row.id), let name = row.symbol, name.hasPrefix("assets/"), let remote = remotePortraits {
+                let id = row.id
+                let image = remote.image(name) { [weak self, weak cell] image in
+                    guard let self, let cell, let path = tableView.indexPath(for: cell),
+                          sections.indices.contains(path.section), sections[path.section].items.indices.contains(path.row),
+                          sections[path.section].items[path.row].id == id,
+                          var current = cell.contentConfiguration as? UIListContentConfiguration else { return }
+                    current.image = image
+                    cell.contentConfiguration = current
+                }
+                content.image = image ?? ClientProduct.bot.logo
+            }
             cell.contentConfiguration = content
         }
         let time = times[row.id]
@@ -103,14 +146,19 @@ final class SessionPanel: UIViewController {
     let cards = SessionCards()
     private let column: Bool
     private let location: String
+    private let scope: String?
     private let blur = UIVisualEffectView()
     private let content = UIView()
     private let shade = CAGradientLayer()
     var perform: ((SessionDestination) -> Void)?
+    /// 「全部 · 本机 · 远端」筛选变化。未绑定主工作机时不显示筛选。
+    var scopeChanged: ((String) -> Void)?
+    static let scopes = [("all", "全部"), ("local", "本机"), ("remote", "远端")]
 
-    init(column: Bool, location: String) {
+    init(column: Bool, location: String, scope: String?) {
         self.column = column
         self.location = location
+        self.scope = scope
         super.init(nibName: nil, bundle: nil)
     }
     required init?(coder: NSCoder) { nil }
@@ -167,7 +215,19 @@ final class SessionPanel: UIViewController {
         content.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(content)
         addChild(cards)
-        let stack = UIStackView(arrangedSubviews: [header, cards.view, footer])
+        var rows: [UIView] = [header]
+        if let scope {
+            let filter = UISegmentedControl(items: Self.scopes.map(\.1))
+            filter.selectedSegmentIndex = Self.scopes.firstIndex { $0.0 == scope } ?? 0
+            filter.accessibilityLabel = "会话范围"
+            filter.addAction(UIAction { [weak self, weak filter] _ in
+                guard let self, let filter, Self.scopes.indices.contains(filter.selectedSegmentIndex) else { return }
+                TouchFeedback.play(.selection)
+                scopeChanged?(Self.scopes[filter.selectedSegmentIndex].0)
+            }, for: .valueChanged)
+            rows.append(filter)
+        }
+        let stack = UIStackView(arrangedSubviews: rows + [cards.view!, footer])
         stack.axis = .vertical
         stack.spacing = column ? 8 : 16
         stack.translatesAutoresizingMaskIntoConstraints = false

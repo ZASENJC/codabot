@@ -22,7 +22,7 @@
 - **不做应用内日志查看器**：桌面直接「打开日志文件夹」，Android 走导出分享；查看器以后确有需要再立项。
 - **不抓原生崩溃**：WebView、段错误、`abort` 这类进程级崩溃不做 minidump 与符号化，只记 Rust panic 与「上次异常退出」。
 - **不是模型工具**：日志属于系统设施（`AGENTS.md`「工具化与 MCP」中的纯系统设施），不做 Coda 工具、不进对外 MCP。日志里可能混有外部文本，让模型读日志有提示注入风险。
-- **范围外**：线上 Web 后端 `apps/lite/server`（容器日志）、各 Cloudflare Worker（Workers 日志）、Harness 远端助手 `coda-harness-agent`（stderr 经 SSH 通道回到本机）、iOS 瘦客户端。
+- **范围外**：线上 Web 后端 `apps/lite/server`（容器日志）、各 Cloudflare Worker（Workers 日志）、Harness 远端助手 `coda-harness-agent`（stderr 经 SSH 通道回到本机）。
 
 ### 1.4 已定决策
 

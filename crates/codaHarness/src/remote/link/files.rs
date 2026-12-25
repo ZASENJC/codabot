@@ -296,7 +296,7 @@ pub(super) async fn write(ctx: &Ctx, args: &Value, payload: Vec<u8>) -> Result<i
         None => None,
     };
     let rt = ctx.hub.sync.runtime(&ctx.binding.bindingId).ok_or_else(|| LinkFail::unavailable("同步绑定不可用"))?;
-    let rules = rt.rules.lock().local.clone().ok_or_else(|| LinkFail::temp("同步规则尚未就绪，请稍后再试"))?;
+    let rules = rt.rules.lock().clone().ok_or_else(|| LinkFail::temp("同步规则尚未就绪，请稍后再试"))?;
     let exclusions = ctx.exclusions();
     let refuse = |target: &str| -> Result<(), LinkFail> {
         if let Some(reason) = exclusions.reason(target) {

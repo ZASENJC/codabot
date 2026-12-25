@@ -57,6 +57,18 @@ fn opener(op: Op, path: &Path) -> Command {
     }
 }
 
+/// 在电脑的默认浏览器里打开内核登录页（手机发起登录时用）。只接受 https 网址，参数直接交给系统程序，不经 shell。
+pub(crate) fn openUrl(url: &str) -> std::io::Result<()> {
+    if cfg!(target_os = "android")
+        || !url.starts_with("https://")
+        || url.len() > 4096
+        || url.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(std::io::Error::other("不支持的网址"));
+    }
+    openDirectory(Path::new(url))
+}
+
 /// 在系统文件管理器中打开目录（诊断日志文件夹等宿主自有目录，调用方负责授权）。
 pub(crate) fn openDirectory(path: &Path) -> std::io::Result<()> {
     let mut child = opener(Op::FileOpen, path)

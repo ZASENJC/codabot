@@ -2,11 +2,12 @@ import { z } from "zod";
 
 // C4 的 client.channel 管理原生请求去向。会话内部权限还要按已验签的具体操作判定。
 export const relayActions = {
-  projects: "observe", kernels: "observe", list: "observe", snapshot: "observe", events: "observe",
-  gitStatus: "observe", gitDiff: "observe", hosts: "observe", terminals: "observe", history: "observe", conversation: "observe",
-  create: "device", connect: "device", open: "device", take: "device",
-  heartbeat: "holder", release: "holder", prompt: "holder", cancel: "holder", model: "holder",
-  answer: "holder", elicit: "holder", input: "holder", resize: "holder",
+  projects: "observe", kernels: "observe", list: "observe", sessions: "observe", snapshot: "observe", events: "observe",
+  gitStatus: "observe", gitDiff: "observe", commands: "observe", hosts: "observe", terminals: "observe", history: "observe", conversation: "observe",
+  create: "device", discard: "device", connect: "device", open: "device", take: "device",
+  rename: "device", archive: "device", remove: "device", fork: "device", login: "device",
+  heartbeat: "holder", release: "holder", prompt: "holder", cancel: "holder", model: "holder", config: "holder",
+  answer: "holder", elicit: "holder", input: "holder", resize: "holder", codex: "holder",
 } as const;
 export type HarnessRelayAction = keyof typeof relayActions;
 
@@ -15,6 +16,8 @@ const clientModule = z.strictObject({
 }).meta({ id: "ClientModule" });
 const clientCapabilities = z.strictObject({
   modules: z.array(clientModule), nativeRelay: z.boolean(),
+  // Harness 接力协议版本：2 起支持工程会话一览、新建预建与通用配置（docs/harnessRelayDirectDesign.md）。
+  harnessRelay: z.int().optional(),
 }).meta({ id: "ClientCapabilities" });
 const relayPair = z.strictObject({
   status: z.string(), code: z.string().optional(), ticket: z.string().optional(),
@@ -35,6 +38,7 @@ const clientReadState = z.strictObject({
 }).meta({ id: "ClientReadState" });
 const clientModel = z.object({
   modelId: z.string(), label: z.string(), providerLabel: z.string(), customProviderId: z.string().optional(),
+  reasoningLevels: z.array(z.string()).optional(), toolCalls: z.boolean().optional(),
 }).meta({ id: "ClientModel" });
 
 const clientLoginProgress = z.object({
@@ -52,11 +56,17 @@ const clientBotSync = z.strictObject({
 const clientKernelAccess = z.strictObject({
   kernel: z.string(), detected: z.boolean(), remembered: z.boolean(), devices: z.int(), revision: z.string(),
 }).meta({ id: "ClientKernelAccess" });
+const clientKernelQuery = z.strictObject({
+  sessionFile: z.string(), localKernel: z.string(), kernelModel: z.string().optional(),
+}).meta({ id: "ClientKernelQuery" });
 const clientKernelChoice = z.strictObject({
   key: z.string(), name: z.string(), image: z.boolean().optional(), audio: z.boolean().optional(),
 }).meta({ id: "ClientKernelChoice" });
+const clientKernelModel = clientKernelChoice.extend({
+  levels: z.array(clientKernelChoice).optional(),
+}).meta({ id: "ClientKernelModel" });
 const clientKernelCatalog = z.strictObject({
-  kernel: z.string(), models: z.array(clientKernelChoice), efforts: z.array(clientKernelChoice),
+  kernel: z.string(), models: z.array(clientKernelModel), efforts: z.array(clientKernelChoice),
   model: z.string().optional(), effort: z.string().optional(),
 }).meta({ id: "ClientKernelCatalog" });
 
@@ -106,7 +116,7 @@ const newsCompanion = z.strictObject({
 }).meta({ id: "NewsCompanion" });
 
 export const clientSchemas = {
-  clientLoginProgress, clientBotRevision, clientBotSync, clientKernelAccess, clientKernelChoice, clientKernelCatalog,
+  clientLoginProgress, clientBotRevision, clientBotSync, clientKernelAccess, clientKernelQuery, clientKernelChoice, clientKernelModel, clientKernelCatalog,
   providerProbe, providerTestResult, clientReleaseNotes, harnessDevice, harnessPairRequest, harnessHandback, harnessRelayState, harnessPairInput,
   harnessTerminalInput, harnessTerminalSize, harnessSessionAddress, workspaceDocumentSave, scienceSeat, newsCompanion,
   clientCapabilities, clientModule, relayPair, workspaceTodoChange, clientSession, clientLease, clientReadState, clientModel,
@@ -136,5 +146,7 @@ export type ClientLoginProgress = z.infer<typeof clientLoginProgress>;
 export type ClientBotRevision = z.infer<typeof clientBotRevision>;
 export type ClientBotSync = z.infer<typeof clientBotSync>;
 export type ClientKernelAccess = z.infer<typeof clientKernelAccess>;
+export type ClientKernelQuery = z.infer<typeof clientKernelQuery>;
 export type ClientKernelChoice = z.infer<typeof clientKernelChoice>;
+export type ClientKernelModel = z.infer<typeof clientKernelModel>;
 export type ClientKernelCatalog = z.infer<typeof clientKernelCatalog>;

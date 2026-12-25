@@ -29,10 +29,10 @@ use coda_harness::remote::{
     convApi::{CcAttach, CcCreate, CcHistoryBatchRequest, CcHistoryRequest, CcPatch, ComposeRequest, HistoryLookup},
     gitApi::{GitDiffRequest, GitStatusRequest},
     syncApi::{
-        FileDeleteRequest, FileDownloadRequest, FileListRequest, FileMkdirRequest,
+        FileCancelRequest, FileDeleteRequest, FileDownloadRequest, FileListRequest, FileMkdirRequest,
         FilePreviewRequest, FileStageRequest, FileStatRequest, FileUploadRequest, SyncApproveRequest,
         SyncBindingInput, SyncBindingPatch, SyncConflictOriginsRequest, SyncDiffRequest, SyncHandoffRequest,
-        SyncHistoryRequest, SyncPreflightRequest, SyncResolveConflictRequest,
+        SyncPreflightRequest, SyncResolveConflictRequest,
         SyncResolvePauseRequest, SyncRestoreRequest, SyncWorktreeDismissRequest,
         SyncWorktreeSwitchRequest, SyncWorktreeProjectRequest, SyncWorktreeProjectSource,
         SyncArchiveRequest,
@@ -98,6 +98,7 @@ pub(super) enum Op {
     FileUpload,
     FileDownload,
     FileStage,
+    FileCancel,
     StageDrop,
     StageDrag,
     FileMkdir,
@@ -122,7 +123,7 @@ pub(super) enum Op {
     BindingPending,
     BindingDiff,
     BindingConflictOrigins,
-    BindingHistoryPull,
+    BindingOutgoing,
     BindingWorktrees,
     BindingSwitchWorktree,
     BindingDismissWorktrees,
@@ -248,6 +249,7 @@ impl Op {
             "upload" => Self::FileUpload,
             "download" => Self::FileDownload,
             "stage" => Self::FileStage,
+            "cancel" => Self::FileCancel,
             "mkdir" => Self::FileMkdir,
             "delete" => Self::FileDelete,
             _ => return None,
@@ -269,6 +271,7 @@ impl Op {
             "conflicts" => Self::BindingConflicts,
             "trash" => Self::BindingTrash,
             "pending" => Self::BindingPending,
+            "outgoing" => Self::BindingOutgoing,
             "worktrees" => Self::BindingWorktrees,
             "link" => Self::LinkStatus,
             "linkaudit" => Self::LinkAudit,
@@ -288,7 +291,6 @@ impl Op {
             "restore" => Self::BindingRestore,
             "diff" => Self::BindingDiff,
             "conflictorigins" => Self::BindingConflictOrigins,
-            "historypull" => Self::BindingHistoryPull,
             "switchworktree" => Self::BindingSwitchWorktree,
             "dismissworktrees" => Self::BindingDismissWorktrees,
             "worktreeproject" => Self::BindingWorktreeProject,
@@ -736,6 +738,7 @@ pub(super) async fn handle(
         | Op::FileUpload
         | Op::FileDownload
         | Op::FileStage
+        | Op::FileCancel
         | Op::FileMkdir
         | Op::FileDelete => handleFiles(op, &hub, parts, body).await,
         Op::GitStatus | Op::GitDiff => handleGit(op, &hub, parts, body).await,
@@ -795,6 +798,10 @@ async fn handleFiles(
         Op::FileStage => {
             let request: FileStageRequest = required(op, parts, body).await?;
             data(&hub.stageFiles(&hostId, request).await.map_err(remoteFail)?)
+        }
+        Op::FileCancel => {
+            let request: FileCancelRequest = required(op, parts, body).await?;
+            data(&hub.cancelTransfer(&hostId, &request.opId))
         }
         Op::FileMkdir => {
             let request: FileMkdirRequest = required(op, parts, body).await?;
@@ -893,10 +900,7 @@ async fn handleBinding(
             let request: SyncConflictOriginsRequest = required(op, parts, body).await?;
             data(&hub.conflictOrigins(id, request).await.map_err(fail)?)
         }
-        Op::BindingHistoryPull => {
-            let request: SyncHistoryRequest = required(op, parts, body).await?;
-            data(&hub.historyPull(id, request).await.map_err(fail)?)
-        }
+        Op::BindingOutgoing => data(&hub.outgoing(id).await.map_err(fail)?),
         Op::BindingWorktrees => data(&hub.listWorktrees(id).await.map_err(fail)?),
         Op::BindingSwitchWorktree => {
             let request: SyncWorktreeSwitchRequest = required(op, parts, body).await?;

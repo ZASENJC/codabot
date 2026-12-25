@@ -43,6 +43,16 @@ fn authority(control: &Control) -> Result<&Arc<DesktopAccountAuthority>, Fail> {
     })
 }
 
+/// 手机查询天气：令牌在本机，密钥在账号服务。
+pub(super) async fn weather(control: &Control, input: &Map<String, Value>) -> Reply {
+    strictObject(input, &["latitude", "longitude", "place", "countRegion"])?;
+    let report = authority(control)?
+        .cloudWeather(&Value::Object(input.clone()))
+        .await
+        .map_err(fail)?;
+    Ok((report, "成功"))
+}
+
 fn tenant(input: &Map<String, Value>) -> Result<Option<Tenant>, Fail> {
     strictObject(input, &["siteId"])?;
     match input.get("siteId") {
@@ -65,7 +75,6 @@ pub(super) async fn handle(
 ) -> Reply {
     let hint = tenant(input)?;
     let account = authority(control)?;
-    // 状态查询覆盖已有登录的升级场景，登录回调覆盖首次授权。认领失败不能覆盖旧归属。
     let data = match op {
         Op::Status => view(&account.status().await.map_err(fail)?)?,
         Op::Start => view(&account.start(hint).await.map_err(fail)?)?,
@@ -92,7 +101,7 @@ pub(super) async fn handle(
                 control.shell.activateWindow();
                 control.shell.accountChanged().await;
                 if let Some(rc) = control.remoteClient() {
-                    rc.onAccountChanged();
+                    rc.onAccountChanged(control.desktopHost.isMobile()).await;
                 }
             }
             view(&outcome)?
@@ -103,7 +112,7 @@ pub(super) async fn handle(
             let result = account.logout().await;
             control.shell.accountChanged().await;
             if let Some(rc) = control.remoteClient() {
-                rc.onAccountChanged();
+                rc.onAccountChanged(control.desktopHost.isMobile()).await;
             }
             view(&result.map_err(fail)?)?
         }
@@ -121,12 +130,5 @@ pub(super) async fn handle(
             )?
         }
     };
-    if control.nativeBot
-        && (matches!(op, Op::Status) && data["signedIn"] == true
-            || matches!(op, Op::Poll) && data["state"] == "authenticated")
-        && let Ok(view) = account.currentAccount().await
-        && let Some(snapshot) = view.snapshot {
-        let _ = crate::continuity::claim(&control.data, &snapshot);
-    }
     Ok((data, "成功"))
 }

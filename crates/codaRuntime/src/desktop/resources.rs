@@ -51,6 +51,7 @@ fn turnEntry(
     request: Option<&TurnRequest>,
     meta: &Value,
     child: bool,
+    phone: bool,
 ) -> ProfileEntry {
     let bot = request.filter(|r| r.entry == Entry::Bot);
     let device = match ctx.source {
@@ -63,6 +64,10 @@ fn turnEntry(
         question: true,
         workbench: bot.is_some(),
         harness: bot.is_none() && request.is_some_and(|r| r.input.harness),
+        device: phone
+            && bot.is_some_and(|r| {
+                r.input.deviceTools && r.input.localKernel.is_none() && r.background.is_none()
+            }),
     };
     if let Some(bot) = bot {
         let seat = if meta["isDefault"] == true {
@@ -322,6 +327,22 @@ impl DesktopHost {
         cancel: &tokio_util::sync::CancellationToken,
     ) -> Result<Arc<crate::model::BoundModel>> {
         let model = self.model.as_ref().context("模型凭据托管服务不可用")?;
+        let inputs = self.modelInputs(context, path, modelId, temporary, allowLocalCustom)?;
+        Ok(Arc::new(
+            model
+                .open(inputs, path.to_str().context("无效工作区")?, cancel)
+                .await?,
+        ))
+    }
+
+    pub(super) fn modelInputs(
+        &self,
+        context: &RequestContext,
+        path: &Path,
+        modelId: &str,
+        temporary: Option<&str>,
+        allowLocalCustom: bool,
+    ) -> Result<Arc<dyn crate::model::ModelInputs>> {
         let relay = match &context.source {
             RequestSource::Relay(raw) => {
                 let (tenant, user) = raw.split_once(':').context("接力账号作用域无效")?;
@@ -330,23 +351,20 @@ impl DesktopHost {
             }
             _ => None,
         };
+        let workspace = ScopedFiles::openUnleased(path)?;
+        // Harness 打开的普通文件夹没有工程清单：按不在工程内处理，整个回合不变。清单存在但无效时照常报错。
+        let detached = matches!(workspace.stat(".coda.json"), Err(e) if e.code() == "ENOENT");
         let inputs = super::model::Inputs {
             relay,
-            workspace: ScopedFiles::openUnleased(path)?,
+            workspace,
             modelId: modelId.into(),
             localOwner: matches!(context.source, RequestSource::Local)
                 && (context.localOwner || allowLocalCustom),
-            temporary: temporary.map(str::to_owned),
+            temporary: temporary
+                .map(str::to_owned)
+                .or_else(|| detached.then(|| uuid::Uuid::nil().to_string())),
         };
-        Ok(Arc::new(
-            model
-                .open(
-                    Arc::new(inputs),
-                    path.to_str().context("无效工作区")?,
-                    cancel,
-                )
-                .await?,
-        ))
+        Ok(Arc::new(inputs))
     }
 
     pub(super) fn resources(
@@ -372,7 +390,13 @@ impl DesktopHost {
         let meta = file.map(|f| &registry["bots"][f]).unwrap_or(&Value::Null);
         let bg = bot.and_then(|r| r.background.as_ref());
 
-        let entry = turnEntry(ctx, request, meta, child);
+        let entry = turnEntry(
+            ctx,
+            request,
+            meta,
+            child,
+            self.isMobile() || ctx.botPermit.is_some(),
+        );
         let platform = if self.isMobile() {
             Platform::Phone
         } else {
@@ -591,6 +615,7 @@ impl DesktopHost {
                     pinned,
                     qqGroupMemorySection: qqSection,
                     chatOnly: false,
+                    phoneTools: hasTools,
                     workbench: None,
                     science: None,
                 },

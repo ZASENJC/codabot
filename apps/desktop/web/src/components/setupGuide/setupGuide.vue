@@ -61,7 +61,7 @@
             <div class="showcaseCopy">
               <div class="productHead">
                 <div class="productMarkRow">
-                  <botAvatar v-if="stageScene === 'bot'" neutral :size="24" />
+                  <moduleMark v-if="stageScene === 'bot'" module="bot" :size="22" />
                   <workMark v-else-if="stageScene === 'workCanvas' || stageScene === 'workCollab'" :size="22" />
                   <harnessMark v-else-if="stageScene === 'harness'" :size="22" />
                   <scienceMark v-else :size="22" />
@@ -151,7 +151,7 @@ import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { IconShieldCheck } from "@tabler/icons-vue";
 import router from "@/router";
 import { toast } from "@/components/ui/toast";
-import botAvatar from "@/components/bot/botAvatar.vue";
+import moduleMark from "@/components/layout/moduleMark.vue";
 import harnessMark from "@/components/bot/harnessMark.vue";
 import scienceMark from "@/components/bot/scienceMark.vue";
 import workMark from "@/components/bot/workMark.vue";

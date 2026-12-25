@@ -11,6 +11,9 @@ pub(super) async fn handle(
     body: &Value,
 ) -> Result<Value, TurnError> {
     if action == WorkAction::Answer {
+        if host.interactions().finishDevice(context, body)? {
+            return Ok(serde_json::json!({}));
+        }
         let (directory, id, input) = parseAnswerBody(body)?;
         let target = host
             .resolveHistory(context, &directory, action, None)

@@ -82,47 +82,39 @@ async fn recover(hub: Arc<RemoteHub>, terminalId: String) {
                     tokio::time::sleep(attemptGap).await;
                 }
             },
-            Some(ConnectionStatus::Reconnecting | ConnectionStatus::Connecting) => {
+            // 正在重连、已放弃或被用户断开：远端会话仍在运行，留着终端，主机再次连上时接回
+            Some(_) => {
                 term.setReconnecting();
-                if waitHostEvent(&mut events, term.hostId()).await == Signal::GaveUp {
-                    return term.markEnded().await;
-                }
+                waitHostEvent(&mut events, term.hostId()).await;
             }
-            // 连接已放弃或被用户断开：远端会话仍在运行，可稍后经会话列表重新接入
-            _ => return term.markEnded().await,
+            // 主机已删除
+            None => return term.markEnded().await,
         }
     }
 }
 
-/// 等待期间收到的与该主机有关的信号。
-#[derive(PartialEq)]
-enum Signal {
-    /// 连接已放弃或被用户断开。
-    GaveUp,
-    /// 其他变化或超时：回头再看一次连接状态。
-    Recheck,
-}
-
 /// 最多等 `pollInterval`，等该主机的连接事件；事件丢失或无关时由超时兜底。
-async fn waitHostEvent(events: &mut broadcast::Receiver<PoolEvent>, hostId: &str) -> Signal {
+async fn waitHostEvent(events: &mut broadcast::Receiver<PoolEvent>, hostId: &str) {
     let wait = async {
         loop {
             match events.recv().await {
-                Ok(PoolEvent::Lost { hostId: id, retrying: false } | PoolEvent::Disconnected { hostId: id }) if id == hostId => return Signal::GaveUp,
-                Ok(PoolEvent::Connected { hostId: id } | PoolEvent::Lost { hostId: id, .. }) if id == hostId => return Signal::Recheck,
+                Ok(PoolEvent::Connected { hostId: id } | PoolEvent::Lost { hostId: id, .. } | PoolEvent::Disconnected { hostId: id }) if id == hostId => return,
                 Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
-                Err(broadcast::error::RecvError::Closed) => return Signal::Recheck,
+                Err(broadcast::error::RecvError::Closed) => return,
             }
         }
     };
-    tokio::time::timeout(pollInterval, wait).await.unwrap_or(Signal::Recheck)
+    let _ = tokio::time::timeout(pollInterval, wait).await;
 }
 
 async fn attempt(hub: &Arc<RemoteHub>, term: &Arc<Terminal>) -> Step {
     let Some(binding) = term.tmux() else { return Step::Ended };
     match sessionExists(hub, term.hostId(), &binding.sessionName).await {
         Ok(true) => {}
-        Ok(false) => return Step::Ended,
+        Ok(false) => {
+            hub.ccTmuxGone(term.hostId(), &binding.sessionName);
+            return Step::Ended;
+        }
         Err(_) => return Step::Retry,
     }
     if term.rebindStorm() {

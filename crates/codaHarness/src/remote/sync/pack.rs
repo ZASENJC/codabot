@@ -3,13 +3,14 @@
 //! 绝不整包解压：只接受请求清单内的普通文件与根内相对符号链接，其余条目一律拒绝。
 
 use super::super::execStream::{StreamClass, StreamItem};
+use super::super::link::Cancel;
 use super::super::remoteShell::shellQuote;
 use super::super::{RemoteError, RemoteHub};
 use super::db::FileRow;
 use super::landing::{LandCtx, Outcome, StagedFile};
 use super::model::{Entry, EntryKind};
 use super::names::{linkTargetInside, validRelPath};
-use super::remoteWatch::Tools;
+use super::remoteTools::Tools;
 use super::super::sftp::{Governor, SftpLink};
 use bytes::Bytes;
 use russh_sftp::client::error::Error as SftpError;
@@ -51,6 +52,14 @@ pub(crate) struct PullEnv<'a> {
     pub ctx: Arc<LandCtx>,
     pub tools: Tools,
     pub progress: &'a Progress,
+    /// 联调停止时置位：剩下的文件不再落盘。
+    pub stop: Option<Cancel>,
+}
+
+impl PullEnv<'_> {
+    fn stopped(&self) -> bool {
+        self.stop.as_ref().is_some_and(Cancel::isCancelled)
+    }
 }
 
 /// 读取方：把异步收到的数据块交给阻塞线程里的 tar 解析。
@@ -353,6 +362,9 @@ pub(crate) async fn pullItems(env: &PullEnv<'_>, items: Vec<PullItem>) -> HashMa
     let comp = chooseCompression(&env.tools);
     let mut fallback = Vec::new();
     for segment in segments(files) {
+        if env.stopped() {
+            return results;
+        }
         waitForeground(env).await;
         let sizes: HashMap<String, u64> = segment.iter().map(|i| (i.rel.clone(), i.entry.size)).collect();
         match packSegment(env, comp, segment.clone()).await {
@@ -532,8 +544,12 @@ async fn pullSftp(env: &PullEnv<'_>, items: Vec<PullItem>) -> HashMap<String, Ou
     for item in items {
         let (link, gate, ctx, foreground) = (link.clone(), gate.clone(), env.ctx.clone(), foreground.clone());
         let path = format!("{}/{}", env.root.trim_end_matches('/'), item.rel);
+        let stop = env.stop.clone();
         set.spawn(async move {
             let _permit = gate.acquire_owned().await;
+            if stop.is_some_and(|s| s.isCancelled()) {
+                return (item.rel, 0, Outcome::Failed("联调已停止".to_owned()));
+            }
             let (rel, size) = (item.rel.clone(), item.entry.size);
             (rel, size, pullOne(link, path, item, ctx, foreground).await)
         });

@@ -45,12 +45,6 @@ pub(crate) struct Reply {
     pub payload: Vec<u8>,
 }
 
-/// 助手主动推送的事件。
-pub(crate) enum HelperEvent {
-    Watch { paths: Vec<String>, rescan: bool },
-    Degraded(String),
-}
-
 type Waiter = oneshot::Sender<Result<Reply, HelperError>>;
 
 struct Shared {
@@ -61,10 +55,6 @@ struct Shared {
     bytesOut: AtomicU64,
     /// 流结束时的退出码（`Some(None)` 表示被信号结束）。
     exit: Mutex<Option<Option<u32>>>,
-    /// 监听编号 → 事件接收方（同一会话可同时监听多个根）。
-    watchers: Mutex<HashMap<u64, mpsc::UnboundedSender<HelperEvent>>>,
-    /// 监听根 → 编号（同一根重复监听复用助手侧已有的监听）。
-    rootIds: Mutex<HashMap<String, u64>>,
     /// 远程联调的请求接收方（协议 2，`link` / `linkCancel` 事件）；会话失效时丢弃，接收方随之结束。
     link: Mutex<Option<mpsc::UnboundedSender<LinkInbound>>>,
 }
@@ -91,7 +81,6 @@ struct Parser {
 
 enum Parsed {
     Reply(u64, Result<Reply, HelperError>),
-    Event(u64, HelperEvent),
     Link(LinkInbound),
     Ignored,
 }
@@ -126,14 +115,7 @@ fn classify(value: Value, payload: Vec<u8>) -> Result<Parsed, String> {
         if matches!(kind, "link" | "linkCancel") {
             return Ok(parseInbound(&value, payload).map_or(Parsed::Ignored, Parsed::Link));
         }
-        let watchId = value.get("watchId").and_then(Value::as_u64).unwrap_or(0);
-        return Ok(Parsed::Event(watchId, match kind {
-            "watch" => {
-                let paths = value.get("paths").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).filter(|p| super::super::sync::names::validRelPath(p)).map(str::to_owned).collect()).unwrap_or_default();
-                HelperEvent::Watch { paths, rescan: value.get("rescan").and_then(Value::as_bool).unwrap_or(false) }
-            }
-            _ => HelperEvent::Degraded(value.get("reason").and_then(Value::as_str).unwrap_or("unknown").to_owned()),
-        }));
+        return Ok(Parsed::Ignored);
     }
     let id = value.get("id").and_then(Value::as_u64).ok_or_else(|| "助手响应缺少编号".to_owned())?;
     if value.get("ok").and_then(Value::as_bool) == Some(true) {
@@ -146,7 +128,6 @@ fn classify(value: Value, payload: Vec<u8>) -> Result<Parsed, String> {
 impl Shared {
     fn failAll(&self, reason: &str) {
         self.alive.store(false, Ordering::SeqCst);
-        self.watchers.lock().clear();
         self.link.lock().take();
         for (_, waiter) in self.pending.lock().drain() {
             let _ = waiter.send(Err(HelperError::Broken(reason.to_owned())));
@@ -178,11 +159,6 @@ async fn readerLoop(mut stream: ExecStream, shared: Arc<Shared>) {
 fn dispatch(shared: &Shared, parsed: Vec<Parsed>) {
     for item in parsed {
         match item {
-            Parsed::Event(watchId, event) => {
-                if let Some(sender) = shared.watchers.lock().get(&watchId) {
-                    let _ = sender.send(event);
-                }
-            }
             Parsed::Reply(id, result) => {
                 if let Some(waiter) = shared.pending.lock().remove(&id) {
                     let _ = waiter.send(result);
@@ -200,7 +176,7 @@ fn dispatch(shared: &Shared, parsed: Vec<Parsed>) {
 
 impl HelperSession {
     pub(crate) fn start(stream: ExecStream) -> Self {
-        let shared = Arc::new(Shared { pending: Mutex::new(HashMap::new()), alive: AtomicBool::new(true), next: AtomicU64::new(1), bytesIn: AtomicU64::new(0), bytesOut: AtomicU64::new(0), exit: Mutex::new(None), watchers: Mutex::new(HashMap::new()), rootIds: Mutex::new(HashMap::new()), link: Mutex::new(None) });
+        let shared = Arc::new(Shared { pending: Mutex::new(HashMap::new()), alive: AtomicBool::new(true), next: AtomicU64::new(1), bytesIn: AtomicU64::new(0), bytesOut: AtomicU64::new(0), exit: Mutex::new(None), link: Mutex::new(None) });
         let input = stream.input();
         let task = tokio::spawn(readerLoop(stream, shared.clone()));
         Self { input, shared, writeLock: tokio::sync::Mutex::new(()), task }
@@ -217,16 +193,6 @@ impl HelperSession {
 
     pub(crate) fn counters(&self) -> (u64, u64) {
         (self.shared.bytesIn.load(Ordering::Relaxed), self.shared.bytesOut.load(Ordering::Relaxed))
-    }
-
-    /// 为某个监听根登记事件接收方；同一根复用同一个监听编号，新的接收方取代旧的。
-    pub(crate) fn subscribe(&self, root: &str) -> (u64, mpsc::UnboundedReceiver<HelperEvent>) {
-        let mut ids = self.shared.rootIds.lock();
-        let next = ids.len() as u64 + 1;
-        let id = *ids.entry(root.to_owned()).or_insert(next);
-        let (tx, rx) = mpsc::unbounded_channel();
-        self.shared.watchers.lock().insert(id, tx);
-        (id, rx)
     }
 
     /// 登记（或撤下）联调请求的接收方；会话已失效时登记无效（接收方立即结束）。

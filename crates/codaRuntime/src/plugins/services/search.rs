@@ -1,6 +1,6 @@
 //! `search.query`：对齐旧 `serviceRouter.ts` 的 `searchQuerySchema` 与 v1 `webSearch` 插件的三个来源
-//! （DuckDuckGo、DeepSeek 官方联网搜索、Tavily）。密钥来自插件配置经参数传入，只发往对应地址，
-//! 不进事件与日志。
+//! （DuckDuckGo、DeepSeek 官方联网搜索、Tavily），另有按次扣积分的 Coda 搜索。密钥来自插件配置经参数传入，
+//! 只发往对应地址，不进事件与日志；Coda 搜索由宿主账号代发，令牌不进参数。
 use super::{
     common::{badRequest, byStatus, failure},
     outbound,
@@ -8,6 +8,11 @@ use super::{
 };
 use crate::tools::trimJs;
 use coda_contracts::HostFailure;
+use coda_core::desktopAccount::{
+    DesktopAccountAuthority, DesktopAccountError, DesktopAccountSnapshot, GatewayMediaResponse,
+    mapGatewayErrorMessage,
+};
+use coda_core::oidc::Tenant;
 use regex::Regex;
 use serde_json::{Map, Value, json};
 use std::{collections::HashSet, sync::LazyLock, time::Duration};
@@ -230,7 +235,7 @@ fn parseRequest(args: Map<String, Value>) -> Result<Request, HostFailure> {
             required("query", trimmed(1, 500)),
             defaulted(
                 "provider",
-                Shape::Choice(&["duckduckgo", "antigravity", "tavily"]),
+                Shape::Choice(&["duckduckgo", "antigravity", "tavily", "coda"]),
                 json!("duckduckgo"),
             ),
             defaulted("maxResults", int(1, 20), json!(8)),
@@ -255,8 +260,8 @@ fn parseRequest(args: Map<String, Value>) -> Result<Request, HostFailure> {
     let (apiKey, baseUrl, tavilyKey) =
         (text("apiKey"), text("tavilyBaseUrl"), text("tavilyApiKey"));
     let issue = match provider.as_str() {
-        "duckduckgo" => (apiKey.is_some() || baseUrl.is_some() || tavilyKey.is_some())
-            .then_some("duckduckgo 搜索不接受密钥或自定义地址"),
+        "duckduckgo" | "coda" => (apiKey.is_some() || baseUrl.is_some() || tavilyKey.is_some())
+            .then_some("该搜索服务不接受密钥或自定义地址"),
         "antigravity" => {
             if apiKey.as_deref().is_none_or(str::is_empty) {
                 Some("DeepSeek 搜索缺少 apiKey")
@@ -371,11 +376,15 @@ fn duckFailure(message: &str, timedOut: bool) -> HostFailure {
     } else {
         "可稍后重试。"
     };
+    // 手机的配置入口不同，且先让模型直接读取已知网站。
+    let advice = if cfg!(target_os = "ios") {
+        "可改用 web_fetch 读取相关的公开网页，如新闻网站首页或 RSS，并告诉用户搜索暂不可用，可在「设置 → 联网搜索」改用自己的 DeepSeek 或 Tavily 密钥。"
+    } else {
+        "也可前往「设置 → 插件与 MCP → 插件市场 → 联网搜索 → 配置」，手动选择已配置密钥的 DeepSeek 或 Tavily。"
+    };
     byStatus(
         if limited { 429 } else { 503 },
-        format!(
-            "DuckDuckGo 搜索{kind}。{hint}也可前往「设置 → 插件与 MCP → 插件市场 → 联网搜索 → 配置」，手动选择已配置密钥的 DeepSeek 或 Tavily。\n原因：{message}"
-        ),
+        format!("DuckDuckGo 搜索{kind}。{hint}{advice}\n原因：{message}"),
     )
 }
 
@@ -795,20 +804,163 @@ fn filterSourcesByDomains(
         .collect()
 }
 
-pub(crate) async fn query(args: Map<String, Value>) -> Result<Value, HostFailure> {
-    let request = parseRequest(args)?;
+/// 网关整次搜索（含换渠道）最长 60 秒，这里多留网络往返的时间，避免扣费后收不到结果。
+const codaTimeout: Duration = Duration::from_secs(75);
+
+fn codaAccountFailure(error: &DesktopAccountError) -> HostFailure {
+    match error.status() {
+        401 => byStatus(403, "Coda 登录已失效，请重新登录后再使用 Coda 搜索。"),
+        409 => byStatus(409, "登录账号已变化，请重新搜索。"),
+        _ => byStatus(503, "暂时无法连接 Coda 搜索，请稍后再试。"),
+    }
+}
+
+async fn codaSnapshot(
+    account: &DesktopAccountAuthority,
+) -> Result<Option<DesktopAccountSnapshot>, HostFailure> {
+    Ok(account
+        .currentAccount()
+        .await
+        .map_err(|e| codaAccountFailure(&e))?
+        .snapshot)
+}
+
+fn codaReplyFailure(reply: &GatewayMediaResponse) -> HostFailure {
+    let body: Value = serde_json::from_slice(&reply.body).unwrap_or(Value::Null);
+    let code = body["error"]["code"].as_str();
+    let (status, message) = match (code, reply.status) {
+        (Some("insufficient_points"), _) | (None, 402) => (
+            403,
+            "Coda 积分不足，搜索未执行。请告诉用户充值，或在联网搜索设置里换用其他服务，本轮不要重复搜索。".to_owned(),
+        ),
+        (Some("endpoint_not_supported"), _) => (403, codaSiteAccount.to_owned()),
+        (Some("search_not_configured"), _) | (None, 404) => (503, "Coda 搜索暂未开放。".to_owned()),
+        (Some("upstream_unavailable"), _) => {
+            (503, "Coda 搜索暂时不可用，本次未扣积分，请稍后再试。".to_owned())
+        }
+        (Some("rate_limited"), _) | (None, 429) => (429, "Coda 搜索过于频繁，请稍后再试。".to_owned()),
+        (_, 401) => (403, "Coda 登录已失效，请重新登录后再使用 Coda 搜索。".to_owned()),
+        (code, status) => (
+            if status == 400 { 400 } else { 503 },
+            mapGatewayErrorMessage(status, code, None, None)
+                .unwrap_or_else(|| "Coda 搜索暂时不可用，请稍后再试。".to_owned()),
+        ),
+    };
+    byStatus(status, message)
+}
+
+const codaSiteAccount: &str = "合作站点账号暂不支持 Coda 搜索，请改用其他搜索服务。";
+
+async fn codaSearch(
+    request: &Request,
+    account: Option<&DesktopAccountAuthority>,
+) -> Result<Vec<Value>, HostFailure> {
+    let account = account.ok_or_else(|| byStatus(403, "Coda 搜索只供内置的联网搜索使用。"))?;
+    let snapshot = codaSnapshot(account)
+        .await?
+        .ok_or_else(|| byStatus(403, "尚未登录 Coda，无法使用 Coda 搜索。请先登录，或在联网搜索设置里换用其他服务。"))?;
+    if snapshot.tenant != Tenant::Coda {
+        return Err(byStatus(403, codaSiteAccount));
+    }
+    let mut payload = json!({"query": request.query, "maxResults": request.maxResults});
+    if let Some(range) = &request.timeRange {
+        payload["timeRange"] = json!(range);
+    }
+    if !request.includeDomains.is_empty() {
+        payload["includeDomains"] = json!(request.includeDomains);
+    }
+    if !request.excludeDomains.is_empty() {
+        payload["excludeDomains"] = json!(request.excludeDomains);
+    }
+    let requestId = uuid::Uuid::new_v4().to_string();
+    let reply = account
+        .gatewayMediaRequest(
+            &snapshot,
+            "POST",
+            "/v1/search",
+            Some("application/json"),
+            Some(payload.to_string().into_bytes()),
+            Some(&requestId),
+            false,
+            maxBody,
+        )
+        .await
+        .map_err(|e| codaAccountFailure(&e))?;
+    if reply.status != 200 {
+        return Err(codaReplyFailure(&reply));
+    }
+    let body: Value = serde_json::from_slice(&reply.body).unwrap_or(Value::Null);
+    let results = body["results"]
+        .as_array()
+        .ok_or_else(|| byStatus(502, "Coda 搜索返回了无法识别的结果。"))?;
+    Ok(results
+        .iter()
+        .filter_map(|item| {
+            Some(source(
+                item["url"].as_str()?,
+                item["title"].as_str(),
+                item["snippet"].as_str(),
+                item["publishedAt"].as_str(),
+            ))
+        })
+        .collect())
+}
+
+/// 当前账号能否使用 Coda 搜索与每次所需积分，供两端的设置页和会话内提示使用，不计费。
+pub(crate) async fn codaStatus(account: Option<&DesktopAccountAuthority>) -> Value {
+    let check = async {
+        let Some(account) = account else {
+            return Ok(json!({"state": "unknown"}));
+        };
+        let Some(snapshot) = codaSnapshot(account).await? else {
+            return Ok(json!({"state": "signedOut"}));
+        };
+        if snapshot.tenant != Tenant::Coda {
+            return Ok(json!({"state": "siteAccount"}));
+        }
+        let reply = account
+            .gatewayMediaRequest(&snapshot, "GET", "/v1/search", None, None, None, true, 64 * 1024)
+            .await
+            .map_err(|e| codaAccountFailure(&e))?;
+        let body: Value = serde_json::from_slice(&reply.body).unwrap_or(Value::Null);
+        Ok::<_, HostFailure>(match (reply.status, body["available"].as_bool()) {
+            (200, Some(true)) => json!({"state": "available", "price": body["price"]}),
+            (200, Some(false)) if body["reason"] == "siteAccount" => json!({"state": "siteAccount"}),
+            (200, Some(false)) | (404, _) => json!({"state": "notConfigured"}),
+            (401, _) => json!({"state": "signedOut"}),
+            _ => json!({"state": "unknown"}),
+        })
+    };
+    match tokio::time::timeout(Duration::from_secs(12), check).await {
+        Ok(Ok(value)) => value,
+        _ => json!({"state": "unknown"}),
+    }
+}
+
+/// `account` 只由内置的联网搜索传入；第三方插件经宿主服务调用时没有账号，不能花用户的积分。
+pub(crate) async fn query(
+    args: Map<String, Value>,
+    account: Option<&DesktopAccountAuthority>,
+) -> Result<Value, HostFailure> {
+    let mut request = parseRequest(args)?;
+    if request.provider == "coda" {
+        request.timeout = codaTimeout;
+    }
+    let request = request;
     let work = async {
         match request.provider.as_str() {
             "duckduckgo" => duckduckgo(&request)
                 .await
                 .map_err(|m| duckFailure(&m, false)),
             "antigravity" => deepseek(&request).await,
+            "coda" => codaSearch(&request, account).await,
             _ => tavily(&request).await,
         }
     };
     let sources = match tokio::time::timeout(request.timeout, work).await {
         Ok(result) => result?,
         Err(_) if request.provider == "duckduckgo" => return Err(duckFailure("请求超时", true)),
+        Err(_) if request.provider == "coda" => return Err(byStatus(503, "Coda 搜索超时，请稍后再试。")),
         Err(_) => return Err(failure(504, "TIMEOUT", "搜索请求超时")),
     };
     let filtered = filterSourcesByDomains(sources, &request.includeDomains, &request.excludeDomains);

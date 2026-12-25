@@ -6,7 +6,7 @@ publish.workspace = true
 license.workspace = true
 
 [features]
-default = ["bot", "work", "harness", "science", "news", "remoteDesktop"]
+default = ["bot", "work", "harness", "science", "news", "remoteDesktop", "deviceScreen"]
 bot = ["docsSession", "docsPpt", "coda-docs/full"]
 work = ["dep:coda-work", "docsSession", "docsPpt", "coda-docs/full"]
 harness = ["dep:coda-harness", "coda-core/harnessSsh"]
@@ -14,6 +14,7 @@ science = ["dep:coda-science", "docsSession", "coda-docs/pdf", "coda-docs/word"]
 docsSession = ["coda-docs/session", "coda-docs/word", "coda-docs/excel"]
 docsPpt = ["coda-docs/ppt"]
 remoteDesktop = ["coda-core/remoteDesktop"]
+deviceScreen = ["dep:coda-device-screen"]
 news = ["dep:coda-news"]
 
 [build-dependencies]
@@ -30,6 +31,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 iana-time-zone = "0.1"
 coda-contracts = { path = "../codaContracts" }
 coda-core = { path = "../codaCore", features = ["desktopAccount", "gateway", "lanTls", "offlineProviders", "storage"] }
+coda-device-screen = { path = "../codaDeviceScreen", optional = true }
 coda-docs = { path = "../codaDocs", default-features = false, features = ["read"] }
 coda-harness = { path = "../codaHarness", optional = true }
 coda-host = { path = "../codaHost" }
@@ -95,5 +97,8 @@ libc = "0.2"
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
 rquickjs = { version = "0.12", features = ["bindgen"] }
 
+[target.'cfg(target_os = "ios")'.dependencies]
+coda-docs = { path = "../codaDocs", features = ["sessionWorker"] }
+
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_Networking_WinHttp", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Pipes", "Win32_System_Threading"] }
+windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_Networking_WinHttp", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Pipes", "Win32_System_Threading", "Win32_UI_Shell"] }

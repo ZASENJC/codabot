@@ -2,7 +2,6 @@
 #![allow(non_snake_case, non_upper_case_globals)]
 mod callback;
 pub(crate) mod jwt;
-mod workbench;
 
 use crate::{
     credentials::{CredentialHandle, Vault, VaultError, bearer},
@@ -15,7 +14,6 @@ use std::{fmt, sync::Arc, time::Duration};
 use tokio::{sync::Mutex, time::Instant};
 pub use tokio_util::sync::CancellationToken as Cancellation;
 use url::Url;
-pub use workbench::{WorkbenchMethod, WorkbenchRequest, WorkbenchResponse, WorkbenchTarget};
 use zeroize::Zeroizing;
 
 const maxResponseBytes: usize = 256 * 1024;
@@ -209,23 +207,6 @@ impl AuthRequest {
                 "coda.workbench".into(),
             ],
             audience: OidcAudience::CodaGateway,
-            tenantHint,
-            prompt: Some(Prompt::SelectAccount),
-            timeout: None,
-        }
-    }
-
-    /// Minimal workbench/relay thin-client login request (`aud=codaWorkbench`, `coda.workbench` only).
-    pub fn workbench(tenantHint: Option<Tenant>) -> Self {
-        Self {
-            scopes: vec![
-                "openid".into(),
-                "profile".into(),
-                "email".into(),
-                "offline_access".into(),
-                "coda.workbench".into(),
-            ],
-            audience: OidcAudience::CodaWorkbench,
             tenantHint,
             prompt: Some(Prompt::SelectAccount),
             timeout: None,
@@ -765,13 +746,6 @@ impl OidcClient {
             userinfo,
             revoked: false,
         })
-    }
-
-    /// Binds a trusted public HTTPS `targetOrigin` (SSO origin or SSO-verified Relay `workerOrigin`)
-    /// for authenticated `aud=codaWorkbench` (`scope=coda.workbench`, `azp=codaDesktop`) requests.
-    /// In debug builds with `OidcClient::localDev`, also accepts `http://127.0.0.1:{>=1024}`.
-    pub fn workbenchTarget(&self, targetOrigin: &str) -> Result<WorkbenchTarget, OidcError> {
-        WorkbenchTarget::bind(self.inner.clone(), targetOrigin)
     }
 
     /// Persists the session's non-secret `SessionRecord` (identity + opaque Vault handles) into OS Vault

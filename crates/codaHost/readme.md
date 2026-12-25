@@ -13,6 +13,8 @@ C1（wire 1）插件宿主侧能力门禁与请求分发核心。v2 工具插件
 | `src/routes.rs` | 实例级回环路由 `routes.*`（`app`、`loopback`、`oauthCallback`、`mcp` 模式）的能力交集、条数与体积上限及头/状态校验；实际 `127.0.0.1` 绑定与每代令牌认证由宿主挂接的 `RouteBridge` 提供 |
 | `src/service.rs`、`src/ffmpeg.rs`、`src/asr.rs`、`src/browser.rs` | 受信宿主业务桥（`ServiceBridge`、`FfmpegBridge`、`AsrBridge`、`BrowserBridge`）参数白名单校验与 trait 定义 |
 
+`FfmpegContext.leaseClient` 仅由 Rust 宿主注入，在创建截图目录和启动转码前核对工作区租约。此字段不参与序列化，插件请求和白名单不变。
+
 ## 跨语言镜像同步约束
 
 - 服务名枚举随 [`packages/contracts/src/hostApi.ts`](../../packages/contracts/src/hostApi.ts) 生成；各服务的动作白名单只在 `src/service.rs`（`isAllowedServiceAction`）维护，没有 TS 镜像。

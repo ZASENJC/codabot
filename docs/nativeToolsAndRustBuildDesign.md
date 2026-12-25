@@ -99,7 +99,7 @@ xtask = "run --package coda-task --"
 | `cargo xtask sign-update` | `shell/scripts/{signUpdate,updateSigning,releaseShared}.ts` | 调用 `coda_core::updateLayout::inspectArchiveAnyApp` 校验未压缩 tar 与必需文件，生成 Ed25519 `.sig.json` |
 | `cargo xtask smoke-launch` | `shell/scripts/smokeLaunch.ts` | 用 `zstd` + `tar` 解压发布归档，在隔离临时目录拉起真实安装包进程并校验回环健康状态与干净退出 |
 | `cargo xtask release` / `self-build` / `publish-release` / `release-notes` / `version` | `shell/scripts/{release,selfBuild,publishRelease,releaseNotes,version}.ts` | 用 `semver` crate 比对版本，编排本机与远端构建机自构建作业，校验远端基线布局版本，上传 R2、创建草稿 Release 并生成中英版本说明 |
-| `cargo xtask mobile` | `apps/desktop/mobile/scripts/{prepare,payload,androidToolchain,build,buildTauriIos}.ts` | 校验 JDK/NDK/Gradle SHA-256，编译 Android/iOS Rust 目标，注入前端静态资源并组装签名 APK / iOS 工程，断言产物不含 `libbun.so` |
+| `cargo xtask mobile` | `apps/desktop/mobile/scripts/{prepare,payload,androidToolchain,build}.ts` | 校验 JDK/NDK/Gradle SHA-256，编译 Android Rust 目标，注入前端静态资源并组装签名 APK，断言产物不含 `libbun.so` |
 | `cargo xtask contracts` | `packages/contracts/scripts/{exportContracts,settingsSchema,validateApiInventory}.ts` | 校验 C4 前后端路由清单（`frontendApi.json` 对齐 `codaRuntime` 原生路由表）与契约 Schema 一致性 |
 
 立项后新增的 `remoteJob.ts`（远端构建作业）与 `packHarnessAgent.ts`（远端助手签名包）同样在 R4 范围内，对应子命令开工时再定。

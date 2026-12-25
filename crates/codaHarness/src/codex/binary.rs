@@ -1,6 +1,6 @@
 //! 本机官方 Codex CLI（`codex`）探测与 `codex app-server --stdio` 启动描述构造。
 //!
-//! - 不打包、不分发、不修改 `codex` 二进制，不读取 `~/.codex/auth.json` 等任何凭据文件。
+//! - 不打包、不修改 `codex` 二进制（主人可在内核管理里确认后由 Coda 代为运行官方安装），不读取 `~/.codex/auth.json` 等任何凭据文件。
 //! - 版本校验采取宽容策略（仅确认 `--version` 与 `app-server --help` 可用，不锁死版本号）。
 //! - 原生通道使用用户未改动的 `CODEX_HOME` / `config.toml`（仅追加 `-c analytics.enabled=false`）；
 //! - Coda 模型桥通道追加 `-c model_provider="coda"` 与回环 `model_providers.coda.*`，令牌只经进程环境变量
@@ -16,9 +16,10 @@ use crate::acp::{
 };
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
 const probeTimeout: Duration = Duration::from_secs(8);
+const probeCacheTtl: Duration = Duration::from_secs(15);
 pub(crate) const bridgeTokenEnv: &str = "CODA_CODEX_BRIDGE_TOKEN";
 
 #[derive(Clone, Debug)]
@@ -47,6 +48,8 @@ fn extraSearchDirs() -> Vec<PathBuf> {
             list.push(appData.join("npm"));
         }
         if let Some(localAppData) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+            // 官方安装器的默认位置。
+            list.push(localAppData.join("Programs").join("OpenAI").join("Codex").join("bin"));
             list.push(localAppData.join("Programs").join("codex"));
             list.push(localAppData.join("Programs").join("Codex"));
         }
@@ -204,8 +207,34 @@ fn parseVersionLine(stdout: &str) -> String {
         .to_owned()
 }
 
+static probeCache: parking_lot::Mutex<Option<(Instant, SystemTime, CodexProbe)>> =
+    parking_lot::Mutex::new(None);
+
+/// 安装或更新后丢弃探测缓存：npm 包里的文件时间固定，不能靠修改时间发现换了版本。
+pub(crate) fn forgetProbe() {
+    *probeCache.lock() = None;
+}
+
 /// 执行 `codex --version` 与 `codex app-server --help` 验证本机 CLI 可用且支持 `app-server`。
 pub fn probeCodex(binary: &Path) -> Result<CodexProbe, AcpError> {
+    // Bot 的中枢每轮重建。与 agy 一样仅复用同一可执行文件的成功探测，不缓存账号和模型。
+    let cache = &probeCache;
+    let modified = binary.metadata().and_then(|m| m.modified()).ok();
+    if let Some((at, stamp, probe)) = cache.lock().as_ref()
+        && probe.binary == binary
+        && ((Some(*stamp) == modified && at.elapsed() < probeCacheTtl) || crate::acp::process::kernelHeld(binary))
+    {
+        return Ok(probe.clone());
+    }
+    let probe = verifyCodex(binary)?;
+    if let Some(modified) = modified {
+        *cache.lock() = Some((Instant::now(), modified, probe.clone()));
+    }
+    Ok(probe)
+}
+
+/// 直接试运行，不读也不写探测缓存（内核更新前检查临时目录里的新版本用）。
+pub fn verifyCodex(binary: &Path) -> Result<CodexProbe, AcpError> {
     let launcher = launcherFor(binary)?;
     let env = [("PATH".to_owned(), childPath(binary.parent()))];
 
@@ -240,10 +269,11 @@ pub fn probeCodex(binary: &Path) -> Result<CodexProbe, AcpError> {
         ));
     }
 
-    Ok(CodexProbe {
+    let probe = CodexProbe {
         binary: binary.to_path_buf(),
         version,
-    })
+    };
+    Ok(probe)
 }
 
 fn tomlStringLiteral(raw: &str) -> String {

@@ -3,12 +3,17 @@
 
 mod compact;
 mod estimate;
+mod location;
 pub mod projection;
 mod request;
+mod rolling;
+mod routine;
 
 pub use compact::*;
 pub use estimate::*;
 pub use request::*;
+pub(crate) use location::locationEdits;
+pub(crate) use routine::routineEdits;
 use serde_json::Value;
 
 /// 与 HostHistory 的 projectedEntries 对应。条目身份能区分内容和时间都相同的两条回复。

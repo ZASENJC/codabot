@@ -4,6 +4,7 @@
 
 mod chat;
 mod figures;
+mod files;
 mod knowledge;
 mod literature;
 mod manuscript;
@@ -61,6 +62,9 @@ pub(super) enum Op {
     ProjectsOpen,
     ProjectsRemove,
     WorkspaceTree,
+    WorkspaceFiles,
+    WorkspaceFile,
+    WorkspaceInspect,
     ZoteroStatus,
     ZoteroCollections,
     ZoteroItems,
@@ -121,6 +125,9 @@ impl Op {
             "/api/science/projects/open" if post => Self::ProjectsOpen,
             "/api/science/projects/remove" if post => Self::ProjectsRemove,
             "/api/science/workspace/tree" if get => Self::WorkspaceTree,
+            "/api/science/workspace/files" if get => Self::WorkspaceFiles,
+            "/api/science/workspace/file" if get => Self::WorkspaceFile,
+            "/api/science/workspace/inspect" if get => Self::WorkspaceInspect,
             "/api/science/zotero/status" if get => Self::ZoteroStatus,
             "/api/science/zotero/collections" if get => Self::ZoteroCollections,
             "/api/science/zotero/items" if get => Self::ZoteroItems,
@@ -223,6 +230,9 @@ pub(super) async fn handle(
             .await
             .map(Out::Data),
         Op::WorkspaceTree => projects::tree(control, caller, &input).await.map(Out::Data),
+        Op::WorkspaceFiles => files::list(control, caller, &input).await.map(Out::Data),
+        Op::WorkspaceFile => files::read(control, caller, &input).await.map(Out::Data),
+        Op::WorkspaceInspect => files::inspect(control, caller, &input).await.map(Out::Data),
 
         Op::ZoteroStatus => zotero::status(caller, &input).await.map(Out::Data),
         Op::ZoteroCollections => zotero::collections(caller, &input).await.map(Out::Data),

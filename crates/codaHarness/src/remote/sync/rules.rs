@@ -14,7 +14,7 @@ pub(crate) const tempPrefix: &str = ".codaSync-";
 const junkNames: [&str; 3] = [".DS_Store", "Thumbs.db", "desktop.ini"];
 
 /// 可执行配置清单（设计 §6.8，`.gitignore` 语法）。
-const execPatterns: [&str; 27] = [
+const execPatterns: [&str; 31] = [
     "package.json",
     "bun.lock",
     "package-lock.json",
@@ -36,6 +36,10 @@ const execPatterns: [&str; 27] = [
     "setup.py",
     "requirements*.txt",
     ".pre-commit-config.yaml",
+    ".husky/",
+    ".githooks/",
+    "lefthook.y*ml",
+    ".lefthook.y*ml",
     "/.vscode/",
     "/.idea/",
     "/.devcontainer/",
@@ -67,6 +71,11 @@ fn buildMatcher(patterns: &[&str]) -> Gitignore {
 impl TrustGate {
     pub(crate) fn new() -> Self {
         Self { exec: buildMatcher(&execPatterns), agent: buildMatcher(&agentPatterns) }
+    }
+
+    /// 同 [`Self::classify`]；符号链接另按「它是目录」再判一次：把 `.claude` 提交成指向别处的链接同样会生效。
+    pub(crate) fn classifyEntry(&self, rel: &str, link: bool) -> Option<SyncReviewCategory> {
+        self.classify(rel).or_else(|| if link { self.classify(&format!("{rel}/x")) } else { None })
     }
 
     /// 命中清单的类别；Agent 指令优先于可执行配置。
@@ -170,6 +179,11 @@ impl RuleSet {
         rel.split('/').any(|part| part == ".git" || part.starts_with(tempPrefix))
     }
 
+    /// 任何模式都不同步的路径：安全硬排除与系统杂项文件。
+    pub(crate) fn neverSynced(&self, rel: &str) -> bool {
+        self.hard(rel) || junkNames.contains(&baseName(rel))
+    }
+
     fn gitIgnored(&self, rel: &str, isDir: bool) -> bool {
         let mut dir = parentOf(rel);
         loop {
@@ -224,28 +238,4 @@ impl RuleSet {
         self.decide(rel, isDir) == Verdict::Include
     }
 
-    /// 路径是否为某级 `.gitignore` 或 `.git/info/exclude` 本身（其变化需要重新计算规则集）。
-    pub(crate) fn isRuleFile(rel: &str) -> bool {
-        baseName(rel) == ".gitignore" || rel == ".git/info/exclude"
-    }
-}
-
-/// 把远端报告的被忽略目录转成 `inotifywait --exclude` 的扩展正则（匹配相对根的路径前缀）。
-pub(crate) fn watchExcludeRegex(dirs: &[String]) -> String {
-    let mut alternatives = vec![r"\.git".to_owned()];
-    for dir in dirs.iter().take(200) {
-        alternatives.push(regexEscape(dir.trim_end_matches('/')));
-    }
-    format!("^\\./({})(/|$)", alternatives.join("|"))
-}
-
-fn regexEscape(text: &str) -> String {
-    let mut out = String::new();
-    for c in text.chars() {
-        if "\\^$.|?*+()[]{}".contains(c) {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-    out
 }

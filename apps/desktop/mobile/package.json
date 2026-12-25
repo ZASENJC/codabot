@@ -5,7 +5,6 @@
   "scripts": {
     "setup": "bun scripts/prepare.ts",
     "build": "bun scripts/build.ts",
-    "build:tauri:ios": "bun scripts/buildTauriIos.ts",
     "typecheck": "tsc"
   },
   "dependencies": {

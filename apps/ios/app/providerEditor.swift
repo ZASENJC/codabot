@@ -75,7 +75,7 @@ final class ProviderEditor: UITableViewController, UITextFieldDelegate, UIAdapti
         address.text = record.text("baseUrl")
         address.keyboardType = .URL
         secret.isSecureTextEntry = true
-        if record.flag("hasApiKey") { secret.placeholder = "留空沿用已保存的密钥" }
+        if record.flag("hasApiKey") { secret.placeholder = "已保存" }
         models.text = record.rows("models").filter { $0.text("type", "text") == "text" }.map { $0.text("id") }.joined(separator: ", ")
         protocolPicker.enableTouchMenu()
         protocolPicker.contentHorizontalAlignment = .trailing
@@ -106,37 +106,6 @@ final class ProviderEditor: UITableViewController, UITextFieldDelegate, UIAdapti
         })
     }
 
-    private func editor(_ title: String, _ control: UIControl) -> UITableViewCell {
-        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
-        cell.selectionStyle = .none
-        let label = UILabel()
-        label.text = title
-        label.font = .preferredFont(forTextStyle: .body)
-        label.adjustsFontForContentSizeCategory = true
-        label.setContentCompressionResistancePriority(.required, for: .horizontal)
-        control.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        control.accessibilityLabel = title
-        let vertical = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
-        let stack = UIStackView(arrangedSubviews: [label, control])
-        stack.axis = vertical ? .vertical : .horizontal
-        stack.alignment = vertical ? .fill : .center
-        stack.spacing = vertical ? 4 : 12
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        cell.contentView.addSubview(stack)
-        let m = cell.contentView.layoutMarginsGuide
-        if !vertical {
-            label.setContentHuggingPriority(.required, for: .horizontal)
-            label.widthAnchor.constraint(greaterThanOrEqualToConstant: 72).isActive = true
-        }
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: m.leadingAnchor), stack.trailingAnchor.constraint(equalTo: m.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: cell.contentView.topAnchor, constant: 5),
-            stack.bottomAnchor.constraint(equalTo: cell.contentView.bottomAnchor, constant: -5),
-            control.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
-        ])
-        return cell
-    }
-
     override func numberOfSections(in tableView: UITableView) -> Int { groups.count }
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { groups[section].count }
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
@@ -144,19 +113,18 @@ final class ProviderEditor: UITableViewController, UITextFieldDelegate, UIAdapti
     }
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
         switch section {
-        case 1: return "密钥保存在本机钥匙串。测试连接只读取模型列表。"
-        case 2: return "多个 ID 用逗号分隔。测试模型会发送一条简短请求，可能产生费用。"
+        case 2: return "多个 ID 用逗号分隔"
         default: return nil
         }
     }
     override func tableView(_ tableView: UITableView, cellForRowAt index: IndexPath) -> UITableViewCell {
         let row = groups[index.section][index.row]
         switch row {
-        case .name: return editor("名称", name)
-        case .format: return editor("协议", protocolPicker)
-        case .address: return editor("服务地址", address)
-        case .secret: return editor("API Key", secret)
-        case .models: return editor("模型 ID", models)
+        case .name: return fieldCell("名称", name)
+        case .format: return fieldCell("协议", protocolPicker)
+        case .address: return fieldCell("服务地址", address)
+        case .secret: return fieldCell("API Key", secret)
+        case .models: return fieldCell("模型 ID", models)
         default: break
         }
         let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
@@ -279,7 +247,7 @@ final class ProviderEditor: UITableViewController, UITextFieldDelegate, UIAdapti
                                   apiKey: secret.text?.trimmed.nilIfEmpty)
         if row == .connection { run(probe, row: row); return }
         guard let id = model ?? ids.first, ids.contains(id) else { models.becomeFirstResponder(); return }
-        confirm("测试模型？", "将向 \(id) 发送一条简短消息，可能产生费用。", button: "测试") { [weak self] in
+        confirm("测试 \(id)？", "会产生少量费用。", button: "测试") { [weak self] in
             var request = probe
             request.modelId = id
             request.modelType = "text"
@@ -299,7 +267,7 @@ final class ProviderEditor: UITableViewController, UITextFieldDelegate, UIAdapti
                     try Task.checkCancellation()
                     guard let self else { return }
                     catalog = reply.rows("items").filter { $0.text("type", "text") == "text" }
-                    let message = catalog.isEmpty ? "已连接，目录未返回文本模型，请手动输入 ID" : "连接成功，共 \(catalog.count) 个文本模型"
+                    let message = catalog.isEmpty ? "已连接 · 未找到文本模型" : "已连接 · \(catalog.count) 个文本模型"
                     status[row] = ProbeStatus(ok: true, detail: message)
                 } else {
                     let result: ProviderTestResult = try await API().typed(.desktopProvidersTestModel, body: input.fields())
@@ -326,7 +294,7 @@ final class ProviderEditor: UITableViewController, UITextFieldDelegate, UIAdapti
     private func close() {
         guard !saving else { return }
         if dirty {
-            confirm("放弃更改？", "尚未保存的内容会丢失。", button: "放弃", destructive: true) { [weak self] in self?.dismiss(animated: true) }
+            confirm("放弃更改？", button: "放弃", destructive: true) { [weak self] in self?.dismiss(animated: true) }
         } else { dismiss(animated: true) }
     }
     override func viewDidDisappear(_ animated: Bool) {
@@ -335,7 +303,7 @@ final class ProviderEditor: UITableViewController, UITextFieldDelegate, UIAdapti
     }
 
     private func removeProvider() {
-        confirm("删除供应商？", "此设备保存的密钥也将移除。", button: "删除", destructive: true) { [weak self] in
+        confirm("删除供应商？", button: "删除", destructive: true) { [weak self] in
             guard let self else { return }
             persist(.desktopProvidersRemove, ["id": record.text("id")])
         }
@@ -372,5 +340,39 @@ final class ProviderEditor: UITableViewController, UITextFieldDelegate, UIAdapti
             dirty = false
             dismiss(animated: true, completion: onChange)
         }
+    }
+}
+
+extension UITableViewController {
+    /// 标题加输入控件的表单行，大字号时改为上下排列。
+    func fieldCell(_ title: String, _ control: UIControl) -> UITableViewCell {
+        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
+        cell.selectionStyle = .none
+        let label = UILabel()
+        label.text = title
+        label.font = .preferredFont(forTextStyle: .body)
+        label.adjustsFontForContentSizeCategory = true
+        label.setContentCompressionResistancePriority(.required, for: .horizontal)
+        control.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        control.accessibilityLabel = title
+        let vertical = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+        let stack = UIStackView(arrangedSubviews: [label, control])
+        stack.axis = vertical ? .vertical : .horizontal
+        stack.alignment = vertical ? .fill : .center
+        stack.spacing = vertical ? 4 : 12
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        cell.contentView.addSubview(stack)
+        let m = cell.contentView.layoutMarginsGuide
+        if !vertical {
+            label.setContentHuggingPriority(.required, for: .horizontal)
+            label.widthAnchor.constraint(greaterThanOrEqualToConstant: 72).isActive = true
+        }
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: m.leadingAnchor), stack.trailingAnchor.constraint(equalTo: m.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: cell.contentView.topAnchor, constant: 5),
+            stack.bottomAnchor.constraint(equalTo: cell.contentView.bottomAnchor, constant: -5),
+            control.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
+        ])
+        return cell
     }
 }

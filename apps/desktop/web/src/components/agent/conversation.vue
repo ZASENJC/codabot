@@ -35,7 +35,7 @@
       <botProgress v-if="scope.kind === 'bot'" :messages="messages" :retryAttempt="retryAttempt" :running="busy || remoteRunning" :compacting="compacting" />
       <div v-else-if="scope.surface !== 'harness' && compacting" class="compactionStatus" role="status">
         <spinnerIcon class="spinIcon" :size="14" />
-        <span>正在压缩上下文…</span>
+        <span>正在整理较早的对话…</span>
       </div>
       <goalStatusBar
         v-if="visibleSessionGoal"
@@ -113,7 +113,35 @@
         @submit="submitMessage"
         @stop="stopMessage('user')"
         @openKeyboard="!editingId && list?.scrollToBottom()">
-        <kernelPicker v-if="kernelKey" v-model:saving="switchingKernel" v-model:selection="nativeSelection" :model="kernel" :file="kernelKey" :disabled="locked || remoteRunning || busy || goalMode || hasActiveGoal || modelSaving" />
+        <template #nativeModel>
+          <kernelModelPicker
+            v-if="kernel === 'codex' || kernel === 'agy'"
+            :key="selectionKey"
+            :selection="nativeSelection"
+            :loading="nativeCatalogLoading"
+            :error="nativeCatalogError"
+            :kernel="kernel"
+            :active="active"
+            :disabled="kernelLocked"
+            @openMenu="loadNativeCatalog({ purpose: 'menu' })"
+            @closeMenu="cancelNativeCatalog('menu')"
+            @pickModel="pickNativeModel" />
+        </template>
+        <template #nativeThinking>
+          <thinkingSlider
+            v-if="nativeThinkingVisible"
+            ref="nativeThinkingRef"
+            v-model="nativeThinkingEffort"
+            :customOptions="nativeThinkingOptions"
+            :loading="nativeCatalogLoading"
+            :lazyLoad="nativeThinkingNeedsCatalog"
+            :active="active"
+            :disabled="kernelLocked"
+            @requestOptions="requestNativeThinking" />
+        </template>
+        <template #default>
+          <kernelPicker v-if="kernelKey" v-model:saving="switchingKernel" :model="kernel" :file="kernelKey" :disabled="kernelLocked" />
+        </template>
       </messageInput>
     </div>
     <goalStartDialog
@@ -128,12 +156,14 @@
 <script setup lang="ts">
 import { settings } from "@/stores/settings";
 import kernelPicker from "@/components/bot/kernelPicker.vue";
-import { useNativeSelection } from "@/components/bot/kernelMenu";
+import kernelModelPicker from "@/components/bot/kernelModelPicker.vue";
+import { effectiveModelForSelection, useNativeSelection } from "@/components/bot/kernelMenu";
+import thinkingSlider from "@/components/thinkingSlider.vue";
 import { clientApi } from "@coda/contracts/clientApi";
 import spinnerIcon from "@/components/ui/spinnerIcon.vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import { locale, translate } from "@coda/i18n/vue";
-import { computed, inject, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { sendWorkbenchResult } from "@/lib/botWorkbench";
 import { isDesktop, isMobile, isRemoteConnection, isTauriShell } from "@/lib/platform";
 import { clientId, confirmLeaseLost } from "@/lib/projectLease";
@@ -183,7 +213,6 @@ const kernel = computed<"codacli" | "codex" | "codexCoda" | "agy">(() => {
 });
 const externalKernel = computed(() => kernelKey.value && kernel.value !== "codacli" ? kernel.value : undefined);
 const nativeSession = computed(() => kernelKey.value && (props.initialSession?.historyId ?? kernelKey.value));
-const { selection: nativeSelection, input: nativeInput, receive: receiveCatalog } = useNativeSelection(nativeSession, kernel);
 const createCanvasContext = inject<(() => CanvasContext | undefined) | undefined>("canvas", undefined);
 // 正在生成的回复与排队中的追加没有稳定 ID，在页面里另行分配。
 function normalizeSessionMessage(message: AgentMessage): AgentMessage {
@@ -534,6 +563,39 @@ const sendBlocked = computed(() => switchingKernel.value || recoveryBlocked.valu
 // 保存模型只拦截发送和会话写操作，不影响草稿编辑、目标开关和开场卡。
 const contentLocked = computed(() => interactionLocked.value || sendBlocked.value);
 const locked = computed(() => contentLocked.value || modelSaving.value);
+const kernelLocked = computed(() => locked.value || remoteRunning.value || goalMode.value || hasActiveGoal.value);
+const {
+  key: selectionKey,
+  selection: nativeSelection,
+  input: nativeInput,
+  loadingCatalog: nativeCatalogLoading,
+  catalogError: nativeCatalogError,
+  thinkingOptions: nativeThinkingOptions,
+  thinkingEffort: nativeThinkingEffort,
+  thinkingNeedsCatalog: nativeThinkingNeedsCatalog,
+  loadCatalog: loadNativeCatalog,
+  cancelCatalog: cancelNativeCatalog,
+  pickModel: pickNativeModel,
+  receive: receiveCatalog,
+} = useNativeSelection(nativeSession, kernel, kernelKey, computed(() => kernelLocked.value || !props.active));
+const nativeThinkingRef = ref<InstanceType<typeof thinkingSlider>>();
+const nativeThinkingVisible = computed(() =>
+  (kernel.value === "codex" || kernel.value === "agy")
+  && (nativeThinkingOptions.value.length > 0 || nativeThinkingNeedsCatalog.value),
+);
+async function requestNativeThinking() {
+  const ok = await loadNativeCatalog({ force: true, purpose: "effort" });
+  if (!ok) {
+    if (nativeCatalogError.value) toast.error(nativeCatalogError.value);
+    return;
+  }
+  if (!nativeThinkingOptions.value.length) {
+    toast.info("当前原生模型没有可调的推理强度档位");
+    return;
+  }
+  await nextTick();
+  nativeThinkingRef.value?.openPanel();
+}
 const appendable = computed(() => !externalKernel.value && scope.kind === "bot" && (busy.value || remoteRunning.value) && !asking.value && !props.disabled && !sendBlocked.value);
 
 defineExpose({
@@ -905,13 +967,14 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
   if (localKernel && (goalRequest || resend || remoteRunning.value)) return toast.warning("请等当前回合结束或切回 Coda");
   if (localKernel && mentions.length) return toast.warning("外部内核不支持提及，请改用附件或切回 Coda");
   if (localKernel && attachments.length) {
-    const choice = nativeSelection.value.catalog?.models.find(m => m.key === requestedNative.kernelModel);
+    const effectiveModelKey = requestedNative.kernelModel || effectiveModelForSelection(nativeSelection.value);
+    const choice = nativeSelection.value.catalog?.models.find(m => m.key === effectiveModelKey);
     let total = 0;
     for (const item of attachments) {
       const audio = item.mimeType.startsWith("audio/");
       if (item.mimeType.startsWith("video/")) return toast.warning("外部内核不支持视频附件，请切回 Coda");
       if ((audio && choice?.audio === false) || (item.mimeType.startsWith("image/") && choice?.image === false))
-        return toast.warning("当前原生模型不支持此附件，请在内核菜单里选择其他模型");
+        return toast.warning("当前原生模型不支持此附件，请在输入框左侧选择其他模型");
       if (audio && localKernel === "codexCoda") return toast.warning("Codex 的 Coda 模型通道不支持音频，请换用支持音频的原生模型");
       const limit = audio ? (localKernel === "agy" ? 16 : 12) : item.mimeType.startsWith("image/") ? 16 : 10;
       const size = item.file?.size ?? 0;

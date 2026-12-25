@@ -54,24 +54,35 @@ pub trait CardSink: Send + Sync {
 pub enum PageKind {
     Canvas,
     Workbench,
+    /// 发起回合的手机代为执行的只读查询。
+    Device,
 }
 impl PageKind {
     fn event(self) -> &'static str {
         match self {
             Self::Canvas => "canvasCall",
             Self::Workbench => "workbenchCall",
+            Self::Device => "deviceCall",
         }
     }
     fn ended(self) -> &'static str {
         match self {
             Self::Canvas => "工作台调用所属对话已结束",
             Self::Workbench => "这轮对话已结束，工作台调用已停止",
+            Self::Device => "手机已离开这轮对话，无法读取手机信息",
+        }
+    }
+    fn cancelled(self) -> &'static str {
+        match self {
+            Self::Canvas | Self::Workbench => "工作台调用已取消",
+            Self::Device => "手机查询已取消",
         }
     }
     fn timedOut(self) -> &'static str {
         match self {
             Self::Canvas => "工作台调用超时，请确认工作台仍然打开",
             Self::Workbench => "工作台调用超时，请确认 Coda Bot 仍然打开",
+            Self::Device => "手机没有响应，请在手机上保持 Coda Bot 打开",
         }
     }
 }
@@ -171,7 +182,7 @@ impl Entry {
             Slot::Question { .. } if self.life.deadline.is_some_and(|end| Instant::now() >= end) => {
                 Some(questionTimedOutMarker)
             }
-            Slot::Page(_, _, _) if self.life.cancel.is_cancelled() => Some("工作台调用已取消"),
+            Slot::Page(kind, _, _) if self.life.cancel.is_cancelled() => Some(kind.cancelled()),
             Slot::Page(kind, _, _) if self.life.released.is_cancelled() => Some(kind.ended()),
             Slot::Page(kind, _, _) if self.life.deadline.is_some_and(|end| Instant::now() >= end) => {
                 Some(kind.timedOut())
@@ -339,19 +350,6 @@ fn settle(entry: Entry, result: Result<Value, String>, reason: SettleReason) -> 
 impl Interactions {
     pub fn new() -> Arc<Self> {
         Arc::default()
-    }
-
-    #[cfg(feature = "harness")]
-    pub(crate) fn desktopOnly(&self, callId: &str) -> bool {
-        self.pending.lock().get(callId).is_some_and(|entry| {
-            matches!(
-                entry.slot,
-                Slot::Question {
-                    desktopOnly: true,
-                    ..
-                }
-            )
-        })
     }
 
     pub(crate) fn projectBotCard(&self, context:&crate::request::RequestContext,card:&mut Value){
@@ -619,6 +617,42 @@ impl Interactions {
         channel.finishPage(&path, callId, origin, response)
     }
 
+    /// 结算手机查询。正文为 `{callId, deviceResult}` 或 `{callId, deviceError}`，不是这类回传时返回 false。
+    /// 回传须与发起回合的来源一致，经接力时精确到同一台可信设备。
+    pub(crate) fn finishDevice(
+        &self,
+        context: &crate::request::RequestContext,
+        body: &Value,
+    ) -> Result<bool, TurnError> {
+        let result = match (body.get("deviceResult"), body.get("deviceError")) {
+            (None, None) => return Ok(false),
+            (Some(value), None) if value.is_object() => Ok(value.clone()),
+            (None, Some(Value::String(message)))
+                if !message.is_empty() && utf16(message) <= 500 =>
+            {
+                Err(message.clone())
+            }
+            _ => return Err(TurnError::bad("参数错误")),
+        };
+        let id = body["callId"]
+            .as_str()
+            .filter(|s| validUuid(s))
+            .ok_or_else(|| TurnError::bad("参数错误"))?;
+        let mut pending = self.pending.lock();
+        let owned = pending.get(id).is_some_and(|entry| {
+            matches!(entry.slot, Slot::Page(PageKind::Device, ..))
+                && entry.origin == context.questionOrigin()
+                && entry.ended().is_none()
+        });
+        if !owned {
+            return Err(notFound("手机查询不存在或已结束"));
+        }
+        if let Some(entry) = pending.remove(id) {
+            let _ = settle(entry, result, SettleReason::Answered);
+        }
+        Ok(true)
+    }
+
     /// 回答提问或授权卡，对应 answerQuestion。返回结算后的回答；取消时为 None。
     pub fn answer(
         &self,
@@ -673,22 +707,14 @@ impl Interactions {
             if entry.owner.directory != directory || entry.ended().is_some() {
                 return Err(missing());
             }
+            // 接管会话的可信设备与电脑本机同权，可处理长期授权与仅限本机的卡（HD-D11）。
             if let Some(owner) = takeover {
-                if *desktopOnly {
-                    return Err(TurnError::forbidden("此项授权只能在电脑本机处理"));
-                }
                 if &entry.owner != owner
                     || !matches!(origin, Origin::Relay(_))
                     || !(matches!(entry.origin, Origin::Local)
                         || harnessEpoch.is_some() && entry.origin == *origin)
                 {
                     return Err(missing());
-                }
-                if isTrue(card.get("permission"))
-                    && !input.cancelled
-                    && !matches!(input.answer.as_deref(), Some("允许" | "拒绝"))
-                {
-                    return Err(TurnError::forbidden("手机只能对本次操作作出决定"));
                 }
             } else if matches!(&entry.origin,Origin::Relay(scope) if scope.starts_with("botDevice:")) {
                 if *desktopOnly {
@@ -1113,17 +1139,17 @@ impl PageChannel {
     ) -> Result<Value, PageFailure> {
         let _turn = tokio::select! {
             guard = self.queue.lock() => guard,
-            _ = cancel.cancelled() => return Err("工作台调用已取消".into()),
+            _ = cancel.cancelled() => return Err(self.kind.cancelled().into()),
             _ = self.released.cancelled() => return Err(self.kind.ended().into()),
         };
         if self.released.is_cancelled() {
             return Err(self.kind.ended().into());
         }
         if cancel.is_cancelled() {
-            return Err("工作台调用已取消".into());
+            return Err(self.kind.cancelled().into());
         }
         let directory = match self.kind {
-            PageKind::Canvas => self.owner.directory.clone(),
+            PageKind::Canvas | PageKind::Device => self.owner.directory.clone(),
             PageKind::Workbench => fields
                 .get("directory")
                 .and_then(Value::as_str)
@@ -1278,6 +1304,7 @@ pub struct PageInteractions {
     /// 对外 MCP 等无页面流通道的画布调用方（例如经 `PageControl` 执行）。
     pub canvasCaller: Option<Arc<dyn CanvasCaller>>,
     pub workbench: Option<(Arc<PageChannel>, AuthorizeDirectory)>,
+    pub device: Option<Arc<PageChannel>>,
 }
 
 impl PageInteractions {

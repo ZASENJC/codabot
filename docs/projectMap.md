@@ -89,9 +89,9 @@ flowchart TB
 
 ```mermaid
 flowchart LR
-  page["UIKit 对话页"] -->|本机执行| local["手机 Bot"]
-  page -->|切换前对齐| prepare["prepareHandoff"]
-  prepare -->|电脑执行| host["电脑 Bot"]
+  list["会话一览 sessions.rs"] -->|按执行端打开| page["UIKit 对话页"]
+  page -->|本机会话| local["手机 Bot"]
+  page -->|远端会话透传| host["电脑 Bot"]
   local --> phoneHistory["手机历史"]
   host --> hostHistory["电脑历史"]
   phoneHistory <--> merge["签名同步与增量合并"]
@@ -192,6 +192,7 @@ sequenceDiagram
 | Science | [science](../packages/science/readme.md) · [codaScience](../crates/codaScience/readme.md) | 论文工程、文献索引、识别任务和圆桌记录由科研模块管理 |
 | News | [news](../packages/news/readme.md) · [codaNews](../crates/codaNews/readme.md) | 客户端本地库与[云端采集](../apps/news/readme.md)通过同步衔接 |
 | 远程桌面 | [会话管理](../crates/codaRuntime/src/remoteDesktop/readme.md) · [媒体进程](../crates/codaRemoteDesktop/readme.md) | 会话生命周期与屏幕采集、媒体传输分层排查，区别于桌面接力和远程终端 |
+| 设备屏幕 | [宿主侧](../crates/codaRuntime/src/deviceScreen.rs) · [工作进程](../crates/codaDeviceScreen/readme.md) | 配合 UU 远程建立虚拟屏、铺满窗口与翻译手势 |
 
 ## 插件、契约与构建
 

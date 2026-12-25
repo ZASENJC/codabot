@@ -36,7 +36,7 @@ private final class WorkspacePage: ListPage {
                 Item("文档", symbol: "doc.text") { [weak self] in self?.documents() },
                 Item("知识库", symbol: "books.vertical") { [weak self] in self?.knowledge() },
                 Item("调研结果", symbol: "chart.bar") { [weak self] in self?.surveys() }
-            ], footer: edit ? nil : "此空间当前为只读。")]
+            ], footer: edit ? nil : "只读")]
         }
     }
     required init?(coder: NSCoder) { nil }
@@ -165,7 +165,7 @@ private final class WorkspacePage: ListPage {
                         } else {
                             let result = try await self.call(.workspaceDocsLock, ["docId": id])
                             let acquiredAt = result.object("lock").number("acquiredAt")
-                            guard acquiredAt > 0 else { throw ServiceError("没有取得文档编辑锁，请重新打开文档") }
+                            guard acquiredAt > 0 else { throw ServiceError("文档被占用，请重新打开") }
                             lease = ["docId": id, "acquiredAt": acquiredAt]
                         }
                         let latest: Record
@@ -198,7 +198,7 @@ private final class WorkspacePage: ListPage {
                         page.sheet(editor)
                     }
                 }
-            } else if !supported { page.navigationItem.prompt = "此文档包含仅可在电脑显示的内容" }
+            } else if !supported { page.navigationItem.prompt = "部分内容仅在电脑显示" }
             list.push(page)
         }
     }
@@ -253,7 +253,7 @@ private final class WorkspacePage: ListPage {
                                 }
                             }))
                         } catch let error as ServiceError where error.status == 403 {
-                            result.append(Section("", [Item("当前角色只能查看汇总")]))
+                            result.append(Section("", [Item("仅可查看汇总")]))
                         }
                         return result
                     }

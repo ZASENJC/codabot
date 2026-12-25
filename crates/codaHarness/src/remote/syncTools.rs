@@ -2,17 +2,11 @@
 //! 这里只做与 `RemoteHub` 交互的取数、拼卡与批准；弹卡、拒绝措辞和工具注册在 `coda-runtime` 一侧。
 //! 文件名来自远端，是攻击者可控文字：展示前统一去掉控制字符并截断。
 
-use super::sync::cycle::kindFrom;
-use super::sync::handoff::{PushEntryStamp, stampForLocal, stampForRow};
+use super::sync::gitSync::{headName, listCommits};
 use super::sync::lifecycle::relativeDirectory;
-use super::sync::localScan::statLocal;
-use super::sync::runtime::Incoming;
 use super::syncApi::*;
 use super::{RemoteError, RemoteHub};
 use serde::Serialize;
-use std::collections::HashSet;
-
-pub use super::sync::handoff::ApprovedPush;
 
 /// 状态与冲突列表各自最多回传的条数。
 const listCap: usize = 50;
@@ -22,10 +16,8 @@ const cardItems: usize = 8;
 const diffLines: usize = 10;
 const lineChars: usize = 160;
 const nameChars: usize = 200;
-/// 推回清单在卡片上最多逐项列出的路径数。
+/// 推送清单在卡片上最多逐项列出的文件数。
 const pushListed: usize = 15;
-/// 预览结构体 `files` 展示列表的条目上限（内部批准指纹集 `approved` 不受此上限截断）。
-const previewDisplayMax: usize = 500;
 
 /// 去掉控制字符并截断，防止远端文件名伪造卡片或提示结构。
 pub fn plainName(raw: &str) -> String {
@@ -61,8 +53,8 @@ pub struct BindingReport {
     pub transfer: Option<SyncTransfer>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lastSyncAt: Option<i64>,
-    /// 远端有、本机 git 还没跟上的提交数。
-    pub newRemoteCommits: u32,
+    /// 两端差几个提交、各有多少未提交的改动。
+    pub git: SyncGit,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     pub reviews: Vec<SyncReviewItem>,
@@ -72,9 +64,9 @@ pub struct BindingReport {
 }
 
 impl BindingReport {
-    /// 是否含远端可控的文字（决定回合是否带污点）：待审与冲突列表里的文件名，以及分支切换暂停说明里的远端分支名。
+    /// 是否含远端可控的文字（决定回合是否带污点）：待审与冲突列表里的文件名，以及停顿说明里的样本。
     pub fn hasRemoteNames(&self) -> bool {
-        !self.reviews.is_empty() || !self.conflicts.is_empty() || self.pause.as_ref().is_some_and(|p| p.kind == SyncPauseKind::Head)
+        !self.reviews.is_empty() || !self.conflicts.is_empty() || self.pause.as_ref().is_some_and(|p| p.kind == SyncPauseKind::Burst)
     }
 }
 
@@ -153,7 +145,7 @@ impl RemoteHub {
             counts: status.counts,
             transfer: status.transfer,
             lastSyncAt: status.lastSyncAt,
-            newRemoteCommits: status.newRemoteCommits,
+            git: status.git,
             error: status.error,
             reviews,
             reviewsMore,
@@ -173,134 +165,41 @@ fn capped<T>(items: Vec<T>, show: impl Fn(T) -> T) -> (Vec<T>, u32) {
     (items.into_iter().take(listCap).map(show).collect(), more)
 }
 
-// ---------------------------------------------------------------- 推回预览
+// ---------------------------------------------------------------- 推送预览
 
-/// 即将推回远端的本机改动（展示列截至 500 项；`approved` 覆盖全部待推回路径及指纹）。
+/// 即将推到远端的本机提交；批准绑定 `outgoing.head` 的提交号。
 #[derive(Clone, Debug)]
 pub struct PushPreview {
-    pub bindingId: String,
     pub hostAlias: String,
     pub remotePath: String,
-    pub files: Vec<SyncChange>,
-    /// 待推回总数（可能大于 `files.len()`）。
-    pub count: u32,
-    /// `files` 中已知大小之和；列表被截断时只是下限。
-    pub bytes: u64,
-    pub truncated: bool,
-    pub approved: ApprovedPush,
+    pub outgoing: SyncOutgoing,
 }
 
 impl PushPreview {
-    /// 授权卡正文（路径经 [`plainName`] 清洗）。
+    /// 授权卡正文（路径与提交标题经 [`plainName`] 清洗）。
     pub fn cardText(&self) -> String {
-        let listed = self
-            .files
-            .iter()
-            .take(pushListed)
-            .map(|c| format!("· {}{}（{}）", changeLabel(c.kind), plainName(&c.relPath), sizeText(c.size)))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let more = (self.count as usize).saturating_sub(pushListed.min(self.files.len()));
-        let more = if more > 0 { format!("\n…另有 {more} 项") } else { String::new() };
-        let floor = if self.truncated { "至少" } else { "共" };
+        let out = &self.outgoing;
+        let files: Vec<String> = out.files.iter().take(pushListed).map(|c| format!("· {} {}", kindLabel(c.kind), plainName(&c.relPath))).collect();
+        let more = (out.fileCount as usize).saturating_sub(files.len());
+        let more = if more > 0 { format!("\n…另有 {more} 个文件") } else { String::new() };
         format!(
-            "本地 Harness 想把本机工作目录里的待推回改动发往远端 {} 的 {}：{} 项，{floor} {}。\n将推回：\n{listed}{more}\n推回会用本机版本覆盖远端同名文件，标记为删除的文件会在远端删除。允许吗？",
+            "本地 Harness 想把本机的 {} 个提交推到远端 {} 的 {}（{}）。\n提交：\n{}\n改动的文件（{} 个）：\n{}{more}\n远端在同一分支且能快进时，它的工作区会一起更新；未提交的改动不会传过去。允许吗？",
+            out.count,
             plainName(&self.hostAlias),
             plainName(&self.remotePath),
-            self.count,
-            byteText(self.bytes),
+            plainName(&headName(&out.head)),
+            listCommits(out),
+            out.fileCount,
+            files.join("\n"),
         )
-    }
-
-    /// 授权卡参数展示的路径集合（展示列表有条数上限，实际推回前在屏障内按完整 `approved` 指纹清单核对）。
-    pub fn pathSet(&self) -> Vec<String> {
-        self.files.iter().map(|c| c.relPath.clone()).collect()
-    }
-}
-
-fn changeLabel(kind: SyncChangeKind) -> &'static str {
-    match kind {
-        SyncChangeKind::Added => "新增 ",
-        SyncChangeKind::Modified => "修改 ",
-        SyncChangeKind::Deleted => "删除 ",
-    }
-}
-
-fn sizeText(size: Option<u64>) -> String {
-    size.map_or_else(|| "无内容".to_owned(), byteText)
-}
-
-fn byteText(bytes: u64) -> String {
-    match bytes {
-        0..1024 => format!("{bytes} B"),
-        1024..1_048_576 => format!("{:.1} KiB", bytes as f64 / 1024.0),
-        _ => format!("{:.1} MiB", bytes as f64 / 1_048_576.0),
     }
 }
 
 impl RemoteHub {
-    /// 待推回清单；没有待推回改动时返回 `None`（此时仍由调用方传入空 [`ApprovedPush`] 以拦截屏障对账后新增的待推回改动）。
-    pub async fn pushPreview(&self, bindingId: &str) -> Result<Option<PushPreview>, RemoteError> {
-        let rt = self.runtimeFor(bindingId)?;
-        let status = rt.snapshot();
-        let root = rt.root();
-        let id = bindingId.to_owned();
-        let bothRels: Vec<String> = rt.st.lock().incoming.iter().filter(|(_, kind)| matches!(kind, Incoming::Both { .. })).map(|(rel, _)| rel.clone()).collect();
-        tokio::task::spawn_blocking(move || -> Result<Option<PushPreview>, RemoteError> {
-            let mut pushes = rt.db.pushes()?;
-            pushes.retain(|r| !r.hasConflict());
-            pushes.sort_by(|a, b| a.relPath.cmp(&b.relPath));
-            let listed: HashSet<String> = pushes.iter().map(|r| r.relPath.clone()).collect();
-            let mut changes = Vec::with_capacity(pushes.len() + bothRels.len());
-            let mut approved = ApprovedPush::default();
-            for row in pushes {
-                let Some(stamp) = stampForRow(&root, &row) else {
-                    return Err(RemoteError::new(500, None, "无法计算待推回文件摘要"));
-                };
-                approved.entries.insert(row.relPath.clone(), stamp);
-                changes.push(SyncChange {
-                    size: (row.pushState != "deleted").then_some(row.localSize.unwrap_or(0).max(0) as u64),
-                    kind: kindFrom(Some(&row.pushState)),
-                    at: row.pushAt.unwrap_or(0),
-                    relPath: row.relPath,
-                });
-            }
-            for rel in bothRels {
-                if listed.contains(&rel) {
-                    continue;
-                }
-                let local = statLocal(&root, &rel).map_err(|_| RemoteError::new(500, None, "无法读取待推回文件状态"))?;
-                let existing = rt.db.get(&rel)?;
-                let (kind, stamp) = match &local {
-                    Some(entry) => (SyncChangeKind::Modified, stampForLocal(&root, &rel, entry, existing.as_ref())),
-                    None => (SyncChangeKind::Deleted, Some(PushEntryStamp::Deleted)),
-                };
-                let Some(stamp) = stamp else {
-                    return Err(RemoteError::new(500, None, "无法计算待推回文件摘要"));
-                };
-                approved.entries.insert(rel.clone(), stamp);
-                changes.push(SyncChange { size: local.as_ref().map(|e| e.size), kind, at: local.map_or(0, |e| e.mtimeMs), relPath: rel });
-            }
-            if changes.is_empty() {
-                return Ok(None);
-            }
-            let count = changes.len() as u32;
-            let truncated = changes.len() > previewDisplayMax;
-            changes.truncate(previewDisplayMax);
-            let bytes = changes.iter().filter_map(|c| c.size).sum();
-            Ok(Some(PushPreview {
-                bindingId: id,
-                hostAlias: status.hostAlias,
-                remotePath: status.binding.remotePath,
-                files: changes,
-                count,
-                bytes,
-                truncated,
-                approved,
-            }))
-        })
-        .await
-        .map_err(|_| RemoteError::new(500, None, "待推回清单读取任务异常"))?
+    /// 推送前给主人看的清单。
+    pub async fn pushPreview(&self, bindingId: &str) -> Result<PushPreview, RemoteError> {
+        let status = self.bindingStatus(bindingId).await?;
+        Ok(PushPreview { hostAlias: status.hostAlias, remotePath: status.binding.remotePath, outgoing: self.outgoing(bindingId).await? })
     }
 }
 

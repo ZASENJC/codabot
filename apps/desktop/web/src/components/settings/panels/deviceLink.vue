@@ -1,144 +1,125 @@
 <template>
-  <div class="deviceLink" :aria-busy="loading">
-    <loadingMask :loading="loading" />
-    <div class="settingRow" aria-labelledby="linkModesTitle">
-      <div class="settingRowText">
-        <div id="linkModesTitle" class="settingRowTitle">两种连接方式</div>
-        <ul class="settingRowDesc modeList">
-          <li>账号接力：登录同一账号即可连接，内网直连、外出走云端中继；只能用账号站点模型。</li>
-          <li>配对连接：同一 Wi-Fi 或自部署公网 HTTPS，扫码配对；可用自定义模型，已登录时也可用账号模型。未登录时只能用这种方式。</li>
-          <li>两种都可用时，优先配对连接。</li>
-        </ul>
-      </div>
-    </div>
-
+  <div ref="panel" class="deviceLink">
     <template v-if="isRemoteConnection">
-      <div class="settingRow" aria-label="当前连接设备">
-        <div class="settingRowText">
-          <div class="settingRowTitle">{{ mobileConnection.name || "Coda Bot" }}</div>
-          <div class="settingRowDesc">
-            <template v-if="mobileConnection.kind === 'relay'">
-              {{ mobileConnection.transport === 'lan' ? `账号接力 · 内网直连（${mobileConnection.url}）· 仅账号站点模型` : '账号接力 · 云端中继 · 仅账号站点模型' }}
-            </template>
-            <template v-else>
-              配对连接（<code dir="ltr">{{ mobileConnection.url }}</code>）· 可用自定义模型与账号模型
-            </template>
-          </div>
-          <div v-if="mobileConnection.primaryDirectory" class="settingRowDesc">
-            主工作区目录：<code dir="ltr">{{ mobileConnection.primaryDirectory }}</code>
-          </div>
-          <div v-if="!isStandaloneApp && mobileConnection.kind !== 'relay'" class="settingRowDesc">
-            配对连接不支持远程控制，请使用同账号接力。
-          </div>
+      <div class="settingBlock" aria-label="当前连接设备">
+        <div class="deviceHeading">
+          <icon-device-desktop :size="20" aria-hidden="true" />
+          <strong>{{ mobileConnection.name || "Coda Bot" }}</strong>
+          <statusTag :tone="mobileConnection.online === true ? 'success' : 'neutral'" round>{{ mobileConnectionLabel }}</statusTag>
         </div>
-        <div class="settingRowControl">
-          <span class="settingTag">{{ mobileConnectionLabel }}</span>
+        <div class="settingRowDesc">
+          <template v-if="mobileConnection.kind === 'relay'">
+            账号接力 · {{ mobileConnection.transport === "lan" ? "内网直连" : "云端中继" }} · 仅可使用账号模型
+            <code v-if="mobileConnection.transport === 'lan'" class="codeText" dir="ltr">{{ mobileConnection.url }}</code>
+          </template>
+          <template v-else>
+            配对连接 · 可用自定义模型，登录后也可用账号模型
+            <code class="codeText" dir="ltr">{{ mobileConnection.url }}</code>
+          </template>
+        </div>
+        <div v-if="mobileConnection.primaryDirectory" class="settingRowDesc">
+          主工作区目录 <code class="codeText" dir="ltr">{{ mobileConnection.primaryDirectory }}</code>
+        </div>
+        <div v-if="!isStandaloneApp && mobileConnection.kind !== 'relay'" class="settingRowDesc">
+          如需远程控制，请改用同账号接力。
+        </div>
+        <inlineAlert v-if="mobileConnectionVersionWarning" :title="mobileConnectionVersionWarning" type="warning" showIcon />
+        <inlineAlert v-if="error" :title="error" type="error" showIcon />
+        <div class="formActions">
           <actionButton
             v-if="!isStandaloneApp && mobileConnection.kind === 'relay'"
             variant="secondary"
             size="medium"
             compactTouch
-            :disabled="saving || mobileConnection.online === false"
+            :disabled="saving || !!connectingPeerId || mobileConnection.online === false"
             @click="openCurrentRelayRemoteDesktop"
           >
             <icon-screen-share :size="16" aria-hidden="true" />
             <span>远程桌面</span>
           </actionButton>
-          <actionButton
-            v-if="mobileConnection.kind === 'relay' && mobileConnection.pairedConnection"
-            variant="secondary"
-            size="medium"
-            compactTouch
-            :loading="saving"
-            @click="reconnectSavedDirect"
-          >
-            切换为配对连接
-          </actionButton>
-          <actionButton variant="ink" size="medium" compactTouch :loading="saving" @click="disconnectRemote(false)">断开并独立运行</actionButton>
-          <actionButton
-            v-if="mobileConnection.kind !== 'relay' || mobileConnection.pairedConnection"
-            variant="danger"
-            size="medium"
-            compactTouch
-            :loading="saving"
-            @click="disconnectRemote(true)"
-          >
-            <icon-trash v-if="!saving" :size="16" aria-hidden="true" />
-            <span>清除配对记录并断开</span>
-          </actionButton>
+          <actionButton variant="ink" size="medium" compactTouch :loading="saving" :disabled="!!connectingPeerId" @click="disconnectRemote(false)">断开并独立运行</actionButton>
         </div>
       </div>
 
-      <div v-if="onlinePeerDevices.length" class="settingRow" aria-label="切换为同账号接力">
+      <div v-if="mobileConnection.kind !== 'relay' || mobileConnection.pairedConnection" class="settingRow">
         <div class="settingRowText">
-          <div class="settingRowTitle">切换到账号接力</div>
-          <div class="settingRowDesc">切换后只能用账号站点模型。</div>
+          <div class="settingRowTitle">已保存的配对</div>
+          <div class="settingRowDesc">{{ mobileConnection.pairedConnection?.name || mobileConnection.name }}</div>
+          <code class="codeText" dir="ltr">{{ mobileConnection.pairedConnection?.url || mobileConnection.url }}</code>
+        </div>
+        <div class="settingRowControl">
+          <actionButton v-if="mobileConnection.kind === 'relay'" variant="secondary" size="medium" compactTouch :loading="saving" :disabled="!!connectingPeerId" @click="reconnectSavedDirect">
+            切换为配对连接
+          </actionButton>
+          <actionButton variant="danger" size="medium" compactTouch :loading="saving" :disabled="!!connectingPeerId" @click="disconnectRemote(true)">
+            <icon-trash v-if="!saving" :size="16" aria-hidden="true" />
+            <span>清除配对并断开</span>
+          </actionButton>
+        </div>
+      </div>
+      <div v-if="onlinePeerDevices.length" class="settingSubTitle">切换到账号接力 · 仅可使用账号模型</div>
+      <div v-for="peer in onlinePeerDevices" :key="peer.deviceId" class="settingRow">
+        <div class="settingRowText">
+          <div class="settingRowTitle">{{ peer.name }}</div>
+          <div v-if="peer.primary" class="settingRowDesc">主工作区</div>
         </div>
         <div class="settingRowControl">
           <actionButton
-            v-for="peer in onlinePeerDevices"
-            :key="peer.deviceId"
-            variant="ink"
+            variant="secondary"
+            size="medium"
             compactTouch
             :loading="connectingPeerId === peer.deviceId"
-            :disabled="saving || Boolean(connectingPeerId)"
+            :disabled="saving || !!connectingPeerId"
             @click="connectPeerDevice(peer)"
-          >
-            {{ peer.primary ? `接力主工作区「${peer.name}」` : `接力「${peer.name}」` }}
-          </actionButton>
+          >{{ peer.enabled ? "切换接力" : "开启并接力" }}</actionButton>
         </div>
       </div>
-
-      <inlineAlert v-if="mobileConnectionVersionWarning" :title="mobileConnectionVersionWarning" type="warning" showIcon />
-      <inlineAlert v-if="error" :title="error" type="error" showIcon />
+      <inlineAlert v-if="devicesError" :title="devicesError" type="warning" showIcon />
     </template>
-    <template v-else>
-      <template v-if="hostCapabilities.desktopAccount">
-        <div class="settingSubTitle">账号接力</div>
-        <div class="settingRow" aria-labelledby="primaryWorkspaceTitle">
-          <div class="settingRowText">
-            <div id="primaryWorkspaceTitle" class="settingRowTitle">设为主工作区</div>
-            <div class="settingRowDesc">没有配对连接时，同账号的其他设备默认接力到本机。</div>
-          </div>
-          <div class="settingRowControl">
-            <toggleSwitch
-              :modelValue="relay?.primaryWorkspace ?? false"
-              :loading="relaySaving"
-              :disabled="!relay"
-              aria-label="设为主工作区"
-              @change="value => savePrimaryWorkspace(value)"
-            />
-          </div>
-        </div>
 
-        <div class="settingRow" aria-labelledby="primaryDirectoryTitle">
+    <template v-else>
+      <div class="linkNavigation">
+        <segmentedRadio v-model="section" :options="sections" block aria-label="设备互联设置">
+          <template #option="{ option }">
+            <span class="sectionLabel">
+              <component :is="option.icon" class="sectionIcon" :size="16" aria-hidden="true" />
+              {{ option.label }}
+              <span v-if="option.value === 'relay' && pendingCount" class="pendingCount" :aria-label="`${pendingCount} 个授权请求待处理`">{{ pendingCount }}</span>
+            </span>
+          </template>
+        </segmentedRadio>
+      </div>
+
+      <section v-if="hostCapabilities.desktopAccount" v-show="section === 'relay'" aria-label="账号接力">
+        <div class="settingRow">
           <div class="settingRowText">
-            <div id="primaryDirectoryTitle" class="settingRowTitle">主工作区目录</div>
-            <div class="settingRowDesc">
-              <template v-if="relay?.primaryDirectory">
-                <code class="codeText" dir="ltr">{{ relay.primaryDirectory }}</code>
-              </template>
-              <template v-else>
-                未指定，默认同步本机 Coda 会话与最近项目
-              </template>
+            <div class="deviceHeading">
+              <icon-device-desktop :size="20" aria-hidden="true" />
+              <strong>{{ relay?.deviceName || "本机" }}</strong>
+              <statusTag v-if="relayState" :tone="relayState.tone" round>{{ relayState.label }}</statusTag>
+            </div>
+            <div v-if="signedIn === false" class="settingRowDesc">在两台设备上登录同一账号，或免登录使用配对连接。</div>
+            <div v-else-if="relay && !relayError" class="settingRowDesc">
+              {{ relay.connected ? "已连接接力服务" : "未连接接力服务" }}<template v-if="relay.connected && relay.latencyMs != null"> · 往返 {{ relay.latencyMs }} 毫秒</template>
+              <template v-if="relay.lanAddresses?.length"> · 内网 <code class="codeText" dir="ltr">{{ relay.lanAddresses[0] }}</code></template>
             </div>
           </div>
           <div class="settingRowControl">
-            <actionButton variant="secondary" size="medium" compactTouch :loading="relaySaving || selecting" :disabled="!relay || busy" @click="choosePrimaryDirectory">
-              <icon-folder-plus v-if="!(relaySaving || selecting)" :size="16" aria-hidden="true" />
-              <span>{{ relay?.primaryDirectory ? "更换目录" : "选择目录" }}</span>
+            <actionButton v-if="signedIn === false" variant="ink" size="medium" compactTouch @click="revealInOpenSettings('account')">前往登录</actionButton>
+            <actionButton variant="secondary" size="medium" iconOnly compactTouch :disabled="refreshingRelay" aria-label="刷新接力状态和同账号设备" @click="loadRelay">
+              <icon-refresh :size="18" aria-hidden="true" />
             </actionButton>
-            <actionButton v-if="relay?.primaryDirectory" size="medium" compactTouch :disabled="relaySaving || busy" @click="clearPrimaryDirectory">清除</actionButton>
           </div>
         </div>
-
+        <inlineAlert v-if="relayError" :title="relayError" type="error" showIcon />
+        <inlineAlert v-else-if="signedIn && relay?.error" :title="relay.error" type="error" showIcon />
+        <inlineAlert v-if="devicesError" :title="devicesError" type="warning" showIcon />
         <div class="settingRow" aria-labelledby="cloudRelayTitle">
           <div class="settingRowText">
             <div id="cloudRelayTitle" class="settingRowTitle">默认开启接力</div>
             <div class="settingRowDesc">
-              {{ relay?.primaryWorkspace ? "主工作区会保持接力开启。" : "登录后自动开启，线上 Web、手机和同账号设备可接力访问本机。" }}
+              {{ relay?.primaryWorkspace ? "主工作区始终开启接力。要关闭，请先取消下方的主工作区设置。" : "登录后允许同账号设备接力本机，优先内网直连，外出时走云端中继。" }}
             </div>
-            <div v-if="relay" class="settingRowDesc" aria-live="polite">{{ relayStateText }}</div>
           </div>
           <div class="settingRowControl">
             <toggleSwitch
@@ -150,40 +131,69 @@
             />
           </div>
         </div>
+        <template v-if="canManageDesktop && (signedIn || (signedIn === undefined && devicesError))">
+          <div class="settingSubTitle">iPhone 与 iPad 授权</div>
+          <div v-if="relay && !relay.enabled" class="settingRowDesc">开启接力后才能批准新设备。已有授权可随时撤销。</div>
+          <harnessRelay ref="botAccess" settings bot />
+          <harnessRelay ref="harnessAccess" settings />
+        </template>
 
-        <div v-if="peerDevices.length || accountClients.length" class="settingRow" aria-labelledby="peerDevicesTitle">
+        <div class="settingSubTitle">自动连接</div>
+        <div class="settingRow" aria-labelledby="primaryWorkspaceTitle">
           <div class="settingRowText">
-            <div id="peerDevicesTitle" class="settingRowTitle">同账号设备</div>
-            <div class="settingRowDesc">同一账号下的电脑、服务器与手机；电脑之间可一键接力。</div>
+            <div id="primaryWorkspaceTitle" class="settingRowTitle">将本机设为主工作区</div>
+            <div class="settingRowDesc">同账号设备登录时优先连接已配对的电脑，其次接力主工作区。手机对话同步需单独绑定 Bot 主工作机。</div>
           </div>
           <div class="settingRowControl">
-            <actionButton class="compactIconButton" variant="secondary" compactTouch :disabled="busy" @click="loadRelay">
-              <icon-refresh :size="14" aria-hidden="true" />
-              <span>刷新</span>
-            </actionButton>
+            <toggleSwitch
+              :modelValue="relay?.primaryWorkspace ?? false"
+              :loading="relaySaving"
+              :disabled="!relay"
+              aria-label="设为主工作区"
+              @change="value => savePrimaryWorkspace(value)"
+            />
           </div>
+        </div>
+        <div class="settingRow" aria-labelledby="primaryDirectoryTitle">
+          <div class="settingRowText">
+            <div id="primaryDirectoryTitle" class="settingRowTitle">主工作区目录</div>
+            <code v-if="relay?.primaryDirectory" class="codeText" dir="ltr">{{ relay.primaryDirectory }}</code>
+            <div v-if="relay && !relay.primaryWorkspace" class="settingRowDesc">选择目录会同时将本机设为主工作区并开启接力。</div>
+          </div>
+          <div class="settingRowControl">
+            <actionButton variant="secondary" size="medium" compactTouch :loading="relaySaving || selecting" :disabled="!relay || busy" @click="choosePrimaryDirectory">
+              <icon-folder-plus v-if="!(relaySaving || selecting)" :size="16" aria-hidden="true" />
+              <span>{{ relay?.primaryDirectory ? "更换目录" : "选择目录" }}</span>
+            </actionButton>
+            <actionButton v-if="relay?.primaryDirectory" size="medium" compactTouch :disabled="relaySaving || busy" @click="clearPrimaryDirectory">清除</actionButton>
+          </div>
+        </div>
+        <div v-if="peerDevices.length || accountClients.length" class="settingSubTitle">同账号设备</div>
+        <div v-if="onlinePeerDevices.length" class="settingRowDesc">
+          接力其他电脑后仅可使用账号模型，本机将暂停接力服务{{ deviceHubEnabled ? "并关闭配对共享" : "" }}。
         </div>
         <div v-for="peer in peerDevices" :key="`peer-${peer.deviceId}`" class="settingRow">
           <div class="settingRowText">
-            <div class="settingRowTitle">
+            <div class="settingRowTitle rdItemTitle">
               {{ peer.name }}
               <span v-if="peer.primary" class="settingTag">主工作区</span>
             </div>
             <div class="settingRowDesc">
-              {{ peer.online ? "在线" : "离线" }} · v{{ peer.appVersion || "未知" }}{{ peer.lanAddresses?.length ? ` · 内网 ${peer.lanAddresses[0]}` : "" }}
+              {{ peer.platform }}<template v-if="peer.appVersion"> · v{{ peer.appVersion }}</template>{{ peer.lanAddresses?.length ? ` · 内网 ${peer.lanAddresses[0]}` : "" }}
               <template v-if="peer.primaryDirectory"> · 目录 <code class="codeText" dir="ltr">{{ peer.primaryDirectory }}</code></template>
             </div>
           </div>
           <div class="settingRowControl">
             <span class="settingTag">{{ peer.online ? "在线" : "离线" }}</span>
             <actionButton
-              variant="ink"
+              variant="secondary"
+              size="medium"
               compactTouch
               :loading="connectingPeerId === peer.deviceId"
               :disabled="busy || !peer.online || Boolean(connectingPeerId)"
               @click="connectPeerDevice(peer)"
             >
-              {{ peer.primary ? "同步主工作区" : "接力连接" }}
+              {{ peer.online && !peer.enabled ? "开启并接力" : "接力连接" }}
             </actionButton>
           </div>
         </div>
@@ -191,30 +201,228 @@
           <div class="settingRowText">
             <div class="settingRowTitle">{{ client.name }}</div>
             <div class="settingRowDesc">
-              {{ client.platform === "mobile" ? "手机" : client.platform }} · v{{ client.appVersion || "未知" }} ·
-              <template v-if="!client.online">离线（上次记录）</template>
-              <template v-else-if="client.connectedDeviceId === relay?.deviceId && (client.transport === 'lan' || relay?.connected)">
-                {{ client.transport === "lan" ? "正在接力本机（内网直连）" : "正在接力本机（云端中继）" }}
-              </template>
-              <template v-else-if="client.connectedDeviceName">
-                上次连接 {{ client.connectedDeviceName }}
-              </template>
-              <template v-else>
-                在线
-              </template>
+              {{ client.platform === "mobile" ? "手机" : client.platform }}<template v-if="client.appVersion"> · v{{ client.appVersion }}</template>
+              <template v-if="connectedToLocal(client)"> · {{ client.transport === "lan" ? "内网直连" : "云端中继" }}</template>
+              <template v-else-if="client.connectedDeviceName"> · 上次连接 {{ client.connectedDeviceName }}</template>
+            </div>
+          </div>
+          <span class="settingTag">{{ connectedToLocal(client) ? "正在接力本机" : client.online ? "在线" : "离线" }}</span>
+        </div>
+      </section>
+
+      <section v-show="section === 'pairing'" class="pairingSection" aria-label="配对连接" :aria-busy="loading">
+        <loadingMask :loading="loading" />
+        <div v-if="mobileConnection.pairedConnection" class="settingRow" aria-label="已保存的配对连接">
+          <div class="settingRowText">
+            <div class="settingRowTitle">已保存的配对：{{ mobileConnection.pairedConnection.name }}</div>
+            <div class="settingRowDesc">
+              {{ mobileConnection.pairedConnection.isPublic ? "公网 HTTPS" : "同一 Wi-Fi" }}（<code dir="ltr">{{ mobileConnection.pairedConnection.url }}</code>）· 自动连接时优先于账号接力。
+            </div>
+            <div v-if="mobileConnection.pairedConnection.shortFingerprint" class="settingRowDesc">
+              证书核对码：<code dir="ltr">{{ mobileConnection.pairedConnection.shortFingerprint }}</code>
             </div>
           </div>
           <div class="settingRowControl">
-            <span class="settingTag">{{ !client.online ? "离线" : client.connectedDeviceId === relay?.deviceId && (client.transport === 'lan' || relay?.connected) ? "接力中" : "在线" }}</span>
+            <actionButton variant="ink" size="medium" compactTouch :loading="saving" :disabled="busy" @click="reconnectSavedDirect">
+              恢复连接
+            </actionButton>
+            <actionButton class="compactIconButton" variant="danger" size="medium" compactTouch :loading="saving" :disabled="busy" @click="clearSavedDirectRecord">
+              <icon-trash v-if="!saving" :size="14" aria-hidden="true" />
+              <span>清除配对记录</span>
+            </actionButton>
           </div>
         </div>
-      </template>
+        <div class="settingRow" aria-labelledby="deviceLinkTitle">
+          <div class="settingRowText">
+            <div id="deviceLinkTitle" class="settingRowTitle">允许其他设备配对连接</div>
+            <div class="settingRowDesc">其他设备无需登录即可直连本机，权限受限。可用自定义模型，登录后也可用账号模型。</div>
+          </div>
+          <div class="settingRowControl">
+            <toggleSwitch :modelValue="form.enabled" :disabled="busy || !status" aria-label="允许其他设备配对连接" @change="value => saveConfig(value)" />
+          </div>
+        </div>
+        <inlineAlert v-if="status?.hubEnabled && !status.enabled" type="warning" title="配对共享尚未启动，请检查互联端口。" showIcon />
+        <inlineAlert v-if="error" :title="error" type="error" showIcon />
+        <div v-if="!status && !loading" class="settingRow">
+          <div class="settingRowControl">
+            <actionButton variant="secondary" size="medium" compactTouch @click="loadStatus()">
+              <icon-refresh :size="16" aria-hidden="true" />
+              <span>重新加载</span>
+            </actionButton>
+          </div>
+        </div>
+        <div class="settingRow">
+          <div class="settingRowText">
+            <div class="settingRowTitle">配对网络</div>
+            <div class="settingRowDesc">{{ addressMode === 'lan' ? '两台设备需在同一局域网。' : '将公网 HTTPS 根地址转发到互联端口并保留请求路径。' }}</div>
+          </div>
+          <div class="settingRowControl">
+            <segmentedRadio v-model="addressMode" :options="addressModeOptions" :disabled="busy || !status" aria-label="连接方式" />
+          </div>
+        </div>
+        <div v-if="addressMode === 'lan'" class="settingRow">
+          <div class="settingRowText">
+            <div class="settingRowTitle">局域网地址</div>
+          </div>
+          <div class="settingRowControl addressControl">
+            <selectBox
+              v-if="(status?.addresses.length ?? 0) > 1"
+              :modelValue="selectedAddress"
+              :disabled="busy || !status"
+              aria-label="局域网地址"
+              @update:modelValue="value => (selectedAddress = String(value))">
+              <selectOption v-for="address in status?.addresses ?? []" :key="address" :label="address" :value="address" />
+            </selectBox>
+            <code v-else class="codeText" dir="ltr">{{ selectedAddress || "未找到可用地址" }}</code>
+          </div>
+        </div>
+        <div v-else class="settingRow">
+          <div class="settingRowText">
+            <div class="settingRowTitle">公网 HTTPS 地址</div>
+          </div>
+          <div class="settingRowControl addressControl">
+            <textInput v-model="form.publicUrl" dir="ltr" :disabled="busy || !status" placeholder="https://coda.example.com" aria-label="公网 HTTPS 地址" />
+          </div>
+        </div>
+        <template v-if="status?.enabled && !dirty">
+          <div class="settingSubTitle">连接新设备</div>
+          <div class="settingRow" aria-labelledby="pairingTitle">
+            <div class="settingRowText">
+              <div id="pairingTitle" class="settingRowTitle">配对码</div>
+              <div class="settingRowDesc">在另一台设备上扫码或输入地址和配对码。5 分钟内有效，仅可使用一次。</div>
+              <div v-if="generating" class="settingRowDesc" role="status">正在准备二维码…</div>
+            </div>
+            <div class="settingRowControl">
+              <actionButton variant="secondary" size="medium" compactTouch :loading="generating" :disabled="busy || !pairingUrl" @click="generatePairing">
+                <icon-qrcode v-if="!generating" :size="16" aria-hidden="true" />
+                <span>{{ pairing ? "刷新二维码" : pairedSuccessfully ? "连接另一个设备" : "生成二维码" }}</span>
+              </actionButton>
+            </div>
+            <div v-if="pairing" class="pairingBody">
+              <div class="pairingCode">
+                <qrCode :value="pairing.qrCode" :size="160" />
+              </div>
+              <div v-if="pairing.manualCode" class="manualList">
+                <div class="manualItem">
+                  <div class="settingRowText">
+                    <div class="settingRowDesc">连接地址</div>
+                    <code class="codeText" dir="ltr">{{ pairing.url }}</code>
+                  </div>
+                  <actionButton size="medium" compactTouch aria-label="复制地址" @click="copyConnectionInfo(pairing.url)">复制</actionButton>
+                </div>
+                <div class="manualItem">
+                  <div class="settingRowText">
+                    <div class="settingRowDesc">12 位配对码</div>
+                    <code class="manualCode" dir="ltr">{{ formattedManualCode }}</code>
+                  </div>
+                  <actionButton size="medium" compactTouch aria-label="复制配对码" @click="copyConnectionInfo(formattedManualCode)">复制</actionButton>
+                </div>
+                <div v-if="pairing.shortFingerprint" class="manualItem">
+                  <div class="settingRowText">
+                    <div class="settingRowDesc">证书核对码（应与对方显示一致）</div>
+                    <code class="codeText" dir="ltr">{{ pairing.shortFingerprint }}</code>
+                  </div>
+                  <actionButton size="medium" compactTouch aria-label="复制证书核对码" @click="copyConnectionInfo(pairing.shortFingerprint)">复制</actionButton>
+                </div>
+              </div>
+            </div>
+          </div>
+          <inlineAlert v-if="!pairing && !generating && pairingNotice" :title="pairingNotice" :type="pairedSuccessfully && pairedDevice?.online ? 'success' : 'info'" showIcon />
+          <inlineAlert v-else-if="!pairing && !generating && !pairingUrl" :title="addressMode === 'lan' ? '未找到局域网地址，请检查网络或切换到公网连接。' : '请填写并保存公网 HTTPS 地址。'" type="warning" showIcon />
+        </template>
 
-      <template v-if="isDesktop && !isStandaloneApp">
-        <harnessRelay settings bot />
-        <harnessRelay settings />
-        <div class="settingSubTitle">远程控制 · 基础</div>
+        <div class="settingRow">
+          <div class="settingRowText">
+            <div class="settingRowTitle">互联端口</div>
+          </div>
+          <div class="settingRowControl">
+            <numberInput v-model="form.port" :min="1" :max="65535" :precision="0" controlsPosition="right" :disabled="busy || !status" aria-label="互联端口" />
+          </div>
+        </div>
 
+        <div class="settingRow" aria-labelledby="sharedDirectoriesTitle">
+          <div class="settingRowText">
+            <div id="sharedDirectoriesTitle" class="settingRowTitle">共享工作目录</div>
+            <div class="settingRowDesc">配对设备可访问下列目录和服务器自带工作区。</div>
+          </div>
+          <div class="settingRowControl">
+            <actionButton variant="secondary" size="medium" compactTouch :disabled="busy || !status" @click="addDirectory">
+              <icon-folder-plus :size="16" aria-hidden="true" />
+              <span>添加目录</span>
+            </actionButton>
+          </div>
+          <div v-if="form.directories.length" class="directoryList">
+            <span v-for="directory in form.directories" :key="directory" class="directoryChip" :title="directory">
+              <span class="directoryPath" dir="ltr">{{ directory }}</span>
+              <button
+                v-if="!busy"
+                type="button"
+                class="directoryRemove"
+                :aria-label="`移除目录 ${directory}`"
+                @click="removeDirectory(directory)">
+                <icon-x :size="14" aria-hidden="true" />
+              </button>
+            </span>
+          </div>
+        </div>
+        <div v-if="dirty || (status && !status.initialized)" class="settingRow">
+          <div class="settingRowText">
+            <div class="settingRowDesc">{{ addressMode === 'public' ? '切换共享开关时会一并保存公网地址、端口和共享目录。' : '切换共享开关时会一并保存端口和共享目录。' }}</div>
+          </div>
+          <div class="settingRowControl">
+            <actionButton variant="ink" size="medium" compactTouch :loading="saving" :disabled="busy || !status" @click="saveConfig()">保存配对设置</actionButton>
+          </div>
+        </div>
+
+        <template v-if="status?.devices.length">
+          <div class="settingSubTitle">
+            已配对设备 · {{ status.devices.length }}
+            <actionButton variant="secondary" size="medium" iconOnly compactTouch :disabled="busy" aria-label="刷新已配对设备" @click="loadStatus(false, true)">
+              <icon-refresh :size="18" aria-hidden="true" />
+            </actionButton>
+          </div>
+          <div v-for="device in status.devices" :key="device.id" class="settingRow">
+            <div class="settingRowText">
+              <div class="settingRowTitle">{{ device.name }}</div>
+              <div v-if="device.online && getDeviceVersionWarning(status.appVersion, device.appVersion)" class="settingRowDesc warningText" role="alert">
+                {{ getDeviceVersionWarning(status.appVersion, device.appVersion) }}
+              </div>
+            </div>
+            <div class="settingRowControl">
+              <span class="settingTag">{{ device.online ? "已连接" : "离线" }}</span>
+              <actionButton variant="danger" size="medium" compactTouch :disabled="busy" @click="revokeDevice(device.id)">
+                <icon-trash :size="16" aria-hidden="true" />
+                <span>撤销</span>
+              </actionButton>
+            </div>
+          </div>
+        </template>
+      </section>
+
+      <section v-if="canManageDesktop" v-show="section === 'desktop'" class="remoteSection" aria-label="远程控制">
+        <div class="settingRow" aria-labelledby="rdEnabledTitle">
+          <div class="settingRowText">
+            <div id="rdEnabledTitle" class="settingRowTitle">启用远程控制</div>
+            <div class="settingRowDesc">
+              {{ rdSettings?.supported === false ? "当前系统环境暂不支持作为远程控制宿主机。" : "同账号设备可通过接力查看或控制本机桌面。新设备首次连接需在本机核对 6 位短码。" }}
+            </div>
+          </div>
+          <div class="settingRowControl">
+            <toggleSwitch
+              :modelValue="rdSettings?.enabled ?? false"
+              :loading="rdSaving"
+              :disabled="!rdSettings || (!rdSettings.supported && !rdSettings.enabled) || rdBusy"
+              aria-label="启用远程控制"
+              @change="value => saveRdSettings({ enabled: value })"
+            />
+          </div>
+        </div>
+        <div v-if="signedIn === false || (relay && !relay.enabled)" class="settingRow">
+          <div class="settingRowText">
+            <div class="settingRowDesc">{{ signedIn === false ? "登录同一账号后才能通过接力远控本机。" : "请先开启本机的账号接力。" }}</div>
+          </div>
+          <actionButton variant="secondary" size="medium" compactTouch @click="section = 'relay'">账号接力</actionButton>
+        </div>
         <inlineAlert
           v-if="rdSettings?.hostIdentityError"
           class="rdAlert"
@@ -241,31 +449,13 @@
           <div class="settingRowControl">
             <actionButton
               variant="secondary"
+              size="medium"
               compactTouch
               :disabled="rdBusy"
               @click="openPrivacyPane(rdSettings.missingPermission)"
             >打开系统设置</actionButton>
           </div>
         </div>
-
-        <div class="settingRow" aria-labelledby="rdEnabledTitle">
-          <div class="settingRowText">
-            <div id="rdEnabledTitle" class="settingRowTitle">启用远程控制</div>
-            <div class="settingRowDesc">
-              {{ rdSettings?.supported === false ? "当前系统环境暂不支持作为远程控制宿主机。" : "默认关闭。开启后允许同账号接力设备查看或经授权控制本机桌面，每次新设备连接须经本机 6 位短码确认。" }}
-            </div>
-          </div>
-          <div class="settingRowControl">
-            <toggleSwitch
-              :modelValue="rdSettings?.enabled ?? false"
-              :loading="rdSaving"
-              :disabled="!rdSettings || (!rdSettings.supported && !rdSettings.enabled) || rdBusy"
-              aria-label="启用远程控制"
-              @change="value => saveRdSettings({ enabled: value })"
-            />
-          </div>
-        </div>
-
         <div v-if="rdSettings?.virtualDisplayAvailable || rdSettings?.allowVirtualDisplay" class="settingRow">
           <div class="settingRowText">
             <div class="settingRowTitle">允许会话虚拟屏幕</div>
@@ -281,289 +471,86 @@
           </div>
         </div>
 
-        <div class="settingRow" aria-labelledby="rdPinTitle">
-          <div class="settingRowText">
-            <div id="rdPinTitle" class="settingRowTitle rdItemTitle">
-              <span>无人值守访问密码</span>
-              <span v-if="rdSettings?.unattendedPin?.hardLocked" class="selfReportedTag">已锁定（需本机解锁）</span>
-              <span v-else-if="rdSettings?.unattendedPin?.locked" class="selfReportedTag">暂时锁定</span>
-              <span v-else-if="rdSettings?.unattendedPin?.configured" class="settingTag">已启用</span>
-              <span v-else class="settingTag">未设置</span>
-            </div>
-            <div class="settingRowDesc">
-              设置 6–8 位数字密码后，已信任设备在无人值守时可直接验证密码进入远程控制（派生校验器仅存系统钥匙串）；连续输错 5 次锁定 15 分钟，累计输错 10 次须在此解锁或改回本机 6 位短码确认。
-              <template v-if="rdSettings?.unattendedPin?.hardLocked">
-                当前已累计输错 {{ rdSettings.unattendedPin.cumulativeFailures }} 次并停用无人值守，请点击右侧解锁或重设密码。
-              </template>
-              <template v-else-if="rdSettings?.unattendedPin?.locked && rdSettings.unattendedPin.lockedUntil">
-                当前处于暂时锁定状态（预计至 {{ formatRdTimestamp(rdSettings.unattendedPin.lockedUntil) }} 解除）。
-              </template>
-              <template v-else-if="rdSettings?.unattendedPin?.configured && rdSettings.unattendedPin.cumulativeFailures > 0">
-                近期已输错 {{ rdSettings.unattendedPin.consecutiveFailures }} 次（累计 {{ rdSettings.unattendedPin.cumulativeFailures }} / 10 次）。
-              </template>
-            </div>
-          </div>
-          <div class="settingRowControl rdManualGrid">
-            <textInput
-              v-model="rdPinInput"
-              type="password"
-              showPassword
-              inputmode="numeric"
-              :maxlength="8"
-              class="manualInputWide"
-              dir="ltr"
-              :disabled="!rdSettings || !rdSettings.supported || rdBusy"
-              :placeholder="rdSettings?.unattendedPin?.configured ? '输入新密码（6–8 位数字）' : '6–8 位数字密码'"
-              aria-label="无人值守访问密码"
-              @keydown.enter.prevent="saveRdPin"
-            />
-            <actionButton
-              variant="ink"
-              size="medium"
-              compactTouch
-              :loading="rdPinSaving"
-              :disabled="!rdSettings || !rdSettings.supported || rdBusy || !isValidUnattendedPin(rdPinInput)"
-              @click="saveRdPin"
-            >
-              保存密码
-            </actionButton>
-            <actionButton
-              v-if="rdSettings?.unattendedPin?.locked || rdSettings?.unattendedPin?.hardLocked"
-              variant="secondary"
-              size="medium"
-              compactTouch
-              :disabled="rdBusy"
-              @click="unlockRdPin"
-            >
-              解锁
-            </actionButton>
-            <actionButton
-              v-if="rdSettings?.unattendedPin?.configured"
-              variant="danger"
-              size="medium"
-              compactTouch
-              :disabled="rdBusy"
-              @click="clearRdPin"
-            >
-              关闭密码
-            </actionButton>
-          </div>
-        </div>
-
-        <div class="settingRow" aria-labelledby="rdTrustedDevicesTitle">
-          <div class="settingRowText">
-            <div id="rdTrustedDevicesTitle" class="settingRowTitle">已信任设备</div>
-            <div class="settingRowDesc">
-              {{ rdSettings?.trustedDevices.length ? "按查看端 DTLS 证书指纹绑定；设备名称为请求端自报，仅作辨认。" : "暂无已信任设备。" }}
-            </div>
-          </div>
-          <div class="settingRowControl">
-            <actionButton class="compactIconButton" variant="secondary" compactTouch :loading="rdLoading" :disabled="rdBusy" @click="loadRemoteDesktopSettings()">
-              <icon-refresh v-if="!rdLoading" :size="14" aria-hidden="true" />
-              <span>刷新</span>
-            </actionButton>
-          </div>
-        </div>
-        <div v-for="trusted in rdSettings?.trustedDevices ?? []" :key="trusted.id" class="settingRow">
-          <div class="settingRowText">
-            <div class="settingRowTitle rdItemTitle">
-              <span>{{ trusted.selfReportedName || "未命名设备" }}</span>
-              <span class="selfReportedTag">自报</span>
-            </div>
-            <div class="settingRowDesc">
-              <tooltipHint :content="trusted.fingerprint" placement="top">
-                <code class="codeText" dir="ltr">{{ formatFingerprintShort(trusted.fingerprint) }}</code>
-              </tooltipHint>
-              · 有效期至 {{ formatRdTimestamp(trusted.expiresAt) }}
-              <template v-if="trusted.lastUsedAt"> · 最近使用 {{ formatRdTimestamp(trusted.lastUsedAt) }}</template>
-            </div>
-          </div>
-          <div class="settingRowControl">
-            <actionButton
-              variant="danger"
-              size="medium"
-              compactTouch
-              :disabled="rdBusy"
-              @click="revokeRdTrustedDevice(trusted)"
-            >
-              <icon-trash :size="16" aria-hidden="true" />
-              <span>撤销</span>
-            </actionButton>
-          </div>
-        </div>
-
-        <div class="settingSubTitle">自建服务器（可选）</div>
-
-        <inlineAlert
-          v-if="rdSettings?.selfHostedServer?.configured && rdSettings?.publicStunEnabled"
-          class="rdAlert"
-          type="info"
-          showIcon
-          title="已有自建服务器，可在下方「高级」中关闭公共 STUN 以免向第三方暴露公网 IP。"
-        />
-
-        <div class="settingRow" aria-labelledby="rdSelfHostedTitle">
-          <div class="settingRowText">
-            <div id="rdSelfHostedTitle" class="settingRowTitle rdItemTitle">
-              <span>自建 TURN 连接串</span>
-              <span v-if="rdSettings?.selfHostedServer?.configured" class="settingTag">
-                {{ rdSettings.selfHostedServer.hasSecret ? "密钥已保存" : "缺少密钥" }}
+        <disclosureSection class="remoteGroup" borderless>
+          <template #title>
+            <span class="groupHeading">
+              <icon-lock :size="18" aria-hidden="true" />
+              访问密码与信任
+              <span v-if="rdSettings" class="settingTag" :class="{ warningText: rdSettings.unattendedPin?.hardLocked || rdSettings.unattendedPin?.locked }">
+                {{ rdSettings.unattendedPin?.hardLocked || rdSettings.unattendedPin?.locked ? "密码已锁定" : rdSettings.unattendedPin?.configured ? "已设置密码" : "未设置密码" }}
+                · {{ rdSettings.trustedDevices.length }} 台受信设备
               </span>
-            </div>
-            <div class="settingRowDesc">
-              <template v-if="rdSettings?.selfHostedServer?.configured">
-                当前服务器：<code class="codeText" dir="ltr">{{ rdSettings.selfHostedServer.host }}:{{ rdSettings.selfHostedServer.port }}</code>
-                <template v-if="rdSettings.selfHostedServer.tlsPort">
-                  · TLS <code class="codeText" dir="ltr">{{ rdSettings.selfHostedServer.tlsHost || rdSettings.selfHostedServer.host }}:{{ rdSettings.selfHostedServer.tlsPort }}</code>
-                </template>
-                （连接串与共享密钥仅存本机钥匙串）。
-              </template>
-              <template v-else>
-                局域网或可打洞网络无需配置；跨网直连失败时自动回退自建 TURN（查看端零配置）。如何搭建见 <code class="codeText" dir="ltr">deploy/selfHostedTurn/readme.md</code>。
-              </template>
-            </div>
-          </div>
-          <div class="settingRowControl">
-            <textInput
-              v-model="rdTurnConnectionString"
-              class="urlInput"
-              dir="ltr"
-              :disabled="!rdSettings || !rdSettings.supported || rdBusy || rdTurnTesting"
-              placeholder="coda-turn://<共享密钥>@<公网IP>:3478"
-              aria-label="自建 TURN 连接串"
-            />
-            <actionButton
-              variant="ink"
-              size="medium"
-              compactTouch
-              :loading="rdTurnSaving"
-              :disabled="!rdSettings || !rdSettings.supported || rdBusy || rdTurnTesting || !rdTurnConnectionString.trim()"
-              @click="saveTurnByConnectionString"
-            >
-              保存
-            </actionButton>
-            <actionButton
-              variant="secondary"
-              size="medium"
-              compactTouch
-              :loading="rdTurnTesting"
-              :disabled="!rdSettings || !rdSettings.supported || rdBusy || (!rdTurnConnectionString.trim() && !rdSettings.selfHostedServer?.configured)"
-              @click="runTurnConnectivityTest(false)"
-            >
-              测试
-            </actionButton>
-            <actionButton
-              v-if="rdSettings?.selfHostedServer?.configured"
-              variant="danger"
-              size="medium"
-              compactTouch
-              :disabled="rdBusy || rdTurnTesting"
-              @click="clearTurnConfig"
-            >
-              清除
-            </actionButton>
-          </div>
-        </div>
-
-        <div v-for="probe in rdTurnProbeResults" :key="`${probe.transport}-${probe.url}`" class="settingRow">
-          <div class="settingRowText">
-            <div class="settingRowTitle rdItemTitle">
-              <span class="settingTag">{{ probe.transport.toUpperCase() }}</span>
-              <span :class="['turnProbeOutcome', probe.outcome]">{{ formatTurnProbeOutcome(probe.outcome) }}</span>
-            </div>
-            <div class="settingRowDesc">
-              <code class="codeText" dir="ltr">{{ probe.url }}</code> · {{ probe.message }}
-            </div>
-          </div>
-        </div>
-
-        <button
-          type="button"
-          class="settingRow settingActionRow"
-          :aria-expanded="rdAdvancedOpen"
-          @click="rdAdvancedOpen = !rdAdvancedOpen"
-        >
-          <div class="settingRowText">
-            <div class="settingRowTitle">高级</div>
-            <div class="settingRowDesc">公共 STUN 开关、选路策略、固定 UDP 端口、手动 TURN 参数与审计记录。</div>
-          </div>
-          <div class="settingRowControl">
-            <icon-chevron-right class="chevronIcon" :class="{ expanded: rdAdvancedOpen }" :size="16" aria-hidden="true" />
-          </div>
-        </button>
-
-        <template v-if="rdAdvancedOpen">
-          <div class="settingRow" aria-labelledby="rdPublicStunTitle">
-            <div class="settingRowText">
-              <div id="rdPublicStunTitle" class="settingRowTitle">使用公共 STUN 服务器</div>
+            </span>
+          </template>
+          <div class="settingBlock" aria-labelledby="rdPinTitle">
+            <div>
+              <div id="rdPinTitle" class="settingRowTitle rdItemTitle">
+                <span>无人值守访问密码</span>
+                <span v-if="rdSettings?.unattendedPin?.hardLocked" class="selfReportedTag">已锁定（需本机解锁）</span>
+                <span v-else-if="rdSettings?.unattendedPin?.locked" class="selfReportedTag">暂时锁定</span>
+                <span v-else-if="rdSettings?.unattendedPin?.configured" class="settingTag">已启用</span>
+                <span v-else class="settingTag">未设置</span>
+              </div>
               <div class="settingRowDesc">
-                使用公共 STUN（如 <code class="codeText" dir="ltr">stun.cloudflare.com:3478</code>）会向该服务暴露本机公网 IP；关闭后仅使用局域网候选与自建服务器。
+                已信任设备可凭 6–8 位数字密码控制本机。连续输错 5 次锁定 15 分钟，累计输错 10 次需在本机解锁。
+                <template v-if="rdSettings?.unattendedPin?.hardLocked">
+                  当前已累计输错 {{ rdSettings.unattendedPin.cumulativeFailures }} 次并停用无人值守，请解锁或重设密码。
+                </template>
+                <template v-else-if="rdSettings?.unattendedPin?.locked && rdSettings.unattendedPin.lockedUntil">
+                  当前处于暂时锁定状态（预计至 {{ formatRdTimestamp(rdSettings.unattendedPin.lockedUntil) }} 解除）。
+                </template>
+                <template v-else-if="rdSettings?.unattendedPin?.configured && rdSettings.unattendedPin.cumulativeFailures > 0">
+                  近期已输错 {{ rdSettings.unattendedPin.consecutiveFailures }} 次（累计 {{ rdSettings.unattendedPin.cumulativeFailures }} / 10 次）。
+                </template>
               </div>
             </div>
-            <div class="settingRowControl">
-              <toggleSwitch
-                :modelValue="rdSettings?.publicStunEnabled ?? true"
-                :loading="rdSaving"
+            <div class="formActions">
+              <textInput
+                v-model="rdPinInput"
+                type="password"
+                showPassword
+                inputmode="numeric"
+                :maxlength="8"
+                class="pinInput"
+                autocomplete="new-password"
+                dir="ltr"
                 :disabled="!rdSettings || !rdSettings.supported || rdBusy"
-                aria-label="使用公共 STUN 服务器"
-                @change="value => saveRdSettings({ publicStunEnabled: value })"
-              />
-            </div>
-          </div>
-
-          <div class="settingRow" aria-labelledby="rdRoutePolicyTitle">
-            <div class="settingRowText">
-              <div id="rdRoutePolicyTitle" class="settingRowTitle">选路策略</div>
-              <div class="settingRowDesc">自动优先尝试局域网与直连，5 秒未通或失败时申请自建中转；「仅中转」隐藏直连地址。</div>
-            </div>
-            <div class="settingRowControl">
-              <segmentedRadio
-                :modelValue="rdSettings?.routePolicy ?? 'auto'"
-                :options="routePolicyOptions"
-                :disabled="!rdSettings || !rdSettings.supported || rdBusy"
-                aria-label="选路策略"
-                @change="value => saveRdSettings({ routePolicy: value })"
-              />
-            </div>
-          </div>
-
-          <div class="settingRow" aria-labelledby="rdFixedPortTitle">
-            <div class="settingRowText">
-              <div id="rdFixedPortTitle" class="settingRowTitle">固定 UDP 端口（可选）</div>
-              <div class="settingRowDesc">仅调试或严格防火墙穿透时填写（1024–65535），留空则每次随机分配端口。</div>
-            </div>
-            <div class="settingRowControl">
-              <numberInput
-                v-model="rdFixedUdpPort"
-                :min="1024"
-                :max="65535"
-                :precision="0"
-                controlsPosition="right"
-                :disabled="!rdSettings || !rdSettings.supported || rdBusy"
-                aria-label="固定 UDP 端口"
+                :placeholder="rdSettings?.unattendedPin?.configured ? '输入新密码（6–8 位数字）' : '6–8 位数字密码'"
+                aria-label="无人值守访问密码"
+                @keydown.enter.prevent="saveRdPin"
               />
               <actionButton
-                variant="secondary"
+                variant="ink"
                 size="medium"
                 compactTouch
-                :disabled="!rdSettings || !rdSettings.supported || rdBusy"
-                @click="saveRdFixedUdpPort(rdFixedUdpPort)"
+                :loading="rdPinSaving"
+                :disabled="!rdSettings || !rdSettings.supported || rdBusy || !isValidUnattendedPin(rdPinInput)"
+                @click="saveRdPin"
               >
-                应用
+                保存密码
               </actionButton>
               <actionButton
-                v-if="rdSettings?.fixedUdpPort"
+                v-if="rdSettings?.unattendedPin?.locked || rdSettings?.unattendedPin?.hardLocked"
                 variant="secondary"
                 size="medium"
                 compactTouch
                 :disabled="rdBusy"
-                @click="saveRdFixedUdpPort(null)"
+                @click="unlockRdPin"
               >
-                改回随机
+                解锁
+              </actionButton>
+              <actionButton
+                v-if="rdSettings?.unattendedPin?.configured"
+                variant="danger"
+                size="medium"
+                compactTouch
+                :disabled="rdBusy"
+                @click="clearRdPin"
+              >
+                关闭密码
               </actionButton>
             </div>
           </div>
-
           <div class="settingRow" aria-labelledby="rdTrustDaysTitle">
             <div class="settingRowText">
               <div id="rdTrustDaysTitle" class="settingRowTitle">设备信任有效期（天）</div>
@@ -582,7 +569,46 @@
               />
             </div>
           </div>
-
+          <div class="settingRow" aria-labelledby="rdTrustedDevicesTitle">
+            <div class="settingRowText">
+              <div id="rdTrustedDevicesTitle" class="settingRowTitle">已信任设备</div>
+              <div class="settingRowDesc">
+                {{ rdSettings?.trustedDevices.length ? "按查看端 DTLS 证书指纹绑定；设备名称为请求端自报，仅作辨认。" : "暂无已信任设备。" }}
+              </div>
+            </div>
+            <div class="settingRowControl">
+              <actionButton variant="secondary" size="medium" iconOnly compactTouch aria-label="刷新远控设置和已信任设备" :loading="rdLoading" :disabled="rdBusy" @click="loadRemoteDesktopSettings()">
+                <icon-refresh :size="18" aria-hidden="true" />
+              </actionButton>
+            </div>
+          </div>
+          <div v-for="trusted in rdSettings?.trustedDevices ?? []" :key="trusted.id" class="settingRow">
+            <div class="settingRowText">
+              <div class="settingRowTitle rdItemTitle">
+                <span>{{ trusted.selfReportedName || "未命名设备" }}</span>
+                <span class="selfReportedTag">自报</span>
+              </div>
+              <div class="settingRowDesc">
+                <tooltipHint :content="trusted.fingerprint" placement="top">
+                  <code class="codeText" dir="ltr">{{ formatFingerprintShort(trusted.fingerprint) }}</code>
+                </tooltipHint>
+                · 有效期至 {{ formatRdTimestamp(trusted.expiresAt) }}
+                <template v-if="trusted.lastUsedAt"> · 最近使用 {{ formatRdTimestamp(trusted.lastUsedAt) }}</template>
+              </div>
+            </div>
+            <div class="settingRowControl">
+              <actionButton
+                variant="danger"
+                size="medium"
+                compactTouch
+                :disabled="rdBusy"
+                @click="revokeRdTrustedDevice(trusted)"
+              >
+                <icon-trash :size="16" aria-hidden="true" />
+                <span>撤销</span>
+              </actionButton>
+            </div>
+          </div>
           <div class="settingRow" aria-labelledby="rdIdentityTitle">
             <div class="settingRowText">
               <div id="rdIdentityTitle" class="settingRowTitle">本机身份指纹</div>
@@ -620,62 +646,157 @@
               </actionButton>
             </div>
           </div>
+        </disclosureSection>
 
-          <div class="settingRow" aria-labelledby="rdManualTurnTitle">
+        <disclosureSection class="remoteGroup" borderless>
+          <template #title>
+            <span class="groupHeading">
+              <icon-server :size="18" aria-hidden="true" />
+              自建服务器
+              <span v-if="rdSettings" class="settingTag">{{ rdSettings.selfHostedServer?.configured ? rdSettings.selfHostedServer.hasSecret ? "已配置 TURN" : "缺少密钥" : "可选" }}</span>
+            </span>
+          </template>
+          <inlineAlert
+            v-if="rdSettings?.selfHostedServer?.configured && rdSettings?.publicStunEnabled"
+            class="rdAlert"
+            type="info"
+            showIcon
+            title="已有自建服务器，可在「网络设置」中关闭公共 STUN 以免向第三方暴露公网 IP。"
+          />
+          <div class="settingRow">
             <div class="settingRowText">
-              <div id="rdManualTurnTitle" class="settingRowTitle">分别填写自建 TURN 参数</div>
-              <div class="settingRowDesc">适用于未使用一键脚本连接串时手动填写主机、端口与共享密钥（密钥留空则沿用已保存值）。</div>
+              <div class="settingRowTitle">TURN 中转</div>
+              <div class="settingRowDesc">
+                <template v-if="rdSettings?.selfHostedServer?.configured">
+                  <code class="codeText" dir="ltr">{{ rdSettings.selfHostedServer.host }}:{{ rdSettings.selfHostedServer.port }}</code>
+                  <template v-if="rdSettings.selfHostedServer.tlsPort">
+                    · TLS <code class="codeText" dir="ltr">{{ rdSettings.selfHostedServer.tlsHost || rdSettings.selfHostedServer.host }}:{{ rdSettings.selfHostedServer.tlsPort }}</code>
+                  </template>
+                </template>
+                <template v-else>
+                  直连失败时可用自建服务器中转。只需在本机配置。
+                </template>
+              </div>
             </div>
-            <div class="settingRowControl rdManualGrid">
+            <div v-if="rdSettings?.selfHostedServer?.configured" class="settingRowControl">
+              <actionButton
+                variant="danger"
+                size="medium"
+                compactTouch
+                :disabled="rdBusy || rdTurnTesting"
+                @click="clearTurnConfig"
+              >
+                清除配置
+              </actionButton>
+            </div>
+          </div>
+          <div class="settingRow">
+            <div class="settingRowText">
+              <div class="settingRowTitle">配置方式</div>
+              <div class="settingRowDesc">共享密钥保存在本机钥匙串。</div>
+            </div>
+            <segmentedRadio v-model="turnMode" :options="turnModeOptions" :disabled="rdBusy || rdTurnTesting" aria-label="TURN 配置方式" />
+          </div>
+          <div v-if="turnMode === 'url'" class="settingBlock">
+            <div class="settingRowTitle">自建 TURN 连接串</div>
+            <textInput
+              v-model="rdTurnConnectionString"
+              type="password"
+              showPassword
+              autocomplete="new-password"
+              dir="ltr"
+              :disabled="!rdSettings || !rdSettings.supported || rdBusy || rdTurnTesting"
+              placeholder="coda-turn://<共享密钥>@<公网IP>:3478"
+              aria-label="自建 TURN 连接串"
+            />
+            <div class="formActions">
+              <actionButton
+                variant="ink"
+                size="medium"
+                compactTouch
+                :loading="rdTurnSaving"
+                :disabled="!rdSettings || !rdSettings.supported || rdBusy || rdTurnTesting || !rdTurnConnectionString.trim()"
+                @click="saveTurnByConnectionString"
+              >
+                保存
+              </actionButton>
+              <actionButton
+                variant="secondary"
+                size="medium"
+                compactTouch
+                :loading="rdTurnTesting"
+                :disabled="!rdSettings || !rdSettings.supported || rdBusy || (!rdTurnConnectionString.trim() && !rdSettings.selfHostedServer?.configured)"
+                @click="runTurnConnectivityTest(false)"
+              >
+                测试
+              </actionButton>
+            </div>
+          </div>
+          <div v-else class="settingBlock">
+            <div class="turnFields">
+              <formField label="TURN 主机">
+                <textInput
+                  v-model="rdManualTurn.host"
+                  dir="ltr"
+                  :disabled="!rdSettings || !rdSettings.supported || rdBusy || rdTurnTesting"
+                  placeholder="公网 IP 或域名"
+                  aria-label="TURN 主机"
+                />
+              </formField>
+              <formField label="TURN 端口">
+                <numberInput
+                  v-model="rdManualTurn.port"
+                  :min="1"
+                  :max="65535"
+                  :precision="0"
+                  controlsPosition="right"
+                  :disabled="!rdSettings || !rdSettings.supported || rdBusy || rdTurnTesting"
+                  aria-label="TURN 端口"
+                />
+              </formField>
+              <formField label="TLS 域名（可选）">
+                <textInput
+                  v-model="rdManualTurn.tlsHost"
+                  dir="ltr"
+                  :disabled="!rdSettings || !rdSettings.supported || rdBusy || rdTurnTesting"
+                  placeholder="TLS 域名（可选）"
+                  aria-label="TURN TLS 主机"
+                />
+              </formField>
+              <formField label="TLS 端口（可选）">
+                <numberInput
+                  v-model="rdManualTurn.tlsPort"
+                  allowEmpty
+                  :min="1"
+                  :max="65535"
+                  :precision="0"
+                  controlsPosition="right"
+                  :disabled="!rdSettings || !rdSettings.supported || rdBusy || rdTurnTesting"
+                  aria-label="TURN TLS 端口"
+                />
+              </formField>
+            </div>
+            <formField label="TURN 共享密钥">
               <textInput
-                v-model="rdManualTurn.host"
-                class="manualInputWide"
+                v-model="rdManualTurn.secret"
+                type="password"
+                autocomplete="new-password"
                 dir="ltr"
                 :disabled="!rdSettings || !rdSettings.supported || rdBusy || rdTurnTesting"
-                placeholder="公网 IP 或域名"
-                aria-label="TURN 主机"
+                :placeholder="rdSettings?.selfHostedServer?.hasSecret ? '已保存（留空保留）' : '64 位十六进制密钥'"
+                aria-label="TURN 共享密钥"
               />
-              <numberInput
-                v-model="rdManualTurn.port"
-                :min="1"
-                :max="65535"
-                :precision="0"
-                controlsPosition="right"
-                :disabled="!rdSettings || !rdSettings.supported || rdBusy || rdTurnTesting"
-                aria-label="TURN 端口"
-              />
-              <textInput
-                v-model="rdManualTurn.tlsHost"
-                class="manualInputWide"
-                dir="ltr"
-                :disabled="!rdSettings || !rdSettings.supported || rdBusy || rdTurnTesting"
-                placeholder="TLS 域名（可选）"
-                aria-label="TURN TLS 主机"
-              />
-              <numberInput
-                v-model="rdManualTurn.tlsPort"
-                :min="1"
-                :max="65535"
-                :precision="0"
-                controlsPosition="right"
-                :disabled="!rdSettings || !rdSettings.supported || rdBusy || rdTurnTesting"
-                aria-label="TURN TLS 端口"
-              />
+            </formField>
+            <div class="tcpOption">
+              <span class="settingRowTitle">启用 TCP TURN</span>
               <toggleSwitch
                 :modelValue="rdManualTurn.tcpEnabled"
                 :disabled="!rdSettings || !rdSettings.supported || rdBusy || rdTurnTesting"
                 aria-label="启用 TCP TURN"
                 @change="value => (rdManualTurn.tcpEnabled = value)"
               />
-              <textInput
-                v-model="rdManualTurn.secret"
-                type="password"
-                class="manualInputWide"
-                dir="ltr"
-                :disabled="!rdSettings || !rdSettings.supported || rdBusy || rdTurnTesting"
-                :placeholder="rdSettings?.selfHostedServer?.hasSecret ? '已保存（留空保留）' : '64 位十六进制密钥'"
-                aria-label="TURN 共享密钥"
-              />
+            </div>
+            <div class="formActions">
               <actionButton
                 variant="ink"
                 size="medium"
@@ -698,10 +819,112 @@
               </actionButton>
             </div>
           </div>
+          <div v-for="probe in rdTurnProbeResults" :key="`${probe.transport}-${probe.url}`" class="settingRow">
+            <div class="settingRowText">
+              <div class="settingRowTitle rdItemTitle">
+                <span class="settingTag">{{ probe.transport.toUpperCase() }}</span>
+                <span :class="['turnProbeOutcome', probe.outcome]">{{ formatTurnProbeOutcome(probe.outcome) }}</span>
+              </div>
+              <div class="settingRowDesc">
+                <code class="codeText" dir="ltr">{{ probe.url }}</code> · {{ probe.message }}
+              </div>
+            </div>
+          </div>
+        </disclosureSection>
 
+        <disclosureSection class="remoteGroup" borderless>
+          <template #title>
+            <span class="groupHeading">
+              <icon-network :size="18" aria-hidden="true" />
+              网络设置
+              <span v-if="rdSettings" class="settingTag">{{ routePolicyOptions.find(option => option.value === rdSettings?.routePolicy)?.label }} · {{ rdSettings.fixedUdpPort ? `UDP ${rdSettings.fixedUdpPort}` : "随机端口" }}</span>
+            </span>
+          </template>
+          <div class="settingRow" aria-labelledby="rdPublicStunTitle">
+            <div class="settingRowText">
+              <div id="rdPublicStunTitle" class="settingRowTitle">使用公共 STUN 服务器</div>
+              <div class="settingRowDesc">
+                公共 STUN 服务可获知本机公网 IP。关闭后仅使用局域网和自建服务器。
+              </div>
+            </div>
+            <div class="settingRowControl">
+              <toggleSwitch
+                :modelValue="rdSettings?.publicStunEnabled ?? true"
+                :loading="rdSaving"
+                :disabled="!rdSettings || !rdSettings.supported || rdBusy"
+                aria-label="使用公共 STUN 服务器"
+                @change="value => saveRdSettings({ publicStunEnabled: value })"
+              />
+            </div>
+          </div>
+
+          <div class="settingRow" aria-labelledby="rdRoutePolicyTitle">
+            <div class="settingRowText">
+              <div id="rdRoutePolicyTitle" class="settingRowTitle">选路策略</div>
+              <div class="settingRowDesc">自动模式优先直连，5 秒未通或失败时尝试自建中转。「仅中转」隐藏直连地址。</div>
+            </div>
+            <div class="settingRowControl">
+              <segmentedRadio
+                :modelValue="rdSettings?.routePolicy ?? 'auto'"
+                :options="routePolicyOptions"
+                :disabled="!rdSettings || !rdSettings.supported || rdBusy"
+                aria-label="选路策略"
+                @change="value => saveRdSettings({ routePolicy: value })"
+              />
+            </div>
+          </div>
+
+          <div class="settingRow" aria-labelledby="rdFixedPortTitle">
+            <div class="settingRowText">
+              <div id="rdFixedPortTitle" class="settingRowTitle">固定 UDP 端口（可选）</div>
+              <div class="settingRowDesc">仅调试或严格防火墙穿透时填写（1024–65535），留空则每次随机分配端口。</div>
+            </div>
+            <div class="settingRowControl">
+              <numberInput
+                v-model="rdFixedUdpPort"
+                allowEmpty
+                placeholder="随机"
+                :min="1024"
+                :max="65535"
+                :precision="0"
+                controlsPosition="right"
+                :disabled="!rdSettings || !rdSettings.supported || rdBusy"
+                aria-label="固定 UDP 端口"
+              />
+              <actionButton
+                variant="secondary"
+                size="medium"
+                compactTouch
+                :disabled="!rdSettings || !rdSettings.supported || rdBusy"
+                @click="saveRdFixedUdpPort(rdFixedUdpPort)"
+              >
+                应用
+              </actionButton>
+              <actionButton
+                v-if="rdSettings?.fixedUdpPort"
+                variant="secondary"
+                size="medium"
+                compactTouch
+                :disabled="rdBusy"
+                @click="saveRdFixedUdpPort(null)"
+              >
+                改回随机
+              </actionButton>
+            </div>
+          </div>
+        </disclosureSection>
+
+        <disclosureSection class="remoteGroup" borderless>
+          <template #title>
+            <span class="groupHeading">
+              <icon-history :size="18" aria-hidden="true" />
+              会话审计记录
+              <span v-if="rdSettings" class="settingTag">{{ rdAuditList.length }} 条</span>
+            </span>
+          </template>
           <div class="settingRow" aria-labelledby="rdAuditTitle">
             <div class="settingRowText">
-              <div id="rdAuditTitle" class="settingRowTitle">会话审计记录</div>
+              <div id="rdAuditTitle" class="settingRowTitle">记录范围</div>
               <div class="settingRowDesc">
                 仅记录连接时间、路径、模式与证书指纹，不记录画面与键入内容。{{ rdAuditList.length ? "" : "暂无会话记录。" }}
               </div>
@@ -741,242 +964,8 @@
               </div>
             </div>
           </div>
-        </template>
-      </template>
-
-      <div v-if="hostCapabilities.desktopAccount || (isDesktop && !isStandaloneApp)" class="settingSubTitle">配对连接</div>
-
-      <div v-if="mobileConnection.pairedConnection" class="settingRow" aria-label="已保存的配对连接">
-        <div class="settingRowText">
-          <div class="settingRowTitle">已保存的配对：{{ mobileConnection.pairedConnection.name }}</div>
-          <div class="settingRowDesc">
-            {{ mobileConnection.pairedConnection.isPublic ? "公网 HTTPS" : "同一 Wi-Fi" }}（<code dir="ltr">{{ mobileConnection.pairedConnection.url }}</code>）· 优先于账号接力，清除后改用账号接力。
-          </div>
-          <div v-if="mobileConnection.pairedConnection.shortFingerprint" class="settingRowDesc">
-            证书核对码：<code dir="ltr">{{ mobileConnection.pairedConnection.shortFingerprint }}</code>
-          </div>
-        </div>
-        <div class="settingRowControl">
-          <actionButton variant="ink" compactTouch :loading="saving" :disabled="busy" @click="reconnectSavedDirect">
-            恢复连接
-          </actionButton>
-          <actionButton class="compactIconButton" variant="danger" compactTouch :loading="saving" :disabled="busy" @click="clearSavedDirectRecord">
-            <icon-trash v-if="!saving" :size="14" aria-hidden="true" />
-            <span>清除配对记录</span>
-          </actionButton>
-        </div>
-      </div>
-
-      <div class="settingRow" aria-labelledby="deviceLinkTitle">
-        <div class="settingRowText">
-          <div id="deviceLinkTitle" class="settingRowTitle">允许其他设备配对连接</div>
-          <div class="settingRowDesc">扫码或输入 12 位配对码，经同一 Wi-Fi 或公网 HTTPS 直连本机。</div>
-        </div>
-        <div class="settingRowControl">
-          <toggleSwitch :modelValue="form.enabled" :disabled="busy || !status" aria-label="允许其他设备连接" @change="value => saveConfig(value)" />
-        </div>
-      </div>
-
-      <template v-if="status?.enabled">
-        <div class="settingSubTitle">连接新设备</div>
-        <div class="settingRow">
-          <div class="settingRowText">
-            <div class="settingRowTitle">网络</div>
-            <div class="settingRowDesc">{{ addressMode === 'lan' ? '在局域网内直接配对。' : '经反向代理或公网 HTTPS 地址配对。' }}</div>
-          </div>
-          <div class="settingRowControl">
-            <segmentedRadio v-model="addressMode" :options="addressModeOptions" :disabled="busy || !status" aria-label="连接方式" />
-          </div>
-        </div>
-        <div v-if="addressMode === 'public'" class="settingRow">
-          <div class="settingRowText">
-            <div class="settingRowTitle">公网 HTTPS 地址</div>
-            <div class="settingRowDesc">转发到互联端口 {{ form.port }}，保存后生成配对码。</div>
-          </div>
-          <div class="settingRowControl">
-            <textInput v-model="form.publicUrl" class="urlInput" dir="ltr" :disabled="busy || !status" placeholder="https://coda.example.com" aria-label="公网 HTTPS 地址" />
-            <actionButton variant="ink" size="medium" compactTouch :loading="saving" :disabled="busy || !status || form.publicUrl.trim() === status.publicUrl" @click="saveConfig()">保存地址</actionButton>
-          </div>
-        </div>
-        <div class="settingRow" aria-labelledby="pairingTitle">
-          <div class="settingRowText">
-            <div id="pairingTitle" class="settingRowTitle">配对码</div>
-            <div class="settingRowDesc">{{ addressMode === 'lan' ? '在同一 Wi-Fi 下扫码或输入配对码。' : '扫码或输入配对码。' }}</div>
-            <div v-if="generating" class="settingRowDesc" role="status">正在准备二维码…</div>
-          </div>
-          <div class="settingRowControl">
-            <actionButton variant="secondary" size="medium" compactTouch :loading="generating" :disabled="busy || !pairingUrl" @click="generatePairing">
-              <icon-qrcode v-if="!generating" :size="16" aria-hidden="true" />
-              <span>{{ pairing ? "刷新二维码" : pairedSuccessfully ? "连接另一个设备" : "生成二维码" }}</span>
-            </actionButton>
-          </div>
-          <div v-if="pairing" class="pairingBody">
-            <div class="pairingCode">
-              <qrCode :value="pairing.qrCode" :size="160" />
-            </div>
-            <div v-if="pairing.manualCode" class="manualList">
-              <div class="manualItem">
-                <div class="settingRowText">
-                  <div class="settingRowDesc">连接地址</div>
-                  <code class="codeText" dir="ltr">{{ pairing.url }}</code>
-                </div>
-                <actionButton size="medium" compactTouch aria-label="复制地址" @click="copyConnectionInfo(pairing.url)">复制</actionButton>
-              </div>
-              <div class="manualItem">
-                <div class="settingRowText">
-                  <div class="settingRowDesc">12 位配对码</div>
-                  <code class="manualCode" dir="ltr">{{ formattedManualCode }}</code>
-                </div>
-                <actionButton size="medium" compactTouch aria-label="复制配对码" @click="copyConnectionInfo(formattedManualCode)">复制</actionButton>
-              </div>
-              <div v-if="pairing.shortFingerprint" class="manualItem">
-                <div class="settingRowText">
-                  <div class="settingRowDesc">证书核对码（应与对方显示一致）</div>
-                  <code class="codeText" dir="ltr">{{ pairing.shortFingerprint }}</code>
-                </div>
-                <actionButton size="medium" compactTouch aria-label="复制证书核对码" @click="copyConnectionInfo(pairing.shortFingerprint)">复制</actionButton>
-              </div>
-            </div>
-          </div>
-        </div>
-        <inlineAlert v-if="!pairing && !generating && pairingNotice" :title="pairingNotice" :type="pairedSuccessfully && pairedDevice?.online ? 'success' : 'info'" showIcon />
-        <inlineAlert v-else-if="!pairing && !generating && !pairingUrl" :title="addressMode === 'lan' ? '未找到可用的 Wi-Fi 地址，请检查网络或在高级选项中切换连接方式。' : '请在高级选项中填写公网地址。'" type="warning" showIcon />
-
-        <div class="settingSubTitle">已连接设备</div>
-        <div class="settingRow" aria-labelledby="linkedDevicesTitle">
-          <div class="settingRowText">
-            <div id="linkedDevicesTitle" class="settingRowTitle">设备连接状态</div>
-            <div v-if="!status.devices.length" class="settingRowDesc">等待设备连接</div>
-          </div>
-          <div class="settingRowControl">
-            <actionButton variant="secondary" size="medium" compactTouch :disabled="busy" aria-label="刷新设备连接状态" @click="loadStatus(false, true)">
-              <icon-refresh :size="16" aria-hidden="true" />
-              <span>刷新</span>
-            </actionButton>
-          </div>
-        </div>
-        <div v-for="device in status.devices" :key="device.id" class="settingRow">
-          <div class="settingRowText">
-            <div class="settingRowTitle">{{ device.name }}</div>
-            <div v-if="device.online && getDeviceVersionWarning(status.appVersion, device.appVersion)" class="settingRowDesc warningText" role="alert">
-              {{ getDeviceVersionWarning(status.appVersion, device.appVersion) }}
-            </div>
-          </div>
-          <div class="settingRowControl">
-            <span class="settingTag">{{ device.online ? "已连接" : "离线" }}</span>
-            <actionButton variant="danger" size="medium" compactTouch :disabled="busy" @click="revokeDevice(device.id)">
-              <icon-trash :size="16" aria-hidden="true" />
-              <span>撤销</span>
-            </actionButton>
-          </div>
-        </div>
-      </template>
-
-      <inlineAlert v-if="error" :title="error" type="error" showIcon />
-      <div v-if="!status && !loading" class="settingRow">
-        <div class="settingRowControl">
-          <actionButton variant="secondary" size="medium" compactTouch @click="loadStatus()">
-            <icon-refresh :size="16" aria-hidden="true" />
-            <span>重新加载</span>
-          </actionButton>
-        </div>
-      </div>
-
-      <div
-        class="settingRow clickable"
-        role="button"
-        tabindex="0"
-        :aria-expanded="advancedOpen"
-        @click="advancedOpen = !advancedOpen"
-        @keydown.enter.prevent="advancedOpen = !advancedOpen"
-        @keydown.space.prevent="advancedOpen = !advancedOpen">
-        <div class="settingRowText">
-          <div class="settingRowTitle">高级选项</div>
-        </div>
-        <div class="settingRowControl">
-          <icon-chevron-right class="chevronIcon" :class="{ expanded: advancedOpen }" :size="14" aria-hidden="true" />
-        </div>
-      </div>
-
-      <template v-if="advancedOpen">
-        <div class="settingRow">
-          <div class="settingRowText">
-            <div class="settingRowTitle">连接方式</div>
-          </div>
-          <div class="settingRowControl">
-            <segmentedRadio v-model="addressMode" :options="addressModeOptions" :disabled="busy || !status" aria-label="连接方式" />
-          </div>
-        </div>
-
-        <div v-if="addressMode === 'lan'" class="settingRow">
-          <div class="settingRowText">
-            <div class="settingRowTitle">电脑地址</div>
-          </div>
-          <div class="settingRowControl">
-            <selectBox
-              v-if="(status?.addresses.length ?? 0) > 1"
-              :modelValue="selectedAddress"
-              class="addressSelect"
-              :disabled="busy || !status"
-              aria-label="局域网地址"
-              @update:modelValue="value => (selectedAddress = String(value))">
-              <selectOption v-for="address in status?.addresses ?? []" :key="address" :label="address" :value="address" />
-            </selectBox>
-            <code v-else class="codeText" dir="ltr">{{ selectedAddress || "未找到可用地址" }}</code>
-          </div>
-        </div>
-
-        <div v-if="addressMode === 'public'" class="settingRow">
-          <div class="settingRowText">
-            <div class="settingRowTitle">公网 HTTPS 地址</div>
-            <div class="settingRowDesc">需转发到下方互联端口并保留请求路径。</div>
-          </div>
-          <div class="settingRowControl">
-            <textInput v-model="form.publicUrl" class="urlInput" dir="ltr" :disabled="busy || !status" placeholder="https://coda.example.com" aria-label="公网 HTTPS 地址" />
-          </div>
-        </div>
-
-        <div class="settingRow">
-          <div class="settingRowText">
-            <div class="settingRowTitle">互联端口</div>
-          </div>
-          <div class="settingRowControl">
-            <numberInput v-model="form.port" :min="1" :max="65535" :precision="0" controlsPosition="right" :disabled="busy || !status" aria-label="互联端口" />
-          </div>
-        </div>
-
-        <div class="settingRow" aria-labelledby="sharedDirectoriesTitle">
-          <div class="settingRowText">
-            <div id="sharedDirectoriesTitle" class="settingRowTitle">共享工作目录</div>
-            <div class="settingRowDesc">连接设备可访问这些目录及服务器自带工作区。</div>
-          </div>
-          <div class="settingRowControl">
-            <actionButton variant="secondary" size="medium" compactTouch :disabled="busy || !status" @click="addDirectory">
-              <icon-folder-plus :size="16" aria-hidden="true" />
-              <span>添加目录</span>
-            </actionButton>
-          </div>
-          <div v-if="form.directories.length" class="directoryList">
-            <span v-for="directory in form.directories" :key="directory" class="directoryChip" :title="directory">
-              <span class="directoryPath" dir="ltr">{{ directory }}</span>
-              <button
-                v-if="!busy"
-                type="button"
-                class="directoryRemove"
-                :aria-label="`移除目录 ${directory}`"
-                @click="removeDirectory(directory)">
-                <icon-x :size="14" aria-hidden="true" />
-              </button>
-            </span>
-          </div>
-        </div>
-
-        <div class="settingRow">
-          <div class="settingRowControl">
-            <actionButton variant="ink" size="medium" compactTouch :loading="saving" :disabled="busy || !status || !dirty" @click="saveConfig()">保存修改</actionButton>
-          </div>
-        </div>
-      </template>
+        </disclosureSection>
+      </section>
 
       <workspacePicker ref="directoryPicker" hideTrigger />
     </template>
@@ -991,6 +980,10 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue"
 import actionButton from "@/components/ui/actionButton.vue";
 import { confirmDialog } from "@/components/ui/confirmDialog";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
+import disclosureSection from "@/components/ui/disclosureSection.vue";
+import formField from "@/components/ui/formField.vue";
+import statusTag from "@/components/ui/statusTag.vue";
+import textInput from "@/components/ui/textInput.vue";
 import loadingMask from "@/components/ui/loadingMask.vue";
 import numberInput from "@/components/ui/numberInput.vue";
 import segmentedRadio, { type SegmentedRadioOption } from "@/components/ui/segmentedRadio.vue";
@@ -1000,10 +993,11 @@ import { toast } from "@/components/ui/toast";
 import toggleSwitch from "@/components/ui/toggleSwitch.vue";
 import tooltipHint from "@/components/ui/tooltipHint.vue";
 import qrCode from "@/components/qrCode.vue";
-import { IconChevronRight, IconFolderPlus, IconQrcode, IconRefresh, IconRotateClockwise, IconScreenShare, IconTrash, IconX } from "@tabler/icons-vue";
+import { IconDeviceDesktop, IconDevices, IconHistory, IconLock, IconNetwork, IconServer, IconFolderPlus, IconQrcode, IconRefresh, IconRotateClockwise, IconScreenShare, IconTrash, IconX } from "@tabler/icons-vue";
 import { useWorkspaceStore } from "@/stores/workspace";
 import workspacePicker from "@/components/workspacePicker.vue";
 import harnessRelay from "@/components/harnessRelay.vue";
+import { revealInOpenSettings } from "@/lib/settingsReveal";
 import { writeClipboardText } from "@/lib/clipboard";
 import {
   changeDeviceConnection,
@@ -1056,18 +1050,30 @@ type Pairing = { qrCode: string; manualCode: string; url: string; fingerprint?: 
 type ApiResponse<T> = { code: number; data: T; message?: string };
 
 const props = withDefaults(defineProps<{ visible?: boolean }>(), { visible: true });
+const canManageDesktop = isDesktop && !isStandaloneApp;
+const sections = ([
+  { value: "relay", label: "账号接力", icon: IconDevices, available: hostCapabilities.desktopAccount },
+  { value: "pairing", label: "配对连接", icon: IconQrcode, available: true },
+  { value: "desktop", label: "远程控制", icon: IconScreenShare, available: canManageDesktop },
+] as const).filter(item => item.available);
+const section = ref<(typeof sections)[number]["value"]>(hostCapabilities.desktopAccount ? "relay" : "pairing");
+const panel = ref<HTMLElement>();
+const botAccess = ref<InstanceType<typeof harnessRelay>>();
+const harnessAccess = ref<InstanceType<typeof harnessRelay>>();
+const pendingCount = computed(() => (botAccess.value?.pendingCount ?? 0) + (harnessAccess.value?.pendingCount ?? 0));
+watch(section, () => panel.value?.scrollIntoView({ block: "start" }), { flush: "post" });
+
 const workspaceStore = useWorkspaceStore();
 const headers = { "x-coda-mobile-link": "1" };
 const status = ref<LinkStatus>();
 const form = reactive({ enabled: false, port: 43123, publicUrl: "", directories: [] as string[] });
 const directoryPicker = ref<InstanceType<typeof workspacePicker>>();
 const addressModeOptions: readonly SegmentedRadioOption<"lan" | "public">[] = [
-  { value: "lan", label: "同一 Wi-Fi" },
+  { value: "lan", label: "局域网" },
   { value: "public", label: "公网连接" },
 ];
 const addressMode = ref<"lan" | "public">("lan");
 const selectedAddress = ref("");
-const advancedOpen = ref(false);
 const pairing = ref<Pairing>();
 const formattedManualCode = computed(() => (pairing.value?.manualCode ?? "").replace(/(\d{4})(?=\d)/g, "$1 "));
 const pairingMessage = ref<string | MessageDescriptor>("");
@@ -1091,8 +1097,12 @@ const revoking = ref(false);
 const selecting = ref(false);
 const busy = computed(() => loading.value || saving.value || generating.value || revoking.value || selecting.value);
 const pairingUrl = computed(() => addressMode.value === "public" ? status.value?.publicUrl ?? "" : selectedAddress.value);
-const dirty = computed(() => !!status.value && (!status.value.initialized || form.enabled !== (status.value.hubEnabled ?? status.value.enabled) || form.port !== status.value.port
-  || form.publicUrl.trim() !== status.value.publicUrl || JSON.stringify(form.directories) !== JSON.stringify(status.value.directories)));
+const configPublicUrl = computed(() => addressMode.value === "public" ? form.publicUrl.trim() : status.value?.publicUrl ?? "");
+const dirty = computed(() => {
+  const saved = status.value;
+  return !!saved && (form.port !== saved.port || configPublicUrl.value !== saved.publicUrl
+    || JSON.stringify(form.directories) !== JSON.stringify(saved.directories));
+});
 let readController: AbortController | undefined;
 let pairingController: AbortController | undefined;
 let autoPairingUrl = "";
@@ -1122,29 +1132,60 @@ const peerDevices = ref<AccountRelayDevice[]>([]);
 const accountClients = ref<AccountRelayClient[]>([]);
 const connectingPeerId = ref("");
 const onlinePeerDevices = computed(() => peerDevices.value.filter(item => item.online));
-const relayStateText = computed(() => {
-  const value = relay.value;
-  if (!value) return "";
-  const lanHint = value.lanAddresses?.length ? ` · 内网接力地址 ${value.lanAddresses[0]}` : "";
-  if (!value.connected) return value.error ? `未连接接力服务：${value.error}${lanHint}` : `正在连接接力服务…${lanHint}`;
-  const latency = value.latencyMs === null ? "" : ` · 往返 ${value.latencyMs} 毫秒`;
-  if (!value.enabled) return `已连接，接力未开启（${value.deviceName}）${latency}${lanHint}`;
-  return `接力已开启（${value.deviceName}）${latency}${lanHint}`;
+const signedIn = ref<boolean>();
+const relayError = ref("");
+const devicesError = ref("");
+const relayState = computed(() => {
+  if (signedIn.value === false) return { label: "未登录", tone: "neutral" } as const;
+  if (!relay.value || relayError.value || !signedIn.value) return;
+  if (!relay.value.enabled) return { label: "接力已关闭", tone: "neutral" } as const;
+  return { label: "接力已开启", tone: "success" } as const;
 });
+
+function connectedToLocal(client: AccountRelayClient) {
+  return client.online && !!relay.value && client.connectedDeviceId === relay.value.deviceId
+    && (client.transport === "lan" || relay.value.connected);
+}
+
 let relayTimer: ReturnType<typeof setInterval> | undefined;
+const refreshingRelay = ref(false);
 
 async function loadRelay() {
-  if (!hostCapabilities.desktopAccount) return;
-  const [relayRes, devicesRes] = await Promise.allSettled([
-    isRemoteConnection ? Promise.reject(new Error("remote")) : axios.get<ApiResponse<RelayStatus>>("/api/desktop/relay/status", { headers: desktopHeaders }),
-    fetchAccountDevices(),
-  ]);
-  if (relayRes.status === "fulfilled") relay.value = relayRes.value.data.data;
-  if (devicesRes.status === "fulfilled") {
-    peerDevices.value = devicesRes.value.devices.filter(
+  if (!hostCapabilities.desktopAccount || refreshingRelay.value || !props.visible) return;
+  refreshingRelay.value = true;
+  try {
+    await Promise.all([loadLocalRelay(), loadAccountDevices()]);
+  } finally {
+    refreshingRelay.value = false;
+  }
+}
+
+async function loadLocalRelay() {
+  if (isRemoteConnection || relaySaving.value) return;
+  const previous = relay.value;
+  try {
+    const { data } = await axios.get<ApiResponse<RelayStatus>>("/api/desktop/relay/status", { headers: desktopHeaders, timeout: 8000 });
+    if (data.code !== 200) throw new Error(data.message || "读取接力状态失败");
+    if (previous === relay.value && !relaySaving.value) relay.value = data.data;
+    relayError.value = "";
+  } catch (cause) {
+    relayError.value = errorMessage(cause);
+  }
+}
+
+async function loadAccountDevices() {
+  try {
+    const data = await fetchAccountDevices();
+    signedIn.value = data.signedIn;
+    devicesError.value = data.error ?? "";
+    peerDevices.value = data.devices.filter(
       item => !(mobileConnection.value.kind === "relay" && mobileConnection.value.deviceId === item.deviceId),
     );
-    accountClients.value = devicesRes.value.clients ?? [];
+    accountClients.value = data.clients ?? [];
+  } catch (cause) {
+    devicesError.value = errorMessage(cause);
+    peerDevices.value = [];
+    accountClients.value = [];
   }
 }
 
@@ -1200,8 +1241,7 @@ async function connectPeerDevice(peer: AccountRelayDevice) {
 }
 
 onMounted(() => {
-  void loadRelay().catch(() => {});
-  if (hostCapabilities.desktopAccount) relayTimer = setInterval(() => { void loadRelay().catch(() => {}); }, 5000);
+  if (hostCapabilities.desktopAccount) relayTimer = setInterval(loadRelay, 5000);
 });
 onBeforeUnmount(() => clearInterval(relayTimer));
 
@@ -1274,7 +1314,8 @@ async function loadStatus(resetForm = true, quiet = false) {
     const { data } = await axios.get<ApiResponse<LinkStatus>>("/api/mobileLink/status", { headers, signal: request.signal, timeout: 8000 });
     if (request.signal.aborted) return;
     if (data.code !== 200) throw new Error(data.message || "读取互联状态失败");
-    const preserveForm = quiet || !resetForm && dirty.value;
+    const preserveForm = !resetForm && (dirty.value || status.value?.initialized === false);
+    const preservePublicUrl = addressMode.value === "lan" && status.value && form.publicUrl.trim() !== status.value.publicUrl;
     const hasPairedMatch = (next: LinkStatus) => Boolean(
       (next.lastPairedDeviceId && next.devices.some(device => device.id === next.lastPairedDeviceId)) ||
       next.devices.some(device => !pairingDeviceIds.has(device.id)),
@@ -1291,12 +1332,13 @@ async function loadStatus(resetForm = true, quiet = false) {
     }
     status.value = data.data;
     deviceHubEnabled.value = data.data.hubEnabled ?? data.data.enabled;
+    form.enabled = deviceHubEnabled.value;
     if (!preserveForm) {
       Object.assign(form, {
-        enabled: data.data.hubEnabled ?? data.data.enabled, port: data.data.port, publicUrl: data.data.publicUrl,
+        port: data.data.port, publicUrl: preservePublicUrl ? form.publicUrl : data.data.publicUrl,
         directories: data.data.initialized === false ? [...new Set(workspaceStore.projectList.map(project => project.directory))] : [...data.data.directories],
       });
-      if (data.data.publicUrl && !data.data.addresses.length) {
+      if (!quiet && data.data.publicUrl && !data.data.addresses.length) {
         addressMode.value = "public";
       }
     }
@@ -1319,12 +1361,13 @@ async function loadStatus(resetForm = true, quiet = false) {
 
 async function saveConfig(enabled = form.enabled) {
   if (isRemoteConnection || busy.value || !status.value) return;
+  if (polling) readController?.abort();
   form.enabled = enabled;
   saving.value = true;
   error.value = "";
   try {
     if (!Number.isInteger(form.port) || form.port < 1 || form.port > 65535) throw new Error("请输入 1–65535 之间的端口");
-    const { data } = await axios.put<ApiResponse<LinkStatus>>("/api/mobileLink/config", { ...form, publicUrl: form.publicUrl.trim() }, { headers });
+    const { data } = await axios.put<ApiResponse<LinkStatus>>("/api/mobileLink/config", { ...form, publicUrl: configPublicUrl.value }, { headers });
     if (data.code !== 200) throw new Error(data.message || "保存配置失败");
     deviceHubEnabled.value = data.data.hubEnabled ?? data.data.enabled;
     pairing.value = undefined;
@@ -1356,7 +1399,7 @@ function removeDirectory(directory: string) {
 }
 
 async function generatePairing() {
-  if (busy.value || !props.visible || !status.value?.enabled || !pairingUrl.value) return;
+  if (busy.value || !props.visible || section.value !== "pairing" || dirty.value || !status.value?.enabled || !pairingUrl.value) return;
   const url = pairingUrl.value;
   if (polling) readController?.abort();
   autoPairingUrl = url;
@@ -1405,7 +1448,11 @@ const routePolicyOptions: readonly SegmentedRadioOption<RoutePolicy>[] = [
 const rdSettings = ref<RemoteDesktopSettingsView>();
 const rdTrustDays = ref(30);
 const rdFixedUdpPort = ref<number | undefined>(undefined);
-const rdAdvancedOpen = ref(false);
+const turnModeOptions = [
+  { value: "url", label: "连接串" },
+  { value: "manual", label: "手动填写" },
+] as const;
+const turnMode = ref<"url" | "manual">("url");
 const rdTurnConnectionString = ref("");
 const rdTurnSaving = ref(false);
 const rdTurnTesting = ref(false);
@@ -1439,10 +1486,17 @@ const rdBusy = computed(
 const rdAuditList = computed(() => [...(rdSettings.value?.audit ?? [])].sort((a, b) => b.startedAt - a.startedAt));
 let rdController: AbortController | undefined;
 
-function syncTurnFormFromSettings(view: RemoteDesktopSettingsView) {
+function applyRemoteSettings(view: RemoteDesktopSettingsView, savedTurn = false) {
+  const previous = rdSettings.value;
+  rdSettings.value = view;
+  applyHostSettingsView(view);
   rdTrustDays.value = view.trustDays || 30;
-  rdFixedUdpPort.value = view.fixedUdpPort ?? undefined;
+  // 刷新会话或保存其他分区时，保留尚未应用的端口和中转草稿。
+  if (!previous || previous.fixedUdpPort !== view.fixedUdpPort) rdFixedUdpPort.value = view.fixedUdpPort ?? undefined;
   const srv = view.selfHostedServer;
+  if (!savedTurn && previous && JSON.stringify(previous.selfHostedServer) === JSON.stringify(srv)) return;
+  rdTurnConnectionString.value = "";
+  rdTurnProbeResults.value = [];
   if (srv?.configured) {
     rdManualTurn.host = srv.host ?? "";
     rdManualTurn.port = srv.port ?? 3478;
@@ -1487,9 +1541,7 @@ async function loadRemoteDesktopSettings(quiet = false, permissionsOnly = false)
       rdSettings.value.missingPermission = view.missingPermission;
       return;
     }
-    rdSettings.value = view;
-    syncTurnFormFromSettings(view);
-    applyHostSettingsView(view);
+    applyRemoteSettings(view);
   } catch (cause) {
     if (!request.signal.aborted && !quiet) {
       rdError.value = getApiErrorMessage(cause, "读取远程控制设置失败");
@@ -1520,13 +1572,11 @@ async function saveRdSettings(patch: RemoteDesktopSettingsPatch) {
   rdError.value = "";
   try {
     const updated = await updateRemoteDesktopSettings(patch);
-    rdSettings.value = updated;
-    syncTurnFormFromSettings(updated);
-    applyHostSettingsView(updated);
+    applyRemoteSettings(updated);
   } catch (cause) {
     rdError.value = getApiErrorMessage(cause, "保存远程控制设置失败");
     toast.error(rdError.value);
-    if (rdSettings.value) syncTurnFormFromSettings(rdSettings.value);
+    if (patch.trustDays !== undefined) rdTrustDays.value = rdSettings.value?.trustDays ?? 30;
   } finally {
     rdSaving.value = false;
   }
@@ -1553,9 +1603,7 @@ async function saveRdPin() {
   try {
     const updated = await saveRemoteDesktopPin({ pin });
     rdPinInput.value = "";
-    rdSettings.value = updated;
-    syncTurnFormFromSettings(updated);
-    applyHostSettingsView(updated);
+    applyRemoteSettings(updated);
     toast.success("已保存无人值守访问密码（校验派生值已存入系统钥匙串）");
   } catch (cause) {
     rdError.value = getApiErrorMessage(cause, "保存无人值守访问密码失败");
@@ -1571,9 +1619,7 @@ async function unlockRdPin() {
   rdError.value = "";
   try {
     const updated = await saveRemoteDesktopPin({ unlock: true });
-    rdSettings.value = updated;
-    syncTurnFormFromSettings(updated);
-    applyHostSettingsView(updated);
+    applyRemoteSettings(updated);
     toast.success("已解除无人值守访问密码锁定");
   } catch (cause) {
     rdError.value = getApiErrorMessage(cause, "解锁无人值守访问密码失败");
@@ -1599,9 +1645,7 @@ async function clearRdPin() {
   try {
     const updated = await saveRemoteDesktopPin({ clear: true });
     rdPinInput.value = "";
-    rdSettings.value = updated;
-    syncTurnFormFromSettings(updated);
-    applyHostSettingsView(updated);
+    applyRemoteSettings(updated);
     toast.success("已关闭无人值守访问密码");
   } catch (cause) {
     rdError.value = getApiErrorMessage(cause, "关闭无人值守访问密码失败");
@@ -1628,6 +1672,8 @@ async function saveRdFixedUdpPort(port: number | undefined | null) {
   }
 }
 
+watch(turnMode, () => { rdTurnProbeResults.value = []; });
+
 async function saveTurnByConnectionString() {
   const conn = rdTurnConnectionString.value.trim();
   if (!conn || rdBusy.value || rdTurnTesting.value) return;
@@ -1635,11 +1681,7 @@ async function saveTurnByConnectionString() {
   rdError.value = "";
   try {
     const updated = await saveRemoteDesktopTurn({ connectionString: conn });
-    rdSettings.value = updated;
-    syncTurnFormFromSettings(updated);
-    rdTurnConnectionString.value = "";
-    rdTurnProbeResults.value = [];
-    applyHostSettingsView(updated);
+    applyRemoteSettings(updated, true);
     toast.success("已保存自建 TURN 服务器配置（共享密钥已存入系统钥匙串）");
   } catch (cause) {
     rdError.value = getApiErrorMessage(cause, "保存自建 TURN 连接串失败");
@@ -1663,10 +1705,7 @@ async function saveManualTurnSettings() {
       tcpEnabled: rdManualTurn.tcpEnabled,
       secret: rdManualTurn.secret.trim() || undefined,
     });
-    rdSettings.value = updated;
-    syncTurnFormFromSettings(updated);
-    rdTurnProbeResults.value = [];
-    applyHostSettingsView(updated);
+    applyRemoteSettings(updated, true);
     toast.success("已保存手动自建 TURN 配置");
   } catch (cause) {
     rdError.value = getApiErrorMessage(cause, "保存手动自建 TURN 配置失败");
@@ -1691,11 +1730,7 @@ async function clearTurnConfig() {
   rdError.value = "";
   try {
     const updated = await saveRemoteDesktopTurn({ clear: true });
-    rdSettings.value = updated;
-    syncTurnFormFromSettings(updated);
-    rdTurnConnectionString.value = "";
-    rdTurnProbeResults.value = [];
-    applyHostSettingsView(updated);
+    applyRemoteSettings(updated, true);
     toast.success("已清除自建 TURN 服务器配置");
   } catch (cause) {
     rdError.value = getApiErrorMessage(cause, "清除自建 TURN 配置失败");
@@ -1770,9 +1805,7 @@ async function rotateRdHostIdentity() {
   try {
     const updated = await rotateHostIdentity();
     if (updated) {
-      rdSettings.value = updated;
-      rdTrustDays.value = updated.trustDays || 30;
-      applyHostSettingsView(updated);
+      applyRemoteSettings(updated);
     } else {
       await loadRemoteDesktopSettings();
     }
@@ -1932,15 +1965,15 @@ watch(() => props.visible, visible => {
   pairingMessage.value = "";
   pairedSuccessfully.value = pairingFinished.value = false;
   autoPairingUrl = "";
-  if (!visible || isRemoteConnection) return;
-  addressMode.value = "lan";
-  selectedAddress.value = "";
+  if (!visible) return;
+  void loadRelay();
+  if (isRemoteConnection) return;
   void loadRemoteDesktopSettings();
-  void loadStatus();
+  void loadStatus(false);
   updatePolling();
 }, { immediate: true });
-watch([() => props.visible, () => status.value?.enabled, pairingUrl, pairing, busy], () => {
-  if (props.visible && status.value?.enabled && pairingUrl.value && !pairing.value && !pairingFinished.value && !busy.value && autoPairingUrl !== pairingUrl.value) {
+watch([() => props.visible, section, () => status.value?.enabled, pairingUrl, pairing, busy, dirty], () => {
+  if (props.visible && section.value === "pairing" && !dirty.value && status.value?.enabled && pairingUrl.value && !pairing.value && !pairingFinished.value && !busy.value && autoPairingUrl !== pairingUrl.value) {
     void generatePairing();
   }
 });
@@ -1971,10 +2004,131 @@ onBeforeUnmount(() => {
 
 <style lang="scss" scoped>
 .deviceLink {
-  position: relative;
   display: flex;
   flex-direction: column;
   min-width: 0;
+  container-type: inline-size;
+  scroll-margin-block-start: var(--uiSpace8);
+
+  .linkNavigation {
+    position: sticky;
+    inset-block-start: calc(-1 * var(--uiSpace8));
+    z-index: var(--uiZSticky);
+    padding-block: var(--uiSpace8);
+    background: var(--uiBgElevated);
+
+    .sectionLabel {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--uiSpace6);
+      min-width: 0;
+    }
+
+    .pendingCount {
+      padding-inline: var(--uiSpace6);
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiBrandContainer);
+      color: var(--uiOnBrandContainer);
+      font-size: var(--uiFontCaption);
+      line-height: var(--uiLineCaption);
+      font-variant-numeric: tabular-nums;
+    }
+
+    @container (max-width: 420px) {
+      :deep(.segmentItem) { padding-inline: var(--uiSpace4); }
+      .sectionIcon { display: none; }
+    }
+  }
+
+  .deviceHeading {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--uiSpace8);
+    color: var(--uiTextPrimary);
+    font-size: var(--uiFontTitleSm);
+    line-height: var(--uiLineTitleSm);
+
+    strong {
+      overflow-wrap: anywhere;
+      font-weight: 600;
+    }
+  }
+
+  :deep(.settingRowTitle) {
+    overflow-wrap: anywhere;
+  }
+
+  :deep(.settingRowControl) {
+    max-width: 100%;
+  }
+
+  .settingSubTitle {
+    justify-content: space-between;
+  }
+
+  .formActions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--uiSpace8);
+
+    :deep(.pinInput) {
+      flex: 1 1 210px;
+    }
+  }
+
+  .pairingSection {
+    position: relative;
+
+    .addressControl {
+      width: min(320px, 100%);
+
+      @container (max-width: 536px) {
+        width: 100%;
+      }
+    }
+  }
+
+  .remoteSection {
+    .remoteGroup {
+      border-block-start: 1px solid var(--uiBorderSubtle);
+      padding-block: var(--uiSpace4);
+
+      .groupHeading {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: var(--uiSpace8);
+
+        .settingTag {
+          margin-inline-start: auto;
+          white-space: normal;
+        }
+      }
+    }
+
+    .turnFields {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 144px;
+      gap: var(--uiSpace12);
+
+      @container (max-width: 360px) {
+        grid-template-columns: minmax(0, 1fr);
+      }
+    }
+
+    .formField {
+      margin-block-end: 0;
+    }
+
+    .tcpOption {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      min-height: var(--uiControlMd);
+    }
+  }
 
   .compactIconButton {
     gap: var(--uiSpace4);
@@ -2017,15 +2171,6 @@ onBeforeUnmount(() => {
     color: var(--uiWarningText);
   }
 
-  .rdManualGrid {
-    flex-wrap: wrap;
-    gap: var(--uiSpace8);
-  }
-
-  .manualInputWide {
-    width: min(190px, 100%);
-  }
-
   .turnProbeOutcome {
     font-size: var(--uiFontCaption);
     font-weight: 600;
@@ -2039,14 +2184,6 @@ onBeforeUnmount(() => {
     &.privateRelayIp {
       color: var(--uiDangerText);
     }
-  }
-
-  .modeList {
-    display: flex;
-    flex-direction: column;
-    gap: var(--uiSpace4);
-    margin: var(--uiSpace4) 0 0;
-    padding-left: var(--uiSpace16);
   }
 
   .pairingBody {
@@ -2099,23 +2236,6 @@ onBeforeUnmount(() => {
         }
       }
     }
-  }
-
-  .chevronIcon {
-    color: var(--uiTextTertiary);
-    transition: transform var(--uiDurationFast) var(--uiEaseStandard);
-
-    &.expanded {
-      transform: rotate(90deg);
-    }
-  }
-
-  .addressSelect {
-    width: min(220px, 100%);
-  }
-
-  .urlInput {
-    width: min(260px, 100%);
   }
 
   .directoryList {

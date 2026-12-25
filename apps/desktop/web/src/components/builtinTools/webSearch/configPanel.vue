@@ -10,9 +10,11 @@
           ariaLabel="搜索服务"
           @update:modelValue="setProvider($event)">
           <selectOption label="DuckDuckGo（免 Key）" value="duckduckgo" />
+          <selectOption label="Coda（按次扣积分）" value="coda" />
           <selectOption label="DeepSeek" value="antigravity" />
           <selectOption label="Tavily" value="tavily" />
         </selectBox>
+        <p v-if="draft.provider === 'coda'" class="fieldHint" role="status">{{ codaHint }}</p>
       </formField>
 
       <formField v-if="draft.provider === 'antigravity'" label="DeepSeek API Key">
@@ -51,7 +53,7 @@
         </formField>
       </template>
 
-      <div class="testSection">
+      <div v-if="draft.provider !== 'coda'" class="testSection">
         <div class="testActions">
           <actionButton
             variant="secondary"
@@ -72,7 +74,7 @@
         <inlineAlert v-if="testError" type="error" showIcon :title="testError" />
       </div>
 
-      <formField label="默认搜索深度">
+      <formField v-if="draft.provider !== 'coda'" label="默认搜索深度">
         <selectBox
           class="fullWidth"
           :modelValue="draft.defaultDepth"
@@ -110,7 +112,7 @@
             @update:modelValue="setNumberField('maxResults', $event, 8, 1, 20)" />
         </formField>
 
-        <formField label="超时（毫秒）">
+        <formField v-if="draft.provider !== 'coda'" label="超时（毫秒）">
           <numberInput
             :modelValue="draft.timeoutMs"
             :min="1000"
@@ -135,8 +137,10 @@ import numberInput from "@/components/ui/numberInput.vue";
 import selectBox from "@/components/ui/selectBox.vue";
 import selectOption from "@/components/ui/selectOption.vue";
 import textInput from "@/components/ui/textInput.vue";
+import type { CodaSearchStatus } from "@coda/contracts/webSearch";
+import { codaSearchHint, loadCodaSearch } from "./codaSearch";
 
-type SearchProvider = "duckduckgo" | "antigravity" | "tavily";
+type SearchProvider = "duckduckgo" | "coda" | "antigravity" | "tavily";
 type SearchDepth = "basic" | "advanced";
 
 type SearchPanelConfig = {
@@ -167,6 +171,7 @@ const emit = defineEmits<{ "update:modelValue": [value: Record<string, unknown>]
 
 const providerLabels: Record<string, string> = {
   duckduckgo: "DuckDuckGo",
+  coda: "Coda",
   antigravity: "DeepSeek",
   tavily: "Tavily",
 };
@@ -181,6 +186,10 @@ const defaults: SearchPanelConfig = {
   maxResults: 8,
   timeoutMs: 30000,
 };
+
+function readProvider(value: unknown): SearchProvider {
+  return value === "coda" || value === "antigravity" || value === "tavily" ? value : "duckduckgo";
+}
 
 function readString(value: unknown, fallback: string): string {
   return typeof value === "string" ? value : fallback;
@@ -199,8 +208,7 @@ function readExcludeDomainsText(value: unknown): string {
 
 const draft = computed<SearchPanelConfig>(() => {
   const source = props.modelValue ?? {};
-  const providerRaw = source.provider;
-  const provider: SearchProvider = providerRaw === "antigravity" || providerRaw === "tavily" ? providerRaw : "duckduckgo";
+  const provider = readProvider(source.provider);
   const depthRaw = source.defaultDepth;
   const defaultDepth: SearchDepth = depthRaw === "advanced" ? "advanced" : "basic";
   return {
@@ -220,13 +228,21 @@ const testResult = ref<TestConnectionResult>();
 const testError = ref("");
 let unmounted = false;
 
+const codaStatus = ref<CodaSearchStatus>();
+const codaHint = computed(() => codaStatus.value ? codaSearchHint(codaStatus.value) : "正在查询价格…");
+watch(() => draft.value.provider, async provider => {
+  if (provider !== "coda") return;
+  codaStatus.value = undefined;
+  const status = await loadCodaSearch().then(value => value.coda, (): CodaSearchStatus => ({ state: "unknown" }));
+  if (!unmounted) codaStatus.value = status;
+}, { immediate: true });
+
 function emitDraft(patch: Partial<SearchPanelConfig>) {
   emit("update:modelValue", { ...draft.value, ...patch });
 }
 
 function setProvider(value: unknown) {
-  const provider: SearchProvider = value === "antigravity" || value === "tavily" ? value : "duckduckgo";
-  emitDraft({ provider });
+  emitDraft({ provider: readProvider(value) });
 }
 
 function setDepth(value: unknown) {

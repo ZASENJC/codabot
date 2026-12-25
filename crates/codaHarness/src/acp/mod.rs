@@ -205,6 +205,20 @@ impl KernelHub {
         }
     }
 
+    pub async fn releaseIdle(&self) -> Result<(), AcpError> {
+        match self {
+            Self::Acp(h) => h.releaseIdle().await,
+            Self::Codex(h) => h.releaseIdle().await,
+        }
+    }
+
+    pub async fn reprobe(&self) -> api::AcpStatusResponse {
+        match self {
+            Self::Acp(h) => h.reprobe().await,
+            Self::Codex(h) => h.reprobe().await,
+        }
+    }
+
     pub async fn shutdown(&self) {
         match self {
             Self::Acp(h) => h.shutdown().await,
