@@ -4,7 +4,7 @@
     <!-- 01 四产品家族建筑拓扑（精确 3 列栅格，连线与胶囊中心严丝合缝） -->
     <figure v-if="variant === 'family'" class="familyDiagram">
       <div class="coreNode">
-        <span class="coreMark"><botAvatar neutral :size="26" /></span>
+        <span class="coreMark"><moduleMark module="bot" :size="26" /></span>
         <span class="nodeCaption">
           <strong>Coda Bot</strong>
           <span>PERSONAL AGENT</span>
@@ -229,7 +229,7 @@
     <!-- 07 终页产品家族印记 -->
     <figure v-else class="finaleLockup">
       <span class="lockupMarks">
-        <span class="coreFrame"><botAvatar neutral :size="24" /></span>
+        <span class="coreFrame"><moduleMark module="bot" :size="24" /></span>
         <workMark :size="20" />
         <harnessMark :size="20" />
         <scienceMark :size="20" />
@@ -239,7 +239,7 @@
 </template>
 
 <script setup lang="ts">
-import botAvatar from "@/components/bot/botAvatar.vue";
+import moduleMark from "@/components/layout/moduleMark.vue";
 import harnessMark from "@/components/bot/harnessMark.vue";
 import scienceMark from "@/components/bot/scienceMark.vue";
 import workMark from "@/components/bot/workMark.vue";

@@ -527,13 +527,15 @@ Token 名为 `--ui{Danger|Warning|Success|Info}{Tint|Text|Icon}`，另有 `--uiD
 
 ### 10.2 产品品牌 Mark（双模式自适应，D52）
 
+各模块 Logo 只有一套：`src/assets/moduleLogos/{light,dark}/` 的透明底 SVG，统一经 `moduleMark.vue` 按深浅主题显示，不加圆角方块底。左侧一级入口、分屏、引导页与各模块页内标志（宿主注入的 `workMark` / `harnessMark` / `scienceMark` / `newsMark` 都是它的薄封装）必须一致，不另画。
+
 | 产品 | 图标形态 | 构造说明 |
 |---|---|---|
-| **Coda Bot** (`bot`) | **现有二次元圆形头像** | 复用 `apps/desktop/web/src/assets/codaAvatar.svg`（圆形裁切 `scale(1.4)`、`transform-origin: 38% 100%`、`--uiOnNodeSolid` 倾角 8° 双眼眨眼/张望，外圈 `1px --uiBorderDefault` 保障双主题轮廓清晰）；品牌线稿形象沿用 `logoMark.svg` |
-| **Coda for Work** (`work`) | **重绘 `workMark`（节点工作流）** | 移除与 Harness 混淆的旧 `>` 终端符。圆角方块（`rx="6.5"`，`--uiTextPrimary` 实底），内嵌左上/右下双模块化画布节点块与贝塞尔流线弧（`--uiBgCanvas` 镂空），左下角以一枚 **Coda Blue `--uiBrand` 源节点圆点**水平接入输出节点 |
-| **Coda Harness** (`harness`) | **新增 `harnessMark`** | 同规格圆角方块（`rx="6.5"`，`--uiTextPrimary` 实底），内嵌双斜杠代码核 `//`（`--uiBgCanvas` 镂空）与右下 **Coda Blue `--uiBrand` 执行光标块** |
-| **Coda for Science** (`science`) | **新增 `scienceMark`** | 同规格圆角方块（`rx="6.5"`，`--uiTextPrimary` 实底），内嵌三顶点对称棱镜轨道（`--uiBgCanvas` 镂空）与中心 **Coda Blue `--uiBrand` 实证核心** |
-| **Coda News** (`news`) | **`newsMark`** | 同规格圆角方块（`rx="6.5"`，`--uiTextPrimary` 实底），内嵌刊物版面（`--uiBgCanvas` 纸页与三行 `--uiTextPrimary` 文字线）与右上 **Coda Blue `--uiBrand` 脉搏圆点** |
+| **Coda Bot** (`bot`) | **Coda 圆形线稿 Logo**（`codaBot.svg`） | 作为模块标志（一级入口、分屏、引导页）时使用；对话与角色形象仍用二次元圆形头像 `apps/desktop/web/src/assets/codaAvatar.svg`（圆形裁切 `scale(1.4)`、`transform-origin: 38% 100%`、`--uiOnNodeSolid` 倾角 8° 双眼眨眼/张望，外圈 `1px --uiBorderDefault`），品牌线稿形象沿用 `logoMark.svg` |
+| **Coda for Work** (`work`) | **节点工作流**（`codaWork.svg`） | 左上 / 右下双画布节点块与贝塞尔流线弧，左下角一枚蓝色源节点圆点水平接入输出节点 |
+| **Coda Harness** (`harness`) | **代码尖括号**（`codaHarness.svg`） | 左右尖括号夹一道蓝色斜杠 |
+| **Coda for Science** (`science`) | **锥形瓶**（`codaScience.svg`） | 锥形瓶线稿、两枚气泡与蓝色液面 |
+| **Coda News** (`news`) | **刊物版面**（`codaNews.svg`） | 实底纸页、三行镂空文字线与右上蓝色圆点 |
 
 ## 11. 组件与产品界面规范
 
@@ -930,7 +932,7 @@ Android 不再有独立的列表 / 详情 / 创作多页导航，改为一屏卡
 | 自有 UI 原语、§11.13 共用动效组件与状态层 mixin | `apps/desktop/web/src/components/ui/`（思考强度滑块在上一级 `components/thinkingSlider.vue`） |
 | 官网专有样式扩展 | `apps/site/src/styles/tokens.css` |
 | 节点底座（内缩 3px 进度槽）与画布编号 | `packages/nodeScaffold/src/nodeSkeleton.vue`、`packages/workbench/src/workspace/panels/canvas/index.vue` |
-| 左侧垂直居中竖向一级入口、产品 Mark 与头像 | `apps/desktop/web/src/components/bot/{modeSwitch,botAvatar,workMark,harnessMark,scienceMark,newsMark}.vue`、`src/assets/codaAvatar.svg` |
+| 左侧垂直居中竖向一级入口、产品 Mark 与头像 | `apps/desktop/web/src/components/bot/{modeSwitch,botAvatar,workMark,harnessMark,scienceMark,newsMark}.vue`、`src/components/layout/moduleMark.vue`、`src/assets/moduleLogos/`、`src/assets/codaAvatar.svg` |
 | 光云（G2）、思考光点与 G3 绽放 | `apps/desktop/web/src/components/ui/glowField.vue`、`thinkingOrb.vue`、`glowBloom.ts`、`glowBreath.ts`；宿主为 `agent/conversation/messageInput.vue`（Harness、Coda 与 Android 常驻输入浮岛）、Harness `acp/acpConversation.vue` 与 `cc/ccConversation.vue`（共享 `rows/composerStyle.scss` / `composerExpand.ts`）、Science `workspace/centerStage/composerBox.vue` |
 | Work、Harness、Science 与 News 前端包 | `packages/workbench/src/`、`packages/harness/src/`、`packages/science/src/`、`packages/news/src/` |
 

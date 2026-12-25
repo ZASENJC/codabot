@@ -6,12 +6,12 @@
     :style="{ '--markSize': typeof size === 'number' ? `${size}px` : size }"
     viewBox="0 0 24 24"
     aria-hidden="true">
-    <rect class="tile" x="1" y="1" width="22" height="22" rx="6.5" />
-    <path class="orbit" d="M12 6.8 Q16.25 11.15 17.9 17 Q12 18.5 6.1 17 Q7.75 11.15 12 6.8 Z" />
-    <circle class="vertex" cx="12" cy="6.8" r="1.7" />
-    <circle class="vertex" cx="17.9" cy="17" r="1.7" />
-    <circle class="vertex" cx="6.1" cy="17" r="1.7" />
-    <circle class="core" cx="12" cy="13.6" r="2.1" />
+    <g transform="translate(12 12) scale(1.31) translate(-12 -12)">
+      <path class="flask" d="M9.15 5.2H14.85 M10.2 5.2V9.16Q10.2 9.66 9.92 10.1L5.98 16.23C5.2 17.45 6.03 18.8 7.44 18.8H16.56C17.97 18.8 18.8 17.45 18.02 16.23L14.08 10.1Q13.8 9.66 13.8 9.16V5.2" />
+      <path class="liquid" d="M9.58 13.41C11.07 12.68 12.6 14.67 14.68 13.81L16.3 16.35Q16.75 17.05 15.9 17.05H8.1Q7.25 17.05 7.7 16.35Z" />
+      <circle class="bubble" cx="11.44" cy="11.8" r="0.67" />
+      <circle class="bubble" cx="12.45" cy="10.03" r="0.43" />
+    </g>
   </svg>
 </template>
 
@@ -29,14 +29,14 @@ const hostMark = useScienceHost().components.scienceMark;
   width: var(--markSize);
   height: var(--markSize);
 
-  .tile { fill: var(--uiTextPrimary); }
-  .vertex { fill: var(--uiBgCanvas); }
-  .core { fill: var(--uiBrand); }
+  .bubble { fill: var(--uiTextPrimary); }
+  .liquid { fill: var(--uiBrand); }
 
-  .orbit {
+  .flask {
     fill: none;
-    stroke: var(--uiBgCanvas);
-    stroke-width: 1.55;
+    stroke: var(--uiTextPrimary);
+    stroke-width: 1.73;
+    stroke-linecap: round;
     stroke-linejoin: round;
   }
 }

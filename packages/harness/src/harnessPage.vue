@@ -662,10 +662,10 @@
             <div v-else class="standaloneBrand">
               <component :is="harnessMark" v-if="harnessMark" :size="20" />
               <svg v-else class="harnessMarkFallback" style="--markSize: 20px" viewBox="0 0 24 24" aria-hidden="true">
-                <rect class="markTile" x="1" y="1" width="22" height="22" rx="6.5" />
-                <line class="markSlash" x1="6" y1="17.5" x2="9.25" y2="6.5" />
-                <line class="markSlash" x1="10.25" y1="17.5" x2="13.5" y2="6.5" />
-                <rect class="markCursor" x="14.25" y="14.25" width="4.75" height="4.25" rx="1.4" />
+                <g transform="translate(12 12) scale(1.32) translate(-12 -12)">
+                  <path class="markInk" d="M7.9 8.95 4.85 12 7.9 15.05 M16.12 8.8 19.32 12 16.12 15.2" />
+                  <path class="markSlash" d="M13.28 7 10.72 17" />
+                </g>
               </svg>
               <span class="standaloneTitle">Coda Harness</span>
             </div>
@@ -708,10 +708,10 @@
             <div class="emptyIntro">
               <component :is="harnessMark" v-if="harnessMark" :size="48" />
               <svg v-else class="harnessMarkFallback" style="--markSize: 48px" viewBox="0 0 24 24" aria-hidden="true">
-                <rect class="markTile" x="1" y="1" width="22" height="22" rx="6.5" />
-                <line class="markSlash" x1="6" y1="17.5" x2="9.25" y2="6.5" />
-                <line class="markSlash" x1="10.25" y1="17.5" x2="13.5" y2="6.5" />
-                <rect class="markCursor" x="14.25" y="14.25" width="4.75" height="4.25" rx="1.4" />
+                <g transform="translate(12 12) scale(1.32) translate(-12 -12)">
+                  <path class="markInk" d="M7.9 8.95 4.85 12 7.9 15.05 M16.12 8.8 19.32 12 16.12 15.2" />
+                  <path class="markSlash" d="M13.28 7 10.72 17" />
+                </g>
               </svg>
               <h1 class="emptyTitle">Coda Harness</h1>
               <p class="emptySubtitle">打开本地项目文件夹，在三栏编程工作台里对话、审阅 Git Diff 并直接编辑代码</p>
@@ -2875,14 +2875,18 @@ onBeforeUnmount(() => {
     width: var(--markSize);
     height: var(--markSize);
 
-    .markTile { fill: var(--uiTextPrimary); }
+    .markInk,
     .markSlash {
       fill: none;
-      stroke: var(--uiBgCanvas);
-      stroke-width: 2.1;
+      stroke: var(--uiTextPrimary);
+      stroke-width: 2;
       stroke-linecap: round;
+      stroke-linejoin: round;
     }
-    .markCursor { fill: var(--uiBrand); }
+    .markSlash {
+      stroke: var(--uiBrand);
+      stroke-width: 1.9;
+    }
   }
 
   .harnessWorkspace {
