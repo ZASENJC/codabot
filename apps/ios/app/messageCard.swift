@@ -209,7 +209,18 @@ final class MessageCardCell: UITableViewCell {
             message.text = line.text == line.name ? nil : line.text
             action.isHidden = respond == nil
             action.configuration?.title = permission ? "允许…" : "回答…"
+            action.configuration?.showsActivityIndicator = false
             action.accessibilityHint = permission ? "打开授权选项，可选择允许或拒绝" : nil
+        } else if line.role == "codaSearch" {
+            symbol.image = icon("globe")
+            title.text = line.text
+            detail.text = nil
+            message.text = line.name
+            message.textColor = .secondaryLabel
+            action.isHidden = respond == nil
+            action.configuration?.title = line.note == "signedOut" ? "登录 Coda" : line.note == "unknown" ? "重试" : "改用 Coda 搜索"
+            action.configuration?.showsActivityIndicator = line.note == "switching"
+            action.accessibilityHint = nil
         } else if line.role == "error" {
             symbol.image = icon("exclamationmark.triangle")
             symbol.tintColor = .systemRed

@@ -1,5 +1,32 @@
 import UIKit
 
+/// 当前账号能否使用 Coda 搜索，以及每次所需积分。
+struct CodaSearch {
+    /// 搜索失败且没在用 Coda 搜索时，工具错误里带这句。与 `builtinTools/webSearch.rs` 的 `codaOffer` 保持一致。
+    static let offer = "可改用 Coda 搜索（按次扣积分）"
+    let provider: String
+    let state: String
+    let price: String?
+
+    static func load() async throws -> CodaSearch {
+        let config = try await API().json(.desktopWebSearch, query: ["coda": "1"])
+        let coda = config.object("coda")
+        return CodaSearch(provider: config.text("provider"), state: coda.text("state", "unknown"), price: coda.text("price").nilIfEmpty)
+    }
+
+    static func select() async throws { _ = try await API().json(.desktopWebSearchSave, ["provider": "coda"]) }
+
+    var hint: String {
+        switch state {
+        case "available": (price.map { "每次 \($0) 积分" } ?? "按次扣积分") + "，失败或没有结果不扣。"
+        case "signedOut": "登录 Coda 账号后可用，按次扣积分。"
+        case "siteAccount": "合作站点账号暂不支持。"
+        case "notConfigured": "暂未开放。"
+        default: "暂时查不到价格，请检查网络。"
+        }
+    }
+}
+
 /// 本机 Coda 的联网搜索设置，选项与桌面一致。密钥只写不读，留空沿用已保存的。
 final class SearchEditor: UITableViewController, UITextFieldDelegate, UIAdaptivePresentationControllerDelegate {
     private enum Row { case service, secret, address, test, depth, count, timeout, exclude, remove }
@@ -19,6 +46,9 @@ final class SearchEditor: UITableViewController, UITextFieldDelegate, UIAdaptive
     private var keys: [String: String] = [:]
     private var result: (ok: Bool, detail: String)?
     private var probe: Task<Void, Never>?
+    private var coda: CodaSearch?
+    private var quote: Task<Void, Never>?
+    private var quoteText = "正在查询价格…"
     private var testing = false
     private var dirty = false
     private var saving = false
@@ -29,8 +59,9 @@ final class SearchEditor: UITableViewController, UITextFieldDelegate, UIAdaptive
         var first: [Row] = [.service]
         if secretName != nil { first.append(.secret) }
         if provider == "tavily" { first.append(.address) }
-        first.append(.test)
-        var list = [first, provider == "tavily" ? [.depth, .count, .timeout, .exclude] : [.count, .timeout, .exclude]]
+        // Coda 搜索按次扣积分，不提供测试；等待时间固定。
+        if provider != "coda" { first.append(.test) }
+        var list = [first, provider == "tavily" ? [.depth, .count, .timeout, .exclude] : provider == "coda" ? [.count, .exclude] : [.count, .timeout, .exclude]]
         if let secretName, hasSaved(secretName) { list.append([.remove]) }
         return list
     }
@@ -46,7 +77,7 @@ final class SearchEditor: UITableViewController, UITextFieldDelegate, UIAdaptive
         navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: touchAction { [weak self] _ in self?.close() })
     }
     required init?(coder: NSCoder) { nil }
-    deinit { probe?.cancel() }
+    deinit { probe?.cancel(); quote?.cancel() }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -81,7 +112,7 @@ final class SearchEditor: UITableViewController, UITextFieldDelegate, UIAdaptive
     }
 
     private func refresh() {
-        configure(service, "搜索服务", [("duckduckgo", "DuckDuckGo"), ("antigravity", "DeepSeek"), ("tavily", "Tavily")], provider) { [weak self] in
+        configure(service, "搜索服务", [("duckduckgo", "DuckDuckGo"), ("coda", "Coda"), ("antigravity", "DeepSeek"), ("tavily", "Tavily")], provider) { [weak self] in
             self?.provider = $0
         }
         configure(depth, "搜索深度", [("basic", "基础"), ("advanced", "深度")], searchDepth) { [weak self] in self?.searchDepth = $0 }
@@ -91,8 +122,22 @@ final class SearchEditor: UITableViewController, UITextFieldDelegate, UIAdaptive
             secret.text = keys[secretName]
             secret.placeholder = hasSaved(secretName) ? "已保存" : "必填"
         }
+        if provider == "coda" { loadQuote() }
         tableView.reloadData()
         updateSave()
+    }
+
+    private func loadQuote() {
+        guard coda == nil, quote == nil else { return }
+        quote = Task { [weak self] in
+            let found = (try? await CodaSearch.load()) ?? CodaSearch(provider: "", state: "unknown", price: nil)
+            guard !Task.isCancelled, let self else { return }
+            quote = nil
+            // 查询失败的结果不留存，重新选中时再查一次。
+            coda = found.state == "unknown" ? nil : found
+            quoteText = found.hint
+            if provider == "coda" { UIView.performWithoutAnimation { self.tableView.reloadSections([0], with: .none) } }
+        }
     }
 
     private func choices(_ values: [Int], _ current: Int, _ unit: String) -> [(Int, String)] {
@@ -130,6 +175,7 @@ final class SearchEditor: UITableViewController, UITextFieldDelegate, UIAdaptive
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { groups[section].count }
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
         guard section == 0 else { return nil }
+        if provider == "coda" { return quoteText }
         return provider == "duckduckgo" ? "免费，无需 Key。请求多时可能被限流，部分网络无法使用。" : "使用你自己的 Key，费用由服务商收取。Key 只保存在本机。"
     }
     override func tableView(_ tableView: UITableView, cellForRowAt index: IndexPath) -> UITableViewCell {

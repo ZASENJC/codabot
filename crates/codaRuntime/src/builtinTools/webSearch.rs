@@ -53,7 +53,7 @@ const webSearchReadme: &str = r#"# 联网搜索（`webSearch`）
 
 ## 功能职责
 
-通过宿主 `search` 服务搜索公开网页并为 Agent 返回标题、来源链接、摘要与发布时间。默认使用免密钥的 DuckDuckGo，支持在插件配置中切换为官方 DeepSeek 搜索或 Tavily，支持按次指定包含/排除域名、时间范围与搜索深度，并在配置面板提供「测试连接」验证连通性。Tavily 的 Base URL 与 API Key 都取自插件配置：Base URL 默认 `https://api.tavily.com`，可改为兼容服务的公开 HTTPS 根地址。
+通过宿主 `search` 服务搜索公开网页并为 Agent 返回标题、来源链接、摘要与发布时间。默认使用免密钥的 DuckDuckGo，支持在插件配置中切换为 Coda 搜索（使用当前登录账号，按次扣积分）、官方 DeepSeek 搜索或 Tavily，支持按次指定包含/排除域名、时间范围与搜索深度，并在配置面板提供「测试连接」验证连通性。Tavily 的 Base URL 与 API Key 都取自插件配置：Base URL 默认 `https://api.tavily.com`，可改为兼容服务的公开 HTTPS 根地址。
 
 ## 接口与能力
 
@@ -65,6 +65,7 @@ const webSearchReadme: &str = r#"# 联网搜索（`webSearch`）
      - `timeRange`（可选枚举 `"day" | "week" | "month" | "year"`）：时间范围过滤。
      - `depth`（可选枚举 `"basic" | "advanced"`）：搜索深度，缺省读取插件配置 `defaultDepth`（默认 `"basic"`）。
    - **返回结构**：包含按 `maxResults` 截取的 `sources` 数组（每项含 `url`、可选 `title`、`snippet`、`publishedAt`）及 `truncated` 布尔值。
+   - **失败提示**：当前服务不是 Coda 且搜索失败时，错误末尾附一句改用 Coda 搜索的提示，桌面与 iOS 在对话里显示切换卡；是否切换由用户点击决定。
 2. **配置组件与 `manage` 动作（`webSearch/configPanel.vue`）**：
    - 完整渲染插件全部配置项，并提供「测试连接」按钮调用 `manage("testConnection", { config })`。
    - 若草稿中密钥为 `"[REDACTED]"` 或未提供，后端自动回退插件当前已保存配置中的真实密钥发起一次 `maxResults: 1` 的连通性搜索，返回 `{ ok, provider, elapsedMs, resultCount }`，绝不在返回结果中回传密钥。
@@ -73,7 +74,7 @@ const webSearchReadme: &str = r#"# 联网搜索（`webSearch`）
 
 | 字段 (`field`) | 控件类型 (`type`) | 标题 (`title`) | 默认值 (`value`) | 校验与脱敏说明 |
 | --- | --- | --- | --- | --- |
-| `provider` | `select` | `搜索服务` | `"duckduckgo"` | 可选 `"duckduckgo"`、`"antigravity"`（DeepSeek）、`"tavily"` |
+| `provider` | `select` | `搜索服务` | `"duckduckgo"` | 可选 `"duckduckgo"`、`"coda"`（按次扣积分，须登录 Coda 账号，固定等待最长 75 秒）、`"antigravity"`（DeepSeek）、`"tavily"` |
 | `apiKey` | `input` (`password`) | `DeepSeek API Key` | `""` | `provider === "antigravity"` 时必填（最长 `4096` 字符）；`sensitive: true` |
 | `tavilyBaseUrl` | `input` | `Tavily Base URL` | `"https://api.tavily.com"` | `provider === "tavily"` 时必填（最长 `2048` 字符）；须为公开 `https://` 根地址 |
 | `tavilyApiKey` | `input` (`password`) | `Tavily API Key` | `""` | `provider === "tavily"` 时必填（最长 `4096` 字符）；`sensitive: true` |
@@ -241,7 +242,7 @@ fn parseConfig(merged: &Map<String, Value>) -> Result<SearchConfig, String> {
 
     let provider = match merged.get("provider") {
         None => "duckduckgo".to_owned(),
-        Some(Value::String(s)) if matches!(s.as_str(), "duckduckgo" | "antigravity" | "tavily") => {
+        Some(Value::String(s)) if matches!(s.as_str(), "duckduckgo" | "coda" | "antigravity" | "tavily") => {
             s.clone()
         }
         Some(_) => return Err("无效的搜索服务 provider".into()),
@@ -421,6 +422,17 @@ fn scrubFailure(mut err: HostFailure, secrets: &[&str]) -> HostFailure {
     err
 }
 
+/// 两端据此在失败的搜索下显示切换卡：`packages/contracts/src/webSearch.ts` 与 iOS 的
+/// `conversation.swift` 使用同一句，改动时须一起改。
+const codaOffer: &str = "可改用 Coda 搜索（按次扣积分），由用户在对话里确认切换，不要替用户决定。";
+
+fn offerCoda(provider: &str, mut err: HostFailure) -> HostFailure {
+    if provider != "coda" {
+        err.message = format!("{}\n{codaOffer}", err.message.trim_end());
+    }
+    err
+}
+
 pub(crate) struct WebSearchPlugin;
 
 pub(crate) static plugin: WebSearchPlugin = WebSearchPlugin;
@@ -435,7 +447,7 @@ impl BuiltinToolPlugin for WebSearchPlugin {
     }
 
     fn description(&self) -> &'static str {
-        "默认免密钥搜索网页，可切换 DeepSeek 或 Tavily，支持域名过滤、时间范围、搜索深度与连接测试。"
+        "默认免密钥搜索网页，可切换 Coda、DeepSeek 或 Tavily，支持域名过滤、时间范围、搜索深度与连接测试。"
     }
 
     fn readme(&self) -> &'static str {
@@ -459,6 +471,7 @@ impl BuiltinToolPlugin for WebSearchPlugin {
                 "value": "duckduckgo",
                 "options": [
                     { "label": "DuckDuckGo（免 Key）", "value": "duckduckgo" },
+                    { "label": "Coda（按次扣积分）", "value": "coda" },
                     { "label": "DeepSeek", "value": "antigravity" },
                     { "label": "Tavily", "value": "tavily" }
                 ],
@@ -575,7 +588,13 @@ impl BuiltinToolPlugin for WebSearchPlugin {
                 return Err(hostFailure(499, "CANCELLED", "搜索已取消"));
             }
 
-            let parsed = parseConfig(ctx.config).map_err(badRequest)?;
+            let account = ctx.services.native.as_ref().and_then(|n| n.account());
+            let parsed = parseConfig(ctx.config).map_err(|message| {
+                offerCoda(
+                    ctx.config.get("provider").and_then(Value::as_str).unwrap_or_default(),
+                    badRequest(message),
+                )
+            })?;
             let (_, defaultExcludes) = normalizeDefaultExcludeDomains(&Value::String(
                 parsed.defaultExcludeDomains.clone(),
             ))
@@ -661,10 +680,11 @@ impl BuiltinToolPlugin for WebSearchPlugin {
                 _ = ctx.cancel.cancelled() => {
                     return Err(hostFailure(499, "CANCELLED", "搜索已取消"));
                 }
-                res = search::query(payload) => res.map_err(|e| scrubFailure(e, &secrets))?,
+                res = search::query(payload, account) => res
+                    .map_err(|e| offerCoda(&parsed.provider, scrubFailure(e, &secrets)))?,
             };
             let limited = sanitizeSources(&raw, parsed.maxResults)
-                .map_err(|e| scrubFailure(e, &secrets))?;
+                .map_err(|e| offerCoda(&parsed.provider, scrubFailure(e, &secrets)))?;
             let text = serde_json::to_string(&limited)
                 .map_err(|e| hostFailure(500, "UPSTREAM_ERROR", format!("序列化搜索结果失败：{e}")))?;
             let result = toolResult(json!({
@@ -735,13 +755,14 @@ impl BuiltinToolPlugin for WebSearchPlugin {
                 payload.insert("tavilyApiKey".into(), Value::String(cfg.tavilyApiKey.clone()));
             }
 
+            let account = ctx.services.native.as_ref().and_then(|n| n.account());
             let secrets = [cfg.apiKey.as_str(), cfg.tavilyApiKey.as_str()];
             let startedAt = Instant::now();
             let raw = tokio::select! {
                 _ = ctx.cancel.cancelled() => {
                     return Err(hostFailure(499, "CANCELLED", "连接测试已取消"));
                 }
-                res = search::query(payload) => res.map_err(|e| scrubFailure(e, &secrets))?,
+                res = search::query(payload, account) => res.map_err(|e| scrubFailure(e, &secrets))?,
             };
             let limited = sanitizeSources(&raw, 1).map_err(|e| scrubFailure(e, &secrets))?;
             let resultCount = limited["sources"].as_array().map_or(0, Vec::len);

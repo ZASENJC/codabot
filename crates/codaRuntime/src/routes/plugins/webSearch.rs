@@ -2,11 +2,12 @@
 //!
 //! 手机不开放整组插件管理路由，只在这里读写 `toolConfigs.webSearch`。校验、默认值与连通性测试复用内置插件。
 //! 读取只返回是否已存密钥，不返回明文。保存时未提交的字段沿用已存值。
+//! 读取时带 `coda=1` 会另向网关查询当前账号能否使用 Coda 搜索及每次所需积分，不计费。
 use super::{
     super::{Control, Fail, files::fsPath::fail, strictObject},
     badRequest, tools,
 };
-use crate::plugins::{TrustedContext, installer};
+use crate::plugins::{TrustedContext, installer, services::search};
 use axum::http::StatusCode;
 use coda_kernel::embedded::CancellationToken;
 use serde_json::{Map, Value, json};
@@ -52,8 +53,14 @@ pub(in crate::routes) async fn handle(
     control: &Control,
     input: &Map<String, Value>,
 ) -> Result<(Value, &'static str), Fail> {
-    strictObject(input, if op == Op::Get { &[] } else { &fields })?;
+    strictObject(input, if op == Op::Get { &["coda"] } else { &fields })?;
     let runtime = tools::pluginRuntime(control)?;
+    // 查询要等网络，放在取锁之前，不挡住保存。
+    let coda = if op == Op::Get && input.get("coda").and_then(Value::as_str) == Some("1") {
+        Some(search::codaStatus(runtime.services().native.as_ref().and_then(|n| n.account())).await)
+    } else {
+        None
+    };
     let _lock = installer::lockTool(name).await;
     let settings = Value::Object(
         control
@@ -76,7 +83,11 @@ pub(in crate::routes) async fn handle(
                     .await
                     .map_err(|(code, message)| fail(status(code), message))?,
             };
-            Ok((view(config), "成功"))
+            let mut data = view(config);
+            if let Some(coda) = coda {
+                data["coda"] = coda;
+            }
+            Ok((data, "成功"))
         }
         Op::Save => {
             let mut merged = saved;

@@ -4234,7 +4234,7 @@ fn allowedGatewayMediaPath(pathAndQuery: &str) -> bool {
     if pathOnly.split('/').any(|seg| seg == ".." || seg == ".") {
         return false;
     }
-    [
+    pathOnly == "/v1/search" || [
         "/v1/images/",
         "/v1/videos",
         "/v1/video/",

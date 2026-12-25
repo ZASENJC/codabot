@@ -1213,8 +1213,8 @@ struct Line {
 }
 
 extension Line {
-    /// 工具、提问、附件和报错共用 `MessageCardCell`，其余为气泡。
-    var isCard: Bool { question != nil || ["tool", "file", "error"].contains(role) }
+    /// 工具、提问、附件、报错和搜索切换提示共用 `MessageCardCell`，其余为气泡。
+    var isCard: Bool { question != nil || ["tool", "file", "error", "codaSearch"].contains(role) }
 
     var markdownSource: String? {
         guard question == nil, file == nil, !text.isEmpty,
@@ -1499,6 +1499,11 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
     var canWrite = true { didSet { updateActions() } }
     var liveTask: Task<Void, Never>?
     private var rendering: Task<Void, Never>?
+    /// 最近一次失败搜索的调用标识与切换提示的状态。
+    private var searchCall = ""
+    private var searchState = ""
+    private var searchHint = ""
+    private var searchTask: Task<Void, Never>?
     private var fieldHeight: NSLayoutConstraint!
     private var fieldWidth: CGFloat = 0
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
@@ -1509,7 +1514,7 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         super.init(nibName: nil, bundle: nil)
     }
     required init?(coder: NSCoder) { nil }
-    deinit { liveTask?.cancel(); rendering?.cancel() }
+    deinit { liveTask?.cancel(); rendering?.cancel(); searchTask?.cancel() }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -1833,7 +1838,7 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         displayedAvatar = avatar
         // 只插入和删除中间变动的行，其余行保留原来的单元格与阅读位置。
         func same(_ a: Line, _ b: Line) -> Bool { a.id == b.id && a.isCard == b.isCard }
-        let next = Line.grouped(lines)
+        let next = withSearchOffer(Line.grouped(lines))
         if !expandedTools.isEmpty {
             expandedTools.formIntersection(next.flatMap { [$0] + $0.steps }.filter { !$0.calls.isEmpty }.map(\.id))
         }
@@ -1872,6 +1877,68 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         if follow && !displayed.isEmpty {
             table.layoutIfNeeded()
             table.scrollToRow(at: IndexPath(row: displayed.count - 1, section: 0), at: .bottom, animated: false)
+        }
+    }
+
+    /// 只看最近一次联网搜索：失败且可改用 Coda 搜索时，在那一轮末尾显示切换卡。
+    private func withSearchOffer(_ rows: [Line]) -> [Line] {
+        guard let last = lines.last(where: { $0.role == "tool" && $0.name == "web_search" && $0.note != "running" }),
+              last.note == "error", let call = last.calls.last,
+              (call["result"] as? String)?.contains(CodaSearch.offer) == true,
+              let row = rows.firstIndex(where: { row in row.id == last.id || row.steps.contains { $0.id == last.id } }) else { return rows }
+        let id = call.text("id", last.id)
+        if searchCall != id {
+            searchCall = id
+            searchState = ""
+            // 搜索设置各设备独立，连接电脑时手机改不了电脑的设置。
+            if api.device == nil { checkSearchOffer() } else {
+                searchState = "computer"
+                searchHint = "可在电脑的联网搜索设置里改用 Coda 搜索。"
+            }
+        }
+        guard !searchState.isEmpty else { return rows }
+        var card = Line(searchState == "switched" ? "已改用 Coda 搜索" : "联网搜索失败", role: "codaSearch", id: "codaSearch:" + id, note: searchState)
+        card.name = searchHint
+        var result = rows
+        result.insert(card, at: rows[row...].firstIndex { $0.role == "user" } ?? rows.count)
+        return result
+    }
+
+    /// 已在用 Coda 搜索或当前账号用不了时不提示。
+    func checkSearchOffer() {
+        guard api.device == nil, !searchCall.isEmpty, !["switched", "switching"].contains(searchState) else { return }
+        searchTask?.cancel()
+        let id = searchCall
+        searchTask = Task { [weak self] in
+            guard let found = try? await CodaSearch.load(), !Task.isCancelled, let self, searchCall == id else { return }
+            let shown = found.provider != "coda" && !["siteAccount", "notConfigured"].contains(found.state)
+            searchState = shown ? found.state : ""
+            searchHint = found.hint
+            render()
+        }
+    }
+
+    private func acceptSearchOffer() {
+        switch searchState {
+        case "signedOut": (view.window?.rootViewController as? RootTabs)?.signIn(from: self)
+        case "unknown": checkSearchOffer()
+        case "available":
+            searchTask?.cancel()
+            searchState = "switching"
+            render()
+            performTask { [weak self] in
+                do { try await CodaSearch.select() } catch {
+                    self?.searchState = "available"
+                    self?.render()
+                    throw error
+                }
+                guard let self else { return }
+                searchState = "switched"
+                searchHint = "重新提问即可继续。"
+                TouchFeedback.play(.success, from: self)
+                render()
+            }
+        default: break
         }
     }
 
@@ -1959,6 +2026,9 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
             let restriction = line.question.flatMap(questionRestriction)
             cell.respond = line.question.flatMap { card in
                 restriction != nil || card.flag("answered") ? nil : { [weak self] in self?.openQuestion(card) }
+            }
+            if line.role == "codaSearch", !["switched", "computer"].contains(line.note) {
+                cell.respond = { [weak self] in self?.acceptSearchOffer() }
             }
             cell.toggleStep = { [weak self, weak cell] id in
                 guard let self, let cell, let path = table.indexPath(for: cell) else { return }

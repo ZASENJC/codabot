@@ -50,6 +50,7 @@ declare module 'vue' {
     ChatLocator: typeof import('./../components/bot/chatLocator.vue')['default']
     ChatMemorySection: typeof import('./../components/builtinTools/qqOfficial/chatMemorySection.vue')['default']
     CheckBox: typeof import('./../components/ui/checkBox.vue')['default']
+    CodaSearchCard: typeof import('./../components/builtinTools/webSearch/codaSearchCard.vue')['default']
     Config: typeof import('./../components/settings/panels/memory/config.vue')['default']
     ConfigPanel: typeof import('./../components/builtinTools/permissionConnector/configPanel.vue')['default']
     ConfirmDialogView: typeof import('./../components/ui/confirmDialogView.vue')['default']

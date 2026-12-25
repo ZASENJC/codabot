@@ -10,6 +10,7 @@
     "./sessionFile": "./src/sessionFile.ts",
     "./clientApi": "./src/clientApi.ts",
     "./clientPolicy": "./src/clientPolicy.ts",
+    "./webSearch": "./src/webSearch.ts",
     "./apiInventory": "./src/apiInventory.ts",
     "./agent/types": "./src/agent/types.ts",
     "./agent/mentionSources": "./src/agent/mentionSources.ts",

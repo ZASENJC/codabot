@@ -156,6 +156,7 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
             guard value != signedIn else { return }
             signedIn = value
             botPage.updateLocation()
+            botPage.checkSearchOffer()
             computerBot?.updateLocation()
         }
     }
