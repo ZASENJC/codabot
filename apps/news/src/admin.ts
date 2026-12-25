@@ -1,6 +1,6 @@
 import type { D1PreparedStatement, Env, NewsEditionSlot } from "./bindings";
 import { clusterAndScoreItems } from "./cluster";
-import { composeAndSaveEdition } from "./edition";
+import { composeAndSaveEdition, isEditionDue } from "./edition";
 import { runCrawlCycle } from "./fetcher";
 import { preprocessPendingItems } from "./preprocess";
 import { ensureSeeded } from "./seed";
@@ -261,7 +261,9 @@ async function handleEditionTrigger(request: Request, env: Env): Promise<Respons
     degraded = degraded || prep.degraded;
   }
 
-  const edition = await composeAndSaveEdition(env.DB, slot, now, force, degraded);
+  // 未到定稿时间的预热只生成、不定稿，到点后由定时任务重新编排并冻结。
+  const frozen = isEditionDue(slot, now);
+  const edition = await composeAndSaveEdition(env.DB, slot, now, force, degraded, frozen);
   if (!edition) {
     return adminError(503, "NO_ITEMS", "No items available to compose edition");
   }
@@ -271,6 +273,7 @@ async function handleEditionTrigger(request: Request, env: Env): Promise<Respons
     editionId: edition.id,
     slot: edition.slot,
     itemCount: edition.itemCount,
+    frozen,
     degraded: Boolean(edition.degraded),
   });
 }

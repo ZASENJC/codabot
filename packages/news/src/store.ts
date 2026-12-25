@@ -84,6 +84,8 @@ const state = reactive({
   activeView: "edition" as NewsMainView,
   savedFilter: "bookmarked" as NewsSavedFilter,
   drawerView: "list" as NewsDrawerView,
+  // 抽屉详情点「展开全页」时置真，/news 打开时取走一次；普通导航进入仍显示列表。
+  fullPageReaderRequested: false,
   selectedChannel: undefined as string | undefined,
   selectedSourceId: undefined as string | undefined,
   feedSort: "hot" as "hot" | "latest",
@@ -120,6 +122,8 @@ const state = reactive({
 
 let bootstrapPromise: Promise<void> | undefined;
 let bootstrapSeq = 0;
+// 上次套用的默认口吻：只有默认值本身变了才覆盖用户在锐评卡选的口吻。
+let appliedDefaultTone: NewsTone | undefined;
 let autoSyncTimer: ReturnType<typeof setInterval> | undefined;
 let feedSeq = 0;
 let feedAbort: AbortController | undefined;
@@ -260,7 +264,8 @@ async function bootstrap(force = false): Promise<void> {
 
   const seq = ++bootstrapSeq;
   const task = (async () => {
-    state.loadingBootstrap = true;
+    // 已有内容时在后台更新，不用加载态替换列表。
+    state.loadingBootstrap = !state.bootstrapped;
     state.bootstrapError = "";
     try {
       const host = tryUseNewsHost();
@@ -268,8 +273,10 @@ async function bootstrap(force = false): Promise<void> {
       if (seq !== bootstrapSeq) return;
       state.channels = data.channels;
       state.sources = data.sources;
+      // 正在看最新一期时，新一期到了就跟过去；选了历史期次则不动。
+      const followLatest = state.selectedEditionId === state.latestEdition?.id;
       state.latestEdition = data.latestEdition;
-      if (!state.selectedEditionId || state.selectedEditionId === "offline-seed" || state.selectedEditionId === data.latestEdition?.id) {
+      if (!state.selectedEditionId || followLatest || state.selectedEditionId === "offline-seed" || state.selectedEditionId === data.latestEdition?.id) {
         state.activeEdition = data.latestEdition;
         state.selectedEditionId = data.latestEdition?.id ?? "";
       }
@@ -277,7 +284,11 @@ async function bootstrap(force = false): Promise<void> {
       state.unread = data.unread;
       state.lastSyncedAt = data.lastSyncedAt;
       state.offlineFallback = data.offlineFallback;
-      state.selectedTone = data.settings.defaultTone ?? resolveNewsSettings(host?.settings.value).defaultTone;
+      const defaultTone = data.settings.defaultTone ?? resolveNewsSettings(host?.settings.value).defaultTone;
+      if (defaultTone !== appliedDefaultTone) {
+        appliedDefaultTone = defaultTone;
+        state.selectedTone = defaultTone;
+      }
       if (!state.selectedModelId && host?.defaultModelId.value) {
         state.selectedModelId = host.defaultModelId.value;
       }

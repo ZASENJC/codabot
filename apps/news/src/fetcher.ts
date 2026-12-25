@@ -566,7 +566,12 @@ export async function runCrawlCycle(
   maxSources = 24,
   prioritySourceIds?: readonly string[],
 ): Promise<CrawlReport> {
-  await syncSourceCatalog(db, now);
+  try {
+    await syncSourceCatalog(db, now);
+  } catch (error) {
+    // 目录同步失败时沿用 D1 里现有的信源继续抓取，下一轮再试。
+    console.error(JSON.stringify({ message: "news source catalog sync failed", error: error instanceof Error ? error.message : String(error) }));
+  }
   const userAgent = env.NEWS_USER_AGENT?.trim() || "CodaNews/0.1 (+https://codabot.app)";
   const due = prioritySourceIds && prioritySourceIds.length > 0
     ? await db
