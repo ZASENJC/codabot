@@ -1195,14 +1195,28 @@ fn renameExclusive(
     toDir: &Dir,
     toName: &str,
 ) -> io::Result<()> {
-    use rustix::fs::{RenameFlags, renameat_with};
-    Ok(renameat_with(
-        fromDir,
-        fromName,
-        toDir,
-        toName,
-        RenameFlags::NOREPLACE,
-    )?)
+    use rustix::{
+        fs::{RenameFlags, renameat_with},
+        io::Errno,
+    };
+    match renameat_with(fromDir, fromName, toDir, toName, RenameFlags::NOREPLACE) {
+        Ok(()) => Ok(()),
+        // exFAT、SMB、部分 FUSE 不支持该标志：先独占建同名空条目占位，再替换自己的占位，仍不覆盖已有内容。
+        Err(err) if [Errno::INVAL, Errno::NOTSUP, Errno::OPNOTSUPP, Errno::NOSYS].contains(&err) => {
+            let isDir = fromDir.symlink_metadata(fromName)?.is_dir();
+            if isDir {
+                toDir.create_dir(toName)?;
+            } else {
+                drop(toDir.open_with(toName, options().write(true).create_new(true))?);
+            }
+            let result = dirRename(fromDir, fromName, toDir, toName);
+            if result.is_err() {
+                let _ = if isDir { toDir.remove_dir(toName) } else { dirRemoveFile(toDir, toName) };
+            }
+            result
+        }
+        Err(err) => Err(err.into()),
+    }
 }
 
 #[cfg(windows)]
