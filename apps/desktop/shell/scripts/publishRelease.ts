@@ -15,7 +15,7 @@ import { parseArgs } from "node:util";
 import officialKeys from "../updateKeys.json";
 import { cliArchiveName, cliSignatureName, isCliTarget, readKernelInfo } from "./cliRelease";
 import { desktopProductProfiles, productEnv, resolveDesktopProduct } from "./desktopConfig";
-import { manualReinstallMarker, reportMissingNotes, writeNotes } from "./releaseNotes";
+import { manualReinstallMarker, pendingMarker, reportMissingNotes, writeNotes, type ReleaseNotes } from "./releaseNotes";
 import { verifySignedPayload } from "./updateSigning";
 import {
   assertRemoteNotNewer, buildEnvironment, gh, git, isStable, keepLatestOnNewest, nativeLayout, parseLayoutVersion, parseTargets, parseVersion, prebuiltCommitFile, productReleaseDir, projectDir, publishConfig, publishStagingDir, releaseArchive,
@@ -194,17 +194,30 @@ mkdirSync(staging, { recursive: true });
 const sumsPath = join(staging, "SHA256SUMS");
 const installers = platforms.flatMap(platform => platform.installers.map(installer => join(platform.dir, installer)));
 const releaseAssets = [...installers, ...cliArchives];
-const sums = new Map<string, string>();
-if (repo) try {
-  const previous = execFileSync("gh", ["release", "download", tag, "--pattern", "SHA256SUMS", "--output", "-", "--repo", repo], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-  for (const line of previous.split("\n")) {
-    const match = /^([0-9a-f]{64}) {2}(\S+)$/.exec(line);
-    if (match) sums.set(match[2]!, match[1]!);
+// 先查询是否已有同版本 Release，补发平台时保留已写入的校验和与桌面手动重装说明。
+const existing = (() => {
+  if (!repo) return undefined;
+  try {
+    return JSON.parse(gh(["release", "view", tag, "--json", "isDraft,body,assets"], { repo })) as { isDraft: boolean; body?: string; assets: { name: string }[] };
+  } catch (error) {
+    if (/release not found/i.test(String((error as { stderr?: unknown }).stderr ?? ""))) return undefined;
+    throw error;
   }
-} catch {
-  // 新发布或旧发布没有 SHA256SUMS。
+})();
+const publishedSums = new Map<string, string>();
+// 已有校验和却读不到时停止，不能用只含本次平台的文件盖掉其余平台的条目。
+if (repo && existing?.assets.some(asset => asset.name === "SHA256SUMS")) {
+  for (const line of gh(["release", "download", tag, "--pattern", "SHA256SUMS", "--output", "-"], { repo }).split("\n")) {
+    const match = /^([0-9a-f]{64}) {2}(\S+)$/.exec(line);
+    if (match) publishedSums.set(match[2]!, match[1]!);
+  }
 }
+const sums = new Map(publishedSums);
 for (const path of releaseAssets) sums.set(basename(path), await sha256File(path));
+// 同一批产物公开后又重跑（例如收尾步骤中断）可以继续；换过产物的全平台重发必须用新版本号。
+if (existing && !existing.isDraft && complete && releaseAssets.some(path => publishedSums.get(basename(path)) !== sums.get(basename(path)))) {
+  throw new Error(`${tag} 已公开发布；全平台重发请使用新版本号。`);
+}
 writeAtomicSync(sumsPath, [...sums].map(([name, hash]) => `${hash}  ${name}`).join("\n") + "\n");
 
 const all = platforms.flatMap(p => p.files.map(name => join(p.dir, name)));
@@ -229,18 +242,16 @@ if (preview) {
 }
 if (!config || !repo) throw new Error("缺少發布設定");
 const { accessKeyId, secretAccessKey, s3Endpoint, bucket, prefix, mirrorRepo } = config;
-// 先查询是否已有同版本 Release，补发平台时保留已写入的桌面手动重装说明。
-const existing = (() => {
-  try {
-    return JSON.parse(gh(["release", "view", tag, "--json", "isDraft,body"], { repo })) as { isDraft: boolean; body?: string };
-  } catch {
-    return undefined;
-  }
-})();
 const existingHasManualReinstall = existing?.body?.includes(manualReinstallMarker) ?? false;
 const manualReinstallNotice = existingHasManualReinstall
   || platforms.some(p => p.layoutVersion === nativeLayout && remoteLayouts.get(p.manifest ?? "") !== nativeLayout);
-const notes = await writeNotes({ repo, version, commit, selected, buildMarker: "<!-- build:selfBuild -->", manualReinstallNotice, product, tag });
+// 向已公开的版本追加平台时沿用现有说明：各平台分批发布不反复改写，人工更正过的内容也不被覆盖。
+const publishedBody = existing && !existing.isDraft && !manualReinstallNotice && !existing.body?.includes(pendingMarker) ? existing.body?.trim() : undefined;
+const notes: ReleaseNotes = publishedBody ? { body: `${publishedBody}\n`, bodyWithoutNotice: `${publishedBody}\n`, complete: true } : await writeNotes({
+  repo, version, commit,
+  // 其余桌面平台随后追加时沿用这份说明，起点要按全部桌面平台计算，漏过上一版的平台也不缺内容。
+  selected: isStandalone || !platforms.some(p => p.manifest) ? selected : [...new Set([...selected, ...fullReleaseTargets])],
+  buildMarker: "<!-- build:selfBuild -->", manualReinstallNotice, product, tag });
 const notesPath = join(staging, "releaseNotes.md");
 writeAtomicSync(notesPath, notes.body);
 // 安卓没有更新清单，应用内更新弹窗读取 APK 旁的同名说明；只进 R2，不进 Release 附件，且不带桌面手动重装提示。
@@ -254,7 +265,6 @@ if (desktopNotesPath) writeAtomicSync(desktopNotesPath, `${notes.bodyWithoutNoti
 
 // 先建草稿：R2 上传失败时不会出现缺文件的公开发布。
 if (existing) {
-  if (!existing.isDraft && complete) throw new Error(`${tag} 已公开发布；全平台重发请使用新版本号。`);
   gh(["release", "upload", tag, ...releaseAssets, sumsPath, "--clobber"], { repo });
   gh(["release", "edit", tag, "--notes-file", notesPath], { repo });
 } else {

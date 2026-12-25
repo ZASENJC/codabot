@@ -67,6 +67,7 @@
     "build:teams": "NODE_ENV=production bun run --filter './packages/teams/*' build",
     "package:desktop": "bun run --cwd apps/desktop/shell package",
     "install:linux": "bash apps/desktop/shell/scripts/installLinux.sh",
+    "release:ship": "bun run apps/desktop/shell/scripts/shipRelease.ts",
     "release:desktop": "bun run apps/desktop/shell/scripts/release.ts",
     "sign:update": "bun run apps/desktop/shell/scripts/signUpdate.ts",
     "version": "bun run apps/desktop/shell/scripts/version.ts",

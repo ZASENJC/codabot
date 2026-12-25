@@ -272,7 +272,7 @@ Tauri 沿用已有信任公钥与平面目录，只读写 `stable-<平台>-<架�
 GitHub 仓库本身不保存任何发布与签名密钥，GitHub Actions 仅保留 [PR checks](../.github/workflows/pr.yml)（校验开向 `main` 的 PR 必须来自本仓库 `dev` 分支）。PR 自动审查与多平台构建发布均由维护者在自有受控环境完成（编排配置经环境变量注入，不入公开仓库）：
 
 1. **分支与审查**：日常开发推送到 `dev`，独立功能在立项分支 `plan/<主题>` 开发并分阶段以 merge commit 合入 `dev`（见 [`CONTRIBUTING.md`](../CONTRIBUTING.md#立项分支)）；PR 过来后由维护者自部署的只读审查服务拉取 diff 做自动代码审查并写回 PR 评论与状态（不执行 PR 中的任何代码）。
-2. **确认合入 `main` 后构建发布**：`dev` → `main` PR 经审查并由代码所有者手动合入 `main`（仅限 merge commit）后，若 `package.json` 版本号尚无对应 `v*` 标签，自有编排服务自动检出干净的 `main` 提交，通过 [`selfBuild.ts`](../apps/desktop/shell/scripts/selfBuild.ts) 在各目标平台指定机器并行构建、签名并运行启动检查，默认跳过失败平台并自动将已通过启动检查的平台经 [`publishRelease.ts`](../apps/desktop/shell/scripts/publishRelease.ts) 发布（全部失败才中止，需强全量门禁时可传 `--strictAll`）。Android 与 macOS 在维护者本机同时构建（Android 用独立的 Cargo 目标目录 `build/mobile/cargoTarget` 与前端输出 `build/mobile/web`，编译并发取本机一半的核）。Android 目标能编译并打出 debug APK，但发布构建尚未在发布机上跑通，因此 `selfBuild.ts` 默认跳过 `androidArm64`（平台列表里写了也跳过），跑通后在发布环境设置 `CODA_SELF_BUILD_ANDROID=1` 再纳入。
+2. **确认合入 `main` 后构建发布**：`dev` → `main` PR 经审查并由代码所有者手动合入 `main`（仅限 merge commit）后，若 `package.json` 版本号尚无对应 `v*` 标签，自有编排服务优先使用已提前构建好的同内容产物（见下文「正式发布流程」），没有时自动检出干净的 `main` 提交，通过 [`selfBuild.ts`](../apps/desktop/shell/scripts/selfBuild.ts) 在各目标平台指定机器并行构建、签名并运行启动检查，默认跳过失败平台并自动将已通过启动检查的平台经 [`publishRelease.ts`](../apps/desktop/shell/scripts/publishRelease.ts) 发布（全部失败才中止，需强全量门禁时可传 `--strictAll`）。Android 与 macOS 在维护者本机同时构建（Android 用独立的 Cargo 目标目录 `build/mobile/cargoTarget` 与前端输出 `build/mobile/web`，编译并发取本机一半的核）。Android 目标能编译并打出 debug APK，但发布构建尚未在发布机上跑通，因此 `selfBuild.ts` 默认跳过 `androidArm64`（平台列表里写了也跳过），跑通后在发布环境设置 `CODA_SELF_BUILD_ANDROID=1` 再纳入。
 
 所有正式发布均经 [`publishRelease.ts`](../apps/desktop/shell/scripts/publishRelease.ts)，规则如下：
 
@@ -303,10 +303,13 @@ CODA_UPDATE_SIGNING_KEY="$(cat ~/codaUpdateSigning.pem)" \
 
 **正式发布流程（`dev` → `main` → 自部署构建检查与发布）**
 
-1. 日常开发默认在 `dev` 分支提交与推送（`dev` 禁止强推与删除，不卡 PR）。准备发版时在 `dev` 推进版本号（`bun run version <阶段>`）并推送到 `dev`。
-2. 仅在维护者明确要求时开启 `dev` → `main` 的 PR；GitHub Actions 自动校验 `PR 来自 dev`，维护者自部署的只读审查服务自动拉取 diff 完成审查并写回 PR 评论与状态。
-3. 审查通过后，维护者在 PR 上手动确认并合并（仅限 merge commit）进 `main`。
-4. 合入 `main` 后，维护者自部署的发布编排服务检测到 `main` 上的新版本（`package.json` 版本号尚无对应 `v*` 标签），在独立干净工作区自动通过 `selfBuild.ts` 调度各平台指定机器并行构建、签名并运行启动检查（`smokeLaunch.ts` / `linuxSmoke.sh`）；默认自动执行 `publishRelease.ts` 将已通过平台上传 R2 更新源并公开 GitHub Release（仅跳过失败平台，失败平台可按同提交补发；全部平台失败或显式指定 `--strictAll` 时中止不发布）。若合入 `main` 的改动未递增版本号，则自动跳过发布。
+由 [`shipRelease.ts`](../apps/desktop/shell/scripts/shipRelease.ts)（`bun run release:ship`）串起来，中断后重跑同一命令会接着走：
+
+1. **准备**：在干净的 `dev` 上运行 `bun run release:ship <版本号>`。它推进版本并推送 `dev`，开启 `dev` → `main` 的 PR，再在 PR 评论 `/release-build <完整提交>` 请求提前构建。上次合入 `main` 以来有他人的提交或推送时先列出并停下，看过后加 `--othersReviewed` 才继续：构建会在带签名证书与发布密钥的机器上运行这些代码，放行等于信任它。
+2. **提前构建**：维护者自部署的编排服务只认仓库管理员发出且未被编辑的指令，推送到 `dev` 不会触发。三端并行构建并跑启动检查（`smokeLaunch.ts` / `linuxSmoke.sh`），与审查同时进行，进度写在该提交的 `coda-ci/candidate` 状态；此时不公开任何内容，更新签名私钥与上传凭据也不传给构建进程（只防误用，不是隔离）。审查后有新提交时重跑第 1 步，按新提交重新构建。
+3. **合并**：审查通过并经维护者确认后，运行 `bun run release:ship <版本号> --merge`，以 merge commit 合入 `main`；提前构建未全部通过时拒绝合并，`--allowPartial` 可放行。也可以在 PR 上手动合并。
+4. **发布**：编排服务发现 `main` 上的新版本（尚无对应 `v*` 标签）后，若提前构建的提交与 `main` 文件树完全一致且已并入，就直接用现成产物运行 `publishRelease.ts`，`v*` 标签指向这个提交；否则现场构建 `main`。已就绪的平台先发布，其余完成后自动追加到同一个 Release，说明沿用首次发布的内容。进度写在合并提交的 `coda-ci/release` 状态，命令最后核对附件与更新清单。未递增版本号的合并不发布。
+5. **重试**：非编译错误会自动重试一次；仍失败时运行 `bun run release:ship <版本号> --retry <平台|publish>`。
 
 `v*` 标签受规则集保护，禁止删除和改指向，仅允许仓库管理员创建。
 
