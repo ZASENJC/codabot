@@ -35,7 +35,7 @@
       <botProgress v-if="scope.kind === 'bot'" :messages="messages" :retryAttempt="retryAttempt" :running="busy || remoteRunning" :compacting="compacting" />
       <div v-else-if="scope.surface !== 'harness' && compacting" class="compactionStatus" role="status">
         <spinnerIcon class="spinIcon" :size="14" />
-        <span>正在压缩上下文…</span>
+        <span>正在整理较早的对话…</span>
       </div>
       <goalStatusBar
         v-if="visibleSessionGoal"

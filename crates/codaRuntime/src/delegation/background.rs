@@ -35,6 +35,9 @@ pub struct BackgroundTurn {
     /// 例行任务运行时的任务 ID，权限连接器按它匹配任务卡授权。
     #[serde(default)]
     pub routineId: Option<String>,
+    /// 批准后的补跑，要接着上一次没做完的步骤。
+    #[serde(default)]
+    pub resumed: bool,
 }
 pub use crate::request::ConnectorTurn;
 

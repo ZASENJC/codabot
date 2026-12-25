@@ -50,10 +50,28 @@ impl HistorySlot<'_> {
         // 普通回合独占历史。续跑在两次加锁之间允许写入，必须用锁内的新视图。
         let owned = matches!(self, Self::Owned(_)).then_some(initial);
         self.withMut(|history| {
-            let previous = match owned {
+            let mut previous = match owned {
                 Some(view) => view,
                 None => history.work()?,
             };
+            // 过往的例行任务只把最近的汇报留给模型。会话已近大小上限时跳过，不因此挡住这一轮。
+            let nextRoutine = opts
+                .request
+                .and_then(|r| r.background.as_ref())
+                .is_some_and(|bg| {
+                    bg.relay.kind == crate::delegation::background::RelayKind::Timer && !bg.resumed
+                });
+            let edits =
+                crate::context::routineEdits(&previous.branch(history.leaf())?, !nextRoutine);
+            if !edits.is_empty() {
+                match history.appendHostBatch(edits) {
+                    Ok(()) => previous = history.work()?,
+                    Err(KernelError("EFBIG")) => {
+                        tracing::warn!("会话接近大小上限，未收起过往例行任务")
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            }
             let branch = previous.branch(history.leaf())?;
             let stats = branchStats(&branch);
             let (_, model) = modelSelection(&branch);

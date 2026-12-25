@@ -1,6 +1,6 @@
 use super::{
     HistoryView, LiveSystem, RequestBoundary, RequestHost,
-    estimate::{RequestLimits, assistantUsage, historyTokens, timestamp},
+    estimate::{RequestLimits, assistantUsage, historyTokens, messageTokens, timestamp},
 };
 use anyhow::{Result, ensure};
 use coda_kernel::{
@@ -9,7 +9,7 @@ use coda_kernel::{
     transport::{minimumModelOutput, toolOutputReserve},
 };
 use serde_json::Value;
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 // 与宿主 codaExtension 的 compactionSystemPrompt 和 checkpointFormat 相同。
 const summaryInstructions: &str = "You are the context compaction engine of Coda. Read the conversation between the user and Coda and output only the structured checkpoint the instructions describe. Do not continue the conversation and do not answer questions in it.\n\nOutput EXACTLY the Markdown structure below, keeping every section in order. Use terse bullets, not prose paragraphs. Write \"(none)\" for an empty section; never drop a section. Keep names, quotes and creative content in the language the user used.\n\n## Primary Request and Intent\n## Constraints and Preferences\n## Progress\n### Done\n### In Progress\n### Blocked\n## Key Decisions\n## Files and Artifacts\n## Next Steps\n## Critical Context\n\nPreserve exact file paths, node and canvas names, model IDs, function names and error messages.";
@@ -42,16 +42,46 @@ pub fn shouldCompactEarly(branch: &[Value], threshold: u64) -> bool {
         return false;
     }
     let mut recent = [None, None];
-    let mut tokens = 0;
+    let mut tokens = 0u64;
+    // 实测用量之后又收起或替换的行，按当时占用扣回，不再为已移出上下文的内容压缩。
+    let hasEdits = branch.iter().any(|r| r["type"] == "context_edit");
+    let mut sizes = HashMap::new();
+    let mut unmeasured = Vec::new();
     for row in branch {
+        if hasEdits
+            && row["type"] == "message"
+            && let Some(id) = row["id"].as_str()
+        {
+            sizes.insert(id, (messageTokens(&row["message"]), false));
+            unmeasured.push(id);
+        }
+        if row["type"] == "context_edit"
+            && let Some((size, measured)) =
+                row["targetId"].as_str().and_then(|id| sizes.get_mut(id))
+        {
+            let next = messageTokens(&row["replacement"]);
+            if *measured {
+                tokens = tokens.saturating_sub(size.saturating_sub(next));
+            }
+            *size = next;
+            continue;
+        }
         if row["type"] == "compaction" {
             recent = [
                 recent[1],
                 Some((row["tokensBefore"].as_u64().unwrap_or(0), None)),
             ];
             tokens = 0;
+            // 摘要已取代此前的行，之后再编辑它们不影响用量。
+            sizes.clear();
+            unmeasured.clear();
         } else if let Some(used) = assistantUsage(row) {
             tokens = used;
+            for id in unmeasured.drain(..) {
+                if let Some((_, measured)) = sizes.get_mut(id) {
+                    *measured = true;
+                }
+            }
             if let Some((_, after)) = &mut recent[1] {
                 after.get_or_insert(used);
             }
@@ -276,14 +306,31 @@ impl<H: PromptHost + 'static> PromptContext<H> {
         if self.enabled {
             let state = self.host.refresh(&self.cancel).await?;
             let window = self.limits.window as u64;
-            let state =
-                if shouldCompactEarly(&state.history.branch, compactionPolicy(window).threshold) {
-                    self.manualCompact().await?;
-                    self.host.refresh(&self.cancel).await?
-                } else {
-                    state
-                };
-            if needsCompaction(state.history.view(), state.live(), self.limits) {
+            let session = state
+                .history
+                .branch
+                .first()
+                .and_then(|r| r["id"].as_str())
+                .unwrap_or_default()
+                .to_owned();
+            let resting = summaryResting(&session);
+            let early = !resting
+                && shouldCompactEarly(&state.history.branch, compactionPolicy(window).threshold);
+            let state = if early {
+                match self.manualCompact().await {
+                    Ok(()) => {}
+                    // 提前压缩只是预防。摘要没做成时照常发送，真正超限再由溢出重试处理。
+                    Err(error) if summaryModelFailure(&error) => {
+                        running(&self.cancel)?;
+                        restSummary(session);
+                    }
+                    Err(error) => return Err(error),
+                }
+                self.host.refresh(&self.cancel).await?
+            } else {
+                state
+            };
+            if !early && !resting && needsCompaction(state.history.view(), state.live(), self.limits) {
                 self.compactPhase(CompactReason::Threshold).await?;
             }
         }
@@ -320,6 +367,22 @@ impl<H: PromptHost + 'static> PromptContext<H> {
         }
         result
     }
+}
+
+/// 摘要失败后的一段时间内不再提前压缩，避免每条消息都从头付费重试。真正超限时仍会压缩。
+const summaryRest: std::time::Duration = std::time::Duration::from_secs(600);
+static failedSummaries: std::sync::Mutex<Vec<(String, std::time::Instant)>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn summaryResting(session: &str) -> bool {
+    let mut failed = failedSummaries.lock().unwrap_or_else(|e| e.into_inner());
+    failed.retain(|(_, at)| at.elapsed() < summaryRest);
+    failed.iter().any(|(id, _)| id == session)
+}
+
+fn restSummary(session: String) {
+    let mut failed = failedSummaries.lock().unwrap_or_else(|e| e.into_inner());
+    failed.push((session, std::time::Instant::now()));
 }
 
 fn summaryModelFailure(error: &anyhow::Error) -> bool {

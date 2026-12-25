@@ -276,7 +276,7 @@ function toolStatus(tool: AgentToolCall): ProgressStatus {
 
 const status = computed<ProgressStatus | null>(() => {
   if (running && retryAttempt) return { kind: "thinking", text: `正在重连，第 ${retryAttempt}/3 次…` };
-  if (compacting) return { kind: "thinking", text: "正在压缩上下文…" };
+  if (compacting) return { kind: "thinking", text: "正在整理较早的对话…" };
   if (!running) return null;
   const current = reply.value;
   if (!current?.parts?.length) return { kind: "thinking", text: "正在思考…" };
