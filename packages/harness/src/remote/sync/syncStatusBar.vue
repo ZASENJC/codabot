@@ -14,30 +14,19 @@
         <span v-if="changesText" class="barMeta" title="未提交的改动不会同步，提交后才会">{{ changesText }}</span>
         <button v-if="status.counts.conflicts" type="button" class="count attention" title="两端都改过、需要你选择保留哪一版" @click="store.openDetail(id, 'conflict')">冲突 {{ status.counts.conflicts }}</button>
         <button v-if="status.counts.pendingReview" type="button" class="count attention" :title="reviewTitle" @click="store.openDetail(id, 'review')">待审 {{ status.counts.pendingReview }}</button>
-        <button v-if="link?.active" type="button" class="count linkChip" :class="{ attention: linkAttention }" :title="linkTitle" @click="linkStore.panelId.value = id">
-          <icon-plug-connected :size="12" aria-hidden="true" />{{ linkText }}
-        </button>
         <span v-if="transfer" class="barMeta" :title="transfer">{{ transferShort }}</span>
 
         <div class="barActions">
-          <div ref="menuRef" class="buildWrap">
-            <button
-              type="button"
-              class="barIcon"
-              :class="{ active: presetMenu }"
-              :disabled="Boolean(busy) || isBuilding"
-              :aria-label="buildTitle"
-              :title="buildTitle"
-              @click="onBuildClick">
-              <icon-hammer :size="15" aria-hidden="true" />
-            </button>
-            <div v-if="presetMenu" class="presetMenu" role="menu">
-              <button v-for="item in status.binding.buildPresets" :key="item.presetId" type="button" role="menuitem" class="presetItem" :title="item.command" @click="startBuild(item)">
-                <span class="presetName">{{ item.name }}</span>
-                <span class="presetCommand">{{ item.command }}</span>
-              </button>
-            </div>
-          </div>
+          <button
+            type="button"
+            class="linkButton"
+            :class="{ on: link?.active, attention: linkAttention }"
+            :disabled="!link?.active && status.state === 'offline'"
+            :aria-label="link?.active ? `远程${linkText}` : '开启远程联调'"
+            :title="linkTitle"
+            @click="openLink">
+            <icon-plug-connected :size="14" aria-hidden="true" /><span class="linkLabel">{{ linkText }}</span>
+          </button>
           <button v-if="paused" type="button" class="barIcon" aria-label="恢复同步" title="恢复同步：重新检测两端提交（同步仍要你手动点）" :disabled="Boolean(busy)" @click="resume">
             <icon-player-play :size="15" aria-hidden="true" />
           </button>
@@ -49,13 +38,13 @@
               <icon-dots :size="15" aria-hidden="true" />
             </button>
             <template #dropdown>
+              <dropdownItem v-for="item in buildItems" :key="item.command" :command="item.command" :icon="IconHammer" :disabled="Boolean(busy) || isBuilding" :title="item.title">{{ item.label }}</dropdownItem>
               <dropdownItem v-if="!workspaceOpen" command="openLeft" :icon="IconLayoutSidebarLeftExpand">在左侧 Harness 打开</dropdownItem>
               <dropdownItem v-if="pinnedAway" command="unpin" :icon="IconArrowBackUp">回到工程 {{ baseName(store.workspaceDirectory.value) }}</dropdownItem>
               <dropdownItem command="gitReview" :icon="IconGitCompare">查看远端 Git 改动</dropdownItem>
               <dropdownItem command="reveal" :icon="IconFolderOpen">{{ revealLabel }}</dropdownItem>
               <dropdownItem command="trash" :icon="IconTrash">回收站</dropdownItem>
-              <dropdownItem command="link" :icon="IconPlugConnected" divided>{{ link?.active ? "远程联调…" : "开启远程联调…" }}</dropdownItem>
-              <dropdownItem command="settings" :icon="IconSettings">同步设置</dropdownItem>
+              <dropdownItem command="settings" :icon="IconSettings" divided>同步设置</dropdownItem>
             </template>
           </dropdownMenu>
         </div>
@@ -74,9 +63,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed } from "vue";
 import { IconArrowBackUp, IconDots, IconFolderOpen, IconGitCompare, IconHammer, IconLayoutSidebarLeftExpand, IconPlayerPause, IconPlayerPlay, IconPlugConnected, IconSettings, IconTrash } from "@tabler/icons-vue";
-import type { HarnessSyncBuildPreset } from "@coda/contracts/harnessRemote";
 import { useHost } from "../../host";
 import { useRemoteSession } from "../remoteSession";
 import { requestGitReview } from "../git/gitEntry";
@@ -96,7 +84,7 @@ const { remote, toast, components: { dropdownMenu, dropdownItem } } = useHost();
 const session = useRemoteSession();
 const store = useSyncStore();
 const { busy, run } = useSyncAction();
-// 远程联调入口：「⋯」里开启，联调中显示一枚状态签，点开联调面板
+// 远程联调按钮常驻右侧：未开启时点开开启弹窗，联调中在原位显示状态、点开联调面板
 const linkStore = useLinkStore();
 
 const host = computed(() => session.hosts.value.find(item => item.hostId === props.hostId));
@@ -110,10 +98,10 @@ const pinnedAway = computed(() => {
 const id = computed(() => status.value?.binding.bindingId ?? "");
 const link = computed(() => (id.value ? linkStore.links.value[id.value] : undefined));
 const linkStuck = computed(() => linkStore.stuckBindings.value.has(id.value));
-const linkAttention = computed(() => Boolean(link.value && (link.value.pendingCards || link.value.paused || linkStuck.value)));
+const linkAttention = computed(() => Boolean(link.value?.active && (link.value.pendingCards || link.value.paused || linkStuck.value)));
 const linkText = computed(() => {
   const current = link.value;
-  if (!current) return "";
+  if (!current?.active) return "联调";
   const parts = ["联调中"];
   if (current.settings.commandMode && current.settings.commandMode !== "ask") parts.push(commandModeText(current));
   if (current.runs.length) parts.push(`命令 ${current.runs.length}`);
@@ -123,7 +111,9 @@ const linkText = computed(() => {
   else if (current.queuedMessages) parts.push(`来信 ${current.queuedMessages}`);
   return parts.join(" · ");
 });
-const linkTitle = computed(() => (link.value?.paused
+const linkTitle = computed(() => (!link.value?.active
+  ? "开启远程联调：让选中的终端读本机工作区、在本机跑命令"
+  : link.value.paused
   ? "连续 10 轮远端来信之间没有你的消息，已暂停自动来回：点开后选择「继续联调」"
   : linkStuck.value
     ? "有远端来信等着投到联调会话，但它不在当前工程或尚未打开：点开处理"
@@ -140,8 +130,6 @@ const isBuilding = computed(() => ["syncing", "sending"].includes(store.buildPro
 // 镜像目录是当前工程本身或其中的子目录时视为已在左侧打开
 const workspaceOpen = computed(() => Boolean(status.value && pathWithin(status.value.binding.localDirectory, store.workspaceDirectory.value)));
 const reviewTitle = computed(() => `${status.value?.counts.pendingReview ?? 0} 个远端改动命中可执行配置或 Agent 指令文件，确认前本机运行命令会先弹卡；点击审阅`);
-const menuRef = ref<HTMLElement>();
-const presetMenu = ref(false);
 
 const revealLabel = /Mac/i.test(navigator.platform) ? "在访达中打开" : /Win/i.test(navigator.platform) ? "在资源管理器中打开" : "打开文件夹";
 
@@ -177,7 +165,17 @@ const changesText = computed(() => {
   return [git.localChanges ? `本机未提交 ${git.localChanges}` : "", git.remoteChanges ? `远端未提交 ${git.remoteChanges}` : ""].filter(Boolean).join(" · ");
 });
 const transferShort = computed(() => transfer.value.split(" · ").slice(0, 2).join(" · "));
-const buildTitle = computed(() => (status.value?.binding.buildPresets.length ? "同步并在本地构建：先把远端提交同步到本机，再让左侧 Harness 在本机构建" : "同步并在本地构建：尚未配置构建预设，点击前往设置"));
+// 「同步并在本地构建」收在「⋯」里：每个预设一项，没有预设时带去设置
+const buildPrefix = "build:";
+const buildItems = computed(() => {
+  const presets = status.value?.binding.buildPresets ?? [];
+  if (!presets.length) return [{ command: "settings", label: "设置本地构建…", title: "还没有构建预设：填好命令后可以同步并在本机构建" }];
+  return presets.map(item => ({
+    command: `${buildPrefix}${item.presetId}`,
+    label: presets.length === 1 ? "同步并在本地构建" : `同步并构建「${item.name}」`,
+    title: `先把远端提交同步到本机，再让左侧 Harness 在本机执行：${item.command}`,
+  }));
+});
 
 function openDialog() {
   const remotePath = host.value?.defaultRemoteDir ?? "";
@@ -191,10 +189,12 @@ function onMore(command: unknown) {
   else if (command === "reveal") reveal();
   else if (command === "trash") store.openDetail(id.value, "trash");
   else if (command === "settings") store.openSettings(id.value);
-  else if (command === "link") {
-    if (link.value?.active) linkStore.panelId.value = id.value;
-    else linkStore.dialogId.value = id.value;
-  }
+  else if (typeof command === "string" && command.startsWith(buildPrefix)) startBuild(command.slice(buildPrefix.length));
+}
+
+function openLink() {
+  if (link.value?.active) linkStore.panelId.value = id.value;
+  else linkStore.dialogId.value = id.value;
 }
 
 function reviewRemote() {
@@ -202,16 +202,9 @@ function reviewRemote() {
   if (current && !requestGitReview({ hostId: current.binding.hostId, path: current.binding.remotePath })) toast.warning("审阅界面尚未就绪");
 }
 
-function onBuildClick() {
-  const presets = status.value?.binding.buildPresets ?? [];
-  if (!presets.length) { store.openSettings(id.value); return; }
-  if (presets.length === 1) { void startBuild(presets[0]!); return; }
-  presetMenu.value = !presetMenu.value;
-}
-
-function startBuild(preset: HarnessSyncBuildPreset) {
-  presetMenu.value = false;
-  if (status.value) void syncAndBuild(status.value, preset);
+function startBuild(presetId: string) {
+  const preset = status.value?.binding.buildPresets.find(item => item.presetId === presetId);
+  if (status.value && preset) void syncAndBuild(status.value, preset);
 }
 
 async function openLeft() {
@@ -234,12 +227,6 @@ async function resume() {
   const result = await run("resume", () => resumeBinding(id.value), "恢复同步失败");
   if (result) store.apply(result);
 }
-
-function closeMenuOutside(event: PointerEvent) {
-  if (presetMenu.value && !menuRef.value?.contains(event.target as Node)) presetMenu.value = false;
-}
-onMounted(() => document.addEventListener("pointerdown", closeMenuOutside));
-onBeforeUnmount(() => document.removeEventListener("pointerdown", closeMenuOutside));
 </script>
 
 <style lang="scss" scoped>
@@ -247,6 +234,7 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", closeMenuOutsi
 
 // 终端下方的状态栏（参照 IDE 底部状态栏）：不加底板，单行 28 高，左缘与终端文字对齐。
 .syncBar {
+  container-type: inline-size;
   display: flex;
   flex-shrink: 0;
   flex-direction: column;
@@ -295,11 +283,39 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", closeMenuOutsi
   &.attention { color: var(--uiWarningText); background: var(--uiWarningTint); }
 }
 
-.linkChip { color: var(--uiInfoText, var(--uiTextPrimary)); }
+// 联调按钮：未开启时与旁边的图标按钮同样安静，联调中才有底色
+.linkButton {
+  @include chipButton;
+  flex-shrink: 1;
+  min-width: 0;
+  height: 26px;
+  background: transparent;
+
+  &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
+  &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
+  &:disabled { color: var(--uiTextDisabled); cursor: default; }
+  &.on { background: var(--uiFillSubtle); color: var(--uiInfoText, var(--uiTextPrimary)); }
+  &.on:hover { background: var(--uiFillDefault); }
+  &.on.attention { background: var(--uiWarningTint); color: var(--uiWarningText); }
+  > svg { flex-shrink: 0; }
+}
+
+.linkLabel { overflow: hidden; text-overflow: ellipsis; }
+
+// 窄侧栏里未开启时只留图标，尽量不换行
+@container (max-width: 440px) {
+  .linkButton:not(.on) {
+    justify-content: center;
+    width: 26px;
+    padding: 0;
+    .linkLabel { display: none; }
+  }
+}
 
 .barActions {
   display: flex;
-  flex-shrink: 0;
+  max-width: 100%;
+  min-width: 0;
   align-items: center;
   gap: var(--uiSpace2);
   margin-left: auto;
@@ -319,8 +335,7 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", closeMenuOutsi
   color: var(--uiTextSecondary);
   cursor: pointer;
 
-  &:hover:not(:disabled),
-  &.active {
+  &:hover:not(:disabled) {
     background: var(--uiFillDefault);
     color: var(--uiTextPrimary);
   }
@@ -338,41 +353,4 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", closeMenuOutsi
 }
 
 .chip { @include chipButton; background: var(--uiFillDefault); &.primary { background: var(--uiInkFill); } }
-
-.buildWrap { position: relative; }
-
-// 状态栏在面板底部，构建预设往上展开。
-.presetMenu {
-  position: absolute;
-  bottom: calc(100% + var(--uiSpace4));
-  right: 0;
-  z-index: 20;
-  display: flex;
-  flex-direction: column;
-  gap: var(--uiSpace2);
-  min-width: 220px;
-  max-width: 320px;
-  padding: var(--uiSpace4);
-  border-radius: var(--uiRadiusMd);
-  background: var(--uiBgElevated);
-  box-shadow: none;
-}
-
-.presetItem {
-  display: flex;
-  flex-direction: column;
-  gap: var(--uiSpace2);
-  padding: var(--uiSpace6) var(--uiSpace8);
-  border: 0;
-  border-radius: var(--uiRadiusSm);
-  background: transparent;
-  color: var(--uiTextPrimary);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-
-  &:hover, &:focus-visible { outline: none; background: var(--uiFillDefault); }
-  .presetName { font-size: var(--uiFontBodySm); font-weight: 600; }
-  .presetCommand { overflow: hidden; color: var(--uiTextTertiary); font-family: var(--uiFontMono); text-overflow: ellipsis; white-space: nowrap; }
-}
 </style>
