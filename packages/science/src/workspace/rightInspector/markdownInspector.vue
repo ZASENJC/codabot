@@ -339,7 +339,7 @@ const hasProvenance = computed(() =>
 );
 
 watch(
-  () => [props.directory, props.item?.path] as const,
+  () => [props.directory, props.item?.path, Boolean(props.item?.workspaceFile)] as const,
   ([, path]) => {
     exportMenuOpen.value = false;
     controller?.abort();

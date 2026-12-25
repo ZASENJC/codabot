@@ -1067,7 +1067,8 @@ function onSelectPaper(slug: string, page?: number) {
 }
 
 async function onSelectMarkdown(item: ScienceMarkdownItem): Promise<boolean> {
-  if (selectedMarkdown.value && selectedMarkdown.value.path !== item.path) {
+  // 同一文件可从文稿组（可编辑）与「其他文件」（只读）两处打开，换入口也要先保存。
+  if (selectedMarkdown.value && (selectedMarkdown.value.path !== item.path || Boolean(selectedMarkdown.value.workspaceFile) !== Boolean(item.workspaceFile))) {
     const ok = await ensureMarkdownFlushed();
     if (!ok) return false;
   }
