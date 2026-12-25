@@ -43,6 +43,16 @@ fn authority(control: &Control) -> Result<&Arc<DesktopAccountAuthority>, Fail> {
     })
 }
 
+/// 手机查询天气：令牌在本机，密钥在账号服务。
+pub(super) async fn weather(control: &Control, input: &Map<String, Value>) -> Reply {
+    strictObject(input, &["latitude", "longitude", "place", "countRegion"])?;
+    let report = authority(control)?
+        .cloudWeather(&Value::Object(input.clone()))
+        .await
+        .map_err(fail)?;
+    Ok((report, "成功"))
+}
+
 fn tenant(input: &Map<String, Value>) -> Result<Option<Tenant>, Fail> {
     strictObject(input, &["siteId"])?;
     match input.get("siteId") {

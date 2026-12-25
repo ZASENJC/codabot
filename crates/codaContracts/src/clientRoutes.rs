@@ -71,6 +71,7 @@ pub fn channel(method: &str, path: &str) -> Option<Channel> {
         ("POST", "/api/desktop/providers/remove") => Some(Channel::Local),
         ("POST", "/api/desktop/providers/save") => Some(Channel::Local),
         ("POST", "/api/desktop/providers/testModel") => Some(Channel::Local),
+        ("POST", "/api/desktop/weather") => Some(Channel::Local),
         ("GET", "/api/harness/relay/manage") => Some(Channel::Desktop),
         ("POST", "/api/harness/relay/manage") => Some(Channel::Desktop),
         ("POST", "/api/harness/relay/pair") => Some(Channel::Trusted),

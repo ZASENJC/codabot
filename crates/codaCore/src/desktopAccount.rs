@@ -3828,6 +3828,55 @@ impl DesktopAccountAuthority {
         })
     }
 
+    /// 经账号服务查询天气。请求体可能含用户位置，不写日志；令牌不出本模块。
+    pub async fn cloudWeather(
+        &self,
+        body: &serde_json::Value,
+    ) -> Result<serde_json::Value, DesktopAccountError> {
+        let down = || DesktopAccountError::unavailable("WEATHER_FAILED", serviceUnavailableMessage);
+        let (token, _snapshot, _user) = self
+            .internalAccessToken(DesktopAudience::CodaGateway, None)
+            .await?;
+        let url = Url::parse(&format!("{}/api/weather", self.ssoOrigin)).map_err(|_| down())?;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let dest = tokio::time::timeout_at(deadline, connectOrigin(&url))
+            .await
+            .map_err(|_| down())??;
+        let authHeader = Zeroizing::new(format!("Bearer {}", token.as_str()));
+        let resp = tokio::time::timeout_at(
+            deadline,
+            dest.client
+                .post(url)
+                .header(AUTHORIZATION, authHeader.as_str())
+                .header(ACCEPT, "application/json")
+                .header(CONTENT_TYPE, "application/json")
+                .body(body.to_string())
+                .send(),
+        )
+        .await
+        .map_err(|_| down())?
+        .map_err(|_| down())?;
+        let status = resp.status().as_u16();
+        let bytes = tokio::time::timeout_at(deadline, readResponseBytesLimited(resp, defaultBodyLimit))
+            .await
+            .map_err(|_| down())??;
+        match status {
+            200 => serde_json::from_slice(&bytes).map_err(|_| down()),
+            401 => {
+                let hash = sha256Hex(token.as_bytes());
+                let _ = self
+                    .invalidateAccessToken(DesktopAudience::CodaGateway, Some(&hash))
+                    .await;
+                Err(DesktopAccountError::unauthorized("登录已失效，请重新登录"))
+            }
+            400 => Err(DesktopAccountError::withStatus(400, "WEATHER_INVALID", "地点无效")),
+            // 旧版服务端没有这个接口，同样回 404，由调用方换来源。
+            404 => Err(DesktopAccountError::withStatus(404, "PLACE_NOT_FOUND", "没有找到这个地点")),
+            429 => Err(DesktopAccountError::tooManyRequests("查询过于频繁，请稍后再试")),
+            _ => Err(down()),
+        }
+    }
+
     /// 经账号工作台受信代发受限音乐云端 JSON 动作；令牌不出本模块，路径由动作枚举固定。
     pub async fn workbenchCloudJson(
         &self,

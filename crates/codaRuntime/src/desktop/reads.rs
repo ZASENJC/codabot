@@ -101,7 +101,8 @@ impl ReadRoute {
                     let binding = model::project(&files).map_err(|_| {
                         TurnError::new(StatusCode::CONFLICT, "项目清单无效，不能进行生产")
                     })?;
-                    Ok(json!({"directory":dir,"projectId":binding.projectId}))
+                    // 手机据此判断这台电脑能否在回合中向它查询位置等信息。
+                    Ok(json!({"directory":dir,"projectId":binding.projectId,"deviceTools":true}))
                 })
                 .await
                 .map_err(turnError)??

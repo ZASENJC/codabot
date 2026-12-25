@@ -538,7 +538,7 @@ impl TurnApproval {
         if state.closed || self.end.is_cancelled() || cancel.is_cancelled() {
             return Err(denied("本轮回复已结束，工具调用已取消"));
         }
-        if self.chatOnly
+        if self.chatOnly && !crate::tools::deviceTool(&call.name)
             || self.host.activeRevision(&self.target, &call.name) != Some(call.revision)
         {
             return Err(denied("工具未在本轮启用"));

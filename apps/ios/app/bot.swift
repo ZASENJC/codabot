@@ -86,6 +86,10 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
         }
     }
     private var latestSequence = 0
+    /// 执行端能在回合中向手机查询位置、附近地点和天气。旧版电脑会拒绝带有此声明的消息，
+    /// 按设备记住上次读到的结果，从会话栏直达后立即发送也能用。
+    private var phoneKey: String { selectionKey + ".deviceTools" }
+    private var asksPhone: Bool { api.device == nil || UserDefaults.standard.bool(forKey: phoneKey) }
     private var roomMembers: [Record] = []
     private var posting = false
     private var removing = false
@@ -630,6 +634,7 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
         restoring?.cancel()
         restoring = performTask(feedbackOnError: !fromSync) { [self] in
             let state = try await api.json(.botState)
+            UserDefaults.standard.set(state.flag("deviceTools"), forKey: phoneKey)
             let list = try await api.json(.botList).rows("bots")
             if fromSync && (generation != context || removing || busy || posting || importing || attachmentPicker != nil || presentedViewController != nil || field.isFirstResponder || dictation != nil) {
                 syncPending = true
@@ -1418,6 +1423,8 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
         let file = currentFile, token = generation, message = field.text.trimmed
         let localFiles = files, group = room, model = modelId, effort = localEffort
         let requestId = UUID().uuidString.lowercased()
+        // 关闭「使用位置」后仍要声明：历史里有过调用时撤掉工具，模型会把调用写成正文。由手机拒绝读取。
+        let phoneQueries = asksPhone
         let origin = api
         let dir = directory
         TouchFeedback.play(.press)
@@ -1489,6 +1496,7 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
                     if !model.isEmpty && (origin.device == nil || !model.hasPrefix("custom:")) { body["modelId"] = model }
                     if origin.device == nil, !effort.isEmpty { body["thinkingLevel"] = effort }
                     if selected != "codacli" { body["localKernel"] = selected }
+                    else if phoneQueries { body["deviceTools"] = true }
                     if let menu, !menu.model.isEmpty {
                         body["kernelModel"] = menu.model
                         if !menu.effort.isEmpty { body["kernelEffort"] = menu.effort }
@@ -1519,6 +1527,10 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
                                 showModelName()
                                 configureAttachmentMenu()
                             }
+                            return
+                        }
+                        if frame.text("type") == "deviceCall" {
+                            PhoneQuery.answer(frame, api: origin, signed: signed)
                             return
                         }
                         if ["accepted", "userMessage"].contains(frame.text("type")) { accepted = true }

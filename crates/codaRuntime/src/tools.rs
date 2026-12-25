@@ -148,11 +148,19 @@ fn document(name: &str) -> bool {
     )
 }
 
+/// 由发起回合的手机执行的只读查询。
+pub(crate) fn deviceTool(name: &str) -> bool {
+    matches!(name, "currentLocation" | "nearbyPlaces" | "localWeather")
+}
+
 fn hostReserved(name: &str) -> bool {
     document(name)
         || matches!(
             name,
             "runtimeInfo"
+                | "currentLocation"
+                | "nearbyPlaces"
+                | "localWeather"
                 | "news"
                 | "harnessProject"
                 | "workspaceFiles"
@@ -318,6 +326,7 @@ fn hostVisible(profile: &Profile, name: &str) -> bool {
                 && profile.ownerContext()
                 && profile.sender().owner
         }
+        n if deviceTool(n) => profile.hasDevice(),
         n if document(n) => work || profile.hasWorkbenchBridge(),
         _ => false,
     }
@@ -354,7 +363,15 @@ impl ToolCatalog {
             return Err(invalid("临时会话必须显式选择工具"));
         }
         if profile.chatOnly() {
-            return Ok(vec![]);
+            // 手机本机只有手机自己能执行的查询，其余工具一律没有。
+            return Ok(self
+                .tools
+                .iter()
+                .filter(|t| {
+                    t.source == Source::Host && deviceTool(t.name()) && profile.hasDevice()
+                })
+                .map(|t| t.withRules(None))
+                .collect());
         }
         for (name, state) in &self.plugins {
             if let PluginState::Failed(error) = state

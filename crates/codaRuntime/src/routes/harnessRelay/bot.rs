@@ -119,6 +119,9 @@ pub(super) async fn dispatch(
             ))
         }
         Op::BotAnswer => {
+            if control.desktopHost.interactions().finishDevice(&ctx, &input)? {
+                return Ok(Out::Data(json!({})));
+            }
             // 不接受手机提供的本机目录。仅能回答这台设备签发的回合卡片。
             input
                 .as_object_mut()
@@ -164,6 +167,7 @@ pub(super) async fn dispatch(
                             | "localKernel"
                             | "kernelModel"
                             | "kernelEffort"
+                            | "deviceTools"
                     )
                 })
             };

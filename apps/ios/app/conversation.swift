@@ -58,7 +58,11 @@ private struct AmapToolModel {
     let weather: String
     let weatherPlace: String
     let forecasts: [AmapForecast]
+    /// 天气工具的完整结果，供详情页使用。
+    var report: Record = [:]
     var planCount = 1
+    /// 天气数据来源，按来源要求署名。
+    var credit = ""
 
     private static func object(_ value: Any?) -> Record? {
         if let value = value as? Record { return value }
@@ -121,8 +125,9 @@ private struct AmapToolModel {
         guard let record = object(value) else { return nil }
         let longitude = number(record["lng"] ?? record["lon"] ?? record["longitude"])
         let latitude = number(record["lat"] ?? record["latitude"])
-        guard let longitude, let latitude else { return nil }
-        return valid(AmapCoordinate(longitude: longitude, latitude: latitude))
+        // 明确写出经纬度的结果可能在境外，不按国内范围排除。
+        guard let longitude, let latitude, abs(longitude) <= 180, abs(latitude) <= 90 else { return nil }
+        return AmapCoordinate(longitude: longitude, latitude: latitude)
     }
 
     private static func valid(_ coordinate: AmapCoordinate) -> AmapCoordinate? {
@@ -194,7 +199,7 @@ private struct AmapToolModel {
 
     static func supports(_ tool: Record) -> Bool {
         let name = tool.text("name")
-        if name.hasPrefix("mcp_maps_") { return true }
+        if name.hasPrefix("mcp_maps_") || ["nearbyPlaces", "localWeather"].contains(name) { return true }
         let result = payload(tool["result"]) ?? [:]
         return text(object(result["details"])?["toolName"]).hasPrefix("maps_")
     }
@@ -257,19 +262,23 @@ private struct AmapToolModel {
         let source = Self.payload(raw) ?? raw
         let toolName = Self.first(name, details["toolName"])
 
-        if toolName.contains("weather") {
+        if toolName.lowercased().contains("weather") {
             let rows = Self.array(source["forecasts"] ?? source["casts"] ?? source["weather"]).compactMap { row -> AmapForecast? in
                 let record = Self.object(row) ?? [:]
-                let day = Self.first(record["date"], record["week"], record["day"])
+                let date = Self.first(record["date"], record["week"])
+                let day = [Self.text(record["day"]), Self.text(record["day"]).isEmpty ? date : String(date.suffix(5))].filter { !$0.isEmpty }.joined(separator: " ")
                 let weather = Self.first(record["dayweather"], record["weather"], record["dayWeather"])
-                let temperature = Self.first(record["daytemp"], record["temperature"], record["nighttemp"])
+                let range = [record["daytemp"], record["nighttemp"]].map(Self.text).filter { !$0.isEmpty }.map { $0 + "°" }
+                let temperature = range.isEmpty ? Self.text(record["temperature"]) : range.joined(separator: " / ")
                 return day.isEmpty && weather.isEmpty && temperature.isEmpty ? nil : AmapForecast(day: day, weather: weather, temperature: temperature)
             }
             kind = .weather; title = "天气概览"; badge = Self.first(source["city"], source["province"])
             places = []; route = []; origin = ""; destination = ""; distance = ""; duration = ""
-            weather = Self.first(source["weather"], source["temperature"], source["report"])
+            let now = [Self.text(source["weather"]), Self.text(source["temperature"]).nilIfEmpty.map { $0 + "°" } ?? ""].filter { !$0.isEmpty }
+            weather = now.isEmpty ? Self.text(source["report"]) : now.joined(separator: " ")
+            credit = Self.text(source["source"])
             weatherPlace = Self.first(source["city"], source["province"], source["adcode"])
-            forecasts = Array(rows.prefix(5)); return
+            forecasts = Array(rows.prefix(7)); report = source; return
         }
 
         if toolName.contains("direction_") || toolName.contains("distance") {
@@ -308,7 +317,8 @@ private struct AmapToolModel {
             let location = Self.coordinate(row["location"] ?? row["coordinate"] ?? row)
             return AmapPlace(id: Self.first(row["id"]).nilIfEmpty ?? String(index),
                              name: Self.first(row["name"], row["title"], row["address"]).nilIfEmpty ?? "地点",
-                             address: Self.first(row["address"], row["formatted_address"], row["pname"], row["city"]),
+                             address: [toolName == "nearbyPlaces" ? Self.formatDistance(row["distance"]) : "",
+                                       Self.first(row["address"], row["formatted_address"], row["pname"], row["city"])].filter { !$0.isEmpty }.joined(separator: " · "),
                              detail: Self.first(row["type"], row["tel"], row["business_area"], row["category"]),
                              coordinate: location, photos: Self.photoURLs(row))
         }
@@ -646,7 +656,7 @@ final class AmapToolCard: UIView {
         stack.addArrangedSubview(focus)
         if !model.places.isEmpty {
             let label = UILabel(); label.text = model.places.contains { !$0.photos.isEmpty } ? "店铺图片" : "地点"; label.font = .preferredFont(forTextStyle: .caption1); label.textColor = .secondaryLabel; stack.addArrangedSubview(label)
-            rail.showsHorizontalScrollIndicator = false; rail.alwaysBounceHorizontal = true; rail.heightAnchor.constraint(equalToConstant: 148).isActive = true
+            rail.showsHorizontalScrollIndicator = false; rail.alwaysBounceHorizontal = true; rail.heightAnchor.constraint(equalToConstant: pictured ? 148 : 84).isActive = true
             railStack.axis = .horizontal; railStack.spacing = 10; railStack.translatesAutoresizingMaskIntoConstraints = false; rail.addSubview(railStack)
             NSLayoutConstraint.activate([railStack.leadingAnchor.constraint(equalTo: rail.contentLayoutGuide.leadingAnchor), railStack.trailingAnchor.constraint(equalTo: rail.contentLayoutGuide.trailingAnchor), railStack.topAnchor.constraint(equalTo: rail.contentLayoutGuide.topAnchor), railStack.bottomAnchor.constraint(equalTo: rail.contentLayoutGuide.bottomAnchor), railStack.heightAnchor.constraint(equalTo: rail.frameLayoutGuide.heightAnchor)])
             stack.addArrangedSubview(rail)
@@ -654,6 +664,9 @@ final class AmapToolCard: UIView {
             selectPlace(0)
         }
     }
+
+    /// 系统地图的结果没有图片，这时不留占位图。
+    private var pictured: Bool { model.places.contains { !$0.photos.isEmpty } }
 
     private func addPlaceCard(_ place: AmapPlace, index: Int) {
         let button = UIButton(type: .system); button.backgroundColor = .tertiarySystemBackground; button.layer.cornerRadius = 12; button.clipsToBounds = true
@@ -663,8 +676,9 @@ final class AmapToolCard: UIView {
         let image = UIImageView(image: UIImage(systemName: "photo")); image.tintColor = .secondaryLabel; image.contentMode = .scaleAspectFill; image.backgroundColor = .systemGray5; image.clipsToBounds = true; image.translatesAutoresizingMaskIntoConstraints = false
         let title = UILabel(); title.text = place.name; title.font = .preferredFont(forTextStyle: .footnote); title.numberOfLines = 2; title.adjustsFontForContentSizeCategory = true; title.translatesAutoresizingMaskIntoConstraints = false
         let address = UILabel(); address.text = place.address; address.font = .preferredFont(forTextStyle: .caption1); address.textColor = .secondaryLabel; address.numberOfLines = 2; address.translatesAutoresizingMaskIntoConstraints = false
+        image.isHidden = !pictured
         button.addSubview(image); button.addSubview(title); button.addSubview(address)
-        NSLayoutConstraint.activate([image.leadingAnchor.constraint(equalTo: button.leadingAnchor), image.trailingAnchor.constraint(equalTo: button.trailingAnchor), image.topAnchor.constraint(equalTo: button.topAnchor), image.heightAnchor.constraint(equalToConstant: 78), title.leadingAnchor.constraint(equalTo: button.leadingAnchor, constant: 8), title.trailingAnchor.constraint(equalTo: button.trailingAnchor, constant: -8), title.topAnchor.constraint(equalTo: image.bottomAnchor, constant: 6), address.leadingAnchor.constraint(equalTo: title.leadingAnchor), address.trailingAnchor.constraint(equalTo: title.trailingAnchor), address.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 2), address.bottomAnchor.constraint(lessThanOrEqualTo: button.bottomAnchor, constant: -6)])
+        NSLayoutConstraint.activate([image.leadingAnchor.constraint(equalTo: button.leadingAnchor), image.trailingAnchor.constraint(equalTo: button.trailingAnchor), image.topAnchor.constraint(equalTo: button.topAnchor), image.heightAnchor.constraint(equalToConstant: pictured ? 78 : 2), title.leadingAnchor.constraint(equalTo: button.leadingAnchor, constant: 8), title.trailingAnchor.constraint(equalTo: button.trailingAnchor, constant: -8), title.topAnchor.constraint(equalTo: image.bottomAnchor, constant: 6), address.leadingAnchor.constraint(equalTo: title.leadingAnchor), address.trailingAnchor.constraint(equalTo: title.trailingAnchor), address.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 2), address.bottomAnchor.constraint(lessThanOrEqualTo: button.bottomAnchor, constant: -6)])
         railStack.addArrangedSubview(button); cards.append(button); images.append(image)
         guard let url = place.photos.first else { return }
         imageTasks.append(Task { [weak image] in
@@ -822,7 +836,22 @@ final class AmapToolCard: UIView {
         }
     }
 
+    @objc private func openWeather() {
+        guard let host = hostPage, host.presentedViewController == nil else { return }
+        host.sheet(WeatherPage(model.weatherPlace, report: model.report), medium: true)
+    }
+
+    override func accessibilityActivate() -> Bool {
+        guard model.kind == .weather else { return super.accessibilityActivate() }
+        openWeather(); return true
+    }
+
     private func setupWeather() {
+        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(openWeather)))
+        isAccessibilityElement = true; accessibilityTraits.insert(.button); accessibilityHint = "查看天气详情"
+        accessibilityLabel = ([[model.weather, model.weatherPlace].filter { !$0.isEmpty }.joined(separator: " · ")]
+            + model.forecasts.map { "\($0.day) \($0.weather) \($0.temperature)" } + [model.credit.isEmpty ? "" : "数据来自 " + model.credit])
+            .filter { !$0.isEmpty }.joined(separator: "，")
         let current = UILabel(); current.text = [model.weather, model.weatherPlace].filter { !$0.isEmpty }.joined(separator: " · "); current.font = .preferredFont(forTextStyle: .title3); current.adjustsFontForContentSizeCategory = true; stack.addArrangedSubview(current)
         guard !model.forecasts.isEmpty else { return }
         rail.showsHorizontalScrollIndicator = false; rail.alwaysBounceHorizontal = true; rail.heightAnchor.constraint(equalToConstant: 96).isActive = true; railStack.axis = .horizontal; railStack.spacing = 8; railStack.translatesAutoresizingMaskIntoConstraints = false; rail.addSubview(railStack)
@@ -832,6 +861,10 @@ final class AmapToolCard: UIView {
             let card = UIStackView(); card.axis = .vertical; card.spacing = 3; card.isLayoutMarginsRelativeArrangement = true; card.directionalLayoutMargins = .init(top: 8, leading: 10, bottom: 8, trailing: 10); card.backgroundColor = .tertiarySystemBackground; card.layer.cornerRadius = 12; card.widthAnchor.constraint(equalToConstant: 126).isActive = true
             let day = UILabel(); day.text = forecast.day; day.font = .preferredFont(forTextStyle: .caption1); let weather = UILabel(); weather.text = forecast.weather; weather.font = .preferredFont(forTextStyle: .footnote); let temperature = UILabel(); temperature.text = forecast.temperature; temperature.font = .preferredFont(forTextStyle: .caption1); temperature.textColor = .secondaryLabel; card.addArrangedSubview(day); card.addArrangedSubview(weather); card.addArrangedSubview(temperature); railStack.addArrangedSubview(card)
         }
+        guard !model.credit.isEmpty else { return }
+        source.font = .preferredFont(forTextStyle: .caption2); source.adjustsFontForContentSizeCategory = true
+        source.textColor = .secondaryLabel; source.text = "数据来自 " + model.credit
+        stack.addArrangedSubview(source)
     }
 }
 
@@ -1182,7 +1215,7 @@ private func toolTitle(_ tool: Record) -> String {
         }
         return plain.replacingOccurrences(of: "_", with: " ")
     }
-    return ["web_fetch": "读取网页", "web_search": "搜索网页", "read": "读取文件",
+    return ["currentLocation": "读取当前位置", "nearbyPlaces": "查找附近地点", "localWeather": "查询天气", "web_fetch": "读取网页", "web_search": "搜索网页", "read": "读取文件",
             "write": "写入文件", "edit": "编辑文件", "ls": "列出目录",
             "grep": "搜索内容", "memory": "记忆", "glob": "查找文件", "bash": "运行命令"][name] ?? name
 }

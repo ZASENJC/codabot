@@ -1,4 +1,5 @@
 import UIKit
+import CoreLocation
 import SafariServices
 
 final class SettingsPage: ListPage, SFSafariViewControllerDelegate {
@@ -73,6 +74,24 @@ final class SettingsPage: ListPage, SFSafariViewControllerDelegate {
                 }
             }
         }
+        // 系统已拒绝时只能去系统设置打开，这里直接带过去。
+        let denied = [.denied, .restricted].contains(CLLocationManager().authorizationStatus)
+        let location = Item("使用位置", denied ? "系统未允许" : "", symbol: "location",
+                            accessory: denied ? .disclosureIndicator : PhoneQuery.enabled ? .checkmark : UITableViewCell.AccessoryType.none) { [weak self] in
+            if denied {
+                if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                return
+            }
+            PhoneQuery.enabled.toggle()
+            if let self { TouchFeedback.play(.success, from: self) }
+            self?.reload()
+        }
+        let counts = Item("匿名统计", symbol: "chart.bar",
+                          accessory: PhoneQuery.countsRegion ? .checkmark : UITableViewCell.AccessoryType.none) { [weak self] in
+            PhoneQuery.countsRegion.toggle()
+            if let self { TouchFeedback.play(.success, from: self) }
+            self?.reload()
+        }
         return [
             Section("账号", account),
             Section("连接与模型", [
@@ -88,8 +107,9 @@ final class SettingsPage: ListPage, SFSafariViewControllerDelegate {
                 Item("个性化", symbol: "person.text.rectangle") { [weak self] in
                     self?.editDocument("persona", title: "个性化")
                 }, memory,
-                Item("全局记忆", symbol: "book.closed") { [weak self] in self?.editDocument("memory", title: "全局记忆") }
-            ]),
+                Item("全局记忆", symbol: "book.closed") { [weak self] in self?.editDocument("memory", title: "全局记忆") },
+                location, counts
+            ], footer: "匿名统计只在查询当前位置天气时，按城市累计人次，不含账号和坐标。"),
             Section("", [Item("本版更新", Bundle.main.object(forInfoDictionaryKey: "codaVersion") as? String ?? "",
                               symbol: "info.circle") { [weak self] in
                 self?.performTask {

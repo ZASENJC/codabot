@@ -61,13 +61,15 @@ impl HistorySlot<'_> {
                 .is_some_and(|bg| {
                     bg.relay.kind == crate::delegation::background::RelayKind::Timer && !bg.resumed
                 });
-            let edits =
-                crate::context::routineEdits(&previous.branch(history.leaf())?, !nextRoutine);
+            let branch = previous.branch(history.leaf())?;
+            let mut edits = crate::context::routineEdits(&branch, !nextRoutine);
+            edits.extend(crate::context::locationEdits(&branch, &edits));
+            drop(branch);
             if !edits.is_empty() {
                 match history.appendHostBatch(edits) {
                     Ok(()) => previous = history.work()?,
                     Err(KernelError("EFBIG")) => {
-                        tracing::warn!("会话接近大小上限，未收起过往例行任务")
+                        tracing::warn!("会话接近大小上限，未收起过往例行任务与位置坐标")
                     }
                     Err(error) => return Err(error.into()),
                 }

@@ -809,6 +809,7 @@ enum Route {
     Capabilities,
     ReleaseNotes,
     Account(account::Op),
+    Weather,
     AvatarRead,
     AvatarSave,
     Provider(providers::Op),
@@ -937,6 +938,7 @@ impl Route {
             }
             "/api/settings/memory/status" if get => Self::Settings(S::MemoryStatus),
             "/api/settings/memory/archive" if get => Self::Settings(S::MemoryArchiveGet),
+            "/api/desktop/weather" if post => Self::Weather,
             "/api/settings/memory/archive" if put => Self::Settings(S::MemoryArchiveSave),
             "/api/settings/memory/skillcopy" if post => Self::Settings(S::MemorySkillCopy),
             "/api/settings/memory/consolidate" if post => Self::Settings(S::MemoryConsolidate),
@@ -1457,6 +1459,7 @@ impl ControlRoutes {
         let control = &*self.control;
         match route {
             Route::Account(op) => account::handle(op, control, &shared, &input).await,
+            Route::Weather => account::weather(control, &input).await,
             Route::AvatarRead => avatar::read(control).await,
             Route::AvatarSave => avatar::save(control, &input).await,
             Route::Provider(op) => providers::handle(op, control, &input).await,

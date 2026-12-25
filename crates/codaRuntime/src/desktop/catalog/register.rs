@@ -242,6 +242,16 @@ impl RegisteredTools {
             let val = serde_json::to_value(desc)?;
             self.host([val], executor)?;
         }
+        // 手机本机原本没有任何工具，选了不支持工具的模型时仍须能普通聊天。
+        if !single
+            && input.model.as_ref().is_some_and(|m| m.description().toolCalls)
+            && let Some(channel) = input.pages.device.clone()
+        {
+            self.host(
+                crate::registry::device::descriptors(),
+                Arc::new(crate::registry::device::DeviceExecutor { channel }),
+            )?;
+        }
         if !input.profile.restricted() && !input.profile.chatOnly() && input.file.is_some() {
             self.host(
                 shell::descriptor(ShellMode::Coda),

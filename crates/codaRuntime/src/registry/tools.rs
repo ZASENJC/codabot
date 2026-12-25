@@ -68,7 +68,7 @@ fn canvasValidators() -> &'static HashMap<String, jsonschema::Validator> {
 pub fn isNativeOwnedHostTool(name: &str) -> bool {
     matches!(
         name,
-        "runtimeInfo" | "news" | "harnessProject"
+        "runtimeInfo" | "currentLocation" | "nearbyPlaces" | "localWeather" | "news" | "harnessProject"
             | "workspaceFiles"
             | "switchPanel"
             | "getDocument"
@@ -498,7 +498,7 @@ pub fn mcpIndependentDescriptors(workbench: Workbench) -> Vec<Value> {
     items
 }
 
-fn jsonOkResult(approved: &ApprovedCall, details: Value) -> Result<KernelToolResult> {
+pub(super) fn jsonOkResult(approved: &ApprovedCall, details: Value) -> Result<KernelToolResult> {
     let text = serde_json::to_string(&details)?;
     Ok(approved.finish(
         toolResult(json!({
@@ -509,7 +509,7 @@ fn jsonOkResult(approved: &ApprovedCall, details: Value) -> Result<KernelToolRes
     ))
 }
 
-fn jsonErrResult(approved: &ApprovedCall, err: impl std::fmt::Display) -> Result<KernelToolResult> {
+pub(super) fn jsonErrResult(approved: &ApprovedCall, err: impl std::fmt::Display) -> Result<KernelToolResult> {
     Ok(approved.finish(
         toolResult(json!({
             "content": [{ "type": "text", "text": err.to_string() }],

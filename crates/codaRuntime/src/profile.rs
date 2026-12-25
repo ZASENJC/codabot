@@ -43,6 +43,8 @@ pub struct PageBridges {
     pub workbench: bool,
     /// 回合来自 Harness 页面（Work 入口）：本机主人的顶层回合开放本机终端与后台服务。
     pub harness: bool,
+    /// 手机发起的单聊，手机可代为查询位置、附近地点与天气。
+    pub device: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -376,6 +378,12 @@ impl Profile {
         matches!(self.channel(), Some(BotChannel::Page { bridges, .. }) if bridges.workbench)
             && self.workbench != Workbench::Missing
             && !self.chatOnly()
+    }
+
+    /// 主人在手机上发起并等待的单聊。手机本机的纯对话回合也开放这几个只读查询。
+    pub fn hasDevice(&self) -> bool {
+        matches!(self.channel(), Some(BotChannel::Page { bridges, .. }) if bridges.device)
+            && self.ownerContext()
     }
 
     pub fn hasSciencePageBridge(&self) -> bool {

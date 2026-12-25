@@ -339,6 +339,8 @@ impl Execution {
         let page = match kind {
             PageKind::Canvas => p.channels.canvas.clone(),
             PageKind::Workbench => p.channels.workbench.as_ref().map(|(v, _)| v.clone()),
+            // 手机查询按来源直接结算，不经页面通道。
+            PageKind::Device => None,
         }?;
         if page.primaryWorkbench() {
             if !ctx.localDesktopPage
@@ -394,7 +396,11 @@ impl Execution {
             let mut channel = PageChannel::new(
                 hub.clone(),
                 owner.clone(),
-                ctx.source.clone(),
+                if kind == PageKind::Device {
+                    ctx.questionOrigin()
+                } else {
+                    ctx.source.clone()
+                },
                 kind,
                 sink.clone(),
                 signals.pageReleased.clone(),
@@ -458,6 +464,7 @@ impl Execution {
             workbench: profile
                 .hasWorkbenchBridge()
                 .then(|| (page(PageKind::Workbench), authorize)),
+            device: profile.hasDevice().then(|| page(PageKind::Device)),
             ..Default::default()
         });
         *self.pages.lock() = Some(Pages {

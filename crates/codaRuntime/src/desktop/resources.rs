@@ -51,6 +51,7 @@ fn turnEntry(
     request: Option<&TurnRequest>,
     meta: &Value,
     child: bool,
+    phone: bool,
 ) -> ProfileEntry {
     let bot = request.filter(|r| r.entry == Entry::Bot);
     let device = match ctx.source {
@@ -63,6 +64,10 @@ fn turnEntry(
         question: true,
         workbench: bot.is_some(),
         harness: bot.is_none() && request.is_some_and(|r| r.input.harness),
+        device: phone
+            && bot.is_some_and(|r| {
+                r.input.deviceTools && r.input.localKernel.is_none() && r.background.is_none()
+            }),
     };
     if let Some(bot) = bot {
         let seat = if meta["isDefault"] == true {
@@ -385,7 +390,13 @@ impl DesktopHost {
         let meta = file.map(|f| &registry["bots"][f]).unwrap_or(&Value::Null);
         let bg = bot.and_then(|r| r.background.as_ref());
 
-        let entry = turnEntry(ctx, request, meta, child);
+        let entry = turnEntry(
+            ctx,
+            request,
+            meta,
+            child,
+            self.isMobile() || ctx.botPermit.is_some(),
+        );
         let platform = if self.isMobile() {
             Platform::Phone
         } else {

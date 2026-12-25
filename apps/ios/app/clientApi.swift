@@ -110,6 +110,7 @@ struct Endpoint {
     static let desktopProvidersRemove = Endpoint(method: "POST", path: "/api/desktop/providers/remove")
     static let desktopProvidersSave = Endpoint(method: "POST", path: "/api/desktop/providers/save")
     static let desktopProvidersTestModel = Endpoint(method: "POST", path: "/api/desktop/providers/testModel")
+    static let desktopWeather = Endpoint(method: "POST", path: "/api/desktop/weather")
     static let harnessRelayManageRead = Endpoint(method: "GET", path: "/api/harness/relay/manage")
     static let harnessRelayManageWrite = Endpoint(method: "POST", path: "/api/harness/relay/manage")
     static let harnessRelayPair = Endpoint(method: "POST", path: "/api/harness/relay/pair")

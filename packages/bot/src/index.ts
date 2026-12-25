@@ -1130,7 +1130,7 @@ const autoTools = new Set<string>([
   "loadTools", "updateGoal", "memory",
   // Harness 会话后台服务：只读本会话自己起的服务的输出、停掉它们（启动走 bash，照常按命令审查）。
   "bashOutput", "bashStop",
-  "read", "ls", "glob", "grep", "docInspect", "docRead", "docRender", "runtimeInfo", "write", "edit", "downloadImage", "getDocument", "web_search", "web_fetch", "askUser", "ffprobe",
+  "read", "ls", "glob", "grep", "docInspect", "docRead", "docRender", "runtimeInfo", "currentLocation", "nearbyPlaces", "localWeather", "write", "edit", "downloadImage", "getDocument", "web_search", "web_fetch", "askUser", "ffprobe",
   "listMediaModels", "getMediaStatus", "getMusicStatus", "getMusicConnection", "listMusicWorks", "getMusicUpload", "stopMusic",
 ]);
 // 空转熔断使用的只读工具白名单（docs/sessionGoalDesign.md §4.2）：
@@ -1138,7 +1138,7 @@ const autoTools = new Set<string>([
 // 明确不包含 bash、write、edit、downloadImage、memory、appOperation（以及 v2 插件与外部 MCP），由 policyAdapter 经 botToolPolicy 带回 Rust 宿主。
 export const readOnlyTools: readonly string[] = [
   "read", "ls", "glob", "grep", "docInspect", "docRead", "docRender",
-  "runtimeInfo", "getDocument", "web_search", "web_fetch", "ffprobe", "bashOutput",
+  "runtimeInfo", "currentLocation", "nearbyPlaces", "localWeather", "getDocument", "web_search", "web_fetch", "ffprobe", "bashOutput",
   "listMediaModels", "getMediaStatus", "getMusicStatus", "getMusicConnection", "listMusicWorks", "getMusicUpload",
   hostTools.listAppOperations,
   "askUser", "loadTools", botTools.plan,

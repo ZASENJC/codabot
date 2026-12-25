@@ -51,6 +51,7 @@ export const clientApi = {
   desktopProvidersRemove: {"method":"POST","path":"/api/desktop/providers/remove","channel":"local"},
   desktopProvidersSave: {"method":"POST","path":"/api/desktop/providers/save","channel":"local"},
   desktopProvidersTestModel: {"method":"POST","path":"/api/desktop/providers/testModel","channel":"local"},
+  desktopWeather: {"method":"POST","path":"/api/desktop/weather","channel":"local"},
   harnessRelayManageRead: {"method":"GET","path":"/api/harness/relay/manage","channel":"desktop"},
   harnessRelayManageWrite: {"method":"POST","path":"/api/harness/relay/manage","channel":"desktop"},
   harnessRelayPair: {"method":"POST","path":"/api/harness/relay/pair","channel":"trusted"},
