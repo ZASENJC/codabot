@@ -222,7 +222,7 @@ async fn manage(control: &Control, ctx: &RequestContext, req: &Command) -> Resul
             let root = coda_core::path::canonicalizePath(Path::new(dir)).map_err(|_| bad())?;
             let path = root.join(".agent/sessions").join(file);
             let _guard = super::super::files::fsPath::writeLock(&[&path])?;
-            super::super::files::fsPath::assertLease(&root, None)?;
+            super::super::files::fsPath::assertLease(&root, Some(control.desktopHost.internalClient()))?;
             std::fs::remove_file(&path).map_err(|_| TurnError::bad("移除历史对话失败"))?;
         }
     }
