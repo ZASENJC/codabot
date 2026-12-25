@@ -1210,7 +1210,8 @@ fn renameExclusive(
                 drop(toDir.open_with(toName, options().write(true).create_new(true))?);
             }
             let result = dirRename(fromDir, fromName, toDir, toName);
-            if result.is_err() {
+            // 网络盘可能已改名却报错：源还在才清占位，避免删掉刚移过去的内容
+            if result.is_err() && fromDir.symlink_metadata(fromName).is_ok() {
                 let _ = if isDir { toDir.remove_dir(toName) } else { dirRemoveFile(toDir, toName) };
             }
             result
