@@ -1,5 +1,5 @@
 <template>
-  <div ref="root" class="agentConversation" :class="{ harnessSurface: scope.surface === 'harness', botSurface: scope.kind === 'bot' }" @wheel.capture="handleConversationWheel">
+  <div ref="root" class="agentConversation" :class="{ harnessSurface: scope.surface === 'harness', botSurface: scope.kind === 'bot' }">
     <messageList
       ref="list"
       :messages="messages"
@@ -276,14 +276,6 @@ const inputHistory = computed(() => messages.value.reduce<string[]>((list, item)
   return list;
 }, []));
 const root = ref<HTMLDivElement>();
-function handleConversationWheel(event: WheelEvent) {
-  const target = event.target;
-  if (target instanceof Element && target.closest(".contentRail, .amapSdkCanvas, .mapShell, .composerDock, input, textarea, [contenteditable='true']")) return;
-  const scrollElement = list.value?.getScrollElement?.();
-  if (!scrollElement || !event.deltaY || scrollElement.scrollHeight <= scrollElement.clientHeight) return;
-  event.preventDefault();
-  scrollElement.scrollTop += event.deltaY;
-}
 function pauseAllMedia() {
   if (!root.value) return;
   if (document.fullscreenElement && root.value.contains(document.fullscreenElement)) {
@@ -626,7 +618,6 @@ defineExpose({
   searchMessages: () => list.value?.searchMessages() ?? [],
   locateResult: (id: string) => list.value?.locateResult(id),
   scrollToBottom: () => list.value?.scrollToBottom(),
-  getScrollElement: () => list.value?.getScrollElement?.(),
   isBusy: () => busy.value,
   sendBlocked,
   hasMessages: () => messages.value.length > 0,
