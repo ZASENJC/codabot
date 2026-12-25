@@ -1,5 +1,5 @@
 <template>
-  <!-- 右栏的面板动作：检视面与远程面的顶栏最右共用同一组（打开与收起由中栏顶栏的面板开关负责） -->
+  <!-- 右栏的面板动作：检视面与远程面的顶栏最右共用同一组（放大、展开与收起由工作区最右侧的固定按钮负责） -->
   <div class="dockActions">
     <button
       v-if="maximized"
@@ -12,18 +12,6 @@
       <span v-if="streaming" class="liveDot" aria-hidden="true" />
       <icon-message-circle :size="14" aria-hidden="true" />
       <span>{{ chatDrawerOpen ? "收起对话" : "唤出对话" }}</span>
-    </button>
-    <button
-      v-if="canMaximize"
-      type="button"
-      class="dockIconBtn"
-      :class="{ active: maximized }"
-      :aria-pressed="Boolean(maximized)"
-      :aria-label="maximized ? '还原三栏视图' : '放大右栏'"
-      :title="`${maximized ? '还原三栏视图' : '放大右栏'}${maximizeHint ? ` (${maximizeHint})` : ''}`"
-      @click="emit('toggleMaximize')">
-      <icon-arrows-minimize v-if="maximized" :size="16" aria-hidden="true" />
-      <icon-arrows-maximize v-else :size="16" aria-hidden="true" />
     </button>
     <button
       v-if="canSwap && !maximized"
@@ -49,16 +37,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from "vue";
-import { IconArrowsExchange, IconArrowsMaximize, IconArrowsMinimize, IconLayoutSidebarRight, IconMessageCircle } from "@tabler/icons-vue";
-import { useHost } from "../host";
-
-const { appShortcutHint } = useHost();
-const maximizeHint = computed(() => appShortcutHint?.("harness.toggleMaximize") ?? "");
+import { IconArrowsExchange, IconLayoutSidebarRight, IconMessageCircle } from "@tabler/icons-vue";
 
 defineProps<{
   maximized?: boolean;
-  canMaximize?: boolean;
   canSwap?: boolean;
   swapped?: boolean;
   chatDrawerOpen?: boolean;
@@ -68,7 +50,6 @@ defineProps<{
 
 const emit = defineEmits<{
   toggleChatDrawer: [];
-  toggleMaximize: [];
   toggleSwap: [];
   close: [];
 }>();

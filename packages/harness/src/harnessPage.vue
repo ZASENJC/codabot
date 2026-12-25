@@ -15,7 +15,7 @@
         chatDrawerOpen: !effectiveNarrow && inspectorMaximized && maximizedChatOpen,
         isResizing: resizingSide !== null,
       }">
-      <!-- 左右侧边栏缩放展开按钮：始终固定在工作区最左侧 / 最右侧，不随侧栏收放或中右互换位移 -->
+      <!-- 左右侧边栏缩放展开按钮与右栏放大按钮：始终固定在工作区最左侧 / 最右侧，不随侧栏收放或中右互换位移 -->
       <button
         type="button"
         class="workspaceSidebarToggle left electrobun-webkit-app-region-no-drag"
@@ -25,6 +25,18 @@
         @click="toggleLeftSidebar">
         <icon-layout-sidebar :size="16" aria-hidden="true" />
         <span v-if="!leftSidebarOpen && hasListedUnread" class="sidebarUnreadDot" aria-hidden="true" />
+      </button>
+      <button
+        v-if="!effectiveNarrow"
+        type="button"
+        class="workspaceSidebarToggle maximize electrobun-webkit-app-region-no-drag"
+        :class="{ active: inspectorMaximized }"
+        :aria-pressed="inspectorMaximized"
+        :aria-label="inspectorMaximized ? '还原三栏视图' : '放大右栏'"
+        :title="maximizeToggleTitle"
+        @click="toggleInspectorMaximize">
+        <icon-arrows-minimize v-if="inspectorMaximized" :size="16" aria-hidden="true" />
+        <icon-arrows-maximize v-else :size="16" aria-hidden="true" />
       </button>
       <button
         type="button"
@@ -608,7 +620,6 @@
                 :browserRunning="browserRunning"
                 :canSwap="!effectiveNarrow"
                 :swapped="!effectiveNarrow && centerRightSwapped"
-                :canMaximize="!effectiveNarrow"
                 :maximized="!effectiveNarrow && inspectorMaximized"
                 :chatDrawerOpen="!effectiveNarrow && maximizedChatOpen"
                 :streaming="isAnySessionRunning"
@@ -623,7 +634,6 @@
                 @closeBrowserTab="closeBrowserTab"
                 @collapse="collapseRight"
                 @toggleSwap="toggleCenterRightSwap"
-                @toggleMaximize="toggleInspectorMaximize"
                 @toggleChatDrawer="maximizedChatOpen = !maximizedChatOpen"
                 @gitSummary="onGitSummary"
                 @quote="onInspectorQuote" />
@@ -821,6 +831,8 @@ import { useSessionActions, useSessionPreferences } from "./useSessionActions";
 import {
   IconAlertTriangle,
   IconArrowLeft,
+  IconArrowsMaximize,
+  IconArrowsMinimize,
   IconCheck,
   IconCloud,
   IconFolder,
@@ -1408,6 +1420,11 @@ const leftToggleTitle = computed(() => {
 const rightToggleTitle = computed(() => {
   const label = rightSidebarOpen.value ? "收起右栏" : "展开右栏";
   const hint = appShortcutHint?.("harness.toggleRight");
+  return hint ? `${label} (${hint})` : label;
+});
+const maximizeToggleTitle = computed(() => {
+  const label = inspectorMaximized.value ? "还原三栏视图" : "放大右栏";
+  const hint = appShortcutHint?.("harness.toggleMaximize");
   return hint ? `${label} (${hint})` : label;
 });
 function openGitInspector() {
@@ -2898,6 +2915,8 @@ onBeforeUnmount(() => {
     --workspacePadBottom: max(var(--uiSpace12), env(safe-area-inset-bottom));
     --workspacePadLeft: max(var(--uiSpace12), var(--modeSwitchRailOffset, 0px));
     --workspaceToggleInset: var(--uiSpace10);
+    // 右上角固定按钮组（放大 + 收放）的总宽，贴右的顶栏按它预留；窄屏只有收放一个。
+    --workspaceRightTogglesWidth: calc(28px + var(--uiSpace2) + 28px);
 
     position: relative;
     display: flex;
@@ -2916,6 +2935,7 @@ onBeforeUnmount(() => {
     }
 
     &.narrow {
+      --workspaceRightTogglesWidth: 28px;
       --workspacePadRight: var(--uiSpace8);
       --workspacePadBottom: max(var(--uiSpace8), env(safe-area-inset-bottom));
     }
@@ -2950,6 +2970,12 @@ onBeforeUnmount(() => {
       &.right {
         right: calc(var(--workspacePadRight) + var(--workspaceToggleInset));
       }
+
+      &.maximize {
+        right: calc(var(--workspacePadRight) + var(--workspaceToggleInset) + 28px + var(--uiSpace2));
+      }
+
+      &.active { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
 
       &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
       &:active:not(:disabled) { transform: scale(0.94); }
@@ -3244,7 +3270,7 @@ onBeforeUnmount(() => {
         }
 
         &.reserveRight {
-          padding-right: calc(var(--workspaceToggleInset) + 28px + var(--uiSpace6));
+          padding-right: calc(var(--workspaceToggleInset) + var(--workspaceRightTogglesWidth) + var(--uiSpace6));
         }
 
         .barLeft,

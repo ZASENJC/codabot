@@ -1,7 +1,7 @@
 <template>
   <aside ref="panelRef" class="rightInspector" :aria-label="remoteFace ? '远程终端与远端文件' : '代码文件、Git 变更、工程记忆与浏览器检视栏'">
     <!-- 右栏两个面：检视面（文件 / 变更 / 记忆）与远程面（终端 / 远端文件，顶栏在 remotePanel 里），各用各的顶栏、互不混排；
-         收放由工作区最右侧固定按钮控制，两面切换由中栏远程开关触发。 -->
+         收放与放大由工作区最右侧固定按钮控制，两面切换由中栏远程开关触发。 -->
     <header
       v-show="!remoteFace"
       class="inspectorTabs"
@@ -167,7 +167,6 @@ const props = defineProps<{
   browserRunning?: boolean;
   canSwap?: boolean;
   swapped?: boolean;
-  canMaximize?: boolean;
   maximized?: boolean;
   chatDrawerOpen?: boolean;
   streaming?: boolean;
@@ -188,7 +187,6 @@ const emit = defineEmits<{
   closeBrowserTab: [];
   collapse: [];
   toggleSwap: [];
-  toggleMaximize: [];
   toggleChatDrawer: [];
   gitSummary: [summary: GitSummary];
   quote: [item: HarnessQuoteItem, done?: (accepted: boolean) => void];
@@ -197,7 +195,6 @@ const emit = defineEmits<{
 const remoteFace = computed(() => !props.isGuidePreview && (props.activeTab === "remote" || props.activeTab === "remoteFiles"));
 const dockProps = computed(() => ({
   maximized: props.maximized,
-  canMaximize: props.canMaximize,
   canSwap: props.canSwap,
   swapped: props.swapped,
   chatDrawerOpen: props.chatDrawerOpen,
@@ -206,7 +203,6 @@ const dockProps = computed(() => ({
 }));
 const dockEvents = {
   toggleChatDrawer: () => emit("toggleChatDrawer"),
-  toggleMaximize: () => emit("toggleMaximize"),
   toggleSwap: () => emit("toggleSwap"),
   close: () => emit("collapse"),
 };
@@ -320,7 +316,7 @@ defineExpose({
     }
 
     &.reserveRight {
-      padding-right: calc(var(--workspaceToggleInset, var(--uiSpace10)) - var(--harnessRightPlateInset, var(--uiSpace6)) + 28px + var(--uiSpace2));
+      padding-right: calc(var(--workspaceToggleInset, var(--uiSpace10)) - var(--harnessRightPlateInset, var(--uiSpace6)) + var(--workspaceRightTogglesWidth, 28px) + var(--uiSpace2));
     }
 
     .tabButtons {

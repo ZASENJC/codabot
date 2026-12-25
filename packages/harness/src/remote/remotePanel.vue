@@ -1041,7 +1041,7 @@ onBeforeUnmount(() => {
     }
 
     &.reserveRight {
-      padding-right: calc(var(--workspaceToggleInset, var(--uiSpace10)) - var(--harnessRightPlateInset, var(--uiSpace6)) + 28px + var(--uiSpace2));
+      padding-right: calc(var(--workspaceToggleInset, var(--uiSpace10)) - var(--harnessRightPlateInset, var(--uiSpace6)) + var(--workspaceRightTogglesWidth, 28px) + var(--uiSpace2));
     }
 
     @media (prefers-reduced-motion: reduce) {
