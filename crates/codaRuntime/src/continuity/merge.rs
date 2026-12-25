@@ -10,7 +10,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
-    sync::Arc,
+    sync::{Arc, LazyLock, Mutex, PoisonError},
 };
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -26,9 +26,11 @@ struct Pair<'a> {
     peer: String,
     link: &'a dyn Link,
     cancel: CancellationToken,
+    /// 当前会话最近一次失败的请求，只用于日志。
+    failed: Mutex<Option<String>>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Side {
     Phone,
     Desktop,
@@ -37,9 +39,10 @@ enum Side {
 impl Pair<'_> {
     async fn send(&self, side: Side, request: Command) -> Result<Vec<u8>, TurnError> {
         self.link.verify().await?;
+        let step = request.name();
         let input = serde_json::to_value(request).map_err(turnError)?;
         let result = match side {
-            Side::Desktop => self.link.fetch(input).await?,
+            Side::Desktop => self.link.fetch(input).await,
             Side::Phone => {
                 exchange(
                     self.host.clone(),
@@ -47,9 +50,14 @@ impl Pair<'_> {
                     self.cancel.clone(),
                     input,
                 )
-                .await?
+                .await
             }
         };
+        if result.is_err() {
+            *self.failed.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some(format!("{side:?}/{step}"));
+        }
+        let result = result?;
         self.link.verify().await?;
         Ok(result)
     }
@@ -420,6 +428,18 @@ impl Pair<'_> {
     }
 }
 
+/// 单个会话失败只会留在「待同步」，原因记进诊断日志。每轮同步都会重试，内容不变时不重复记录。
+fn report(failures: BTreeMap<String, usize>) {
+    static last: LazyLock<Mutex<BTreeMap<String, usize>>> = LazyLock::new(Mutex::default);
+    let mut previous = last.lock().unwrap_or_else(PoisonError::into_inner);
+    if *previous != failures {
+        for (reason, count) in &failures {
+            tracing::warn!(count, reason, "对话同步未完成");
+        }
+        *previous = failures;
+    }
+}
+
 fn merge(phone: &Document, desktop: &Document, base: Option<&Version>) -> Option<Document> {
     let mut next = desktop.clone();
     if let Some(base) = base {
@@ -527,6 +547,7 @@ pub(crate) async fn synchronize(
         peer,
         link,
         cancel,
+        failed: Mutex::new(None),
     };
     let local: Inventory = serde_json::from_slice(&pair.send(Side::Phone, Command::Index).await?)
         .map_err(|_| invalid())?;
@@ -579,8 +600,17 @@ pub(crate) async fn synchronize(
     let mut created = Vec::new();
     let mut dirty = false;
     let mut interrupted = None;
+    let mut failures = BTreeMap::<String, usize>::new();
     for key in keys.into_iter().cloned().collect::<Vec<_>>() {
         if matches!(phone.get(&key), Some(None)) || matches!(desktop.get(&key), Some(None)) {
+            let side = if matches!(phone.get(&key), Some(None)) {
+                Side::Phone
+            } else {
+                Side::Desktop
+            };
+            *failures
+                .entry(format!("{side:?} 会话暂不可读"))
+                .or_default() += 1;
             pendingKeys.push(key);
             continue;
         }
@@ -669,12 +699,26 @@ pub(crate) async fn synchronize(
                 interrupted = Some(e);
                 break;
             }
-            Err(_) => {
+            Err(error) => {
                 pair.link.verify().await?;
+                let step = pair
+                    .failed
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take();
+                let step = step.as_deref().unwrap_or("核对");
+                *failures
+                    .entry(format!(
+                        "{step} {} {}",
+                        error.status.as_u16(),
+                        error.message
+                    ))
+                    .or_default() += 1;
                 pendingKeys.push(key);
             }
         }
     }
+    report(failures);
     if dirty {
         pair.link.verify().await?;
         data.write(

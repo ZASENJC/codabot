@@ -344,6 +344,17 @@ impl HistoryDirectory {
     }
 
     /// 只给空闲同步索引做短时缓存提示。存在未合并日志时必须读取完整视图。
+    /// 会话文件及其恢复日志都确实不存在。读取失败、权限错误等一律不算缺失。
+    pub(crate) fn absent(&self, file: &str) -> bool {
+        validFile(file)
+            && self.lease.scope(&self.directory).is_ok_and(|files| {
+                ["", ".pending", ".resend"].iter().all(|suffix| {
+                    files
+                        .stat(&format!("{file}{suffix}"))
+                        .is_err_and(|e| e.code() == "ENOENT")
+                })
+            })
+    }
     pub(crate) fn syncStamp(&self, file: &str) -> Option<coda_core::storage::FileMeta> {
         if !validFile(file) {
             return None;

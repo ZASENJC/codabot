@@ -74,6 +74,20 @@ pub(super) enum Command {
     },
 }
 
+impl Command {
+    pub(super) fn name(&self) -> &'static str {
+        match self {
+            Self::Index => "Index",
+            Self::Read { .. } => "Read",
+            Self::Block { .. } => "Block",
+            Self::Asset { .. } => "Asset",
+            Self::Ack { .. } => "Ack",
+            Self::Remove { .. } => "Remove",
+            Self::Apply { .. } => "Apply",
+        }
+    }
+}
+
 fn staleAck() -> TurnError {
     TurnError::busy("双方尚未确认这个版本，无法移除对话")
 }

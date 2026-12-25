@@ -1538,6 +1538,16 @@ pub(super) async fn clearLocalHistory(control: &Control, caller: &Caller) -> Res
                 files.remove(&dir, true).map_err(crate::turnError::turnError)?;
             }
         }
+        if files.stat("assets/chat").is_ok() {
+            files.remove("assets/chat", true).map_err(crate::turnError::turnError)?;
+        }
+        // 登记与会话文件一起清空。留下空登记会让之后的同步一直读不出这些角色。
+        store.update(|_, _, registry| {
+            for file in registry.bots.keys().cloned().collect::<Vec<_>>() {
+                crate::bot::registry::forgetBot(registry, &file);
+            }
+            Ok(())
+        })?;
         let dataFiles = ScopedFiles::openUnleased(&data).map_err(crate::turnError::turnError)?;
         if dataFiles.stat("botContinuity").is_ok() {
             dataFiles
