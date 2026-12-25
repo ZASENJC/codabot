@@ -2,7 +2,7 @@ import { $ } from "bun";
 import { cp, mkdir, mkdtemp, readdir, rename, rm } from "@coda/file";
 import { join, resolve } from "node:path";
 import { assertWindowsSigned, signWindowsFiles, windowsSigningConfigured } from "./windowsSigning";
-import desktopConfig, { productEnv } from "./desktopConfig";
+import desktopConfig, { productEnv, type ModulePackMode } from "./desktopConfig";
 import { buildEnvironment, versionPattern } from "./releaseShared";
 
 const shell = resolve(import.meta.dir, "..");
@@ -21,15 +21,20 @@ const stage = join(repo, "build/tauri");
 const target = resolve(repo, process.env.CARGO_TARGET_DIR || "target");
 const output = join(repo, "build/desktop/tauri", mac ? "macArm64" : win ? "windowsX64" : "linuxX64");
 const cargoFeatureArgs = profile.product === "bot" ? [] : ["--no-default-features", "--features", profile.cargoFeature];
+// 本机从源码构建自用时设 CODA_LOCAL_MODULES=1：Work、Harness、Science 前端随应用打包。缺省加载更新源上同版本号的签名包，
+// 版本号没变时界面会停在已发布的旧代码，与新的宿主不配套。发布构建不允许使用。
+const localModules = process.env.CODA_LOCAL_MODULES === "1";
+if (localModules && process.env.macCodesign === "1") throw new Error("CODA_LOCAL_MODULES 只用于本机自用构建，不能用于正式发布");
+const moduleMode = (mode: ModulePackMode): ModulePackMode => (localModules && mode === "installed" ? "bundled" : mode);
 const env: NodeJS.ProcessEnv = {
   ...buildEnvironment(),
   ...productEnv(profile),
   appVersion: version,
   CODA_DESKTOP_BUILD_HASH: hash,
   CARGO_TARGET_DIR: target,
-  CODA_WEB_WORKBENCH: profile.workbenchMode,
-  CODA_WEB_HARNESS: profile.harnessMode,
-  CODA_WEB_SCIENCE: profile.scienceMode,
+  CODA_WEB_WORKBENCH: moduleMode(profile.workbenchMode),
+  CODA_WEB_HARNESS: moduleMode(profile.harnessMode),
+  CODA_WEB_SCIENCE: moduleMode(profile.scienceMode),
 };
 async function detectLocalMacIdentity(): Promise<{ hash: string; name: string } | undefined> {
   const output = await $`security find-identity -v -p codesigning`.nothrow().text();
