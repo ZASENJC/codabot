@@ -44,7 +44,7 @@
               <span>{{ item.label }}</span>
             </label>
           </div>
-          <p class="hint">{{ fullDuration === "end" ? "持续到联调结束。" : "到期后自动改为智能允许（没设判断模型时改为逐条确认）。" }}硬性禁止、删除目标不确定、待审项和隐藏字符仍会拦下或弹卡。</p>
+          <p class="hint">{{ fullDuration === "end" ? "持续到联调结束。" : "到期后自动改为智能允许（没设判断模型时改为逐条确认）。" }}删根目录、格式化磁盘等硬性禁止的命令仍会拒绝；输出含疑似密钥时仍会问你。</p>
           <checkBox v-if="!wasFull" v-model="fullRiskAccepted" class="checkRow risk">
             我知道：时长内远端可以不经我确认，以我的身份在本机执行任何命令
           </checkBox>
