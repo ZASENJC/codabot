@@ -70,3 +70,12 @@ export type KernelPluginRequest = {
   profile?: string;
   allowBuilds?: string[];
 };
+
+/** 切换条上的一个内核；同一内核的本机与远程共用一个图标。 */
+export type HarnessKernelFamily = "coda" | "agy" | "claudeCode" | "codex" | "dsh";
+
+/** 本机界面偏好：切换条隐藏哪些内核、打开工程和新建对话时用哪个（空串为沿用当前内核）。 */
+export interface HarnessKernelPrefs {
+  readonly hidden: readonly HarnessKernelFamily[];
+  readonly default: HarnessKernelFamily | "";
+}

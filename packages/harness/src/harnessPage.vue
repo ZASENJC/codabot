@@ -350,6 +350,7 @@
                   :style="kernelThumbStyle"
                   aria-hidden="true" />
                 <button
+                  v-if="kernelShown('coda')"
                   ref="codaSwitchBtnRef"
                   type="button"
                   class="kernelSwitchBtn"
@@ -361,6 +362,7 @@
                   <img :src="codaLogo" class="kernelLogo" alt="" aria-hidden="true" />
                 </button>
                 <button
+                  v-if="kernelShown('agy')"
                   ref="agySwitchBtnRef"
                   type="button"
                   class="kernelSwitchBtn"
@@ -377,6 +379,7 @@
                     aria-hidden="true" />
                 </button>
                 <button
+                  v-if="kernelShown('claudeCode')"
                   ref="ccSwitchBtnRef"
                   type="button"
                   class="kernelSwitchBtn"
@@ -846,6 +849,7 @@ import {
 } from "./host";
 import type { AgentSubAgent } from "@coda/contracts/agent/types";
 import type { AcpVendor, HarnessKernelId } from "@coda/contracts/harnessAcp";
+import type { HarnessKernelFamily } from "@coda/contracts/harnessKernels";
 import type { AppShortcutId } from "@coda/contracts/appShortcuts";
 import sessionStart from "./sessionStart.vue";
 import fileMentionMenu from "./fileMentionMenu.vue";
@@ -896,6 +900,7 @@ const {
   pendingNewsDraft,
   hasInsetTitlebar,
   hostCapabilities,
+  kernelPrefs,
   isStandaloneApp = false,
   pane,
   appMode,
@@ -1167,10 +1172,10 @@ const allAcpStores = Object.values(acpStores);
 
 // Codex 本机轻量探测与远端主机各自决定可用性。
 const dshKernelVisible = computed(() =>
-  !isGuidePreview.value && (dshStore.detected.value || activeKernel.value === "acp:dsh"),
+  !isGuidePreview.value && kernelShown("dsh") && (dshStore.detected.value || activeKernel.value === "acp:dsh"),
 );
 const codexKernelVisible = computed(() =>
-  !isGuidePreview.value && (codexActive.value || codexStore.detected.value || remoteSession.hosts.value.length > 0),
+  !isGuidePreview.value && kernelShown("codex") && (codexActive.value || codexStore.detected.value || remoteSession.hosts.value.length > 0),
 );
 const codexSwitchTarget = computed(() => preferredCodexKernel.value ?? (codexStore.detected.value ? "acp:codex" : "tui:codex"));
 const codexAuthRequired = computed(() =>
@@ -1184,6 +1189,48 @@ const acpAuthRequired = computed(() =>
 const agySwitchTarget = computed<"acp:agy" | "tui:agy">(() =>
   preferredAgyKernel.value ?? (acpKernelAvailable.value ? "acp:agy" : "tui:agy"),
 );
+
+const kernelFamilyIds: readonly HarnessKernelFamily[] = ["coda", "agy", "claudeCode", "codex", "dsh"];
+
+function kernelFamily(kernel: HarnessKernelId): HarnessKernelFamily {
+  return kernel === "codacli" ? "coda" : kernel.slice(4) as HarnessKernelFamily;
+}
+
+// 正在使用的内核总是显示，免得从左栏打开旧会话后切换条上没有选中项。
+function kernelShown(family: HarnessKernelFamily): boolean {
+  return !kernelPrefs?.value.hidden.includes(family) || kernelFamily(activeKernel.value) === family;
+}
+
+function kernelReady(family: HarnessKernelFamily): boolean {
+  const hasHost = remoteSession.hosts.value.length > 0;
+  switch (family) {
+    case "coda": return true;
+    case "agy": return acpKernelAvailable.value || hasHost;
+    case "claudeCode": return hasHost;
+    case "codex": return codexStore.detected.value || hasHost;
+    case "dsh": return dshStore.detected.value && !dshStore.versionBlocked.value;
+  }
+}
+
+// 打开工程与新建对话用的内核：先用设置里的默认内核；没设或还不能用时沿用当前的，当前的已被隐藏则换成第一个可用的。
+function freshKernel(): HarnessKernelId {
+  const active = activeKernel.value;
+  const prefs = kernelPrefs?.value;
+  if (!prefs) return active;
+  const current = kernelFamily(active);
+  let family = prefs.default && kernelReady(prefs.default) ? prefs.default : current;
+  if (prefs.hidden.includes(family)) {
+    family = kernelFamilyIds.find(id => !prefs.hidden.includes(id) && kernelReady(id)) ?? current;
+  }
+  if (family === current) return active;
+  switch (family) {
+    case "coda": return "codacli";
+    case "agy": return agySwitchTarget.value;
+    case "claudeCode": return "tui:claudeCode";
+    case "codex": return codexSwitchTarget.value;
+    case "dsh": return "acp:dsh";
+  }
+}
 
 const ccDraftHostId = ref("");
 // 仅本机 Antigravity / Codex、远程 Antigravity / Claude Code 支持账号额度；本机还需检查 usage 能力。
@@ -1915,6 +1962,7 @@ function selectAgyKernel() {
 
 function selectKernel(target: HarnessKernelId, rememberLocation = false) {
   if (switchingDirectory.value) return;
+  startupKernelPending = false;
   if (rememberLocation && (target === "acp:codex" || target === "tui:codex")) {
     preferredCodexKernel.value = target;
   }
@@ -1944,11 +1992,29 @@ function focusActiveInput() {
   else agentView.value?.focusInput?.();
 }
 
+// 首次打开时停在新对话页：等本机探测与远程主机读完再换到默认内核；期间主人已经操作过、或带着跳转目标进来就不再换。
+let startupKernelPending = !isGuidePreview.value && !pendingPulseTarget?.value && !pendingNewsDraft?.value
+  && Boolean(kernelPrefs?.value.default || kernelPrefs?.value.hidden.length);
+
+function applyStartupKernel() {
+  if (!startupKernelPending) return;
+  if (switchingDirectory.value) {
+    const stop = watch(switchingDirectory, busy => {
+      if (busy) return;
+      stop();
+      applyStartupKernel();
+    });
+    return;
+  }
+  startupKernelPending = false;
+  if (activeKernel.value === "codacli" && isCurrentSessionDraft.value && !agentView.value?.isBusy()) selectKernel(freshKernel());
+}
+
 function onNewChat() {
   return navigate({ kind: "newChat", directory: currentDirectory.value });
 }
 
-async function createChat(signal: AbortSignal): Promise<NavigationResult> {
+async function createChat(kernel: HarnessKernelId, signal: AbortSignal): Promise<NavigationResult> {
   if (effectiveNarrow.value && rightDrawerOpen.value && !(await closeRightDrawer())) return "cancelled";
   if (signal.aborted) return "cancelled";
   searchModalVisible.value = false;
@@ -1959,11 +2025,12 @@ async function createChat(signal: AbortSignal): Promise<NavigationResult> {
     maximizedChatOpen.value = true;
   }
   const directory = currentDirectory.value;
-  const kernel = activeKernel.value;
+  activeKernel.value = kernel;
   if (isAcpKernel(kernel)) {
     await prepareAcpDraft(directory);
   } else if (isRemoteTuiKernel(kernel)) {
     ccStore.clearActive();
+    remoteSession.start();
   } else {
     await agentView.value?.newConversation?.();
   }
@@ -2111,13 +2178,25 @@ function activateDirectory(directory: string, silent = false) {
   return navigate({ kind: "open", directory, silent });
 }
 
-async function openDirectory(directory: string, silent: boolean, signal: AbortSignal): Promise<NavigationResult> {
+function enterFreshKernel() {
+  const kernel = freshKernel();
+  if (activeKernel.value === kernel) return;
+  activeKernel.value = kernel;
+  if (isRemoteTuiKernel(kernel)) {
+    ccStore.clearActive();
+    remoteSession.start();
+  }
+}
+
+async function openDirectory(directory: string, silent: boolean, signal: AbortSignal, fresh: boolean): Promise<NavigationResult> {
   try {
     const opened = await workspaceStore.addProject(directory, undefined, signal);
     if (signal.aborted) return "cancelled";
     if (opened.project.directory !== currentDirectory.value && agentView.value?.isBusy()) {
       agentView.value.stopAll?.();
     }
+    // 先换内核再换工程：外部内核的草稿由工程变化时统一准备。
+    if (fresh && opened.project.directory !== currentDirectory.value) enterFreshKernel();
     currentDirectory.value = opened.project.directory;
     return "done";
   } catch (error) {
@@ -2130,6 +2209,7 @@ async function openDirectory(directory: string, silent: boolean, signal: AbortSi
 }
 
 async function runProjectAction(action: ProjectAction, signal: AbortSignal): Promise<NavigationResult> {
+  if (action.kind !== "open" || !action.silent) startupKernelPending = false;
   if (action.kind === "remove") return removeProject(action.directory, signal);
   // 使用宿主目录原值，避免把 Unix 文件名中的反斜杠当成路径分隔符。
   const switching = action.directory !== currentDirectory.value;
@@ -2141,13 +2221,14 @@ async function runProjectAction(action: ProjectAction, signal: AbortSignal): Pro
       const acp = parseAcpTarget(action.file);
       if (acp) void acp.store.prefetchSession(action.directory, acp.sessionId);
     }
-    const result = await openDirectory(action.directory, silent, signal);
+    const result = await openDirectory(action.directory, silent, signal, action.kind === "open");
     if (action.kind === "open" || result !== "done") return result;
   }
   if (signal.aborted) return "cancelled";
+  const kernel = action.kind === "newChat" ? freshKernel() : activeKernel.value;
   const external = action.kind === "select"
     ? isAcpFileKey(action.file) || parseTuiFileKey(action.file)
-    : isAcpKernel(activeKernel.value) || isRemoteTuiKernel(activeKernel.value);
+    : isAcpKernel(kernel) || isRemoteTuiKernel(kernel);
   if (!external && (switching || action.kind === "select")) {
     const directory = currentDirectory.value;
     await waitForHistory(signal, agentState);
@@ -2155,7 +2236,7 @@ async function runProjectAction(action: ProjectAction, signal: AbortSignal): Pro
     // 列表失败时左栏仍可能有可用条目。明确选中的文件可以单独读取并完成初始化。
     if (action.kind !== "select" && !agentState.initialized) return "failed";
   }
-  return action.kind === "select" ? selectSession(action.file, signal) : createChat(signal);
+  return action.kind === "select" ? selectSession(action.file, signal) : createChat(kernel, signal);
 }
 
 // 更新先征求同意，其他窗口确认期间的输入变化会撤销本轮同意。日常离开不复用更新的确认。
@@ -2298,7 +2379,7 @@ async function removeProject(directory: string, signal: AbortSignal): Promise<Na
   if (nextProject) {
     if (activeAcpStore.value) activeAcpStore.value.clearActiveDraft();
     else if (isRemoteTuiKernel(activeKernel.value)) ccStore.clearActive();
-    await openDirectory(nextProject.directory, true, signal);
+    await openDirectory(nextProject.directory, true, signal, true);
     if (signal.aborted) return "cancelled";
     if (currentDirectory.value === directory) {
       if (agentView.value?.isBusy()) agentView.value.stopAll?.();
@@ -2672,10 +2753,9 @@ onMounted(() => {
   window.addEventListener("keydown", onWindowKeydown);
   if (pageRef.value) disposeScrollReveal = installScrollReveal(pageRef.value);
   if (!isGuidePreview.value) {
-    void acpStore.refreshStatus(false);
     // dsh / codex 只做轻量探测（`connect=0`，不拉起进程），探测到才在顶栏显示对应的内核段。
-    void dshStore.refreshStatus(false);
-    void codexStore.refreshStatus(false);
+    const probes = allAcpStores.map(store => store.refreshStatus(false));
+    if (startupKernelPending) void Promise.allSettled([...probes, remoteSession.refresh()]).then(applyStartupKernel);
   }
   const initialPulse = pendingPulseTarget?.value;
   const initialPulseHasOtherLocalDir = Boolean(
@@ -2707,6 +2787,7 @@ onBeforeUnmount(() => {
   if (syncStore.hooks.openWorkspace === openWorkspaceHook) syncStore.hooks.openWorkspace = undefined;
   if (syncStore.hooks.openSession === openSessionHook) syncStore.hooks.openSession = undefined;
   if (syncStore.hooks.send === sendHook) syncStore.hooks.send = undefined;
+  startupKernelPending = false;
   unregisterLinkHooks();
   disposeRemotePanel();
   for (const store of allAcpStores) store.stop();

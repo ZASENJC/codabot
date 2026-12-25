@@ -6,10 +6,37 @@
     </div>
     <inlineAlert v-if="error" :title="error" type="error" showIcon />
 
+    <div class="settingRow">
+      <div class="settingRowText">
+        <span id="defaultKernelTitle" class="settingRowTitle">默认内核</span>
+        <span class="settingRowDesc">打开工程和新建对话时使用</span>
+      </div>
+      <div class="settingRowControl">
+        <selectBox
+          class="defaultKernelSelect"
+          :modelValue="kernelPrefs.default"
+          aria-labelledby="defaultKernelTitle"
+          @change="value => setDefaultKernel(value as HarnessKernelFamily | '')">
+          <selectOption label="沿用当前内核" value="" />
+          <selectOption v-for="item in shownFamilies" :key="item.id" :label="item.label" :value="item.id" />
+        </selectBox>
+      </div>
+    </div>
+
+    <div v-for="item in builtinKernels" :key="item.id" class="settingRow">
+      <div class="settingRowText">
+        <span class="settingRowTitle">{{ item.label }}</span>
+        <span class="settingRowDesc">{{ item.desc }}{{ hiddenNote(item.id) }}</span>
+      </div>
+      <div class="settingRowControl">
+        <toggleSwitch v-bind="shownSwitch(item.id, item.label)" @change="value => setKernelShown(item.id, value)" />
+      </div>
+    </div>
+
     <div v-for="item in kernels" :key="item.kernel" class="settingRow" :data-kernel="item.kernel">
       <div class="settingRowText">
         <span class="settingRowTitle">{{ item.label }}<span v-if="item.version" class="kernelVersion">{{ item.version }}</span></span>
-        <span class="settingRowDesc" :class="{ kernelError: isFailed(item) }" aria-live="polite">{{ describe(item) }}</span>
+        <span class="settingRowDesc" :class="{ kernelError: isFailed(item) }" aria-live="polite">{{ describe(item) }}{{ isRunning(item) || isFailed(item) ? "" : hiddenNote(item.kernel) }}</span>
         <progressBar
           v-if="isRunning(item)"
           class="kernelProgress"
@@ -59,6 +86,7 @@
             </template>
           </template>
         </dropdownMenu>
+        <toggleSwitch v-bind="shownSwitch(item.kernel, item.label)" @change="value => setKernelShown(item.kernel, value)" />
       </div>
     </div>
 
@@ -108,6 +136,7 @@ import { computed, onUnmounted, ref, watch } from "vue";
 import { IconDots, IconTrash } from "@tabler/icons-vue";
 import {
   harnessKernelsApi,
+  type HarnessKernelFamily,
   type KernelInfo,
   type KernelInstallTarget,
   type KernelJob,
@@ -124,7 +153,11 @@ import inlineAlert from "@/components/ui/inlineAlert.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
 import progressBar from "@/components/ui/progressBar.vue";
 import segmentedRadio from "@/components/ui/segmentedRadio.vue";
+import selectBox from "@/components/ui/selectBox.vue";
+import selectOption from "@/components/ui/selectOption.vue";
 import { toast } from "@/components/ui/toast";
+import toggleSwitch from "@/components/ui/toggleSwitch.vue";
+import { kernelFamilies, kernelPrefs, setDefaultKernel, setKernelShown } from "@/lib/kernelPrefs";
 
 // Harness 本机内核管理（设计 harnessKernelManagerDesign）：安装、更新都要主人点击确认，页面只传内核与动作。
 const props = defineProps<{ visible?: boolean }>();
@@ -140,6 +173,26 @@ const lifetime = new AbortController();
 // 晚到的旧响应不能盖掉新状态。
 let loadSeq = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
+
+// 不需要在本机安装的两个内核，只有显示开关。
+const builtinKernels: readonly { id: HarnessKernelFamily; label: string; desc: string }[] = [
+  { id: "coda", label: "Coda", desc: "Coda 自带" },
+  { id: "claudeCode", label: "Claude Code", desc: "在远程主机上使用" },
+];
+const isShown = (id: HarnessKernelFamily) => !kernelPrefs.value.hidden.includes(id);
+const shownFamilies = computed(() => kernelFamilies.filter(item => isShown(item.id)));
+const hiddenNote = (id: HarnessKernelFamily) => (isShown(id) ? "" : "，已在切换条隐藏");
+
+function shownSwitch(id: HarnessKernelFamily, label: string) {
+  const shown = isShown(id);
+  const last = shown && shownFamilies.value.length === 1;
+  return {
+    modelValue: shown,
+    disabled: last,
+    title: last ? "至少保留一个内核" : "在 Harness 切换条显示",
+    "aria-label": `在切换条显示 ${label}`,
+  };
+}
 
 const isRunning = (item: KernelInfo) => item.job?.phase === "running";
 const isFailed = (item: KernelInfo) => item.job?.phase === "failed";
@@ -385,6 +438,11 @@ onUnmounted(() => {
 
   .kernelsHead {
     justify-content: space-between;
+  }
+
+  .defaultKernelSelect {
+    width: 180px;
+    max-width: 100%;
   }
 
   .kernelVersion {

@@ -53,6 +53,7 @@ import { clientId } from "@/lib/projectLease";
 import { useHarnessWorkspaceStore } from "@/stores/harnessWorkspace";
 import { isStandaloneApp } from "@/lib/appProduct";
 import { hostCapabilities } from "@/lib/host";
+import { kernelPrefs } from "@/lib/kernelPrefs";
 import { hasInsetTitlebar, isDesktop, isRemoteConnection } from "@/lib/platform";
 import { paneContext, paneNarrowScreen } from "@/lib/paneContext";
 import { appMode, pendingHarnessDirectory, pendingHarnessNewsDraft, pendingHarnessPulseTarget } from "@/lib/appMode";
@@ -273,6 +274,7 @@ function createHarnessHost(): HarnessHost {
       agent: hostCapabilities.agent,
       kernelManage: isDesktop && !isRemoteConnection,
     },
+    kernelPrefs,
     hasInsetTitlebar,
     isStandaloneApp,
     narrowScreen: paneNarrowScreen("harness"),

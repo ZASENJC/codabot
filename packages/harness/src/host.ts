@@ -4,6 +4,7 @@ import type { PrimaryEntryId } from "@coda/contracts/productModules";
 import type { AppShortcutId } from "@coda/contracts/appShortcuts";
 import type { AgentSubAgent, SlashActionItem } from "@coda/contracts/agent/types";
 import type { HarnessKernelId } from "@coda/contracts/harnessAcp";
+import type { HarnessKernelPrefs } from "@coda/contracts/harnessKernels";
 
 // Coda Harness 对宿主的全部依赖（harnessHostVersion = 7）：宿主（apps/desktop/web）实现并在加载前安装，
 // 包内只经 useHost() 取用，不导入宿主或工作台源码。
@@ -295,6 +296,8 @@ export type HarnessHost = {
     /** 设置里有「本机内核」（只在电脑本机的桌面窗口提供）。 */
     readonly kernelManage?: boolean;
   };
+  /** 切换条显示哪些内核与默认内核；旧宿主没有，按全部显示、沿用当前内核处理。 */
+  kernelPrefs?: Readonly<Ref<HarnessKernelPrefs>>;
   hasInsetTitlebar: boolean;
   isStandaloneApp?: boolean;
   narrowScreen: Readonly<Ref<boolean>>;
