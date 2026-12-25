@@ -10,23 +10,23 @@ use crate::{
         ffmpeg::{FfmpegPrograms, NativeFfmpegBridge, ProgramProvider},
         process,
     },
-    routes::{Fail, files::fsPath, settings::SettingsStore},
+    routes::{
+        Fail,
+        files::fsPath,
+        settings::SettingsStore,
+        verifiedDownload::{downloadClient, fetchFile},
+    },
     turn::TurnError,
 };
 use axum::http::StatusCode;
 use coda_contracts::FileRoot;
-use coda_host::{publicIp, publicName};
 use flate2::read::GzDecoder;
 use parking_lot::{Mutex, RwLock};
-use reqwest::{Client, redirect};
-use rustls_platform_verifier::BuilderVerifierExt;
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
-    net::IpAddr,
     path::{Path, PathBuf},
     process::Command,
     sync::{
@@ -37,13 +37,11 @@ use std::{
 };
 use tokio::sync::{Notify, broadcast};
 use tokio_util::sync::CancellationToken;
-use url::Host;
 
 const versionTimeout: Duration = Duration::from_secs(15);
 const downloadTimeout: Duration = Duration::from_secs(15 * 60);
 const maxDownloadBytes: u64 = 128 * 1024 * 1024;
 const maxExtractedBytes: u64 = 256 * 1024 * 1024;
-const maxRedirects: usize = 10;
 
 #[derive(Clone, Debug)]
 pub(super) struct DownloadState {
@@ -506,51 +504,6 @@ async fn probeSingleTool(directory: &Path, mode: &str, name: &'static str) -> To
     }
 }
 
-fn canonicalIp(ip: IpAddr) -> IpAddr {
-    match ip {
-        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4),
-        v4 => v4,
-    }
-}
-
-fn downloadClient() -> Result<Client, String> {
-    let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .map_err(|_| "无法初始化下载 TLS 配置".to_owned())?
-    .with_platform_verifier()
-    .map_err(|_| "无法初始化下载证书校验".to_owned())?
-    .with_no_client_auth();
-    let policy = redirect::Policy::custom(|attempt| {
-        if attempt.previous().len() >= maxRedirects {
-            return attempt.error("下载重定向次数过多");
-        }
-        let url = attempt.url();
-        if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
-            return attempt.error("下载源重定向目标无效");
-        }
-        let allowedHost = match url.host() {
-            Some(Host::Ipv4(ip)) => publicIp(ip.into()),
-            Some(Host::Ipv6(ip)) => publicIp(canonicalIp(ip.into())),
-            Some(Host::Domain(domain)) => {
-                publicName(&domain.trim_end_matches('.').to_ascii_lowercase())
-            }
-            None => false,
-        };
-        if !allowedHost {
-            return attempt.error("下载源重定向到不允许的地址");
-        }
-        attempt.follow()
-    });
-    Client::builder()
-        .tls_backend_preconfigured(tls)
-        .redirect(policy)
-        .connect_timeout(Duration::from_secs(20))
-        .build()
-        .map_err(|_| "无法初始化下载客户端".to_owned())
-}
-
 fn checkDirectory(path: &Path) -> Result<bool, String> {
     match fs::symlink_metadata(path) {
         Ok(meta) => {
@@ -620,48 +573,18 @@ async fn installFfmpeg(
                 error: None,
             });
             let url = format!("{urlPrefix}{}", asset.fileName);
-            let mut response = tokio::select! {
-                biased;
-                _ = cancel.cancelled() => return Err("已取消".to_owned()),
-                res = client.get(&url).send() => res.map_err(|e| format!("{name} 下载失败：{e}"))?,
-            };
-            if !response.status().is_success() {
-                return Err(format!(
-                    "{name} 下载失败（HTTP {}）",
-                    response.status().as_u16()
-                ));
-            }
-            let total = response.content_length().filter(|&n| n > 0);
             let compressed = temporary.join(asset.fileName);
-            let mut outFile = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&compressed)
-                .map_err(|e| e.to_string())?;
-            let mut hasher = Sha256::new();
-            let mut received: u64 = 0;
-            loop {
-                let next = tokio::select! {
-                    biased;
-                    _ = cancel.cancelled() => return Err("已取消".to_owned()),
-                    chunk = response.chunk() => chunk.map_err(|e| format!("{name} 下载失败：{e}"))?,
-                };
-                let Some(chunk) = next else { break };
-                received = received.saturating_add(chunk.len() as u64);
-                if received > maxDownloadBytes {
-                    return Err("下载文件超过允许大小".to_owned());
-                }
-                hasher.update(&chunk);
-                outFile.write_all(&chunk).map_err(|e| e.to_string())?;
-                report(DownloadState {
-                    phase: "downloading",
-                    file: Some(name),
-                    received,
-                    total,
-                    error: None,
-                });
-            }
-            drop(outFile);
+            let (actualHex, received, total) =
+                fetchFile(&client, &url, name, &compressed, maxDownloadBytes, &cancel, |received, total| {
+                    report(DownloadState {
+                        phase: "downloading",
+                        file: Some(name),
+                        received,
+                        total,
+                        error: None,
+                    });
+                })
+                .await?;
             report(DownloadState {
                 phase: "verifying",
                 file: Some(name),
@@ -669,7 +592,6 @@ async fn installFfmpeg(
                 total,
                 error: None,
             });
-            let actualHex = format!("{:x}", hasher.finalize());
             if actualHex != asset.sha256 {
                 return Err(format!("{name} 文件校验失败，请换源重试"));
             }

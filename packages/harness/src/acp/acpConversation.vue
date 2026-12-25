@@ -17,6 +17,7 @@
         <dshGuide
           v-else-if="isDsh && status && (!status.available || store.versionBlocked.value)"
           :store="store"
+          @openSettings="onOpenSettings"
           @switchToCoda="emit('switchToCoda')" />
         <!-- 没装 / 路径不可用，或装了但启动、握手、状态检测失败 -->
         <div v-else-if="(status && !status.available) || store.startError.value" class="acpSetup" role="region" :aria-label="setupTitle">
@@ -965,7 +966,7 @@ const emit = defineEmits<{
   sessionCreated: [sessionId: string];
   openFile: [path: string];
   /** 去设置的对应分类：`account`（登录 Coda 账号）或 `providers`（添加自定义供应商）。 */
-  openSettings: [panel: "account" | "providers"];
+  openSettings: [panel: "account" | "providers" | "kernels"];
 }>();
 
 const {
@@ -1225,7 +1226,7 @@ function openAuthChallengeUrl() {
   if (url) void useHost().remote.openExternal(url).catch(() => undefined);
 }
 
-function onOpenSettings(panel: "account" | "providers") {
+function onOpenSettings(panel: "account" | "providers" | "kernels") {
   modelPopOpen.value = false;
   emit("openSettings", panel);
 }

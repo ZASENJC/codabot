@@ -2255,6 +2255,26 @@ impl CodexHub {
 
     // ---------- 内部辅助与入站事件泵 ----------
 
+    /// 替换程序前断开空闲连接；有回合、进行中的目标或待确认的请求时拒绝。
+    pub async fn releaseIdle(&self) -> Result<(), AcpError> {
+        let busy = self.sessions.lock().values().any(|s| s.running || s.starting || s.goalActive)
+            || !self.pendingPermissions.lock().is_empty()
+            || !self.pendingElicitations.lock().is_empty();
+        if busy {
+            return Err(AcpError::conflict("KERNEL_BUSY", "有对话正在运行，请等它结束或先停止"));
+        }
+        self.disconnectAll().await;
+        Ok(())
+    }
+
+    /// 程序被安装或更新后重新探测，并把新状态推给界面。
+    pub async fn reprobe(self: &Arc<Self>) -> AcpStatusResponse {
+        super::binary::forgetProbe();
+        let status = self.status(false).await;
+        self.broadcast(AcpStreamEvent::Status { status: status.clone() });
+        status
+    }
+
     async fn disconnectAll(&self) {
         self.connEpoch.fetch_add(1, Ordering::AcqRel);
         let _ = tokio::time::timeout(Duration::from_secs(2), self.pauseUnattendedGoals()).await;

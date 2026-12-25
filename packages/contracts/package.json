@@ -19,6 +19,7 @@
     "./productModules": "./src/productModules.ts",
     "./harnessRelay": "./src/harnessRelay.ts",
     "./harnessAcp": "./src/harnessAcp.ts",
+    "./harnessKernels": "./src/harnessKernels.ts",
     "./harnessRemote": "./src/harnessRemote.ts",
     "./news": "./src/news.ts",
     "./projectManifest": "./src/projectManifest.ts",

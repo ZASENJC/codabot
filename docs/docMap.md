@@ -39,7 +39,7 @@
 | 原生文档 | [codaDocs](../crates/codaDocs/readme.md)、[引擎](./codaDocsDesign.md)、[会话](./codaDocsCoreDesign.md)、[Word](./codaDocsWordDesign.md)、[Excel](./codaDocsExcelDesign.md)、[PDF](./codaDocsPdfDesign.md)、[PPT](./codaDocsPptDesign.md)（三端待验） |
 | Science | [科研设计](./scienceDesign.md)、[前端](../packages/science/readme.md)、[后端](../crates/codaScience/readme.md) |
 | News | [资讯设计](./newsDesign.md)（桌面已合入）、[官方推送](./newsOfficialFeedDesign.md)、[前端](../packages/news/readme.md)、[后端](../crates/codaNews/readme.md)、[云端](../apps/news/readme.md) |
-| Harness | [前端](../packages/harness/readme.md)、[后端](../crates/codaHarness/readme.md)、[内核](../crates/codaKernel/readme.md)、[会话指令](./harnessSlashCommandsDesign.md)、[修复计划](./harnessFixPlan.md)（已合入）、[ACP](./harnessAcpDesign.md)、[dsh](./harnessDshDesign.md)、[Codex 会话、目标与计划模式](./harnessCodexDesign.md)（HC4 部分完成，跨平台待验） |
+| Harness | [前端](../packages/harness/readme.md)、[后端](../crates/codaHarness/readme.md)、[内核](../crates/codaKernel/readme.md)、[会话指令](./harnessSlashCommandsDesign.md)、[修复计划](./harnessFixPlan.md)（已合入）、[ACP](./harnessAcpDesign.md)、[dsh](./harnessDshDesign.md)、[本机内核管理](./harnessKernelManagerDesign.md)（macOS、Windows 待验）、[Codex 会话、目标与计划模式](./harnessCodexDesign.md)（HC4 部分完成，跨平台待验） |
 | Harness 远程 | [VPS](./harnessRemoteDesign.md)、[工具包](./harnessRemoteToolkitDesign.md)、[联调](./harnessRemoteLinkDesign.md)、[终端会话](./harnessTermViewDesign.md)（含远程 Codex，真实 VPS 待验，涉及内核补读 ACP） |
 | Android | [移动客户端](./mobileCodaDesign.md)（联机待验）、[打包](../apps/desktop/mobile/readme.md)、[宿主](../crates/codaMobile/readme.md)和 Runtime |
 | 线上 Web、接力、账号 | 模块边界、[跨端交接](./crossDeviceHandoff.md)、[云端](./cloudRuntime.md)、[OIDC](../packages/identity/readme.md) |

@@ -20,6 +20,8 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 /// 普通退出的原生宿主排空总时限，超时后释放工程租约并保底退出；新版确认就绪前的退出（含回滚）
 /// 与更新换包仍严格确认排空。
 const EXIT_DRAIN_TIMEOUT: Duration = Duration::from_secs(12);
+/// 正在更新内核时，退出时限最多顺延到这么久：略大于运行时自己的等待上限（120 秒），避免把用户的程序换到一半就强停。
+const KERNEL_DRAIN_TIMEOUT: Duration = Duration::from_secs(135);
 /// 排空未完成时，`app.exit` 触发后等待事件循环自然结束的宽限时间，超时则直接终止进程。
 const FORCE_EXIT_GRACE: Duration = Duration::from_secs(3);
 
@@ -682,7 +684,23 @@ fn drain_within_limit(app: &AppHandle, code: i32) -> bool {
         let _ = tx.send(worker_app.state::<Backend>().stop());
     });
     let elapsed_ms = || started.elapsed().as_millis() as u64;
-    match rx.recv_timeout(EXIT_DRAIN_TIMEOUT) {
+    let mut deadline = started + EXIT_DRAIN_TIMEOUT;
+    let outcome = loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(left.min(Duration::from_millis(500))) {
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                // 内核还在替换时顺延，结束后仍给后面的排空步骤留一份常规时限。
+                if started.elapsed() < KERNEL_DRAIN_TIMEOUT && coda_runtime::routes::kernelJobCritical() {
+                    deadline = Instant::now() + EXIT_DRAIN_TIMEOUT;
+                }
+                if Instant::now() >= deadline {
+                    break Err(mpsc::RecvTimeoutError::Timeout);
+                }
+            }
+            other => break other,
+        }
+    };
+    match outcome {
         Ok(Ok(_)) => {
             tracing::info!(elapsedMs = elapsed_ms(), code, "桌面退出排空完成");
             true
@@ -698,7 +716,7 @@ fn drain_within_limit(app: &AppHandle, code: i32) -> bool {
         Err(mpsc::RecvTimeoutError::Timeout) => {
             tracing::warn!(
                 step = app.state::<Backend>().currentStopStep(),
-                timeoutSecs = EXIT_DRAIN_TIMEOUT.as_secs(),
+                timeoutSecs = started.elapsed().as_secs(),
                 code,
                 "桌面退出排空超时，尝试释放工程租约后强制退出"
             );

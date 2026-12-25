@@ -177,7 +177,11 @@ async fn readBody(parts: &Parts, body: Body, limit: usize) -> Result<Vec<u8>, Fa
 }
 
 async fn required<T: DeserializeOwned>(op: Op, parts: &Parts, body: Body) -> Result<T, Fail> {
-    let bytes = readBody(parts, body, op.bodyLimit()).await?;
+    jsonBody(parts, body, op.bodyLimit()).await
+}
+
+pub(super) async fn jsonBody<T: DeserializeOwned>(parts: &Parts, body: Body, limit: usize) -> Result<T, Fail> {
+    let bytes = readBody(parts, body, limit).await?;
     serde_json::from_slice(&bytes).map_err(|_| invalidBody())
 }
 

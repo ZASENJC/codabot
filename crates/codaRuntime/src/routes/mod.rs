@@ -34,6 +34,8 @@ mod shell;
 mod toolkits;
 mod update;
 pub(crate) mod usage;
+#[cfg(any(target_os = "linux", target_os = "macos", windows, feature = "harness"))]
+mod verifiedDownload;
 #[cfg(feature = "harness")]
 mod harnessGit;
 #[cfg(any(feature = "work", feature = "harness", feature = "science"))]
@@ -42,6 +44,8 @@ pub(crate) mod workbench;
 mod workspaceCollab;
 #[cfg(feature = "harness")]
 mod harnessAcp;
+#[cfg(feature = "harness")]
+mod harnessKernels;
 #[cfg(feature = "harness")]
 mod harnessRelay;
 #[cfg(feature = "harness")]
@@ -215,6 +219,18 @@ pub struct TeamsConfig {
     pub vaultProfile: String,
 }
 
+/// 是否有内核任务正在改动用户的程序或插件：此时退出要等它做完，否则会留下残缺的程序。
+pub fn kernelJobCritical() -> bool {
+    #[cfg(feature = "harness")]
+    {
+        harnessKernels::critical()
+    }
+    #[cfg(not(feature = "harness"))]
+    {
+        false
+    }
+}
+
 /// 路由共用的宿主服务，由组合根在启动时装配一次。
 pub struct Control {
     data: PathBuf,
@@ -248,6 +264,8 @@ pub struct Control {
     harnessRemote: std::sync::OnceLock<Arc<coda_harness::remote::RemoteHub>>,
     #[cfg(feature = "harness")]
     kernels: harnessAcp::Kernels,
+    #[cfg(feature = "harness")]
+    kernelManager: Arc<harnessKernels::Manager>,
     #[cfg(feature = "harness")]
     harnessRelay: harnessRelay::Manager,
     #[cfg(feature = "harness")]
@@ -353,6 +371,8 @@ impl Control {
             #[cfg(feature = "harness")]
             kernels: harnessAcp::Kernels::default(),
             #[cfg(feature = "harness")]
+            kernelManager: Arc::default(),
+            #[cfg(feature = "harness")]
             harnessRelay: harnessRelay::Manager::default(),
             #[cfg(feature = "harness")]
             botRelay: harnessRelay::Manager::default(),
@@ -442,7 +462,10 @@ impl Control {
             hub.shutdown().await;
         }
         #[cfg(feature = "harness")]
-        self.kernels.shutdown().await;
+        {
+            self.kernelManager.shutdown().await;
+            self.kernels.shutdown().await;
+        }
         #[cfg(any(feature = "harness", feature = "work"))]
         self.toolkits.shutdown();
     }
@@ -879,6 +902,9 @@ enum Route {
     /// A1：Harness 外部 ACP 内核路由（首期官方 `agy acp`，仅 `harness` feature，仅本机桌面主人）。
     #[cfg(feature = "harness")]
     HarnessAcp(harnessAcp::Op),
+    /// KM1：本机内核安装、更新与 `dsh` 插件管理（仅本机桌面主人）。
+    #[cfg(feature = "harness")]
+    HarnessKernels(harnessKernels::Op),
     #[cfg(feature = "harness")]
     HarnessRelay(harnessRelay::Op),
     /// N4-G1：Work 提及来源、工作区技能与旧会话批量转换（3 条，其余 13 条已由 N1 原生接管）。
@@ -1027,6 +1053,10 @@ impl Route {
                     if let Some(op) = harnessAcp::Op::lookup(method, other) {
                         return Some(Self::HarnessAcp(op));
                     }
+                    #[cfg(feature = "harness")]
+                    if let Some(op) = harnessKernels::Op::lookup(method, other) {
+                        return Some(Self::HarnessKernels(op));
+                    }
                     #[cfg(feature = "docsSession")]
                     if let Some(op) = docs::Op::lookup(method, other) {
                         return Some(Self::Docs(op));
@@ -1088,7 +1118,7 @@ impl Route {
         }
         // 远程 VPS 与外部 ACP 路由在各自处理函数里使用更严守卫，不走 `run` 的桌面分支。
         #[cfg(feature = "harness")]
-        if matches!(self, Self::HarnessRemote(_) | Self::HarnessAcp(_) | Self::HarnessRelay(_)) {
+        if matches!(self, Self::HarnessRemote(_) | Self::HarnessAcp(_) | Self::HarnessKernels(_) | Self::HarnessRelay(_)) {
             return false;
         }
         #[cfg(all(feature = "deviceScreen", not(any(target_os = "android", target_os = "ios"))))]
@@ -1160,6 +1190,8 @@ impl Route {
             Self::HarnessRemote(op) => op.noStore(),
             #[cfg(feature = "harness")]
             Self::HarnessAcp(op) => op.noStore(),
+            #[cfg(feature = "harness")]
+            Self::HarnessKernels(_) => true,
             #[cfg(feature = "harness")]
             Self::HarnessRelay(_) => true,
             Self::Agent(op) => op.noStore(),
@@ -1416,6 +1448,8 @@ impl ControlRoutes {
             }
             #[cfg(feature = "harness")]
             Route::HarnessAcp(op) => harnessAcp::handle(op, control, caller, &parts, body).await,
+            #[cfg(feature = "harness")]
+            Route::HarnessKernels(op) => harnessKernels::handle(op, control, caller, &parts, body).await,
             #[cfg(feature = "docsSession")]
             Route::Docs(op) => docs::handle(op, control, caller, &parts, body).await,
             #[cfg(feature = "harness")]
@@ -1516,7 +1550,7 @@ impl ControlRoutes {
             | Route::Agent(_)
             | Route::Connection(_) => Err(unavailable()),
             #[cfg(feature = "harness")]
-            Route::HarnessRemote(_) | Route::HarnessAcp(_) | Route::HarnessRelay(_) => Err(unavailable()),
+            Route::HarnessRemote(_) | Route::HarnessAcp(_) | Route::HarnessKernels(_) | Route::HarnessRelay(_) => Err(unavailable()),
             #[cfg(feature = "docsSession")]
             Route::Docs(_) => Err(unavailable()),
             #[cfg(all(feature = "deviceScreen", not(any(target_os = "android", target_os = "ios"))))]

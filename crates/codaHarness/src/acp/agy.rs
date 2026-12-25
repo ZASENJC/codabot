@@ -80,6 +80,8 @@ fn extraSearchDirs() -> Vec<PathBuf> {
     #[cfg(windows)]
     {
         if let Some(localAppData) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+            // 官方安装器的默认位置。
+            list.push(localAppData.join("agy").join("bin"));
             list.push(localAppData.join("Programs").join("antigravity"));
             list.push(localAppData.join("Programs").join("Antigravity"));
             list.push(localAppData.join("antigravity").join("bin"));
@@ -104,7 +106,7 @@ fn binaryFileNames() -> &'static [&'static str] {
 }
 
 
-/// 定位用户本机安装的官方 `agy` 可执行文件（不打包、不分发）。
+/// 定位用户本机安装的官方 `agy` 可执行文件（不打包；安装只经官方安装器）。
 pub fn resolveAgyBinary(configuredPath: &str) -> Result<PathBuf, AcpError> {
     let trimmed = configuredPath.trim();
     if !trimmed.is_empty() {
@@ -141,17 +143,22 @@ pub fn resolveAgyBinary(configuredPath: &str) -> Result<PathBuf, AcpError> {
     ))
 }
 
+static probeCache: parking_lot::Mutex<Option<(Instant, SystemTime, AgyProbe)>> =
+    parking_lot::Mutex::new(None);
+
+/// 安装或更新后丢弃探测缓存。
+pub(super) fn forgetProbe() {
+    *probeCache.lock() = None;
+}
+
 /// 运行 `agy --version` 与 `agy acp --help` 验证官方二进制与 ACP 子命令可用性。
 pub fn probeAgy(binary: &Path) -> Result<AgyProbe, AcpError> {
     // 只在阻塞池中执行。探测指令与工程、账号无关，各工程建连共用最近一次成功结果。
-    static cache: parking_lot::Mutex<Option<(Instant, SystemTime, AgyProbe)>> =
-        parking_lot::Mutex::new(None);
-    let mut cached = cache.lock();
+    let mut cached = probeCache.lock();
     let modified = binary.metadata().and_then(|m| m.modified()).ok();
     if let Some((at, stamp, probe)) = cached.as_ref()
         && probe.binary == binary
-        && Some(*stamp) == modified
-        && at.elapsed() < probeCacheTtl
+        && ((Some(*stamp) == modified && at.elapsed() < probeCacheTtl) || super::process::kernelHeld(binary))
     {
         return Ok(probe.clone());
     }

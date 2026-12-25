@@ -292,6 +292,8 @@ export type HarnessHost = {
   leaseClientId?: () => string;
   hostCapabilities: {
     readonly agent: boolean;
+    /** 设置里有「本机内核」（只在电脑本机的桌面窗口提供）。 */
+    readonly kernelManage?: boolean;
   };
   hasInsetTitlebar: boolean;
   isStandaloneApp?: boolean;

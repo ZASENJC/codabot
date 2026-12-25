@@ -49,6 +49,7 @@
 - [Coda Harness 远程工具包开放](./harnessRemoteToolkitDesign.md)：侧栏 VPS 能力做成工具，开放给 codacli、ACP 内核与对外 MCP。
 - [Coda Harness 远程联调](./harnessRemoteLinkDesign.md)：远端 Agent 读写本机同步工作区、请求本机命令。
 - [Coda Harness 远程终端会话视图](./harnessTermViewDesign.md)：中栏以对话形式查看并操作远程终端里的原生 TUI 会话。
+- [本机内核管理](./harnessKernelManagerDesign.md)：Codex、`agy`、`dsh` 的安装、更新、版本切换与 `dsh` 插件导入。
 - [Coda Harness 外部 ACP 内核接入](./harnessAcpDesign.md) 与 [本机 DeepSeek Harness 内核](./harnessDshDesign.md)：`agy acp` 与 `dsh --profile acp` 两个本机 ACP 内核。
 - [Coda Harness 本机 Codex CLI 与会话性能优化](./harnessCodexDesign.md)：原生与 Coda 模型通道、输入栏操作、目标、对话管理、计划模式与技能、会话恢复、Claude Code 与 Antigravity 性能优化和跨平台验收。
 - [Coda Harness 会话指令](./harnessSlashCommandsDesign.md)：技能与面板动作搜索、ACP 命令来源与键盘交互。

@@ -53,7 +53,7 @@ import { clientId } from "@/lib/projectLease";
 import { useHarnessWorkspaceStore } from "@/stores/harnessWorkspace";
 import { isStandaloneApp } from "@/lib/appProduct";
 import { hostCapabilities } from "@/lib/host";
-import { hasInsetTitlebar } from "@/lib/platform";
+import { hasInsetTitlebar, isDesktop, isRemoteConnection } from "@/lib/platform";
 import { paneContext, paneNarrowScreen } from "@/lib/paneContext";
 import { appMode, pendingHarnessDirectory, pendingHarnessNewsDraft, pendingHarnessPulseTarget } from "@/lib/appMode";
 import { appShortcutHintFor, matchAppShortcut } from "@/lib/appShortcuts";
@@ -269,7 +269,10 @@ function createHarnessHost(): HarnessHost {
     useWorkspaceFiles,
     isMediaFile,
     leaseClientId: clientId,
-    hostCapabilities,
+    hostCapabilities: {
+      agent: hostCapabilities.agent,
+      kernelManage: isDesktop && !isRemoteConnection,
+    },
     hasInsetTitlebar,
     isStandaloneApp,
     narrowScreen: paneNarrowScreen("harness"),

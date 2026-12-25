@@ -146,6 +146,8 @@ const part = (
 const showWorkInGeneral = !isWeb && !hostCapabilities.modules && (appProduct === "bot" || appProduct === "work");
 // 设备屏幕仅支持 macOS 与 Windows 本机。
 const showDeviceScreen = appProduct === "bot" && hasInsetTitlebar && !isRemoteConnection;
+// 本机内核（Codex、Antigravity、DeepSeek Harness）只能在装有 Harness 的电脑本机管理。
+const showKernels = isDesktop && !isRemoteConnection && (appProduct === "bot" || appProduct === "harness");
 const showOcrInTools = hostCapabilities.ocr && !hostCapabilities.modules && (appProduct === "bot" || appProduct === "science");
 
 // 左侧按三组排列（高频主区 / 能力与扩展 / 底部沉底关于）；右侧去重复大标题，多子项使用顶部极简下划线 Tab。
@@ -231,6 +233,7 @@ const settingsTabs: SettingsTab[] = ([
     icon: IconPlugConnected,
     parts: [
       ...(hostCapabilities.deviceLink ? [part("deviceLink", "设备互联", () => import("./panels/deviceLink.vue"), true)] : []),
+      ...(showKernels ? [part("kernels", "本机内核", () => import("./panels/kernels.vue"), true)] : []),
       ...(showDeviceScreen ? [part("deviceScreen", "设备屏幕", () => import("./panels/deviceScreen.vue"), true)] : []),
       ...(hostCapabilities.pluginManage ? [part("ffmpeg", "FFmpeg", () => import("./panels/pluginMarket/ffmpeg.vue"), true)] : []),
       ...(hostCapabilities.pluginManage ? [part("audioTranscription", "音频转写", () => import("./panels/audioTranscription.vue"), true)] : []),

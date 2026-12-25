@@ -423,6 +423,15 @@
                     title="本机 DeepSeek Harness 的版本暂未经 Coda 验证"
                     aria-hidden="true" />
                 </button>
+                <button
+                  v-if="hostCapabilities.kernelManage"
+                  type="button"
+                  class="kernelSwitchBtn"
+                  aria-label="管理本机内核"
+                  title="管理本机内核"
+                  @click="openSettingsPanel('kernels')">
+                  <icon-plus :size="14" aria-hidden="true" />
+                </button>
               </div>
 
               <!-- 外部内核账号额度胶囊（本机 Antigravity / Codex、远程 Antigravity、远程 Claude Code） -->
@@ -817,6 +826,7 @@ import {
   IconLayoutSidebar,
   IconLayoutSidebarRight,
   IconPlugConnected,
+  IconPlus,
   IconServer,
   IconSettings,
   IconUsersGroup,
@@ -885,6 +895,7 @@ const {
   pendingPulseTarget,
   pendingNewsDraft,
   hasInsetTitlebar,
+  hostCapabilities,
   isStandaloneApp = false,
   pane,
   appMode,
