@@ -393,7 +393,7 @@ impl TurnApproval {
     }
     pub fn new(options: ApprovalOptions) -> Self {
         let profile = options.profile;
-        let intent = profile.channel().is_some() && profile.ownerContext() && !profile.chatOnly();
+        let intent = profile.channel().is_some() && profile.ownerContext() && profile.runsTools();
         let words = if intent {
             options
                 .ownerWords
@@ -403,7 +403,7 @@ impl TurnApproval {
         } else {
             Vec::new()
         };
-        let ownerAccess = !profile.restricted() && profile.ownerContext() && !profile.chatOnly();
+        let ownerAccess = !profile.restricted() && profile.ownerContext() && profile.runsTools();
         let question = options.question.filter(|_| profile.hasQuestion());
         // 长期授权只给没有提问通道、主人发起且不受限的后台回合（IM 主人回合与例行任务），App 页面回合照常弹授权卡。
         let backgroundOwner = match profile.channel() {
@@ -431,7 +431,7 @@ impl TurnApproval {
             intent,
             ownerAccess,
             ownerWordsOnly: profile.ownerWordsOnly(),
-            chatOnly: profile.chatOnly(),
+            chatOnly: !profile.runsTools(),
             end: CancellationToken::new(),
             state: Arc::new(Mutex::new(State {
                 words,

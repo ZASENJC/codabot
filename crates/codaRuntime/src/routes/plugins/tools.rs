@@ -60,7 +60,7 @@ use uuid::Uuid;
 const maxBase64SourceBytes: usize = maxArtifactBytes.div_ceil(3) * 4 + 16;
 const v1RetiredHint: &str = "此插件使用 v1，已停用；请用插件构建器重建为 v2";
 
-fn pluginRuntime(control: &Control) -> Result<&Arc<PluginRuntime>, Fail> {
+pub(super) fn pluginRuntime(control: &Control) -> Result<&Arc<PluginRuntime>, Fail> {
     control
         .pluginRuntime()
         .ok_or_else(|| fail(StatusCode::SERVICE_UNAVAILABLE, "原生插件宿主未启用"))
@@ -820,7 +820,11 @@ async fn unloadBackgroundAfterInstall(control: &Control, outcome: &InstallToolOu
     Ok(())
 }
 
-fn storeToolConfig(control: &Control, name: &str, validated: &Map<String, Value>) -> Result<(), Fail> {
+pub(super) fn storeToolConfig(
+    control: &Control,
+    name: &str,
+    validated: &Map<String, Value>,
+) -> Result<(), Fail> {
     let name = name.to_owned();
     let validated = validated.clone();
     control

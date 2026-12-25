@@ -104,6 +104,9 @@ pub struct PromptInput {
     pub qqGroupMemorySection: Option<String>,
     #[serde(default)]
     pub chatOnly: bool,
+    /// 手机本机回合实际带有工具。模型不支持工具时为假。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub phoneTools: bool,
     pub workbench: Option<WorkbenchMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub science: Option<ScienceMode>,

@@ -2,6 +2,32 @@ import ImageIO
 import UIKit
 import UniformTypeIdentifiers
 
+/// 会话文件夹里的文件。正文里的相对路径换成内部地址，只由对话页按路径读取，不交给系统打开。
+enum WorkFile {
+    private static let scheme = "codafile"
+
+    static func link(_ url: URL) -> URL? {
+        guard url.scheme == nil, url.host == nil, let path = clean(url.relativePath) else { return nil }
+        var parts = URLComponents()
+        parts.scheme = scheme
+        parts.host = ""
+        parts.path = "/" + path
+        return parts.url
+    }
+
+    static func path(_ url: URL) -> String? {
+        url.scheme == scheme ? clean(String(url.path.dropFirst())) : nil
+    }
+
+    /// 只认文件夹内带扩展名的文件，隐藏目录和越界路径不成链接。
+    private static func clean(_ raw: String) -> String? {
+        let path = raw.hasPrefix("./") ? String(raw.dropFirst(2)) : raw
+        guard !path.isEmpty, !path.hasPrefix("/"), !path.contains("\\"), !(path as NSString).pathExtension.isEmpty,
+              path.split(separator: "/", omittingEmptySubsequences: false).allSatisfy({ !$0.isEmpty && !$0.hasPrefix(".") }) else { return nil }
+        return path
+    }
+}
+
 /// 对话里的在线图片。只向公开的 HTTPS 地址请求，不带 Cookie，图片只留在内存。
 enum OnlineImage {
     struct Link: Equatable {
@@ -88,15 +114,19 @@ enum OnlineImage {
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
               let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= limit,
               let data = try? Data(contentsOf: file) else { return nil }
-        return await Task.detached(priority: .userInitiated) { () -> Picture? in
+        guard let picture = await decode(data) else { return nil }
+        cache.setObject(picture, forKey: url as NSURL, cost: data.count + (picture.image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0))
+        return picture
+    }
+
+    static func decode(_ data: Data) async -> Picture? {
+        await Task.detached(priority: .userInitiated) { () -> Picture? in
             guard let source = CGImageSourceCreateWithData(data as CFData, nil),
                   let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                     kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
                     kCGImageSourceShouldCacheImmediately: true, kCGImageSourceThumbnailMaxPixelSize: 1000
                   ] as CFDictionary) else { return nil }
-            let picture = Picture(image: UIImage(cgImage: image), data: data)
-            cache.setObject(picture, forKey: url as NSURL, cost: data.count + image.bytesPerRow * image.height)
-            return picture
+            return Picture(image: UIImage(cgImage: image), data: data)
         }.value
     }
 
@@ -163,6 +193,8 @@ private final class ImageTile: UIButton {
     private var width: NSLayoutConstraint!
     private var loading: Task<Void, Never>?
     private var failed = false
+    /// 文件夹里的图片可能被改写，不进共用缓存。
+    private var opened: OnlineImage.Picture?
 
     init(_ link: OnlineImage.Link, side: CGFloat) {
         self.link = link
@@ -203,17 +235,32 @@ private final class ImageTile: UIButton {
             // 流式回复里地址可能还没写完，停顿后再请求。
             try? await Task.sleep(for: .milliseconds(400))
             guard !Task.isCancelled else { return }
-            let result = await OnlineImage.load(link.url)
+            let result: OnlineImage.Picture?
+            if let path = WorkFile.path(link.url) {
+                guard let page = self?.hostPage as? ConversationPage else { return }
+                result = if let data = await page.fileData(path, message: self?.messageText ?? "") { await OnlineImage.decode(data) } else { nil }
+            } else { result = await OnlineImage.load(link.url) }
             guard !Task.isCancelled, let self else { return }
             if let result { show(result) } else {
                 failed = true
-                picture.image = icon("safari")
-                accessibilityHint = "加载失败，点按用浏览器打开"
+                let local = WorkFile.path(link.url) != nil
+                picture.image = icon(local ? "photo.badge.exclamationmark" : "safari")
+                accessibilityHint = local ? "加载失败，点按重试" : "加载失败，点按用浏览器打开"
             }
         }
     }
 
+    private var messageText: String {
+        var view = superview
+        while let current = view {
+            if let cell = current as? Bubble { return cell.messageText }
+            view = current.superview
+        }
+        return ""
+    }
+
     private func show(_ result: OnlineImage.Picture) {
+        opened = result
         picture.image = result.image
         picture.contentMode = .scaleAspectFill
         accessibilityHint = "全屏查看"
@@ -223,8 +270,8 @@ private final class ImageTile: UIButton {
 
     private func open() {
         // 地址可能是网页或要登录，交给浏览器。重新显示这条消息时会再试。
-        if failed { UIApplication.shared.open(link.url); return }
-        guard let result = OnlineImage.cached(link.url) else {
+        if failed, WorkFile.path(link.url) == nil { UIApplication.shared.open(link.url); return }
+        guard let result = opened ?? OnlineImage.cached(link.url) else {
             // 缓存可能已被系统回收，重新取一次。
             load()
             return

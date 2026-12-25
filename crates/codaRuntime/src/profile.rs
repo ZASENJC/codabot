@@ -292,6 +292,27 @@ impl Profile {
             || self.channel().is_some() && (self.restricted() || !self.sender().owner)
     }
 
+    /// 原生 iOS 本机主人在页面上的单聊：不经电脑，开放手机自己能执行的内置工具。
+    /// 群聊、后台回合与 Android 仍只聊天，插件包、MCP、终端与跨会话操作一律不开放。
+    pub fn phoneTools(&self) -> bool {
+        cfg!(target_os = "ios")
+            && self.platform == Platform::Phone
+            && matches!(
+                self.channel(),
+                Some(BotChannel::Page {
+                    device: Device::Local,
+                    localClient: true,
+                    ..
+                })
+            )
+            && self.ownerContext()
+    }
+
+    /// 本回合可以执行工具，需要提问、授权与工作目录。
+    pub fn runsTools(&self) -> bool {
+        !self.chatOnly() || self.phoneTools()
+    }
+
     /// 先用此边界选择可以读取的资源，再给策略构造输入。手机主人回合仍读取主人的说明。
     pub fn ownerContext(&self) -> bool {
         matches!(self.entry, Entry::Bot { .. } | Entry::Work { .. })
@@ -340,7 +361,7 @@ impl Profile {
     }
 
     pub fn hasQuestion(&self) -> bool {
-        if self.chatOnly() {
+        if !self.runsTools() {
             return false;
         }
         match &self.entry {
@@ -426,7 +447,7 @@ impl Profile {
     }
 
     pub fn hasWorkspace(&self) -> bool {
-        !self.chatOnly() && !matches!(self.entry, Entry::SingleAgent { workspace: false })
+        self.runsTools() && !matches!(self.entry, Entry::SingleAgent { workspace: false })
     }
 
     pub fn longTurnStatus(&self) -> bool {
@@ -496,6 +517,7 @@ impl Profile {
         input.sender = self.sender();
         input.chatOnly =
             self.platform == Platform::Phone && !self.restricted() && input.sender.owner;
+        input.phoneTools &= input.chatOnly && self.phoneTools();
         if input.chatOnly {
             input.sender = appOwner();
         }

@@ -262,15 +262,32 @@ const view = computed<View>(() => {
   const raw = findPayload(props.tool.result) ?? {};
   const details = record(raw.details) ?? raw;
   const source = findPayload(raw) ?? raw;
-  if (name.includes("weather") || details.toolName === "maps_weather") {
+  if (name === "localWeather" || name.includes("weather") || details.toolName === "maps_weather") {
     const forecasts = list(source.forecasts ?? source.casts ?? source.weather);
     return {
       kind: "weather", title: "天气概览", badge: first(source.city, source.province), icon: IconCloud,
       meta: [], items: [], origin: "", destination: "", stats: [], steps: [], placeName: "", address: "", coordinate: "",
       mapPoints: [], mapCoordinates: [], routeCoordinates: [], routePoints: [], routePath: "", carouselLabel: "", carouselItems: [], tileMap: undefined,
-      weatherCurrent: first(source.weather, source.temperature, source.report) || "天气数据已返回",
-      weatherPlace: first(source.city, source.province, source.adcode),
+      weatherCurrent: [text(source.weather), text(source.temperature) && `${text(source.temperature)}°`].filter(Boolean).join(" ") || first(source.report) || "天气数据已返回",
+      // 天气来源要求署名。
+      weatherPlace: [first(source.city, source.province, source.adcode), text(source.source)].filter(Boolean).join(" · "),
       weatherItems: forecasts.slice(0, 5).map((item, index) => { const row = record(item) ?? {}; return { key: String(index), day: first(row.date, row.week, row.day) || `第 ${index + 1} 天`, weather: first(row.dayweather, row.weather, row.dayWeather), temperature: first(row.daytemp, row.temperature, row.nighttemp) }; }),
+    };
+  }
+  if (name === "planRoute") {
+    const from = record(source.origin) ?? {};
+    const to = record(source.destination) ?? {};
+    const labels: Record<string, string> = { driving: "驾车", transit: "公共交通", walking: "步行", cycling: "骑行" };
+    const plans = list(source.routes).map(item => record(item) ?? {});
+    const routeCoordinates = [from.location, to.location].map(coordinatePair).filter((point): point is Coordinate => Boolean(point));
+    const routeTileMap = tileMap(routeCoordinates);
+    const routePointData = routeCoordinates.map((coordinate, index) => ({ key: String(index), label: index ? "终点" : "起点", coordinate }));
+    const routePoints = routeTileMap ? tilePoints(routePointData, routeTileMap) : mapPoints(routePointData);
+    return {
+      kind: "route", title: "路线规划", badge: plans.length > 1 ? `${plans.length} 个方案` : labels[text(plans[0]?.mode) ?? ""], icon: IconRoute,
+      meta: [], items: [], placeName: "", address: "", coordinate: "", origin: first(from.name) || "起点", destination: first(to.name) || "终点",
+      stats: plans.map(plan => ({ label: [labels[text(plan.mode) ?? ""], plan.distance !== undefined && formatDistance(plan.distance)].filter(Boolean).join(" · "), value: formatDuration(plan.duration) || "—" })),
+      steps: [], weatherCurrent: "", weatherPlace: "", weatherItems: [], mapPoints: [], mapCoordinates: [], routeCoordinates, routePoints, routePath: routePath(routePoints), carouselLabel: "", carouselItems: [], tileMap: routeTileMap,
     };
   }
   if (name.includes("direction_") || name.includes("distance") || details.toolName?.toString().includes("direction_")) {

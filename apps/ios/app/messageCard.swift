@@ -364,9 +364,10 @@ final class MessageCardCell: UITableViewCell {
 
     private static func toolSymbol(_ name: String) -> String {
         let name = name.lowercased()
-        for (words, symbol) in [(["maps_"], "map"), (["web", "browse", "url"], "globe"), (["bash", "shell", "terminal", "command"], "terminal"),
+        for (words, symbol) in [(["maps_"], "map"), (["askuser"], "questionmark.bubble"), (["bilieyes", "generatevideo"], "play.rectangle"),
+                                (["generateaudio"], "waveform"), (["music"], "music.note"), (["web", "browse", "url"], "globe"), (["bash", "shell", "terminal", "command"], "terminal"),
                                 (["write", "edit", "patch"], "square.and.pencil"), (["search", "grep", "glob", "find"], "magnifyingglass"),
-                                (["image", "photo"], "photo"), (["memory"], "brain"), (["read"], "doc.text"), (["ls", "list"], "folder")]
+                                (["image", "photo"], "photo"), (["memory"], "brain"), (["read", "doc"], "doc.text"), (["ls", "list"], "folder")]
         where words.contains(where: { $0 == "ls" ? name == $0 : name.contains($0) }) { return symbol }
         return "wrench.and.screwdriver"
     }

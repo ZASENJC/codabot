@@ -1,8 +1,8 @@
 //! `DocSessionManager`：单文件单会话表、单一写者串行、会话快照、LRU 挂起恢复与崩溃自动重放。
 #![cfg_attr(
     not(all(
-        feature = "desktopWorker",
-        any(target_os = "windows", target_os = "linux", target_os = "macos")
+        feature = "sessionWorker",
+        any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
     )),
     allow(dead_code, unused_imports, unused_mut)
 )]
@@ -23,8 +23,8 @@ use crate::{
     },
 };
 #[cfg(all(
-    feature = "desktopWorker",
-    any(target_os = "windows", target_os = "linux", target_os = "macos")
+    feature = "sessionWorker",
+    any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
 ))]
 use crate::sandbox::{
     SessionWorkerClient, WorkerCallError, WorkerOpenOptions, WorkerPdfMergeSource,
@@ -80,8 +80,8 @@ pub struct PdfMergeSourceInput {
 /// 面向磁盘源 PDF 的单进程流式拆分工作器（复用同一 512 MiB 隔离子进程逐组提取，避免 128 份结果同时滞留内存）。
 pub struct PdfFileSplitWorker {
     #[cfg(all(
-        feature = "desktopWorker",
-        any(target_os = "windows", target_os = "linux", target_os = "macos")
+        feature = "sessionWorker",
+        any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
     ))]
     worker: Option<SessionWorkerClient>,
     filePath: PathBuf,
@@ -95,8 +95,8 @@ impl PdfFileSplitWorker {
         cancel: Option<&CancellationToken>,
     ) -> Result<Vec<u8>, DocError> {
         #[cfg(not(all(
-            feature = "desktopWorker",
-            any(target_os = "windows", target_os = "linux", target_os = "macos")
+            feature = "sessionWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
         )))]
         {
             let _ = (&self.filePath, &self.password, pages, cancel);
@@ -108,8 +108,8 @@ impl PdfFileSplitWorker {
         }
 
         #[cfg(all(
-            feature = "desktopWorker",
-            any(target_os = "windows", target_os = "linux", target_os = "macos")
+            feature = "sessionWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
         ))]
         {
             let mut worker = self.worker.take().ok_or_else(DocError::unavailable)?;
@@ -144,8 +144,8 @@ impl PdfFileSplitWorker {
 
     pub async fn close(mut self) {
         #[cfg(all(
-            feature = "desktopWorker",
-            any(target_os = "windows", target_os = "linux", target_os = "macos")
+            feature = "sessionWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
         ))]
         if let Some(worker) = self.worker.take() {
             let _ = tokio::task::spawn_blocking(move || worker.shutdown()).await;
@@ -342,8 +342,8 @@ struct SessionInner {
     /// 记录上次导致子进程崩溃的操作指纹，同一操作连续两次崩溃则丢弃。
     lastCrashOpFingerprint: Option<String>,
     #[cfg(all(
-        feature = "desktopWorker",
-        any(target_os = "windows", target_os = "linux", target_os = "macos")
+        feature = "sessionWorker",
+        any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
     ))]
     worker: Option<SessionWorkerClient>,
 }
@@ -410,8 +410,8 @@ impl SessionInner {
     }
 
     #[cfg(all(
-        feature = "desktopWorker",
-        any(target_os = "windows", target_os = "linux", target_os = "macos")
+        feature = "sessionWorker",
+        any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
     ))]
     fn takeWorker(&mut self) -> Option<SessionWorkerClient> {
         self.worker.take()
@@ -555,8 +555,8 @@ impl DocSessionManager {
     /// 查询指定会话当前常驻子进程的 PID（已挂起或无子进程时返回 `None`）。
     pub async fn workerPid(&self, sessionId: &str) -> Option<u32> {
         #[cfg(all(
-            feature = "desktopWorker",
-            any(target_os = "windows", target_os = "linux", target_os = "macos")
+            feature = "sessionWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
         ))]
         {
             let handle = self.registry.lock().byId.get(sessionId).cloned()?;
@@ -564,8 +564,8 @@ impl DocSessionManager {
             inner.worker.as_ref().map(SessionWorkerClient::pid)
         }
         #[cfg(not(all(
-            feature = "desktopWorker",
-            any(target_os = "windows", target_os = "linux", target_os = "macos")
+            feature = "sessionWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
         )))]
         {
             let _ = sessionId;
@@ -576,8 +576,8 @@ impl DocSessionManager {
     /// 主动挂起指定会话子进程（释放内存，保留会话快照与未保存操作日志）。
     pub async fn suspendSession(&self, sessionId: &str) -> bool {
         #[cfg(all(
-            feature = "desktopWorker",
-            any(target_os = "windows", target_os = "linux", target_os = "macos")
+            feature = "sessionWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
         ))]
         {
             let Some(handle) = self.registry.lock().byId.get(sessionId).cloned() else {
@@ -594,8 +594,8 @@ impl DocSessionManager {
             true
         }
         #[cfg(not(all(
-            feature = "desktopWorker",
-            any(target_os = "windows", target_os = "linux", target_os = "macos")
+            feature = "sessionWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
         )))]
         {
             let _ = sessionId;
@@ -655,8 +655,8 @@ impl DocSessionManager {
         cancel: Option<&CancellationToken>,
     ) -> Result<DocOpenResult, DocError> {
         #[cfg(not(all(
-            feature = "desktopWorker",
-            any(target_os = "windows", target_os = "linux", target_os = "macos")
+            feature = "sessionWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
         )))]
         {
             let _ = (input, cancel);
@@ -668,8 +668,8 @@ impl DocSessionManager {
         }
 
         #[cfg(all(
-            feature = "desktopWorker",
-            any(target_os = "windows", target_os = "linux", target_os = "macos")
+            feature = "sessionWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
         ))]
         {
             let rootForRead = input.workspaceRoot.clone();
@@ -880,8 +880,8 @@ impl DocSessionManager {
         cancel: Option<&CancellationToken>,
     ) -> Result<DocOpenResult, DocError> {
         #[cfg(not(all(
-            feature = "desktopWorker",
-            any(target_os = "windows", target_os = "linux", target_os = "macos")
+            feature = "sessionWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
         )))]
         {
             let _ = (input, cancel);
@@ -893,8 +893,8 @@ impl DocSessionManager {
         }
 
         #[cfg(all(
-            feature = "desktopWorker",
-            any(target_os = "windows", target_os = "linux", target_os = "macos")
+            feature = "sessionWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
         ))]
         {
             let roReason = Some("协作空间附件会话为只读模式".to_owned());
@@ -1095,8 +1095,8 @@ impl DocSessionManager {
         cancel: Option<&CancellationToken>,
     ) -> Result<DocOpenResult, DocError> {
         #[cfg(not(all(
-            feature = "desktopWorker",
-            any(target_os = "windows", target_os = "linux", target_os = "macos")
+            feature = "sessionWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
         )))]
         {
             let _ = (input, cancel);
@@ -1108,8 +1108,8 @@ impl DocSessionManager {
         }
 
         #[cfg(all(
-            feature = "desktopWorker",
-            any(target_os = "windows", target_os = "linux", target_os = "macos")
+            feature = "sessionWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
         ))]
         {
             let roReason = input
@@ -1433,15 +1433,15 @@ impl DocSessionManager {
 
         // 在阻塞线程池中优雅关闭子进程并清理会话临时目录
         #[cfg(all(
-            feature = "desktopWorker",
-            any(target_os = "windows", target_os = "linux", target_os = "macos")
+            feature = "sessionWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
         ))]
         let workerToStop = inner.takeWorker();
         let tempDirToClean = inner.sessionTempDir.clone();
         let _ = tokio::task::spawn_blocking(move || {
             #[cfg(all(
-                feature = "desktopWorker",
-                any(target_os = "windows", target_os = "linux", target_os = "macos")
+                feature = "sessionWorker",
+                any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
             ))]
             if let Some(worker) = workerToStop {
                 worker.shutdown();
@@ -1490,8 +1490,8 @@ impl DocSessionManager {
         cancel: Option<&CancellationToken>,
     ) -> Result<DocRangeOutput, DocError> {
         #[cfg(not(all(
-            feature = "desktopWorker",
-            any(target_os = "windows", target_os = "linux", target_os = "macos")
+            feature = "sessionWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
         )))]
         {
             let _ = (ownerKey, sessionId, range, binary, cancel);
@@ -1503,8 +1503,8 @@ impl DocSessionManager {
         }
 
         #[cfg(all(
-            feature = "desktopWorker",
-            any(target_os = "windows", target_os = "linux", target_os = "macos")
+            feature = "sessionWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
         ))]
         {
             let handle = self.requireOwnedSession(ownerKey, sessionId)?;
@@ -1573,8 +1573,8 @@ impl DocSessionManager {
         cancel: Option<&CancellationToken>,
     ) -> Result<DocAssetResult, DocError> {
         #[cfg(not(all(
-            feature = "desktopWorker",
-            any(target_os = "windows", target_os = "linux", target_os = "macos")
+            feature = "sessionWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
         )))]
         {
             let _ = (ownerKey, sessionId, assetId, cancel);
@@ -1586,8 +1586,8 @@ impl DocSessionManager {
         }
 
         #[cfg(all(
-            feature = "desktopWorker",
-            any(target_os = "windows", target_os = "linux", target_os = "macos")
+            feature = "sessionWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
         ))]
         {
             let handle = self.requireOwnedSession(ownerKey, sessionId)?;
@@ -1649,8 +1649,8 @@ impl DocSessionManager {
         cancel: Option<&CancellationToken>,
     ) -> Result<DocTileResult, DocError> {
         #[cfg(not(all(
-            feature = "desktopWorker",
-            any(target_os = "windows", target_os = "linux", target_os = "macos")
+            feature = "sessionWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
         )))]
         {
             let _ = (input, cancel);
@@ -1662,8 +1662,8 @@ impl DocSessionManager {
         }
 
         #[cfg(all(
-            feature = "desktopWorker",
-            any(target_os = "windows", target_os = "linux", target_os = "macos")
+            feature = "sessionWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
         ))]
         {
             let handle = self.requireOwnedSession(&input.ownerKey, &input.sessionId)?;
@@ -1752,8 +1752,8 @@ impl DocSessionManager {
         cancel: Option<&CancellationToken>,
     ) -> Result<DocTileResult, DocError> {
         #[cfg(not(all(
-            feature = "desktopWorker",
-            any(target_os = "windows", target_os = "linux", target_os = "macos")
+            feature = "sessionWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
         )))]
         {
             let _ = (ownerKey, sessionId, page, dpi, maxEdgePx, cancel);
@@ -1765,8 +1765,8 @@ impl DocSessionManager {
         }
 
         #[cfg(all(
-            feature = "desktopWorker",
-            any(target_os = "windows", target_os = "linux", target_os = "macos")
+            feature = "sessionWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
         ))]
         {
             let handle = self.requireOwnedSession(ownerKey, sessionId)?;
@@ -1831,8 +1831,8 @@ impl DocSessionManager {
         cancel: Option<&CancellationToken>,
     ) -> Result<Value, DocError> {
         #[cfg(not(all(
-            feature = "desktopWorker",
-            any(target_os = "windows", target_os = "linux", target_os = "macos")
+            feature = "sessionWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
         )))]
         {
             let _ = (input, cancel);
@@ -1844,8 +1844,8 @@ impl DocSessionManager {
         }
 
         #[cfg(all(
-            feature = "desktopWorker",
-            any(target_os = "windows", target_os = "linux", target_os = "macos")
+            feature = "sessionWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
         ))]
         {
             let handle = self.requireOwnedSession(&input.ownerKey, &input.sessionId)?;
@@ -1909,8 +1909,8 @@ impl DocSessionManager {
         cancel: Option<&CancellationToken>,
     ) -> Result<Value, DocError> {
         #[cfg(not(all(
-            feature = "desktopWorker",
-            any(target_os = "windows", target_os = "linux", target_os = "macos")
+            feature = "sessionWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
         )))]
         {
             let _ = (ownerKey, sessionId, cancel);
@@ -1922,8 +1922,8 @@ impl DocSessionManager {
         }
 
         #[cfg(all(
-            feature = "desktopWorker",
-            any(target_os = "windows", target_os = "linux", target_os = "macos")
+            feature = "sessionWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
         ))]
         {
             let handle = self.requireOwnedSession(ownerKey, sessionId)?;
@@ -1983,8 +1983,8 @@ impl DocSessionManager {
         cancel: Option<&CancellationToken>,
     ) -> Result<(String, Vec<u8>), DocError> {
         #[cfg(not(all(
-            feature = "desktopWorker",
-            any(target_os = "windows", target_os = "linux", target_os = "macos")
+            feature = "sessionWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
         )))]
         {
             let _ = (ownerKey, sessionId, targetFormat, cancel);
@@ -1996,8 +1996,8 @@ impl DocSessionManager {
         }
 
         #[cfg(all(
-            feature = "desktopWorker",
-            any(target_os = "windows", target_os = "linux", target_os = "macos")
+            feature = "sessionWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
         ))]
         {
             let handle = self.requireOwnedSession(ownerKey, sessionId)?;
@@ -2058,8 +2058,8 @@ impl DocSessionManager {
         cancel: Option<&CancellationToken>,
     ) -> Result<Vec<u8>, DocError> {
         #[cfg(not(all(
-            feature = "desktopWorker",
-            any(target_os = "windows", target_os = "linux", target_os = "macos")
+            feature = "sessionWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
         )))]
         {
             let _ = (ownerKey, sessionId, pages, cancel);
@@ -2071,8 +2071,8 @@ impl DocSessionManager {
         }
 
         #[cfg(all(
-            feature = "desktopWorker",
-            any(target_os = "windows", target_os = "linux", target_os = "macos")
+            feature = "sessionWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
         ))]
         {
             let handle = self.requireOwnedSession(ownerKey, sessionId)?;
@@ -2133,8 +2133,8 @@ impl DocSessionManager {
         password: Option<String>,
     ) -> Result<PdfFileSplitWorker, DocError> {
         #[cfg(not(all(
-            feature = "desktopWorker",
-            any(target_os = "windows", target_os = "linux", target_os = "macos")
+            feature = "sessionWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
         )))]
         {
             let _ = (filePath, password);
@@ -2146,8 +2146,8 @@ impl DocSessionManager {
         }
 
         #[cfg(all(
-            feature = "desktopWorker",
-            any(target_os = "windows", target_os = "linux", target_os = "macos")
+            feature = "sessionWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
         ))]
         {
             let worker = tokio::task::spawn_blocking(SessionWorkerClient::spawn)
@@ -2185,8 +2185,8 @@ impl DocSessionManager {
         cancel: Option<&CancellationToken>,
     ) -> Result<Vec<u8>, DocError> {
         #[cfg(not(all(
-            feature = "desktopWorker",
-            any(target_os = "windows", target_os = "linux", target_os = "macos")
+            feature = "sessionWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
         )))]
         {
             let _ = (ownerKey, sources, cancel);
@@ -2198,8 +2198,8 @@ impl DocSessionManager {
         }
 
         #[cfg(all(
-            feature = "desktopWorker",
-            any(target_os = "windows", target_os = "linux", target_os = "macos")
+            feature = "sessionWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
         ))]
         {
             if sources.len() < 2 || sources.len() > 64 {
@@ -2282,8 +2282,8 @@ impl DocSessionManager {
         cancel: Option<&CancellationToken>,
     ) -> Result<DocPatchResult, DocError> {
         #[cfg(not(all(
-            feature = "desktopWorker",
-            any(target_os = "windows", target_os = "linux", target_os = "macos")
+            feature = "sessionWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
         )))]
         {
             let _ = (input, cancel);
@@ -2295,8 +2295,8 @@ impl DocSessionManager {
         }
 
         #[cfg(all(
-            feature = "desktopWorker",
-            any(target_os = "windows", target_os = "linux", target_os = "macos")
+            feature = "sessionWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
         ))]
         {
             if input.ops.is_empty() {
@@ -2460,8 +2460,8 @@ impl DocSessionManager {
         cancel: Option<&CancellationToken>,
     ) -> Result<DocSaveResult, DocError> {
         #[cfg(not(all(
-            feature = "desktopWorker",
-            any(target_os = "windows", target_os = "linux", target_os = "macos")
+            feature = "sessionWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
         )))]
         {
             let _ = (input, cancel);
@@ -2473,8 +2473,8 @@ impl DocSessionManager {
         }
 
         #[cfg(all(
-            feature = "desktopWorker",
-            any(target_os = "windows", target_os = "linux", target_os = "macos")
+            feature = "sessionWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
         ))]
         {
             let handle = self.requireOwnedSession(&input.ownerKey, &input.sessionId)?;
@@ -2786,15 +2786,15 @@ impl DocSessionManager {
         for handle in handles {
             let mut inner = handle.inner.lock().await;
             #[cfg(all(
-                feature = "desktopWorker",
-                any(target_os = "windows", target_os = "linux", target_os = "macos")
+                feature = "sessionWorker",
+                any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
             ))]
             let workerToStop = inner.takeWorker();
             let tempDirToClean = inner.sessionTempDir.clone();
             let _ = tokio::task::spawn_blocking(move || {
                 #[cfg(all(
-                    feature = "desktopWorker",
-                    any(target_os = "windows", target_os = "linux", target_os = "macos")
+                    feature = "sessionWorker",
+                    any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
                 ))]
                 if let Some(worker) = workerToStop {
                     worker.shutdown();
@@ -2824,8 +2824,8 @@ impl DocSessionManager {
     }
 
     #[cfg(all(
-        feature = "desktopWorker",
-        any(target_os = "windows", target_os = "linux", target_os = "macos")
+        feature = "sessionWorker",
+        any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
     ))]
     async fn enforceWorkerBudget(&self, excludeSessionId: Option<&str>) {
         let mut candidates: Vec<(Arc<SessionHandle>, Instant, u64)> = Vec::new();
@@ -2876,8 +2876,8 @@ impl DocSessionManager {
     }
 
     #[cfg(all(
-        feature = "desktopWorker",
-        any(target_os = "windows", target_os = "linux", target_os = "macos")
+        feature = "sessionWorker",
+        any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
     ))]
     async fn ensureSessionSnapshot(
         &self,
@@ -2963,8 +2963,8 @@ impl DocSessionManager {
     }
 
     #[cfg(all(
-        feature = "desktopWorker",
-        any(target_os = "windows", target_os = "linux", target_os = "macos")
+        feature = "sessionWorker",
+        any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
     ))]
     async fn ensureWorkerResident(
         &self,
@@ -2980,8 +2980,8 @@ impl DocSessionManager {
     }
 
     #[cfg(all(
-        feature = "desktopWorker",
-        any(target_os = "windows", target_os = "linux", target_os = "macos")
+        feature = "sessionWorker",
+        any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
     ))]
     async fn recoverCrashedWorker(
         &self,
@@ -3004,8 +3004,8 @@ impl DocSessionManager {
     }
 
     #[cfg(all(
-        feature = "desktopWorker",
-        any(target_os = "windows", target_os = "linux", target_os = "macos")
+        feature = "sessionWorker",
+        any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
     ))]
     async fn respawnAndReplayWorker(
         &self,
@@ -3063,8 +3063,8 @@ impl DocSessionManager {
     }
 
     #[cfg(all(
-        feature = "desktopWorker",
-        any(target_os = "windows", target_os = "linux", target_os = "macos")
+        feature = "sessionWorker",
+        any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
     ))]
     async fn runWorkerReplay(
         &self,
@@ -3115,8 +3115,8 @@ impl DocSessionManager {
     }
 
     #[cfg(all(
-        feature = "desktopWorker",
-        any(target_os = "windows", target_os = "linux", target_os = "macos")
+        feature = "sessionWorker",
+        any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
     ))]
     async fn runWorkerPatchWithCrashGuard(
         &self,
@@ -3179,8 +3179,8 @@ impl DocSessionManager {
     }
 
     #[cfg(all(
-        feature = "desktopWorker",
-        any(target_os = "windows", target_os = "linux", target_os = "macos")
+        feature = "sessionWorker",
+        any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
     ))]
     #[allow(clippy::too_many_arguments)]
     async fn serializeWorkerToFile(
@@ -3271,8 +3271,8 @@ impl DocSessionManager {
 
     /// 统一处理子进程返回的业务错误：若已被取消或底层子进程已强杀则丢弃而非放回，防止宿主与子进程状态脱节。
     #[cfg(all(
-        feature = "desktopWorker",
-        any(target_os = "windows", target_os = "linux", target_os = "macos")
+        feature = "sessionWorker",
+        any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
     ))]
     async fn finishWorkerDocError(
         &self,
@@ -3295,8 +3295,8 @@ impl DocSessionManager {
 }
 
 #[cfg(all(
-    feature = "desktopWorker",
-    any(target_os = "windows", target_os = "linux", target_os = "macos")
+    feature = "sessionWorker",
+    any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
 ))]
 fn toWorkerOps(ops: &[CommittedOp]) -> Vec<WorkerReplayOp> {
     ops.iter()
@@ -3323,8 +3323,8 @@ fn cleanupStaleSessionTemps(tempRoot: &Path) {
 
 /// 恒定时间比对加密文档密码（空密码按 `""` 处理）。
 #[cfg(all(
-    feature = "desktopWorker",
-    any(target_os = "windows", target_os = "linux", target_os = "macos")
+    feature = "sessionWorker",
+    any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
 ))]
 fn constantTimePasswordMatches(expected: Option<&str>, provided: Option<&str>) -> bool {
     let a = expected.unwrap_or("").as_bytes();
@@ -3340,8 +3340,8 @@ fn constantTimePasswordMatches(expected: Option<&str>, provided: Option<&str>) -
 }
 
 #[cfg(all(
-    feature = "desktopWorker",
-    any(target_os = "windows", target_os = "linux", target_os = "macos")
+    feature = "sessionWorker",
+    any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
 ))]
 fn hexDigest(bytes: &[u8]) -> String {
     const hexChars: &[u8; 16] = b"0123456789abcdef";

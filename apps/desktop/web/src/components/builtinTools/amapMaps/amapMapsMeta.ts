@@ -12,7 +12,18 @@ const amapToolPrefixes = [
   "mcp_maps_direction_bicycling",
 ];
 
+/** 由手机系统地图执行的同类工具，按各自的结果字段判断有没有可显示的内容。 */
+const phoneToolFields: Record<string, string> = { nearbyPlaces: "pois", planRoute: "routes", localWeather: "forecasts" };
+
 export function isAmapMapsToolName(name: string, result?: unknown): boolean {
+  const field = phoneToolFields[name];
+  if (field) {
+    try {
+      const raw = typeof result === "string" ? JSON.parse(result) : result;
+      const rows = (raw?.details ?? raw)?.[field];
+      return Array.isArray(rows) && rows.length > 0;
+    } catch { return false; }
+  }
   if (!name.startsWith("mcp_maps_")) return false;
   if (amapToolPrefixes.some(prefix => name.startsWith(`${prefix}_`))) return true;
   try {

@@ -1,3 +1,4 @@
+import CryptoKit
 import UIKit
 
 final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
@@ -94,7 +95,7 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
     private var posting = false
     private var removing = false
     private var removalContext: UUID?
-    private var room: Bool { current["members"] is [String] }
+    var room: Bool { current["members"] is [String] }
     var hasComposerDraft: Bool { !field.text.isEmpty || !files.isEmpty }
     var currentFile: String { current.text("file") }
     override var allowAppend: Bool { room && !posting }
@@ -1698,13 +1699,18 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
         kernel == "codacli" ? Attachment.byteLimit : 20 * 1024 * 1024
     }
 
+    /// 所选模型能调用工具。不能时文档只能取出文字发送。
+    var callsTools: Bool {
+        catalog.first { $0.modelId == modelId }?.toolCalls != false
+    }
+
     private var supportsAudio: Bool {
         kernel != "codexCoda" && (!native || nativeMenu[menuKey]?.selected?.audio != false)
     }
 
     private func configureAttachmentMenu() {
         let remaining = max(0, Attachment.countLimit - files.count)
-        paperclip?.menu = attachmentMenu(remaining: remaining, computer: api.device != nil && !room, audio: supportsAudio)
+        paperclip?.menu = attachmentMenu(remaining: remaining, computer: api.device != nil && !room, documents: !room && (api.device != nil || callsTools), audio: supportsAudio)
     }
 
     private func configureAttachments() {
@@ -1715,14 +1721,49 @@ final class BotPage: ConversationPage, UIGestureRecognizerDelegate {
 
     override func openFile(_ file: Record) {
         let path = file.text("path")
-        guard path.hasPrefix("assets/"), !path.contains(".."), !path.contains("\\") else { return }
+        guard canRead(path) else { return }
         withAttachmentContext { [self] token in
-            let bytes = try await api.data(.workspacesFilesRead, query: ["directory": directory, "path": path])
+            let bytes = try await readFile(path, message: file.text("message"))
             guard generation == token else { return }
             let page = try await Preview.make(bytes, name: file.text("name", "附件"))
             guard generation == token, viewIfLoaded?.window != nil, presentedViewController == nil else { return }
             present(page, animated: true)
         }
+    }
+
+    private func canRead(_ path: String) -> Bool { !path.contains("..") && !path.contains("\\") }
+
+    override func fileData(_ path: String, message: String) async -> Data? {
+        guard canRead(path) else { return nil }
+        return try? await readFile(path, message: message)
+    }
+
+    /// 工具的相对路径以这个 Coda 的专属文件夹为准，附件、生成结果与共享文件夹在上一级。两处都找，先找更可能的。
+    private func readFile(_ path: String, message: String) async throws -> Data {
+        let store = current.text("storeId")
+        let own = store.isEmpty || path.hasPrefix(store + "/") ? path : store + "/" + path
+        let top = ["assets/", "shared/", "cd-"].contains { path.hasPrefix($0) }
+        if api.device != nil {
+            // 电脑只对手机开放附件与生成结果。手机自己生成的文件读手机里的原件，不必等传到电脑。
+            var failure: Error = ServiceError("请在电脑上查看这个文件")
+            if path.hasPrefix("assets/") {
+                do { return try await api.data(.workspacesFilesRead, query: ["directory": directory, "path": path]) }
+                catch { failure = error }
+            }
+            let phone = API()
+            let digest = SHA256.hash(data: Data(message.utf8)).map { String(format: "%02x", $0) }.joined()
+            guard root?.continuity.bound == true, !message.isEmpty,
+                  let place = try? await phone.json(.botSessionFile, ["key": handoffKey, "path": path, "message": digest]).text("path") else { throw failure }
+            let folder = try await phone.json(.botState).text("directory")
+            return try await phone.data(.workspacesFilesRead, query: ["directory": folder, "path": place])
+        }
+        let places = own == path ? [path] : top ? [path, own] : [own, path]
+        var failure: Error?
+        for place in places {
+            do { return try await api.data(.workspacesFilesRead, query: ["directory": directory, "path": place]) }
+            catch { failure = failure ?? error }
+        }
+        throw failure ?? ServiceError("找不到这个文件")
     }
 
     @objc private func pauseSpeech() { stopSpeech() }

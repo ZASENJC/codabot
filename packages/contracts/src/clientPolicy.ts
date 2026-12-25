@@ -38,7 +38,7 @@ const clientReadState = z.strictObject({
 }).meta({ id: "ClientReadState" });
 const clientModel = z.object({
   modelId: z.string(), label: z.string(), providerLabel: z.string(), customProviderId: z.string().optional(),
-  reasoningLevels: z.array(z.string()).optional(),
+  reasoningLevels: z.array(z.string()).optional(), toolCalls: z.boolean().optional(),
 }).meta({ id: "ClientModel" });
 
 const clientLoginProgress = z.object({

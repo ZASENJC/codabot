@@ -103,6 +103,7 @@ declare module 'vue' {
     KernelLogo: typeof import('./../components/bot/kernelLogo.vue')['default']
     KernelModelPicker: typeof import('./../components/bot/kernelModelPicker.vue')['default']
     KernelPicker: typeof import('./../components/bot/kernelPicker.vue')['default']
+    Kernels: typeof import('./../components/settings/panels/kernels.vue')['default']
     KernelSettings: typeof import('./../components/settings/panels/developer/kernelSettings.vue')['default']
     KeyInput: typeof import('./../components/settings/panels/general/keyInput.vue')['default']
     LanguageSelect: typeof import('./../components/languageSelect.vue')['default']

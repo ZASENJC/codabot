@@ -1,5 +1,5 @@
 //! 手机给出的精确坐标只供当轮使用。下一轮起，模型只看到街道级地址，原始行仍在会话文件里。
-//! 以当前位置查到的附近地点也去掉坐标与距离，几处合在一起能推算出用户的位置。
+//! 以当前位置查到的附近地点和路线也去掉坐标与距离，几处合在一起能推算出用户的位置。
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
@@ -25,6 +25,8 @@ pub(crate) fn locationEdits(branch: &[&Value], pending: &[Value]) -> Vec<Value> 
                         message["details"]["near"].is_null()
                             && message["details"]["pois"].as_array().is_some_and(|p| !p.is_empty())
                     }
+                    // 起终点可能是模型用读到的位置填的，分不清时一律去掉。
+                    Some("planRoute") => message["details"]["routes"].is_array(),
                     _ => false,
                 }
         })
@@ -34,13 +36,25 @@ pub(crate) fn locationEdits(branch: &[&Value], pending: &[Value]) -> Vec<Value> 
             kept.retain(|key, _| {
                 matches!(
                     key.as_str(),
-                    "country" | "province" | "city" | "district" | "street" | "pois"
+                    "country"
+                        | "province"
+                        | "city"
+                        | "district"
+                        | "street"
+                        | "pois"
+                        | "origin"
+                        | "destination"
                 )
             });
             for place in kept.get_mut("pois").and_then(Value::as_array_mut).into_iter().flatten() {
                 if let Some(place) = place.as_object_mut() {
                     place.remove("location");
                     place.remove("distance");
+                }
+            }
+            for end in ["origin", "destination"] {
+                if let Some(place) = kept.get_mut(end).and_then(Value::as_object_mut) {
+                    place.remove("location");
                 }
             }
             kept.insert(

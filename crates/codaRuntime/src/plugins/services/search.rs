@@ -371,11 +371,15 @@ fn duckFailure(message: &str, timedOut: bool) -> HostFailure {
     } else {
         "可稍后重试。"
     };
+    // 手机的配置入口不同，且先让模型直接读取已知网站。
+    let advice = if cfg!(target_os = "ios") {
+        "可改用 web_fetch 读取相关的公开网页，如新闻网站首页或 RSS，并告诉用户搜索暂不可用，可在「设置 → 联网搜索」改用自己的 DeepSeek 或 Tavily 密钥。"
+    } else {
+        "也可前往「设置 → 插件与 MCP → 插件市场 → 联网搜索 → 配置」，手动选择已配置密钥的 DeepSeek 或 Tavily。"
+    };
     byStatus(
         if limited { 429 } else { 503 },
-        format!(
-            "DuckDuckGo 搜索{kind}。{hint}也可前往「设置 → 插件与 MCP → 插件市场 → 联网搜索 → 配置」，手动选择已配置密钥的 DeepSeek 或 Tavily。\n原因：{message}"
-        ),
+        format!("DuckDuckGo 搜索{kind}。{hint}{advice}\n原因：{message}"),
     )
 }
 

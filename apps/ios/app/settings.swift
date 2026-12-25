@@ -101,6 +101,12 @@ final class SettingsPage: ListPage, SFSafariViewControllerDelegate {
                 },
                 Item("自定义供应商", symbol: "square.stack.3d.up") { [weak self] in
                     self?.navigationController?.pushViewController(ProvidersPage(), animated: true)
+                },
+                Item("联网搜索", symbol: "globe") { [weak self] in
+                    self?.performTask {
+                        let config = try await API().json(.desktopWebSearch)
+                        self?.sheet(SearchEditor(config))
+                    }
                 }
             ]),
             Section("本机 Coda", [

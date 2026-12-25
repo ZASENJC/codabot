@@ -398,7 +398,7 @@ function hasSuccessfulAmapResult(tool: AgentToolCall) {
 }
 function hasVisibleBotText(message: AgentMessage, part: AgentMessagePart) {
   if (part.type !== "text" || !part.content || !shownText(message, part.id)) return false;
-  if (message.parts?.some(item => item.type === "tool" && hasSuccessfulAmapResult(item.tool) && isAmapMapsToolName(item.tool.name, item.tool.result))) return false;
+  if (message.parts?.some(item => item.type === "tool" && item.tool.name.startsWith("mcp_maps_") && hasSuccessfulAmapResult(item.tool) && isAmapMapsToolName(item.tool.name, item.tool.result))) return false;
   if (scope.kind !== "bot" || message.role !== "assistant" || message.report) return true;
   return splitBotReplyBubbles(part.content, isActiveStreamingTextPart(message, part.id)).length > 0;
 }
@@ -724,7 +724,7 @@ function buildVisibleBlocks(message: AgentMessage): VisibleMessageBlock[] {
   const todoState = extractMessageTodoPlan(message);
   const messageStreaming = Boolean(message.streaming && !message.cancelled && !message.error);
   const hasBrowserPreview = browserMessages.value.tools.has(message.id);
-  const hasAmapMapTool = parts.some(part => part.type === "tool" && hasSuccessfulAmapResult(part.tool) && isAmapMapsToolName(part.tool.name, part.tool.result));
+  const hasAmapMapTool = parts.some(part => part.type === "tool" && part.tool.name.startsWith("mcp_maps_") && hasSuccessfulAmapResult(part.tool) && isAmapMapsToolName(part.tool.name, part.tool.result));
   let browserEmitted = false;
 
   const flushNotices = () => {

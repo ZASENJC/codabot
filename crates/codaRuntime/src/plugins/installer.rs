@@ -368,6 +368,7 @@ pub(crate) fn reservedHostToolNames() -> BTreeSet<String> {
         "runtimeInfo",
         "currentLocation",
         "nearbyPlaces",
+        "planRoute",
         "localWeather",
         "workspaceFiles",
         "getDocument",

@@ -234,7 +234,7 @@ impl RunTools {
             return Err(PluginError::cancelled());
         }
         #[cfg_attr(not(any(feature = "science", feature = "work")), allow(unused_mut))]
-        let mut botRules = if !profile.chatOnly() {
+        let mut botRules = if profile.runsTools() {
             policy.botToolPolicy(cancel.clone())?
         } else {
             BotToolPolicy::default()

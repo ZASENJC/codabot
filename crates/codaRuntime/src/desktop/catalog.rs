@@ -362,6 +362,12 @@ async fn assemble(
         profile: input.profile.clone(),
         mediaFallback: page.is_some() && media.is_some(),
         plugins: input.scope.plugins.clone(),
+        // 选了不支持工具的模型时仍须能普通聊天。
+        phoneTools: input.profile.phoneTools()
+            && input
+                .model
+                .as_ref()
+                .is_some_and(|m| m.description().toolCalls),
     };
     let discovered = probe.get(&conf, mode).await;
     let gates = discovered.gates();

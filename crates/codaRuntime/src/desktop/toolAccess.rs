@@ -20,7 +20,7 @@ use std::sync::Arc;
 impl ToolAccess for DesktopHost {
     #[cfg(feature = "docsSession")]
     fn docsManager(&self) -> Result<Arc<coda_docs::session::DocSessionManager>, HostFailure> {
-        if self.isMobile() {
+        if self.isMobile() && !cfg!(target_os = "ios") {
             return Err(hostFailure(
                 400,
                 "UNSUPPORTED_PLATFORM",

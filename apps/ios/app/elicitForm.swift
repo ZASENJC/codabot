@@ -40,6 +40,25 @@ struct ElicitField {
         return fields.filter { !paired.contains($0.key) }
     }
 
+    /// Coda 自己的 `askUser` 表单，保持声明的顺序。
+    static func ask(_ rows: [Record]) -> [ElicitField] {
+        rows.map { row in
+            let type = row.text("type")
+            let kind: Kind = switch type {
+            case "radio", "select": .single
+            case "checkbox": .multi
+            case "inputNumber": .number
+            case "switch": .boolean
+            default: .text
+            }
+            var schema: Record = ["maxLength": 8000]
+            if let initial = row["defaultValue"] { schema["default"] = initial }
+            let choices = (row["options"] as? [String] ?? []).map { Choice(value: $0, label: $0, recommended: false) }
+            return ElicitField(key: row.text("field"), title: row.text("title"), detail: row.text("placeholder"),
+                               kind: kind, choices: choices, required: row.flag("required"), schema: schema)
+        }
+    }
+
     private static func make(_ key: String, _ item: Record, _ required: Bool) -> ElicitField? {
         let type = item.text("type")
         let choices = options(type == "array" ? item.object("items") : item)

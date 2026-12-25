@@ -158,7 +158,7 @@ final class HarnessInput: NSObject, PHPickerViewControllerDelegate, UIDocumentPi
     }
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        load(from: controller, items: urls) { try await Attachment.load($0, local: false) }
+        load(from: controller, items: urls) { try await Attachment.load($0, local: false, documents: false) }
     }
 
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {

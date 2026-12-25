@@ -2,7 +2,7 @@ import CoreLocation
 import MapKit
 import UIKit
 
-/// 回合中由这台手机代为执行的只读查询：当前位置、附近地点和天气。
+/// 回合中由这台手机代为执行的只读查询：当前位置、附近地点、路线和天气。
 /// 电脑会话经签名接力回传，本机会话直接交回进程内宿主。
 @MainActor
 enum PhoneQuery {
@@ -44,6 +44,7 @@ enum PhoneQuery {
         switch name {
         case "currentLocation": try await location(precise: args.text("precision") == "precise")
         case "nearbyPlaces": try await places(args)
+        case "planRoute": try await route(args)
         case "localWeather": try await weather(args.text("place"))
         default: throw ServiceError("请更新手机上的 Coda Bot")
         }
@@ -112,7 +113,7 @@ enum PhoneQuery {
         } else {
             let request = MKLocalSearch.Request()
             request.naturalLanguageQuery = near
-            guard let item = try await search(request).first else { throw ServiceError("没有找到「\(near)」") }
+            guard let item = try await search(request).first(where: { inCountry($0, args.text("country")) }) else { throw ServiceError("系统地图没有找到「\(near)」") }
             center = item.location.coordinate
             result["near"] = item.name ?? near
         }
@@ -138,10 +139,93 @@ enum PhoneQuery {
         return result
     }
 
+    /// 国内的系统地图查不到境外地点时，会拿国内同名的店铺充数。
+    private static func inCountry(_ item: MKMapItem, _ country: String) -> Bool {
+        guard let found = item.placemark.isoCountryCode?.uppercased(), !country.isEmpty else { return true }
+        let china = ["CN", "HK", "MO", "TW"], asked = country.uppercased()
+        return found == asked || china.contains(found) && china.contains(asked)
+    }
+
     private static func search(_ request: MKLocalSearch.Request) async throws -> [MKMapItem] {
         do { return try await MKLocalSearch(request: request).start().mapItems }
         catch let error as MKError where error.code == .placemarkNotFound { return [] }
         catch { throw ServiceError("系统地图暂时不可用，请稍后再试") }
+    }
+
+    // MARK: 路线
+
+    private struct Stop {
+        var name: String, address = "", point: CLLocationCoordinate2D, current = false
+        var item: MKMapItem { MKMapItem(location: CLLocation(latitude: point.latitude, longitude: point.longitude), address: nil) }
+        var record: Record {
+            var row: Record = ["name": name, "location": ["longitude": (point.longitude * 1e5).rounded() / 1e5, "latitude": (point.latitude * 1e5).rounded() / 1e5]]
+            if !address.isEmpty { row["address"] = address }
+            if current { row["current"] = true }
+            return row
+        }
+    }
+
+    private static func stop(_ name: String, _ location: String, near: CLLocationCoordinate2D?, country: String) async throws -> Stop {
+        let pair = location.split(whereSeparator: { ",， ".contains($0) }).compactMap { Double($0) }
+        if pair.count == 2, abs(pair[0]) <= 180, abs(pair[1]) <= 90 {
+            return Stop(name: name.nilIfEmpty ?? "起点", point: CLLocationCoordinate2D(latitude: pair[1], longitude: pair[0]))
+        }
+        guard !name.isEmpty else { throw ServiceError("起点坐标无效，应为「经度,纬度」") }
+        let request = MKLocalSearch.Request()
+        request.naturalLanguageQuery = name
+        if let near { request.region = MKCoordinateRegion(center: near, latitudinalMeters: 100_000, longitudinalMeters: 100_000) }
+        guard let item = try await search(request).first(where: { inCountry($0, country) }) else { throw ServiceError("系统地图没有找到「\(name)」。国内请写明城市，境外地点可能查不到") }
+        return Stop(name: item.name ?? name, address: item.address?.fullAddress ?? "", point: item.location.coordinate)
+    }
+
+    private static func route(_ args: Record) async throws -> Record {
+        let to = args.text("to").trimmed, from = args.text("from").trimmed
+        guard !to.isEmpty else { throw ServiceError("缺少目的地") }
+        let origin: Stop
+        if from.isEmpty, args.text("fromLocation").isEmpty {
+            origin = Stop(name: "当前位置", point: try await here().0.point, current: true)
+        } else {
+            origin = try await stop(from, args.text("fromLocation"), near: nil, country: args.text("fromCountry", args.text("country")))
+        }
+        let target = try await stop(to, args.text("toLocation"), near: origin.point, country: args.text("country"))
+        let straight = CLLocation(latitude: origin.point.latitude, longitude: origin.point.longitude)
+            .distance(from: CLLocation(latitude: target.point.latitude, longitude: target.point.longitude))
+        let asked = args["modes"] as? [String] ?? []
+        let modes = asked.isEmpty ? (straight < 1_500 ? ["walking"] : ["driving", "transit"]) : asked
+        var routes: [Record] = [], failed: [String] = []
+        for mode in modes.prefix(4) {
+            if let row = await path(mode, origin, target) { routes.append(row) } else { failed.append(mode) }
+        }
+        guard !routes.isEmpty else { throw ServiceError("系统地图没有给出从「\(origin.name)」到「\(target.name)」的路线") }
+        var result: Record = ["origin": origin.record, "destination": target.record, "routes": routes, "source": "系统地图"]
+        if !failed.isEmpty { result["unavailable"] = failed }
+        return result
+    }
+
+    private static func path(_ mode: String, _ origin: Stop, _ target: Stop) async -> Record? {
+        let request = MKDirections.Request()
+        request.source = origin.item
+        request.destination = target.item
+        switch mode {
+        case "driving": request.transportType = .automobile
+        case "walking": request.transportType = .walking
+        case "cycling": request.transportType = .cycling
+        // 系统只提供公共交通的用时，不提供线路。
+        case "transit":
+            request.transportType = .transit
+            guard let eta = try? await MKDirections(request: request).calculateETA() else { return nil }
+            var row: Record = ["mode": mode, "duration": Int(eta.expectedTravelTime.rounded()), "note": "没有线路和换乘信息"]
+            if eta.distance > 0 { row["distance"] = Int(eta.distance.rounded()) }
+            return row
+        default: return nil
+        }
+        guard let best = try? await MKDirections(request: request).calculate().routes.first else { return nil }
+        var row: Record = ["mode": mode, "distance": Int(best.distance.rounded()), "duration": Int(best.expectedTravelTime.rounded())]
+        if !best.name.isEmpty { row["via"] = best.name }
+        let steps = best.steps.filter { !$0.instructions.isEmpty }
+        row["steps"] = steps.prefix(12).map { "\($0.instructions)（\(Int($0.distance.rounded())) 米）" }
+        if steps.count > 12 { row["moreSteps"] = steps.count - 12 }
+        return row
     }
 
     // MARK: 天气

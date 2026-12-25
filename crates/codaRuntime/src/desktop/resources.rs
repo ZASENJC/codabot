@@ -615,6 +615,7 @@ impl DesktopHost {
                     pinned,
                     qqGroupMemorySection: qqSection,
                     chatOnly: false,
+                    phoneTools: hasTools,
                     workbench: None,
                     science: None,
                 },

@@ -247,7 +247,14 @@ struct MessageMarkdown {
             var target = run.link ?? run.imageURL
             // 图片地址换成图片本身，正文不留地址。
             let bare = value.trimmingCharacters(in: .whitespaces)
-            if let url = run.imageURL.flatMap(OnlineImage.accept) ?? OnlineImage.recognize(run.link ?? URL(string: bare, encodingInvalidCharacters: false)) {
+            if let file = target.flatMap(WorkFile.link) {
+                target = file
+                if run.imageURL != nil, images != nil {
+                    images?.append(.init(url: file, caption: value == "\u{fffc}" ? "" : value))
+                    continue
+                }
+                if run.imageURL != nil { value = "图片" }
+            } else if let url = run.imageURL.flatMap(OnlineImage.accept) ?? OnlineImage.recognize(run.link ?? URL(string: bare, encodingInvalidCharacters: false)) {
                 let named = run.imageURL == nil && URL(string: bare)?.scheme == nil
                 if images != nil {
                     if images?.last?.url != url {
@@ -267,6 +274,11 @@ struct MessageMarkdown {
             // 不执行 HTML，也不把文件路径或自定义 URL 交给系统。
             if let url = target, ["https", "http"].contains(url.scheme?.lowercased() ?? ""),
                let host = url.host, !host.isEmpty, url.user == nil, url.password == nil {
+                link(url)
+            } else if let url = target, WorkFile.path(url) != nil {
+                link(url)
+            }
+            func link(_ url: URL) {
                 attributes[.link] = url
                 attributes[.foregroundColor] = mine ? UIColor.onBrandContainer : UIColor.link
                 attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue

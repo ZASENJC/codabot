@@ -84,46 +84,7 @@ impl Discovered {
     ) {
         let mut ownsMedia = false;
         if let Some(runtime) = runtime {
-            for &plugin in runtime.config().builtins.all() {
-                let id = plugin.id();
-                self.nativeWorkspace |= id == "files";
-                ownsMedia |= id == "mediaGeneration";
-                match id {
-                    "notionImport" => continue,
-                    "workspace"
-                        if matches!(
-                            surface,
-                            Surface::Turn(Workbench::Missing) | Surface::Mcp(Workbench::Missing)
-                        ) =>
-                    {
-                        continue;
-                    }
-                    "mediaGeneration" if runtime.services().nativeMedia().is_none() => continue,
-                    "harnessRemote" if matches!(surface, Surface::Mcp(_)) => continue,
-                    #[cfg(feature = "harness")]
-                    "harnessRemote" if !crate::productState::isHarnessEnabled(data) => continue,
-                    _ => {}
-                }
-                let state = match prepareBuiltin(plugin, data, conf, surface) {
-                    Ok(None) => continue,
-                    Err(message) => PluginState::Failed(message),
-                    Ok(Some(ready)) => {
-                        let readOnly = id == "files"
-                            && ready
-                                .config
-                                .get("readOnly")
-                                .and_then(Value::as_bool)
-                                .unwrap_or(false);
-                        self.builtin.push(ready);
-                        PluginState::Ready {
-                            prompt: plugin.prompt().to_owned(),
-                            readOnly,
-                            builtin: true,
-                        }
-                    }
-                };
-                self.catalog.plugins.insert(id.to_owned(), state);
-            }
+            ownsMedia = self.addBuiltins(surface, data, runtime, conf);
             for item in runtime.snapshot(conf, None).await {
                 self.nativeWorkspace |= item.id == "files";
                 ownsMedia |= item.id == "mediaGeneration";
@@ -153,6 +114,58 @@ impl Discovered {
                 },
             );
         }
+    }
+
+    /// 只装配随应用编译的内置工具，不读取插件包目录。返回是否已有媒体生成。
+    pub fn addBuiltins(
+        &mut self,
+        surface: Surface,
+        data: &Path,
+        runtime: &Arc<PluginRuntime>,
+        conf: &Value,
+    ) -> bool {
+        let mut ownsMedia = false;
+        for &plugin in runtime.config().builtins.all() {
+            let id = plugin.id();
+            self.nativeWorkspace |= id == "files";
+            ownsMedia |= id == "mediaGeneration";
+            match id {
+                "notionImport" => continue,
+                "workspace"
+                    if matches!(
+                        surface,
+                        Surface::Turn(Workbench::Missing) | Surface::Mcp(Workbench::Missing)
+                    ) =>
+                {
+                    continue;
+                }
+                "mediaGeneration" if runtime.services().nativeMedia().is_none() => continue,
+                "harnessRemote" if matches!(surface, Surface::Mcp(_)) => continue,
+                #[cfg(feature = "harness")]
+                "harnessRemote" if !crate::productState::isHarnessEnabled(data) => continue,
+                _ => {}
+            }
+            let state = match prepareBuiltin(plugin, data, conf, surface) {
+                Ok(None) => continue,
+                Err(message) => PluginState::Failed(message),
+                Ok(Some(ready)) => {
+                    let readOnly = id == "files"
+                        && ready
+                            .config
+                            .get("readOnly")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                    self.builtin.push(ready);
+                    PluginState::Ready {
+                        prompt: plugin.prompt().to_owned(),
+                        readOnly,
+                        builtin: true,
+                    }
+                }
+            };
+            self.catalog.plugins.insert(id.to_owned(), state);
+        }
+        ownsMedia
     }
 }
 

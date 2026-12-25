@@ -1,11 +1,13 @@
 use super::*;
 use crate::registry::discovery::{Discovered, Surface};
-use crate::tools::Registration;
+use crate::tools::{Registration, phonePlugin};
 pub(super) struct Discovery {
     pub roots: Roots,
     pub profile: Profile,
     pub mediaFallback: bool,
     pub plugins: Option<Arc<PluginRuntime>>,
+    /// 手机本机回合可用的内置工具。
+    pub phoneTools: bool,
 }
 /// 将原生插件与原生内置工具按插件名有序并入目录（插件在前、宿主工具在后）。
 fn mergeNative(result: &mut Discovered) {
@@ -53,6 +55,19 @@ impl Discovery {
                 )
                 .await;
             mergeNative(&mut result);
+        } else if self.phoneTools {
+            // 只用随应用编译的工具，手机不读取也不加载插件包。
+            if let Some(runtime) = self.plugins.as_ref() {
+                result.addBuiltins(
+                    Surface::Turn(self.profile.workbench()),
+                    &self.roots.data,
+                    runtime,
+                    conf,
+                );
+            }
+            result.builtin.retain(|item| phonePlugin(item.plugin.id()));
+            result.catalog.plugins.retain(|id, _| phonePlugin(id));
+            mergeNative(&mut result);
         }
         result
     }
@@ -72,6 +87,7 @@ pub(in crate::desktop) async fn singleDescriptors(
         profile,
         mediaFallback: false,
         plugins,
+        phoneTools: false,
     };
     let discovered = probe.get(&conf, mode).await;
     let mut catalog = discovered.catalog;

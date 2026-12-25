@@ -111,6 +111,9 @@ struct Endpoint {
     static let desktopProvidersSave = Endpoint(method: "POST", path: "/api/desktop/providers/save")
     static let desktopProvidersTestModel = Endpoint(method: "POST", path: "/api/desktop/providers/testModel")
     static let desktopWeather = Endpoint(method: "POST", path: "/api/desktop/weather")
+    static let desktopWebSearch = Endpoint(method: "GET", path: "/api/desktop/webSearch")
+    static let desktopWebSearchSave = Endpoint(method: "POST", path: "/api/desktop/webSearch/save")
+    static let desktopWebSearchTest = Endpoint(method: "POST", path: "/api/desktop/webSearch/test")
     static let harnessRelayManageRead = Endpoint(method: "GET", path: "/api/harness/relay/manage")
     static let harnessRelayManageWrite = Endpoint(method: "POST", path: "/api/harness/relay/manage")
     static let harnessRelayPair = Endpoint(method: "POST", path: "/api/harness/relay/pair")
@@ -118,6 +121,7 @@ struct Endpoint {
     static let harnessRelayEvents = Endpoint(method: "POST", path: "/api/harness/relay/events")
     static let botSessions = Endpoint(method: "GET", path: "/api/bot/sessions")
     static let botSessionCached = Endpoint(method: "POST", path: "/api/bot/sessions/cached")
+    static let botSessionFile = Endpoint(method: "POST", path: "/api/bot/sessions/file")
     static let botSessionLocation = Endpoint(method: "POST", path: "/api/bot/sessions/location")
     static let newsBootstrap = Endpoint(method: "GET", path: "/api/news/bootstrap")
     static func newsEditions(_ id: String) -> Endpoint { Endpoint(method: "GET", path: "/api/news/editions/\(id)") }
@@ -369,4 +373,5 @@ struct ClientModel: Codable {
     var providerLabel: String
     var customProviderId: String? = nil
     var reasoningLevels: [String]? = nil
+    var toolCalls: Bool? = nil
 }

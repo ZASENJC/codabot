@@ -10,15 +10,15 @@ pub const docSessionWorkerArg: &str = "--coda-doc-session-worker";
 
 #[cfg(all(
     feature = "session",
-    feature = "desktopWorker",
-    any(target_os = "windows", target_os = "linux", target_os = "macos")
+    feature = "sessionWorker",
+    any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
 ))]
 pub mod sessionWorker;
 
 #[cfg(all(
     feature = "session",
-    feature = "desktopWorker",
-    any(target_os = "windows", target_os = "linux", target_os = "macos")
+    feature = "sessionWorker",
+    any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
 ))]
 pub use sessionWorker::{
     SessionWorkerClient, WorkerCallError, WorkerOpenOptions, WorkerOpenOutput, WorkerPatchOutput,
@@ -28,8 +28,8 @@ pub use sessionWorker::{
 
 #[cfg(not(all(
     feature = "session",
-    feature = "desktopWorker",
-    any(target_os = "windows", target_os = "linux", target_os = "macos")
+    feature = "sessionWorker",
+    any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
 )))]
 pub fn tryRunDocSessionWorker() -> Option<i32> {
     None

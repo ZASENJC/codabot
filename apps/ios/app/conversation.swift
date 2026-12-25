@@ -199,7 +199,7 @@ private struct AmapToolModel {
 
     static func supports(_ tool: Record) -> Bool {
         let name = tool.text("name")
-        if name.hasPrefix("mcp_maps_") || ["nearbyPlaces", "localWeather"].contains(name) { return true }
+        if name.hasPrefix("mcp_maps_") || ["nearbyPlaces", "planRoute", "localWeather"].contains(name) { return true }
         let result = payload(tool["result"]) ?? [:]
         return text(object(result["details"])?["toolName"]).hasPrefix("maps_")
     }
@@ -279,6 +279,22 @@ private struct AmapToolModel {
             credit = Self.text(source["source"])
             weatherPlace = Self.first(source["city"], source["province"], source["adcode"])
             forecasts = Array(rows.prefix(7)); report = source; return
+        }
+
+        if toolName == "planRoute" {
+            let rows = Self.array(source["routes"]).compactMap(Self.object)
+            let row = rows.indices.contains(plan) ? rows[plan] : [:]
+            let from = Self.object(source["origin"]) ?? [:], to = Self.object(source["destination"]) ?? [:]
+            let mode = Self.text(row["mode"])
+            planCount = rows.count
+            travel = ["driving": .automobile, "walking": .walking, "cycling": .cycling][mode]
+            meters = Self.number(row["distance"])
+            kind = .route; title = "路线规划"
+            badge = ["driving": "驾车", "transit": "公共交通", "walking": "步行", "cycling": "骑行"][mode] ?? ""
+            places = []; route = [from["location"], to["location"]].compactMap(Self.coordinate)
+            origin = Self.text(from["name"]).nilIfEmpty ?? "起点"; destination = Self.text(to["name"]).nilIfEmpty ?? "终点"
+            distance = Self.formatDistance(row["distance"]); duration = Self.formatDuration(row["duration"])
+            weather = ""; weatherPlace = ""; forecasts = []; return
         }
 
         if toolName.contains("direction_") || toolName.contains("distance") {
@@ -1050,12 +1066,13 @@ struct Line {
 
     /// 本轮里起终点相同的路线收到第一张卡里，`calls` 依次保留各次查询。
     private static func trips(_ lines: [Line]) -> [Line] {
-        guard lines.contains(where: { $0.name.contains("direction_") }) else { return lines }
+        func planned(_ line: Line) -> Bool { line.name.contains("direction_") || line.name == "planRoute" }
+        guard lines.contains(where: planned) else { return lines }
         var result: [Line] = []
         var open: [(at: Int, model: AmapToolModel)] = []
         for line in lines {
             if line.role == "user" { open.removeAll() }
-            guard line.role == "tool", line.note == "success", line.name.contains("direction_") else { result.append(line); continue }
+            guard line.role == "tool", line.note == "success", planned(line) else { result.append(line); continue }
             for (index, call) in line.calls.enumerated() {
                 let model = RouteCache.model(call)
                 if let model, let known = open.first(where: { $0.model.sameTrip(model) }) {
@@ -1144,7 +1161,12 @@ struct Line {
                 let q = tool.object("question")
                 if !q.isEmpty && !q.flag("answered") && tool.text("status") == "running" {
                     consecutive = false
-                    result.append(.prompt(q))
+                    var row = Line.prompt(q)
+                    // 生成媒体要花额度，选模型前先看到要生成什么。
+                    if q.flag("modelChoice"), let prompt = tool.object("args").text("prompt", tool.object("args").object("input").text("prompt")).nilIfEmpty {
+                        row.text += "\n" + prompt.prefix(300)
+                    }
+                    result.append(row)
                 } else if !tool.text("name").isEmpty {
                     let title = toolTitle(tool)
                     let status = tool.text("status")
@@ -1215,12 +1237,16 @@ private func toolTitle(_ tool: Record) -> String {
         }
         return plain.replacingOccurrences(of: "_", with: " ")
     }
-    return ["currentLocation": "读取当前位置", "nearbyPlaces": "查找附近地点", "localWeather": "查询天气", "web_fetch": "读取网页", "web_search": "搜索网页", "read": "读取文件",
+    return ["currentLocation": "读取当前位置", "nearbyPlaces": "查找附近地点", "planRoute": "规划路线", "localWeather": "查询天气", "web_fetch": "读取网页", "web_search": "搜索网页", "read": "读取文件",
             "write": "写入文件", "edit": "编辑文件", "ls": "列出目录",
-            "grep": "搜索内容", "memory": "记忆", "glob": "查找文件", "bash": "运行命令"][name] ?? name
+            "grep": "搜索内容", "memory": "记忆", "glob": "查找文件", "bash": "运行命令", "downloadImage": "下载图片",
+            "askUser": "向你提问", "loadTools": "展开工具", "biliEyes": "查看 B 站内容", "docInspect": "查看文档结构", "docRead": "阅读文档", "docRender": "渲染文档页面",
+            "docCreate": "创建文档", "docEdit": "编辑文档", "docProposeChanges": "提出修改建议", "generateImage": "生成图片",
+            "generateVideo": "生成视频", "generateAudio": "生成语音", "generateMusic": "生成音乐", "listMediaModels": "查看可用模型",
+            "getMediaStatus": "查询生成进度", "getMusicStatus": "查询音乐进度"][name] ?? name
 }
 
-private final class Bubble: UITableViewCell, UITextViewDelegate {
+final class Bubble: UITableViewCell, UITextViewDelegate {
     var removeMessage: (() -> Void)? { didSet { updateMenu() } }
     var showReference: (() -> Void)?
     private var source: String?
@@ -1263,6 +1289,8 @@ private final class Bubble: UITableViewCell, UITextViewDelegate {
     @objc private func locateReference() { showReference?() }
 
     private let body = MarkdownBody()
+    /// 未折叠的消息全文。
+    private(set) var messageText = ""
     /// 过长的用户消息默认只显示开头，由页面记住展开状态。
     var toggleFold: (() -> Void)?
     private let foldButton = UIButton(configuration: .plain())
@@ -1336,6 +1364,14 @@ private final class Bubble: UITableViewCell, UITextViewDelegate {
     }
     required init?(coder: NSCoder) { nil }
 
+    /// 会话文件夹里的文件由应用自己打开，其余网址照常交给系统。
+    func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction) -> UIAction? {
+        guard case .link(let url) = textItem.content, let path = WorkFile.path(url) else { return defaultAction }
+        return touchAction { [weak self] _ in
+            (self?.hostPage as? ConversationPage)?.openFile(["path": path, "name": (path as NSString).lastPathComponent, "message": self?.messageText ?? ""])
+        }
+    }
+
     static func folds(_ line: Line) -> Bool {
         line.role == "user" && (line.text.utf16.count > 700 || line.text.utf8.lazy.filter { $0 == 10 }.count > 16)
     }
@@ -1388,6 +1424,7 @@ private final class Bubble: UITableViewCell, UITextViewDelegate {
         let font = UIFont.preferredFont(forTextStyle: secondary ? .footnote : .body, compatibleWith: traitCollection)
         let key = line.role + (folds && !unfolded ? "\u{1}" : "\u{0}") + line.text
         let reset = messageID != line.id
+        messageText = line.text
         if reset || rendered != key || fontSize != font.pointSize {
             let blocks: [MessageMarkdown.Block]
             source = line.markdownSource
@@ -1725,6 +1762,8 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
     func stopTurn() {}
     func answer(_ q: Record, _ input: Record) async throws {}
     func openFile(_ file: Record) {}
+    /// `message` 是引用这个文件的消息全文，用来判断文件在哪一端。
+    func fileData(_ path: String, message: String) async -> Data? { nil }
     func modelName(_ id: String) -> String {
         if let model = catalog.first(where: { $0.modelId == id }) { return model.label }
         if id.hasPrefix("custom:") { return id.split(separator: ":", maxSplits: 2).last.map(String.init) ?? "选择模型" }
@@ -2107,14 +2146,28 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
                 message += "\n\n" + String(decoding: data, as: UTF8.self)
             }
         }
+        let form = permission ? [] : q.rows("fields")
+        if !form.isEmpty {
+            sheet(ElicitPage(title, message: message, fields: ElicitField.ask(form)) { answer in
+                reply(answer.text("action") == "accept" ? ["values": answer.object("content")] : ["skipped": true])
+            })
+            return
+        }
+        if !permission, q.flag("modelChoice"), let models = q["options"] as? [String], !models.isEmpty {
+            sheet(MediaChoicePage(q, models: models, reply: reply))
+            return
+        }
         let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
         let names = (q["options"] as? [String]) ?? (permission ? [] : q.rows("botChoice").map { $0.text("label", $0.text("name")) })
         var seen = Set<String>()
         let options = names.filter { !$0.isEmpty && seen.insert($0).inserted }
         if !permission && q.flag("multiple") && !options.isEmpty {
-            choose(title, rows: options.map { Item($0, id: $0) }, multiple: true) { ids in
-                if !ids.isEmpty { reply(["answer": ids.joined(separator: "、")]) }
-            }
+            var field: Record = ["field": "answer", "title": message.isEmpty ? title : message, "type": "checkbox", "options": options]
+            field["defaultValue"] = q["defaultValue"]
+            sheet(ElicitPage(title, message: "", fields: ElicitField.ask([field])) { answer in
+                let picked = answer.object("content")["answer"] as? [String] ?? []
+                reply(picked.isEmpty ? ["skipped": true] : ["answer": picked.joined(separator: "、")])
+            })
             return
         }
         for name in options {

@@ -17,7 +17,7 @@ use std::{sync::Arc, time::Duration};
 const timeout: Duration = Duration::from_secs(75);
 const maxResult: usize = 64 * 1024;
 
-pub(crate) fn descriptors() -> [Value; 3] {
+pub(crate) fn descriptors() -> [Value; 4] {
     [
         json!({
             "name": "currentLocation",
@@ -39,15 +39,39 @@ pub(crate) fn descriptors() -> [Value; 3] {
         json!({
             "name": "nearbyPlaces",
             "label": "查找附近地点",
-            "description": "Search the phone's system map for places around the user's current position, or around a named place. No need to call currentLocation first. Results have no ratings, prices or opening hours; do not make them up. When a map search tool with richer data is available, prefer that for restaurants and shops.",
+            "description": "Search the phone's system map for places around the user's current position, or around a named place. In mainland China the map cannot find places abroad. No need to call currentLocation first. Results have no ratings, prices or opening hours; do not make them up. When a map search tool with richer data is available, prefer that for restaurants and shops.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "keyword": { "type": "string", "minLength": 1, "maxLength": 80, "description": "What to look for, in the local language, e.g. 火锅, 地铁站, pharmacy" },
                     "near": { "type": "string", "minLength": 1, "maxLength": 120, "description": "Place or address to search around, with its city. Omit for the user's current position." },
+                    "country": { "type": "string", "minLength": 2, "maxLength": 2, "description": "Two-letter country code of near, e.g. CN or FR. A match in another country is rejected." },
                     "radius": { "type": "integer", "minimum": 200, "maximum": 50000, "description": "Search radius in metres, default 3000" }
                 },
                 "required": ["keyword"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "planRoute",
+            "label": "规划路线",
+            "description": "Plan a trip on the phone's system map from the user's current position, or from a named place, and show it on a map card with a button that opens navigation. No need to call currentLocation first. Pass every travel mode worth comparing in one call. In mainland China the map cannot find places abroad. Public transport returns only distance and time, without lines or transfers; say so instead of inventing them. When a map route tool with richer data is available, prefer that.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "to": { "type": "string", "minLength": 1, "maxLength": 120, "description": "Destination name or address, with its city" },
+                    "toLocation": { "type": "string", "maxLength": 40, "description": "longitude,latitude of the destination when an earlier result gave it, e.g. from nearbyPlaces" },
+                    "from": { "type": "string", "minLength": 1, "maxLength": 120, "description": "Starting place with its city. Omit for the user's current position." },
+                    "fromLocation": { "type": "string", "maxLength": 40, "description": "longitude,latitude of the starting place when an earlier result gave it" },
+                    "country": { "type": "string", "minLength": 2, "maxLength": 2, "description": "Two-letter country code of the destination, e.g. CN or FR. A match in another country is rejected." },
+                    "fromCountry": { "type": "string", "minLength": 2, "maxLength": 2, "description": "Country code of the starting place when it differs from country" },
+                    "modes": {
+                        "type": "array", "minItems": 1, "maxItems": 4, "uniqueItems": true,
+                        "items": { "type": "string", "enum": ["driving", "transit", "walking", "cycling"] },
+                        "description": "Omit to choose by distance"
+                    }
+                },
+                "required": ["to", "country"],
                 "additionalProperties": false
             }
         }),
