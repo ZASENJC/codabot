@@ -702,11 +702,11 @@ pub(crate) async fn archive(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, request: Sy
     let mainAgent = main.join(".agent");
     let archiveDir = mainAgent.join("archive").join("worktrees").join(format!("{}-{}", origin.name, stamp(nowMs())));
     let (scanRoot, scanMain, scanArchive) = (local.clone(), main.clone(), archiveDir.clone());
-    let (keep, committed, sourceGuard, targets) = tokio::task::spawn_blocking(move || -> io::Result<_> {
+    let (keep, sourceGuard, targets) = tokio::task::spawn_blocking(move || -> io::Result<_> {
         let source = lockSource(&scanRoot)?;
         let keep = collectKeep(&scanRoot, &committed)?;
         let targets = lockMerge(&scanRoot, &scanMain, &scanArchive)?;
-        Ok((keep, committed, source, targets))
+        Ok((keep, source, targets))
     })
     .await
     .map_err(|_| RemoteError::new(500, None, "扫描本机文件异常"))?
@@ -750,10 +750,21 @@ pub(crate) async fn archive(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, request: Sy
         remoteRemoved = true;
     }
     // 网络操作不能持文件锁。再次独占源工作树，期间若又有会话或本机改动，原地保留。
-    let (target, isGit) = (local.clone(), origin.localGit);
+    let (target, isGit, rules) = (local.clone(), origin.localGit, rules());
     let removed = tokio::task::spawn_blocking(move || -> io::Result<bool> {
         let _binding = binding;
         let (_sourceGuard, lease) = lockSource(&target)?;
+        // 已跟踪的文件也可能在途中被改过：重新读一次 Git 状态，不沿用归档开始时的结论
+        let committed = if isGit {
+            let (committed, changed) = super::gitSync::committedFiles(&target, &rules).map_err(io::Error::other)?;
+            // 归档时移走的规则外文件不在 `changed` 里
+            if !changed.is_empty() {
+                return Err(io::Error::other("归档期间又有本机改动"));
+            }
+            committed
+        } else {
+            HashSet::new()
+        };
         let remaining = collectKeep(&target, &committed)?;
         if remaining.nested.is_some() || !remaining.files.is_empty() || archiveMeta(&target.join(".agent"))?.is_some() {
             return Err(io::Error::other("归档期间又有本机改动"));

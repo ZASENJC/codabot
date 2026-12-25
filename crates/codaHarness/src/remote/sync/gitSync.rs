@@ -629,14 +629,16 @@ pub(crate) async fn initial(hub: &RemoteHub, rt: &Arc<Runtime>, plan: LocalPlan)
 }
 
 /// 归档工作树时可以随工作树一起删掉的文件：已提交且没有改动的。返回它们与仍有改动的路径。
+/// 同步硬排除的路径（如 `.memory`）有改动时不拦归档，但也不算可删，由归档移到保留目录。
 pub(crate) fn committedFiles(root: &Path, rules: &RuleSet) -> Result<(HashSet<String>, Vec<String>), String> {
-    let side = localSide(root, rules)?;
-    if side.head.branch.is_none() && !gitLocal::reachable(root, &side.head.commit) {
+    let (head, changed) = super::gitSides::localChanges(root)?;
+    if head.branch.is_none() && !gitLocal::reachable(root, &head.commit) {
         return Err("本机工作树未在分支上，且当前提交不在任何分支里：请先给它建一个分支".to_owned());
     }
-    let tree = gitLocal::lsTree(root, &side.head.commit).ok_or("读不到本机的提交内容")?;
-    let clean = tree.into_keys().filter(|p| !side.changed.contains(p)).collect();
-    Ok((clean, side.changed.into_iter().collect()))
+    let tree = gitLocal::lsTree(root, &head.commit).ok_or("读不到本机的提交内容")?;
+    let dirty: HashSet<&String> = changed.iter().collect();
+    let clean = tree.into_keys().filter(|p| !dirty.contains(p)).collect();
+    Ok((clean, super::gitSides::relevant(rules, changed.into_iter()).into_iter().collect()))
 }
 
 /// 推送授权卡与提示用的提交清单文字。

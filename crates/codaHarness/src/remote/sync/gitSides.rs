@@ -27,12 +27,12 @@ fn paths(raw: &[u8]) -> impl Iterator<Item = String> + '_ {
 }
 
 /// 去掉不算改动的路径：Coda 的本机专属目录等同步硬排除、系统杂项文件，以及嵌套的仓库或工作树（以 `/` 结尾）。
-fn relevant(rules: &RuleSet, changed: impl Iterator<Item = String>) -> BTreeSet<String> {
+pub(crate) fn relevant(rules: &RuleSet, changed: impl Iterator<Item = String>) -> BTreeSet<String> {
     changed.filter(|p| !p.ends_with('/') && !rules.neverSynced(p)).collect()
 }
 
-/// 本机一端。会读整个工作区的状态，须在阻塞线程里调用。
-pub(crate) fn localSide(root: &Path, rules: &RuleSet) -> Result<Side, String> {
+/// 本机 `HEAD` 与相对它的全部改动（未按同步规则过滤）。会读整个工作区的状态，须在阻塞线程里调用。
+pub(crate) fn localChanges(root: &Path) -> Result<(GitHead, Vec<String>), String> {
     let head = gitLocal::localHead(root).ok_or("本机目录不是 Git 仓库的根目录，或还没有任何提交")?;
     let mut changed = Vec::new();
     for args in [
@@ -44,6 +44,12 @@ pub(crate) fn localSide(root: &Path, rules: &RuleSet) -> Result<Side, String> {
         changed.extend(paths(&out.stdout));
     }
     changed.extend(gitLocal::hiddenChanges(root, &head.commit).ok_or("读不到本机的 Git 状态")?);
+    Ok((head, changed))
+}
+
+/// 本机一端。须在阻塞线程里调用。
+pub(crate) fn localSide(root: &Path, rules: &RuleSet) -> Result<Side, String> {
+    let (head, changed) = localChanges(root)?;
     Ok(Side { head, operation: gitLocal::operationInProgress(root).map(str::to_owned), changed: relevant(rules, changed.into_iter()) })
 }
 

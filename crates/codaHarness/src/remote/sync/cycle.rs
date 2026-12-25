@@ -533,10 +533,17 @@ async fn cycle(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, ignoreBurst: bool) -> Re
     rowsOut.append(&mut applied.rows);
     // 待审名单命中的远端改动，内容已为本机 git 所知（本机从 origin 等取到过）的不再待审
     super::gitTrust::clearKnown(rt, &mut rowsOut).await;
-    let mut removes = std::mem::take(&mut plan.forgets);
-    removes.append(&mut applied.removes);
+    let forgets = std::mem::take(&mut plan.forgets);
+    let mut removes = std::mem::take(&mut applied.removes);
     let dbRt = rt.clone();
     tokio::task::spawn_blocking(move || -> Result<(), RemoteError> {
+        // 规则外或两端都已没有的路径不再逐文件跟踪，但主人还没确认的待审要留下，否则信任门会被绕过
+        for rel in forgets {
+            match dbRt.db.get(&rel)? {
+                Some(row) if row.reviewState == "pending" => rowsOut.push(super::handoff::reviewOnly(row)),
+                _ => removes.push(rel),
+            }
+        }
         dbRt.db.putMany(&rowsOut)?;
         dbRt.db.removeMany(&removes)?;
         dbRt.reloadReviews();

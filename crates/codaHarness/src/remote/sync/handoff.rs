@@ -170,14 +170,19 @@ pub(crate) async fn startDirect(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>) -> Resu
     guarded(rt, None, async move { super::gitAlign::seed(&hub, &rt2).await }).await
 }
 
+/// 只留待审标记的记录：逐文件同步的内容清掉，主人确认前待审不丢。
+pub(crate) fn reviewOnly(row: FileRow) -> FileRow {
+    let mut kept = FileRow::new(&row.relPath, &row.kind);
+    (kept.reviewState, kept.reviewCategory, kept.reviewKind, kept.reviewAt) = (row.reviewState, row.reviewCategory, row.reviewKind, row.reviewAt);
+    kept
+}
+
 /// 联调结束（或启动时发现上次没收尾）：清掉逐文件同步的记录与它留下的停顿，只留待审。两端文件都不动。
 pub(crate) fn clearDirect(rt: &Arc<Runtime>) -> Result<(), RemoteError> {
     let (mut keep, mut remove) = (Vec::new(), Vec::new());
     for (rel, row) in rt.db.all()? {
         if row.reviewState == "pending" {
-            let mut kept = FileRow::new(&rel, &row.kind);
-            (kept.reviewState, kept.reviewCategory, kept.reviewKind, kept.reviewAt) = (row.reviewState, row.reviewCategory, row.reviewKind, row.reviewAt);
-            keep.push(kept);
+            keep.push(reviewOnly(row));
         } else {
             remove.push(rel);
         }
