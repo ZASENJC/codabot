@@ -40,10 +40,10 @@
 | 频道 | 调整 | 原因 |
 | --- | --- | --- |
 | `ai_frontier` | 新增橘鸦 AI 早报、TLDR AI、Hugging Face Blog；删除 Anthropic News | 每日简报（`OF-D3`）；Anthropic 没有官方 RSS |
-| `dev_oss` | GitHub 高星 AI 仓库、HN、Lobsters、Product Hunt 不变 | — |
+| `dev_oss` | GitHub 高星 AI 仓库改为每 6 小时取 3 条；HN、Lobsters、Product Hunt 不变 | 按最近推送排序，每轮几乎都是新仓库，原来每小时 15 条会占满快讯 |
 | `cn_tech` | 新增量子位；删除机器之心、B 站科技排行、36Kr | 机器之心 RSS 已失效；B 站需绕风控；36Kr 公开 RSS 以财经快讯为主（实测会把「发行 A 股」类快讯排进头条） |
 | `global_buzz` | 新增 Interconnects、One Useful Thing；Latent Space 改为 `https://latent.space/feed`；删除 Reddit 两个源 | Reddit 对未授权请求返回 403/429 |
-| `fun_toys` | GitHub Fun Toys 查询改为 `topic:cli stars:>50` | 原查询用 `OR` 连接 topic 限定词，GitHub 返回 422 |
+| `fun_toys` | GitHub Fun Toys 查询改为 `topic:cli stars:>50`，每 6 小时取 2 条 | 原查询用 `OR` 连接 topic 限定词，GitHub 返回 422；条数同上，避免占满快讯 |
 
 不接入的候选：smol.ai AI News（订阅文件超过 2 MiB 单次上限，且近期未更新）、宝玉（非日更）、AI 工具集（官方订阅为空，第三方 RSSHub 路由属于抓取）、IT之家（内容过杂，需按 AI 关键词过滤后再评估，见 F4）。
 

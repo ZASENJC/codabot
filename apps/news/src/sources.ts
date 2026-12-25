@@ -39,6 +39,7 @@ const hourMs = 3_600_000;
 
 // 官方信源目录以本表为准，经 seed.ts 的 syncSourceCatalog() 同步到 D1；只收有官方公开订阅地址的源，不绕反爬或风控。
 // 轮询间隔按更新频率给：每轮最多抓 24 个源，30 分钟的源只留更新快的，周更博客放宽到 3 小时。
+// GitHub 两个源按最近推送排序，每轮几乎都是新仓库，会占满按时间排的快讯，所以每 6 小时只取 3 条和 2 条。
 export const initialSources: readonly InitialSourceSpec[] = [
   { id: "src_juya_daily", channelId: "ai_frontier", name: "橘鸦 AI 早报", url: "https://daily.juya.uk/rss.xml", kind: "rss", pollIntervalMs: halfHourMs },
   { id: "src_tldr_ai", channelId: "ai_frontier", name: "TLDR AI", url: "https://tldr.tech/api/rss/ai", kind: "rss", pollIntervalMs: 2 * hourMs },
@@ -48,7 +49,7 @@ export const initialSources: readonly InitialSourceSpec[] = [
   { id: "src_deepmind_blog", channelId: "ai_frontier", name: "Google DeepMind Blog", url: "https://deepmind.google/blog/rss.xml", kind: "rss", pollIntervalMs: 3 * hourMs },
   { id: "src_simon_willison", channelId: "ai_frontier", name: "Simon Willison", url: "https://simonwillison.net/atom/everything/", kind: "atom", pollIntervalMs: halfHourMs },
   { id: "src_hn_top", channelId: "dev_oss", name: "Hacker News", url: "https://hacker-news.firebaseio.com/v0/topstories.json", kind: "hnApi", pollIntervalMs: halfHourMs },
-  { id: "src_github_ai_oss", channelId: "dev_oss", name: "GitHub AI & Dev Repos", url: "https://api.github.com/search/repositories?q=topic:ai+stars:%3E100&sort=updated&order=desc&per_page=15", kind: "githubApi", pollIntervalMs: hourMs },
+  { id: "src_github_ai_oss", channelId: "dev_oss", name: "GitHub AI & Dev Repos", url: "https://api.github.com/search/repositories?q=topic:ai+stars:%3E100&sort=updated&order=desc&per_page=3", kind: "githubApi", pollIntervalMs: 6 * hourMs },
   { id: "src_lobsters", channelId: "dev_oss", name: "Lobsters", url: "https://lobste.rs/hottest.json", kind: "lobstersJson", pollIntervalMs: halfHourMs },
   { id: "src_product_hunt", channelId: "dev_oss", name: "Product Hunt", url: "https://www.producthunt.com/feed", kind: "atom", pollIntervalMs: hourMs },
   { id: "src_v2ex_hot", channelId: "cn_tech", name: "V2EX Hot", url: "https://www.v2ex.com/api/topics/hot.json", kind: "v2exJson", pollIntervalMs: halfHourMs },
@@ -59,7 +60,7 @@ export const initialSources: readonly InitialSourceSpec[] = [
   { id: "src_one_useful_thing", channelId: "global_buzz", name: "One Useful Thing", url: "https://www.oneusefulthing.org/feed", kind: "rss", pollIntervalMs: 3 * hourMs },
   { id: "src_curated_x", channelId: "x_radar", name: "X 精选雷达", url: "https://news.codabot.app/curated-x", kind: "curatedX", pollIntervalMs: 86_400_000 },
   { id: "src_hn_show", channelId: "fun_toys", name: "Show HN", url: "https://hacker-news.firebaseio.com/v0/showstories.json", kind: "hnApi", pollIntervalMs: halfHourMs },
-  { id: "src_github_toys", channelId: "fun_toys", name: "GitHub Fun Toys", url: "https://api.github.com/search/repositories?q=topic:cli+stars:%3E50&sort=updated&order=desc&per_page=12", kind: "githubApi", pollIntervalMs: hourMs },
+  { id: "src_github_toys", channelId: "fun_toys", name: "GitHub Fun Toys", url: "https://api.github.com/search/repositories?q=topic:cli+stars:%3E50&sort=updated&order=desc&per_page=2", kind: "githubApi", pollIntervalMs: 6 * hourMs },
 ];
 
 const trackingParams = new Set([
