@@ -51,7 +51,7 @@
     <div v-if="linkTip" class="linkTip" :style="{ left: `${linkTip.x}px`, top: `${linkTip.y}px` }" aria-hidden="true">{{ linkTip.text }}</div>
     <fileViewer :hostId="terminal.hostId" :target="viewing" @close="closeViewer" @navigate="viewing = $event" />
     <div v-if="terminal.status === 'reconnecting'" class="terminalOverlay" role="status">
-      <span class="overlayDot" aria-hidden="true" />连接中断，正在重连…重连前输入已暂停
+      <span class="overlayDot" aria-hidden="true" />{{ hostAway ? "主机已断开，终端仍在服务端运行，重新连接后自动接回" : "连接中断，正在重连…重连前输入已暂停" }}
     </div>
     <div v-if="hints.length || uploadList.length || openRequests.length || copyRequest" class="terminalStrips">
       <div v-if="copyRequest" class="stripItem" data-copy-request>
@@ -118,6 +118,8 @@ import { installWheelBoost } from "./terminalWheel";
 
 const props = defineProps<{ terminal: HarnessRemoteTerminal }>();
 const session = useRemoteSession();
+/** 主机已断开且没有在自动重连（用户断开或连接失败）。 */
+const hostAway = computed(() => ["disconnected", "failed"].includes(session.hostStates.value[props.terminal.hostId]?.status ?? "disconnected"));
 const { remote, toast, isAppShortcut } = useHost();
 
 const rootRef = ref<HTMLElement>();

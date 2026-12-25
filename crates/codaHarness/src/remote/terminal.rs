@@ -828,7 +828,7 @@ impl Terminal {
         self.control().close().await;
     }
 
-    /// 连接中断：tmux 终端进入「重连中」，重连后接回同一会话。
+    /// 连接中断或被用户断开：tmux 终端进入 `reconnecting`，再次连上后接回同一会话。
     pub(crate) fn setReconnecting(&self) {
         let view = {
             let mut st = self.state.lock();

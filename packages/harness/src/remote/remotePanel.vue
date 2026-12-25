@@ -179,7 +179,7 @@
                 <span v-if="item.control.kind === 'harness'" class="tabState control" title="Harness 接管中">{{ item.control.borrowed ? "发送中" : "接管中" }}</span>
                 <span v-if="badgeOf(item)" class="tabState agent" :data-tone="badgeOf(item)?.tone" :title="`Agent 状态：${badgeOf(item)?.text}`">{{ badgeOf(item)?.text }}</span>
                 <span v-if="item.status === 'ended'" class="tabState">已结束</span>
-                <span v-else-if="item.status === 'reconnecting'" class="tabState warn">重连中</span>
+                <span v-else-if="item.status === 'reconnecting'" class="tabState warn">{{ hostAway ? "已断开" : "重连中" }}</span>
               </button>
               <button type="button" class="tabClose" :aria-label="`关闭终端 ${item.title}`" :aria-haspopup="item.persistence === 'tmux' ? 'menu' : undefined" @click="onCloseClick(item, $event)">
                 <icon-x :size="12" aria-hidden="true" />
@@ -429,6 +429,8 @@ const statusTexts: Record<HarnessRemoteConnectionStatus, string> = {
 
 const hostId = computed(() => session.selectedHostId.value);
 const status = computed<HarnessRemoteConnectionStatus>(() => session.selectedState.value?.status ?? "disconnected");
+/** 主机已断开且没有在自动重连：终端留着，连上后接回。 */
+const hostAway = computed(() => status.value === "disconnected" || status.value === "failed");
 // 已连接时状态胶囊只显示绿点与延迟（「已连接」在悬停提示与读屏文字里），给主机栏腾出宽度；其余状态照常显示文字。
 const rttText = computed(() => {
   const rtt = session.selectedState.value?.rttMs;
