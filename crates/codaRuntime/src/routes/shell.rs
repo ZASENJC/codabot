@@ -220,6 +220,9 @@ pub trait Shell: Send + Sync {
     ) -> Result<(), String> {
         Err("当前平台不支持设备屏幕".to_owned())
     }
+    /// 按正常流程退出整个应用（先停服务）。
+    #[cfg(all(feature = "deviceScreen", not(any(target_os = "android", target_os = "ios"))))]
+    fn quitApp(&self) {}
     /// 聚焦模块独立窗口；`module` 为 `"main"` 时聚焦主窗口。
     fn focusModuleWindow(&self, _module: &str) -> Result<(), String> {
         Err(moduleWindowUnsupported.to_owned())

@@ -10,6 +10,8 @@
 
 桌面与 Android 统一由 `Control::setRemoteClient` 绑定实例内的远端切换与端口通知。桌面退出时先关闭公开网关，再由 `NativeDispatch::closeAdmission` 拒绝新任务，随后按原顺序停止各服务并排空存量任务。
 
+macOS 上由系统发起的退出（程序坞「退出」、注销关机、脚本退出）经 `src/macTerminate.rs` 走与 ⌘Q 相同的停服排空，完成后才答复系统；服务没停好时取消这次退出。
+
 `@coda/desktop` 是 Coda Bot 的 Tauri 2 桌面外壳。桌面只运行一个 Rust 宿主，安装包不含 Bun：外壳管理窗口、本机回环网关、全部原生业务资源（`crates/codaRuntime`）的生命周期与更新交接。
 
 ## 目录结构

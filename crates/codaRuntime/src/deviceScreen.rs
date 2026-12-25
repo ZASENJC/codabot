@@ -326,6 +326,13 @@ impl Manager {
                     let _ = waiting.send(reply);
                 }
             }
+            Event::Quit => {
+                // 工作进程随即自行结束，不算意外退出，也不再重启。
+                inner.closed = true;
+                drop(inner);
+                tracing::info!("设备屏幕工作进程收到系统退出请求，退出应用");
+                self.shell.quitApp();
+            }
             Event::State { state } => {
                 self.remember(&mut inner, &state);
                 let surface = state.surface;
@@ -391,6 +398,10 @@ fn exited(manager: &Weak<Manager>, generation: u64) {
         if let Some(mut worker) = inner.worker.take() {
             inner.crashes =
                 if worker.startedAt.elapsed() > stableTime { 1 } else { inner.crashes + 1 };
+            if inner.closed {
+                let _ = worker.child.wait();
+                return;
+            }
             let _ = worker.child.kill();
             tracing::warn!(status = ?worker.child.wait(), "设备屏幕工作进程意外退出");
         }

@@ -1,3 +1,6 @@
+#[path = "quit.rs"]
+mod quit;
+
 use dispatch2::DispatchQueue;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
@@ -14,6 +17,7 @@ pub fn run() {
     if let Some(mtm) = MainThreadMarker::new() {
         let app = NSApplication::sharedApplication(mtm);
         app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+        let _delegate = quit::install(&app, mtm);
         app.run();
     }
 }

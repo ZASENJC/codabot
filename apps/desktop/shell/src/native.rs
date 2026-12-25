@@ -581,6 +581,10 @@ impl Shell for NativeShell {
     ) -> Result<(), String> {
         window::showDeviceScreen(&self.app, bounds)
     }
+    #[cfg(feature = "product-bot")]
+    fn quitApp(&self) {
+        self.app.exit(0);
+    }
     fn focusModuleWindow(&self, module: &str) -> Result<(), String> {
         window::focusModuleWindow(&self.app, module)
     }

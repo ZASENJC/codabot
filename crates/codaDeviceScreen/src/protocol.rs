@@ -106,6 +106,8 @@ pub enum Command {
 pub enum Event {
     State { state: State },
     Reply { id: u64, reply: Reply },
+    /// 系统把发给 Coda 的退出请求送到了工作进程（macOS），须由宿主退出整个应用。
+    Quit,
 }
 
 #[derive(Serialize, Deserialize)]

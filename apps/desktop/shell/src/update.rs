@@ -169,9 +169,23 @@ pub struct Updater {
     handoff: Mutex<Option<ActiveHandoff>>,
     reserved: AtomicBool,
     exit_ready: AtomicBool,
+    /// 系统退出请求正在等待停服后的答复
+    #[cfg(target_os = "macos")]
+    terminating: AtomicBool,
     unconfirmed: AtomicBool,
     recovering: AtomicBool,
 }
+/// 对系统退出请求的答复。
+#[cfg(target_os = "macos")]
+pub enum Terminate {
+    /// 已停服，可以立即结束
+    Now,
+    /// 开始停服，完成后经 `window::terminate::reply` 答复
+    Later,
+    /// 已在退出或正在换装，由原流程结束进程
+    Busy,
+}
+
 impl Updater {
     pub fn new(layout: &Layout, transaction: Option<String>) -> Self {
         Self {
@@ -182,6 +196,8 @@ impl Updater {
             handoff: Default::default(),
             reserved: AtomicBool::new(false),
             exit_ready: AtomicBool::new(false),
+            #[cfg(target_os = "macos")]
+            terminating: AtomicBool::new(false),
             recovering: AtomicBool::new(false),
         }
     }
@@ -213,6 +229,29 @@ impl Updater {
         }
         true
     }
+    /// macOS 系统要求退出（见 `macTerminate.rs`）。
+    #[cfg(target_os = "macos")]
+    pub fn guard_terminate(&self, app: &AppHandle) -> Terminate {
+        if self.exit_ready.load(Ordering::SeqCst) {
+            return Terminate::Now;
+        }
+        if self.reserved.swap(true, Ordering::SeqCst) {
+            return Terminate::Busy;
+        }
+        self.terminating.store(true, Ordering::SeqCst);
+        let app = app.clone();
+        thread::spawn(move || app.state::<Self>().stop_before_exit(&app, 0));
+        Terminate::Later
+    }
+    /// 有等待答复的系统退出请求时答复它。
+    #[cfg(target_os = "macos")]
+    fn answer_terminate(&self, app: &AppHandle, ok: bool) -> bool {
+        let waiting = self.terminating.swap(false, Ordering::SeqCst);
+        if waiting {
+            crate::window::terminate::reply(app, ok);
+        }
+        waiting
+    }
     pub fn is_recovering(&self) -> bool {
         self.recovering.load(Ordering::Acquire)
     }
@@ -237,6 +276,8 @@ impl Updater {
             // 必須確認原生服務完整排空才退出，出錯時保留進程，不套普通退出的時限與保底。
             if let Err(error) = app.state::<Backend>().stop() {
                 tracing::warn!("保留目前安裝：{error}");
+                #[cfg(target_os = "macos")]
+                self.answer_terminate(app, false);
                 app.dialog()
                     .message("無法確認桌面服務已全部退出，未更換應用程式。請先結束受管服務。")
                     .title(crate::native::currentAppName())
@@ -263,6 +304,10 @@ impl Updater {
             });
             let released = coda_core::lease::Leases::releaseAll();
             tracing::info!(releasedLeases = released, "超时退出已释放本进程持有的工程租约");
+        }
+        #[cfg(target_os = "macos")]
+        if self.answer_terminate(app, true) {
+            return;
         }
         app.exit(code);
     }

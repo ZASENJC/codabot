@@ -33,6 +33,9 @@ pub mod menu;
 #[cfg(target_os = "macos")]
 #[path = "macNotify.rs"]
 pub mod notify;
+#[cfg(target_os = "macos")]
+#[path = "macTerminate.rs"]
+pub mod terminate;
 
 #[cfg(target_os = "macos")]
 #[path = "macSplash.rs"]

@@ -77,6 +77,20 @@ fn withSession(work: impl FnOnce(&mut Session)) {
     });
 }
 
+/// 系统要求退出：先转告宿主，再撤屏并放回窗口。正在处理别的指令时来不及收尾，下次启动按记录还原。
+#[cfg(target_os = "macos")]
+pub fn quitRequested() {
+    tracing::info!("收到系统退出请求，转告宿主");
+    emit(&Event::Quit);
+    worker.with(|slot| {
+        if let Ok(mut slot) = slot.try_borrow_mut()
+            && let Some((session, _)) = slot.as_mut()
+        {
+            session.shutdown();
+        }
+    });
+}
+
 fn emit(event: &Event) {
     if let Ok(line) = serde_json::to_string(event) {
         // 宿主已退出时 stdin 会随之关闭并触发收尾，这里不重复处理写入失败。
