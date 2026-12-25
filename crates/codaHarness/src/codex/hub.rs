@@ -2198,12 +2198,15 @@ impl CodexHub {
         }
     }
 
-    fn stopConnection(&self, conn: Arc<AcpConnection>) {
+    /// 返回的句柄在进程退出后完成；预览进程的句柄改由 `previewExit` 保管。
+    fn stopConnection(&self, conn: Arc<AcpConnection>) -> Option<tokio::task::JoinHandle<()>> {
         let exit = tokio::task::spawn_blocking(move || conn.shutdown());
         // 模型菜单独占一个无工具进程。握手中断和已入池两条路径都要在删除临时目录前等它退出。
         if self.botLane.is_some() && self.injector.lock().is_none() {
             *self.previewExit.lock() = Some(exit);
+            return None;
         }
+        Some(exit)
     }
 
     pub fn pulseSnapshot(&self) -> AcpPulseSnapshot {
@@ -2263,7 +2266,10 @@ impl CodexHub {
         if busy {
             return Err(AcpError::conflict("KERNEL_BUSY", "有对话正在运行，请等它结束或先停止"));
         }
-        self.disconnectAll().await;
+        // 进程退出后才注销占用登记，不等它会让紧接着的替换误判为仍在使用。
+        for exit in self.disconnectAll().await {
+            let _ = exit.await;
+        }
         Ok(())
     }
 
@@ -2275,7 +2281,7 @@ impl CodexHub {
         status
     }
 
-    async fn disconnectAll(&self) {
+    async fn disconnectAll(&self) -> Vec<tokio::task::JoinHandle<()>> {
         self.connEpoch.fetch_add(1, Ordering::AcqRel);
         let _ = tokio::time::timeout(Duration::from_secs(2), self.pauseUnattendedGoals()).await;
         let _guard = self.connectLock.lock().await;
@@ -2283,13 +2289,14 @@ impl CodexHub {
         *self.usageCache.lock() = None;
         *self.meta.lock() = CodexMeta::default();
         let host = self.modelHost.lock().clone();
+        let mut exits = Vec::new();
         for entry in entries {
             if let Some(ticket) = &entry.ticket
                 && let Some(h) = &host
             {
                 h.revoke(ticket);
             }
-            self.stopConnection(entry.conn);
+            exits.extend(self.stopConnection(entry.conn));
         }
         let grants: Vec<String> = self
             .sessions
@@ -2309,6 +2316,7 @@ impl CodexHub {
         }
         self.pendingPermissions.lock().clear();
         self.pendingElicitations.lock().clear();
+        exits
     }
 
     fn issueToolkits(&self, directory: &str) -> (Option<String>, Vec<Value>) {
