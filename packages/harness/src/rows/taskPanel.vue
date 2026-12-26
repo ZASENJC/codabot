@@ -1,5 +1,5 @@
 <template>
-  <div class="taskPanel">
+  <div class="taskPanel" data-text-links>
     <template v-if="kind === 'subagent'">
       <div class="panelBar" data-quote-skip="1">
         <div v-if="tabs.length > 1 || current !== 'result'" class="panelTabs" role="tablist" aria-label="子代理详情">

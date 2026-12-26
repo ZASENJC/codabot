@@ -182,7 +182,17 @@ function open(item: DockTask) {
   picked.value = item;
 }
 
+watch(detailClosed, () => { picked.value = undefined; });
 defineExpose({ close: () => { picked.value = undefined; } });
+</script>
+
+<script lang="ts">
+const detailClosed = ref(0);
+
+/** 收起打开着的任务详情弹窗：弹窗里点到的内容要在右栏看时用。 */
+export function closeTaskDetail() {
+  detailClosed.value += 1;
+}
 </script>
 
 <style lang="scss" scoped>

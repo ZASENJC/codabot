@@ -22,6 +22,8 @@ export type StepEntry = {
   name: string;
   /** 文件所在目录，只在这一行只有一个文件时显示。 */
   folder: string;
+  /** 读写的文件（可带行号），页面据此直接打开；不是文件时为空。 */
+  path: string;
   mono: boolean;
   status: TrajectoryStepStatus;
   diff?: StepDiff;
@@ -147,6 +149,7 @@ function entryOf(refs: StepRef[], withFolder: boolean): StepEntry {
     verb: shown,
     name,
     folder: withFolder ? file?.folder ?? "" : "",
+    path: step.path || (file && step.target) || "",
     // 检索词、标题这类中文用正文字体。
     mono: Boolean(step.target) && step.kind !== "thinking" && step.targetMono !== false && (step.lane === "execute" || !/[\u3400-\u9fff]/.test(name)),
     status,

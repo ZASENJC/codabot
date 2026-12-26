@@ -2076,7 +2076,7 @@ export function createCcStore(remote: RemoteSession) {
       try {
         uploaded = input.upload ? await input.upload(terminalId) : [];
       } catch (error) {
-        warnStartFailure(api.errorMessage(error, "上传附件失败"), api.errorCode(error));
+        if (!api.isTransferCancelled(error)) warnStartFailure(api.errorMessage(error, "上传附件失败"), api.errorCode(error));
         input.onUnsent?.(key);
         return key;
       }

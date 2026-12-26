@@ -227,7 +227,7 @@
           </div>
           <div v-show="!conflictDiff" class="codeEditorWrap">
             <div ref="gutterRef" class="lineGutter tabularNums" aria-hidden="true">
-              <div v-for="n in lineCount" :key="n" class="gutterLine">{{ n }}</div>
+              <div v-for="n in lineCount" :key="n" class="gutterLine" :class="{ marked: n === activeTab.line }">{{ n }}</div>
             </div>
             <textarea
               ref="textareaRef"
@@ -370,6 +370,10 @@ type OpenFileTab = {
   stale: boolean;
   /** 保存时发现磁盘内容已不是打开时的版本。disk 是当时读到的磁盘版本，覆盖保存只覆盖这一版。 */
   conflict?: { disk?: HarnessTextSnapshot; missing?: boolean; viewing?: boolean };
+  /** 从会话里的「文件:行号」打开时要看的那一行。 */
+  line?: number;
+  /** 切走时读到的位置。 */
+  scrollTop?: number;
   error: string;
 };
 
@@ -572,6 +576,16 @@ function activateTab(path: string) {
   dirPopoverOpen.value = false;
 }
 
+// 各文件共用一个编辑框：切走时记下读到哪，切回来接着看，不沿用别的文件的位置。
+watch(activeTabPath, async (path, previous) => {
+  const left = openTabs.value.find(tab => tab.path === previous);
+  if (left && textareaRef.value) left.scrollTop = textareaRef.value.scrollTop;
+  await nextTick();
+  if (!textareaRef.value || activeTabPath.value !== path) return;
+  textareaRef.value.scrollTop = activeTab.value?.scrollTop ?? 0;
+  syncGutterScroll();
+});
+
 function onDirPopoverOpened() {
   popoverDirRef.value?.focusFilter?.();
 }
@@ -710,16 +724,30 @@ async function loadTabContent(tab: OpenFileTab, dir: string, options?: { quiet?:
   }
 }
 
-async function openFile(rawPath: string) {
+/** 滚到指定行（留在上方三分之一处），行号一并标出。 */
+async function showLine(tab: OpenFileTab, line: number) {
+  tab.line = line;
+  await nextTick();
+  const editor = textareaRef.value;
+  if (!editor || tab.kind !== "text" || activeTabPath.value !== tab.path) return;
+  const lineHeight = Number.parseFloat(getComputedStyle(editor).lineHeight);
+  if (!lineHeight) return;
+  editor.scrollTop = Math.max(0, (line - 1) * lineHeight - editor.clientHeight / 3);
+  syncGutterScroll();
+}
+
+async function openFile(rawPath: string, line?: number) {
   const dir = props.directory;
   const relPath = rawPath.replace(/\\/g, "/").replace(/^\/+/, "");
   if (!dir || !relPath) return;
 
   const existing = openTabs.value.find(item => item.path === relPath);
   if (existing) {
+    existing.line = line;
     activateTab(existing.path);
     if (existing.error && !isTabDirty(existing) && !existing.loading) await loadTabContent(existing, dir);
     else await refreshTab(existing, true);
+    if (line) await showLine(existing, line);
     return;
   }
 
@@ -748,7 +776,9 @@ async function openFile(rawPath: string) {
   activeTabPath.value = relPath;
   dirPopoverOpen.value = false;
   const reactiveTab = openTabs.value.find(item => item.path === relPath);
-  if (reactiveTab) await loadTabContent(reactiveTab, dir);
+  if (!reactiveTab) return;
+  await loadTabContent(reactiveTab, dir);
+  if (line) await showLine(reactiveTab, line);
 }
 
 async function reloadTab(tab: OpenFileTab) {
@@ -1386,6 +1416,11 @@ defineExpose({
 
         .gutterLine {
           height: var(--uiLineMono);
+
+          &.marked {
+            color: var(--uiTextPrimary);
+            font-weight: 600;
+          }
         }
       }
 

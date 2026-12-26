@@ -142,7 +142,6 @@
           :capabilities="rowCapabilities"
           :actionsDisabled="busy || store.loadingSession.value || Boolean(forkingMessageId)"
           :forkingId="forkingMessageId"
-          @openFile="emit('openFile', $event)"
           @fork="onForkMessage" />
 
         <!-- 非正常结束原因提示（max_tokens / max_turn_requests / refusal / cancelled） -->
@@ -966,7 +965,6 @@ const emit = defineEmits<{
   switchToRemoteAgy: [];
   switchToRemoteCodex: [];
   sessionCreated: [sessionId: string];
-  openFile: [path: string];
   /** 去设置的对应分类：`account`（登录 Coda 账号）或 `providers`（添加自定义供应商）。 */
   openSettings: [panel: "account" | "providers" | "kernels"];
 }>();

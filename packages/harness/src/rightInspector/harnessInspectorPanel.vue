@@ -281,9 +281,9 @@ onBeforeUnmount(() => {
 });
 
 defineExpose({
-  openFile: (path: string) => {
+  openFile: (path: string, line?: number) => {
     emit("update:activeTab", "files");
-    return fileRef.value?.openFile(path);
+    return fileRef.value?.openFile(path, line);
   },
   refreshGit: () => gitRef.value?.refresh(),
   refreshAfterTurn,

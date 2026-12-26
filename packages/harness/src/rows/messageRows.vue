@@ -20,7 +20,6 @@
     :browserLive="msg.id === browserLinks.latestId"
     :browserFallbackId="browserLinks.fallbackIds.get(msg.id)"
     :delegatedBrowser="msg.id === browserLinks.delegatedTo ? browserLinks.delegated : undefined"
-    @openFile="emit('openFile', $event)"
     @openImage="openImagePreview"
     @rewrite="emit('rewrite', $event)"
     @rewind="emit('rewind', $event)"
@@ -72,7 +71,6 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
-  openFile: [path: string];
   rewrite: [msg: RowMessage];
   rewind: [msg: RowMessage];
   fork: [msg: RowMessage];

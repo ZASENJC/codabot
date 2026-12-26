@@ -36,6 +36,8 @@ export type TrajectoryStep = {
   target?: string;
   /** 目标摘要是否使用等宽字体（路径/命令为 true，说明文字与思考摘录为 false）。 */
   targetMono?: boolean;
+  /** 这一步读写的文件：没有缩短的路径，可带行号；`target` 就是路径时可省略。 */
+  path?: string;
   /** 悬停提示里的完整内容（如说明文字背后的整条命令），缺省用 `target`。 */
   hint?: string;
   /** 比类别图标更贴切的图标（网页、浏览器、任务清单等），缺省按 `lane` 取。 */

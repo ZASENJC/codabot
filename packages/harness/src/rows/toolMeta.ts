@@ -514,17 +514,18 @@ export function terminalCommand(tool: AcpToolCall): string {
 export function shortPath(path: string, directory?: string): string {
   if (!path) return "";
   if (directory && path.startsWith(directory)) {
-    const rest = path.slice(directory.length).replace(/^[/\\]+/, "");
-    if (rest) return rest;
+    const rest = path.slice(directory.length);
+    if (/[/\\]$/.test(directory) || /^[/\\]/.test(rest)) return rest.replace(/^[/\\]+/, "") || path;
   }
   return path;
 }
 
-/** 行内的目标：路径、命令、检索式用等宽字体（`mono`）；说明文字用正文字体，背后的整条命令放进 `hint` 供悬停查看。 */
-export type ToolTarget = { text: string; mono: boolean; hint?: string };
+/** 行内的目标：路径、命令、检索式用等宽字体（`mono`）；说明文字用正文字体，背后的整条命令放进 `hint` 供悬停查看；目标是文件时 `path` 是没有缩短的路径（可带行号）。 */
+export type ToolTarget = { text: string; mono: boolean; hint?: string; path?: string };
 
 const prose = (text: string, hint?: string): ToolTarget => ({ text: oneLine(text), mono: false, hint: hint || undefined });
 const code = (text: string): ToolTarget => ({ text: oneLine(text), mono: true });
+const file = (path: string, lines: string, directory?: string): ToolTarget => ({ ...code(`${shortPath(path, directory)}${lines}`), path: `${path}${lines}` });
 
 /** 只读了文件的一段时附上行号：`agy` 给起止行，Claude Code 与 dsh 给起始行加行数，其余看位置信息。 */
 function lineRange(tool: AcpToolCall): string {
@@ -560,7 +561,7 @@ export function toolTargetInfo(tool: AcpToolCall, directory?: string): ToolTarge
   const path = paths[0] ?? readString(tool.args, ["path", "Path", "file_path", "filePath", "AbsolutePath", "TargetFile"]);
   // 读写单个文件时直接写路径：标题多半是「Read x」一类的英文说明。
   if (path && paths.length <= 1 && (tool.diffs?.length || /^(?:read|edit|delete|move)$/.test(tool.kind) || /^read(?:_file)?$/i.test(leaf))) {
-    return code(`${shortPath(path, directory)}${lineRange(tool)}`);
+    return file(path, lineRange(tool), directory);
   }
   // 搜索类先看检索式（目录是次要信息），后台任务看任务编号。
   if (/^(?:grep|glob)$/i.test(leaf)) {
@@ -604,7 +605,7 @@ export function toolTargetInfo(tool: AcpToolCall, directory?: string): ToolTarge
     return /\s/.test(title) || !/[\\/.]/.test(title) ? prose(title) : code(shortPath(title, directory));
   }
   if (command) return code(command);
-  if (path) return code(`${shortPath(path, directory)}${lineRange(tool)}`);
+  if (path) return file(path, lineRange(tool), directory);
   const query = readString(tool.args, ["query", "Query"]);
   return query ? prose(query) : code(readString(tool.args, ["pattern", "url", "Url", "Action", "action", "skill"]));
 }
@@ -782,6 +783,8 @@ export type AcpTrajectoryStep = {
   label: string;
   target?: string;
   targetMono?: boolean;
+  /** 读写的文件（没有缩短的路径，可带行号）：供链接层直接打开。 */
+  path?: string;
   hint?: string;
   icon?: Component;
   agent?: AcpTrajectoryAgent;
@@ -1125,6 +1128,7 @@ export function buildAcpBlocks(
         label: toolLabel(item.tool),
         target: item.target.text || undefined,
         targetMono: item.target.mono,
+        path: item.target.path,
         hint: item.target.hint,
         icon: toolIcon(item.tool),
         agent: trajectoryAgent(item.tool, turn, agentStates, task),

@@ -174,6 +174,13 @@ export function useRemotePanel(options: PanelOptions) {
     remoteSession.pendingAddHost.value = true;
   }
 
+  // 会话里点开的远端目录、「在远端文件中显示」：右栏展开到「远端文件」，看哪里由 `requestFileReveal` 决定。
+  function showRemoteFiles() {
+    inspectorTab.value = "remoteFiles";
+    expandRight();
+    remoteSession.start();
+  }
+
   // 右栏跟随（§6.3）：中栏切到某个远程 TUI 会话时，右栏远程面正开着终端视图就切到该会话的终端；收起、在看文件或检视面时不动。
   watch(
     () => (isRemoteTuiKernel(activeKernel.value) ? ccStore.activeSession.value?.terminalId : undefined),
@@ -295,6 +302,6 @@ export function useRemotePanel(options: PanelOptions) {
     remoteSession, ccStore, syncStore, inspectorTab, lastLocalTab, remoteFaceOpen, emptyRemoteOpen, emptyRemoteTab,
     mirrorOf, currentMirror, currentMirrorTitle, mirrorReviewPopoverOpen, mirrorPendingCount, openMirrorReview,
     overallTone, toneOf, toneText, reconnectTarget, reconnectMirror, focusMirrorTerminal, focusRemoteTarget,
-    openCcTerminal, openRemoteForCc, toggleRemoteInspector, toggleEmptyRemote, openRemoteAdd, disposeRemotePanel,
+    openCcTerminal, openRemoteForCc, showRemoteFiles, toggleRemoteInspector, toggleEmptyRemote, openRemoteAdd, disposeRemotePanel,
   };
 }

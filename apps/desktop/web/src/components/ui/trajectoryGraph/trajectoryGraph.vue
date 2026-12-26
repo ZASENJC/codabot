@@ -79,6 +79,7 @@
                   class="stepEntry"
                   :class="{ open: isEntryOpen(entry), thinking: row.lane === 'thinking' }"
                   :data-status="entry.status"
+                  :data-step-path="entry.path || undefined"
                   data-quote-skip="1"
                   :disabled="!entry.expandable"
                   :title="entry.hint"

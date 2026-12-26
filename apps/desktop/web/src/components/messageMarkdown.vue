@@ -189,7 +189,7 @@ function renderLink(link: LinkNodeRendererProps) {
   const parsed = parseMarkdownLink(link.node.url);
   if (parsed.kind === "local") {
     if (!localFiles) {
-      return h("span", { class: "markdownLinkPlain" }, [children]);
+      return h("span", { class: "markdownLinkPlain", "data-link-href": link.node.url }, [children]);
     }
     const resolved = resolveDialogFile(parsed.path, {
       directory: effectiveDirectory.value,

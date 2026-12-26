@@ -1,5 +1,5 @@
 <template>
-  <div class="ccConversation">
+  <div ref="rootRef" class="ccConversation" @dragenter.capture="onDragEnter" @dragover.capture="onDragOver" @dragleave.capture="onDragLeave" @drop.capture="onDrop">
     <div ref="scrollRef" class="ccScroll" :class="{ draftMode: !session }" @scroll.passive="onListScroll">
       <!-- 草稿态：选执行位置（远程主机 + 远端目录），发出第一条时在那里新开终端运行原版 CLI（§6.2） -->
       <sessionStart
@@ -226,6 +226,20 @@
       <button type="button" class="ccLinkBtn muted" @click="resolveConflict('cancel')">取消</button>
     </div>
 
+    <transferList
+      class="ccTransfers"
+      :class="{ isWide: composerExpanded }"
+      :items="attachmentUploads.items.value"
+      @cancel="attachmentUploads.cancel"
+      @dismiss="attachmentUploads.dismiss" />
+    <transferList
+      class="ccTransfers"
+      :class="{ isWide: composerExpanded }"
+      :items="transfers.items.value"
+      @retry="transfers.retry"
+      @cancel="transfers.cancel"
+      @dismiss="transfers.dismiss" />
+
     <!-- 对话框上方像素风格状态进度行（自适应跟随输入浮岛宽度与高度） -->
     <harnessProgress
       :status="progressStatus"
@@ -244,24 +258,13 @@
         harnessExpanded: composerExpanded,
         harnessCollapsed: !composerExpanded,
         harnessOverflowVisible: composerOverflowVisible,
-        draggingAttachments,
       }"
       @pointerdown="onComposerPointerDown"
       @focusin="onComposerFocusIn"
-      @focusout="onComposerFocusOut"
-      @dragenter.capture="onDragEnter"
-      @dragover.capture="onDragOver"
-      @dragleave.capture="onDragLeave"
-      @drop.capture="onDropFiles">
+      @focusout="onComposerFocusOut">
       <component :is="glowField" v-if="glowField" class="inputGlowField" :on="true" :live="working" />
 
       <div class="harnessCardShell">
-        <div v-if="draggingAttachments" class="attachmentDropHint" role="status">
-          <icon-paperclip :size="20" aria-hidden="true" />
-          <span>松开添加文件</span>
-          <small>发送时上传到服务器</small>
-        </div>
-
         <quoteTray
           v-if="draftQuotes.length"
           :quotes="draftQuotes"
@@ -326,6 +329,9 @@
                     <template #dropdown>
                       <dropdownItem command="file" :icon="IconPaperclip">
                         <span class="harnessPlusItemLabel">添加文件</span>
+                      </dropdownItem>
+                      <dropdownItem v-if="session" command="files" :icon="IconFolder" :disabled="!hostConnected(session.hostId)">
+                        <span class="harnessPlusItemLabel">远端文件</span>
                       </dropdownItem>
                       <dropdownItem v-if="session && !ended" command="terminal" :icon="IconTerminal2">
                         <span class="harnessPlusItemLabel">去终端</span>
@@ -482,6 +488,15 @@
       </div>
     </div>
 
+    <!-- 拖入文件时盖住会话区：上方放进会话目录，下方（输入框所在处）附到消息 -->
+    <div v-if="dropping" class="ccDrop" role="status">
+      <div v-for="zone in dropping.zones" :key="zone" class="ccDropZone" :class="[zone, { over: zone === dropping.over }]">
+        <component :is="zone === 'directory' ? IconFolder : IconPaperclip" :size="22" aria-hidden="true" />
+        <span>{{ zone === "directory" ? "放进会话目录" : "附到消息" }}</span>
+        <small dir="ltr">{{ zone === "directory" ? sessionDir : "发送时上传" }}</small>
+      </div>
+    </div>
+
     <connectDialog
       :flow="connector.flow.value"
       :busy="connector.busy.value"
@@ -544,7 +559,7 @@ import {
   type HarnessConvLiveDialogAction,
   type HarnessConvLiveTask,
 } from "@coda/contracts/harnessRemote";
-import { useHost, type HarnessFileDropEvent, type HarnessQuoteItem } from "../host";
+import { useHost, type HarnessQuoteItem } from "../host";
 import backToLatest from "../backToLatest.vue";
 import sessionStart from "../sessionStart.vue";
 import antigravityLogo from "../acp/antigravityLogo.svg";
@@ -552,11 +567,16 @@ import connectDialog from "../remote/connectDialog.vue";
 import { useConnectFlow } from "../remote/connectFlow";
 import dirTreePicker from "../remote/files/dirTreePicker.vue";
 import { remoteDirSource } from "../remote/files/dirSources";
-import { uploadFiles } from "../remote/remoteApi";
+import { requestFileReveal } from "../remote/files/fileReveal";
+import { baseName, isUnder } from "../remote/files/filesFormat";
+import { useFileTransfers } from "../remote/files/fileTransfers";
+import transferList from "../remote/files/transferList.vue";
+import { errorMessage, isTransferCancelled, uploadFiles } from "../remote/remoteApi";
 import { useRemoteSession } from "../remote/remoteSession";
 import { normalizePath, pathWithin } from "../remote/sync/syncFormat";
 import { useSyncStore } from "../remote/sync/syncStore";
-import { blobUploadLimitBytes } from "../remote/terminalUpload";
+import { dirsOf } from "../remote/terminalTree";
+import { blobUploadLimitBytes, useTerminalUploads } from "../remote/terminalUpload";
 import { insertTextareaText, replaceTextareaText, useAutoGrowTextarea, useComposerExpand } from "../rows/composerExpand";
 import { useBottomFollow } from "../rows/useBottomFollow";
 import harnessProgress from "../rows/harnessProgress.vue";
@@ -567,6 +587,7 @@ import { formatQuotedPrompt, maxAttachedQuotes, quoteDedupKey } from "../rows/qu
 import { subagentSlotKey } from "../rows/subagentSlot";
 import { toolOutputSlotKey } from "../rows/toolOutputSlot";
 import { isSlashDraft, matchCcCommands } from "./ccCommands";
+import { useChatDrop } from "./chatDrop";
 import ccSubagent from "./ccSubagent.vue";
 import { useReadingAnchor } from "./readingAnchor";
 import ccTaskBar from "./ccTaskBar.vue";
@@ -608,6 +629,8 @@ const emit = defineEmits<{
   openTerminal: [hostId: string, terminalId: string];
   /** 打开右栏远程面（添加主机）。 */
   openRemote: [];
+  /** 打开右栏的「远端文件」（看哪里由 `requestFileReveal` 决定）。 */
+  showRemoteFiles: [];
   /** 从远程 Antigravity 草稿态切换到本机 Antigravity (ACP)。 */
   switchToLocalAgy: [];
   switchToLocalCodex: [];
@@ -618,13 +641,13 @@ const emit = defineEmits<{
 
 const {
   toast,
-  remote: remoteBridge,
   components: { spinnerIcon, glowField, dropdownMenu, dropdownItem, actionButton, popoverPanel, thinkingSlider, modelIcon },
 } = useHost();
 const remote = useRemoteSession();
 const syncStore = useSyncStore();
 const connector = useConnectFlow(remote);
 
+const rootRef = ref<HTMLElement>();
 const scrollRef = ref<HTMLElement>();
 const messageListRef = ref<HTMLElement>();
 const composerRef = ref<HTMLElement>();
@@ -635,8 +658,6 @@ const composing = ref(false);
 const dismissedSuggestion = ref("");
 const attachments = ref<CcAttachment[]>([]);
 const draftQuotes = ref<HarnessQuoteItem[]>([]);
-const draggingAttachments = ref(false);
-let attachmentDragDepth = 0;
 const modelPopOpen = ref(false);
 const modePopOpen = ref(false);
 // 发送中按会话记（上传附件、等新会话启动最长约 90 秒）：切到别的会话照常可发
@@ -1651,7 +1672,8 @@ async function submit(clearPrompt = false, pending?: CcOutgoing) {
       try {
         uploaded = await uploadAll(terminalId, files);
       } catch (error) {
-        toast.error(error instanceof Error ? error.message : "上传附件失败");
+        // 自己取消的不算出错，内容照样放回输入框
+        if (!isTransferCancelled(error)) toast.error(errorMessage(error, "上传附件失败"));
         restoreDraft(sessionKey, { text: rawText, files, quotes });
         return;
       }
@@ -1922,56 +1944,62 @@ function onPaste(event: ClipboardEvent) {
   addFiles(files);
 }
 
-function resetDrag() {
-  attachmentDragDepth = 0;
-  draggingAttachments.value = false;
-}
+// —— 传到会话目录 ——
 
-function onDragEnter(event: DragEvent) {
-  if (!event.dataTransfer?.types.includes("Files")) return;
-  attachmentDragDepth += 1;
-  onDragOver(event);
-}
+const transfers = useFileTransfers(remote, "chat");
+const attachmentUploads = useTerminalUploads(remote, () => terminal.value);
+/** 会话现在所在的目录：终端里换过目录就用新的。 */
+const sessionDir = computed(() => (terminal.value && dirsOf(terminal.value)[0]) || session.value?.cwd || "");
 
-function onDragOver(event: DragEvent) {
-  if (!event.dataTransfer?.types.includes("Files")) return;
-  event.preventDefault();
-  event.stopPropagation();
-  draggingAttachments.value = true;
-  event.dataTransfer.dropEffect = "copy";
-}
+const { dropping, onDragEnter, onDragOver, onDragLeave, onDrop } = useChatDrop(rootRef, {
+  zones: () => [
+    ...(session.value && hostConnected(session.value.hostId) ? ["directory" as const] : []),
+    ...(inputDisabled.value ? [] : ["message" as const]),
+  ],
+  onPaths(zone, paths) {
+    if (zone === "directory") uploadToDirectory(paths);
+    else attach(paths.map(path => ({ name: baseName(path), path })));
+  },
+  onFiles: attach,
+});
 
-function onDragLeave(event: DragEvent) {
-  if (!attachmentDragDepth) return;
-  event.stopPropagation();
-  if (--attachmentDragDepth === 0) resetDrag();
-}
-
-function onDropFiles(event: DragEvent) {
-  resetDrag();
-  const files = [...(event.dataTransfer?.files ?? [])];
-  if (!files.length) return;
-  event.preventDefault();
-  event.stopPropagation();
+function attach(files: CcAttachment[]) {
   addFiles(files);
   expandComposer(true);
 }
 
-// 桌面外壳接管系统拖放，页面收不到 HTML5 drop：按转发的物理像素坐标判断是否落在输入框上
-function onShellFileDrop(event: HarnessFileDropEvent) {
-  const ratio = window.devicePixelRatio || 1;
-  const target = event.phase === "leave" ? null : document.elementFromPoint(event.x / ratio, event.y / ratio);
-  const inside = Boolean(target && composerRef.value?.contains(target)) && !inputDisabled.value;
-  draggingAttachments.value = inside && event.phase !== "drop";
-  if (!inside || event.phase !== "drop" || !event.paths.length) return;
-  addFiles(event.paths.map(path => ({ name: path.split(/[\\/]/).pop() || path, path })));
-  expandComposer(true);
+/** 作为正式文件传到会话目录，传完把路径填进输入框，接着就能说要拿它们做什么。 */
+function uploadToDirectory(paths: string[]) {
+  const key = draftSlotKey.value;
+  const dir = sessionDir.value;
+  void transfers.upload(session.value!.hostId, dir, paths, ({ done }) => {
+    if (unmounted || draftSlotKey.value !== key || inputDisabled.value) return;
+    // 以后端返回的路径为准：会话目录可能是 `~` 开头或带结尾斜杠；文件夹取它自己那一层
+    const added = paths.flatMap(path => {
+      const file = done.find(item => isUnder(item.localPath, path));
+      return file ? [file.remotePath.slice(0, file.remotePath.length + path.length - file.localPath.length)] : [];
+    });
+    if (added.length) appendInput(added.map(path => (/\s/.test(path) ? `"${path}"` : path)).join(" "));
+  });
+}
+
+/** 正在输入就写在光标处（可撤销），否则接在末尾，不抢走别处的焦点。 */
+function appendInput(value: string) {
+  const el = textareaRef.value;
+  const typing = el && document.activeElement === el;
+  const before = typing ? text.value.slice(0, el.selectionStart) : text.value;
+  const spaced = `${before && !/\s$/.test(before) ? " " : ""}${value} `;
+  if (!typing || !insertTextareaText(el, spaced)) text.value += spaced;
+  expandComposer(false);
 }
 
 function onPlusCommand(command: string | number) {
   expandComposer(false);
   if (command === "file") fileInputRef.value?.click();
-  else if (command === "terminal") openTerminal();
+  else if (command === "files") {
+    requestFileReveal({ hostId: session.value!.hostId, path: sessionDir.value, kind: "dir" });
+    emit("showRemoteFiles");
+  } else if (command === "terminal") openTerminal();
   else if (command === "resumeTerminal") void resumeInTerminal();
   else if (command === "resume") void resumeNow();
 }
@@ -2003,7 +2031,7 @@ const {
 } = useComposerExpand({
   composerRef,
   textareaRef,
-  keepOpen: () => hasDraftContent.value || modelPopOpen.value || modePopOpen.value || draggingAttachments.value,
+  keepOpen: () => hasDraftContent.value || modelPopOpen.value || modePopOpen.value || Boolean(dropping.value),
   popoverOpen: () => modelPopOpen.value || modePopOpen.value,
   disabled: () => inputDisabled.value,
 });
@@ -2202,14 +2230,10 @@ onMounted(() => {
     loadDraft(saved);
   }
   autoGrow();
-  stopShellFileDrop = remoteBridge.onFileDrop?.(onShellFileDrop);
 });
-
-let stopShellFileDrop: (() => void) | undefined;
 
 onBeforeUnmount(() => {
   unmounted = true;
-  stopShellFileDrop?.();
   props.store.cancelPendingSelect();
   leaveDraft(draftSlotKey.value);
 });
@@ -2396,7 +2420,49 @@ defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom, ha
   font-size: var(--uiFontBodySm);
 }
 
-.ccConflict {
+.ccDrop {
+  position: absolute;
+  inset: var(--uiSpace8);
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace8);
+  pointer-events: none;
+}
+
+.ccDropZone {
+  display: flex;
+  flex: 3 1 0;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--uiSpace4);
+  min-height: 0;
+  padding: var(--uiSpace12);
+  border-radius: var(--uiRadiusLg);
+  background: linear-gradient(var(--uiFillSubtle), var(--uiFillSubtle)), color-mix(in srgb, var(--uiBgElevated) 94%, transparent);
+  color: var(--uiTextSecondary);
+  font-size: var(--uiFontBody);
+
+  &.directory { flex-grow: 2; }
+
+  &.over {
+    background: color-mix(in srgb, var(--uiBrandTint) 95%, transparent);
+    color: var(--uiTextPrimary);
+  }
+
+  small {
+    max-width: 100%;
+    overflow: hidden;
+    color: var(--uiTextTertiary);
+    font-size: var(--uiFontLabel);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+.ccConflict,
+.ccTransfers {
   box-sizing: border-box;
   flex-shrink: 0;
   width: calc(100% - 48px);
@@ -2763,7 +2829,8 @@ defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom, ha
 @include composer.optionMenu("cc");
 
 @media (prefers-reduced-motion: reduce) {
-  .ccConflict {
+  .ccConflict,
+  .ccTransfers {
     transition: none;
   }
 

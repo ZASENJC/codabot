@@ -1,7 +1,7 @@
 import { schemeSpans } from "./terminalUrls";
 
 // 远程终端输出里的文件路径识别（纯文本层，不访问远端）：找出像路径的片段及其行列号后缀，
-// 是否真实存在、相对哪个目录由 `terminalLinks.ts` 经 `files/stat` 核实后才做成链接。
+// 是否真实存在、相对哪个目录由 `linkResolver.ts` 核实后才做成链接。
 
 /** 一个候选写法；下标按 UTF-16，`end` 不含，含行列号后缀（链接下划线覆盖到这里）。 */
 export type PathVariant = {

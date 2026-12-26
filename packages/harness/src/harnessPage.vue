@@ -481,7 +481,6 @@
                 :directory="currentDirectory"
                 :store="activeAcpStore"
                 :slashActions="sessionSlashActions"
-                @openFile="onOpenFileFromAcp"
                 @openSettings="openSettingsPanel"
                 @switchToCoda="selectKernel('codacli')"
                 @switchToRemoteAgy="selectKernel('tui:agy', true)"
@@ -496,14 +495,22 @@
                 :localAgyAvailable="acpKernelAvailable"
                 @openTerminal="openCcTerminal"
                 @openRemote="openRemoteForCc"
+                @showRemoteFiles="showRemoteFiles"
                 @switchToLocalAgy="selectKernel('acp:agy', true)"
                 @switchToLocalCodex="selectKernel('acp:codex', true)"
                 @draftHostChange="ccDraftHostId = $event" />
               <selectionQuoteMenu
                 :root="piStageRef"
-                :active="pageVisible && !centerDockHidden && !leftDrawerOpen && !rightDrawerOpen && !searchModalVisible && !settingsVisible && Boolean(currentDirectory)"
+                :active="stageActive"
                 :contextKey="quoteContextKey"
                 @quote="onQuoteReply" />
+              <conversationLinks
+                v-if="!isGuidePreview"
+                :root="piStageRef"
+                :active="stageActive"
+                :place="linkPlace"
+                @openFile="openFileInInspector"
+                @showRemoteFiles="showRemoteFiles" />
             </div>
 
             <!-- 无工程且处于新手引导预览时的中栏只读示例 -->
@@ -793,7 +800,7 @@
       :effectiveNarrow="effectiveNarrow"
       @selectSession="onSelectProjectSession"
       @selectProject="selectProjectDirectory"
-      @openFile="onOpenFileFromSearch"
+      @openFile="openFileInInspector"
       @runCommand="onSearchCommand" />
     <settings v-if="pageVisible" v-model="settingsVisible" :panel="settingsPanel" />
   </main>
@@ -872,6 +879,7 @@ import { openTerminalChatKey } from "./remote/remoteSession";
 import archiveDialog from "./remote/sync/archiveDialog.vue";
 import approvalStack from "./remote/toolkit/approvalStack.vue";
 import { normalizePath, pathWithin, samePath } from "./remote/sync/syncFormat";
+import { dirsOf } from "./remote/terminalTree";
 import { forgetNewAcpDrafts } from "./acp/acpDrafts";
 import { useProjectNavigation, waitForHistory, type ProjectAction, type NavigationResult } from "./useProjectNavigation";
 import { useWorktreeGroups } from "./remote/sync/worktreeGroups";
@@ -879,6 +887,7 @@ import linkButton from "./remote/link/linkButton.vue";
 import { linkTerminalKey, useLinkStore } from "./remote/link/linkStore";
 import harnessInspectorPanel, { type HarnessInspectorTab } from "./rightInspector/harnessInspectorPanel.vue";
 import accountQuotaPopover from "./quota/accountQuotaPopover.vue";
+import conversationLinks from "./rows/conversationLinks.vue";
 import selectionQuoteMenu from "./rows/selectionQuoteMenu.vue";
 import { formatQuotedPrompt } from "./rows/quoteReply";
 import gitBranchPicker from "./rightInspector/gitBranchPicker.vue";
@@ -886,7 +895,6 @@ import type { GitSummary } from "./rightInspector/gitDiffInspector.vue";
 import { fetchGitStatus, isAbortError } from "./gitApi";
 
 const {
-  remote,
   browser: browserBridge,
   workspace: workspaceStore,
   pendingDirectory,
@@ -1378,7 +1386,7 @@ const {
   remoteSession, ccStore, syncStore, inspectorTab, lastLocalTab, remoteFaceOpen, emptyRemoteOpen, emptyRemoteTab,
   mirrorOf, currentMirror, currentMirrorTitle, mirrorReviewPopoverOpen, mirrorPendingCount, openMirrorReview,
   overallTone, toneOf, toneText, reconnectTarget, reconnectMirror, focusMirrorTerminal, focusRemoteTarget,
-  openCcTerminal, openRemoteForCc, toggleRemoteInspector, toggleEmptyRemote, openRemoteAdd, disposeRemotePanel,
+  openCcTerminal, openRemoteForCc, showRemoteFiles, toggleRemoteInspector, toggleEmptyRemote, openRemoteAdd, disposeRemotePanel,
 } = useRemotePanel({
   currentDirectory, activeKernel, allAcpStores, hasWorkspace, isGuidePreview, effectiveNarrow, rightSidebarOpen, expandRight,
 });
@@ -1450,31 +1458,26 @@ function openSearchModal() {
   searchModalVisible.value = true;
 }
 
-function onOpenFileFromSearch(path: string) {
+function openFileInInspector(path: string, line?: number) {
   inspectorTab.value = "files";
   expandRight();
   void nextTick(() => {
-    void rightInspectorRef.value?.openFile(path);
+    void rightInspectorRef.value?.openFile(path, line);
   });
 }
 
-function onOpenFileFromAcp(rawPath: string) {
-  const clean = rawPath.replace(/#L\d+(?:-L?\d+)?$/i, "").trim();
-  if (!clean) return;
-  const normalized = clean.replace(/\\/g, "/");
-  const root = currentDirectory.value.replace(/\\/g, "/").replace(/\/+$/, "");
-  if (root && normalized.startsWith(`${root}/`)) {
-    onOpenFileFromSearch(normalized.slice(root.length + 1));
-    return;
-  }
-  if (!normalized.startsWith("/") && !/^[a-zA-Z]:\//.test(normalized)) {
-    onOpenFileFromSearch(normalized);
-    return;
-  }
-  void remote.revealInFileManager(clean).catch(() => {
-    toast.info(`文件路径：${clean}`);
-  });
-}
+// 中栏选区与链接层只在会话露着时响应。
+const stageActive = computed(() => pageVisible.value && !centerDockHidden.value && !leftDrawerOpen.value && !rightDrawerOpen.value
+  && !searchModalVisible.value && !settingsVisible.value && Boolean(currentDirectory.value));
+
+/** 会话里的路径按哪里解析：远程会话在它的主机上，依次试终端用过的目录与会话目录。 */
+const linkPlace = computed(() => {
+  if (!isRemoteTuiKernel(activeKernel.value)) return currentDirectory.value ? { directories: [currentDirectory.value] } : undefined;
+  const session = ccStore.activeSession.value;
+  if (!session) return undefined;
+  const terminal = ccStore.activeTerminal.value;
+  return { hostId: session.hostId, directories: [...new Set([...(terminal ? dirsOf(terminal) : []), session.cwd])] };
+});
 
 function openBrowserInSidebar(sessionId?: string): boolean {
   if (isGuidePreview.value) return false;

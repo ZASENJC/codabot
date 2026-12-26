@@ -12,10 +12,17 @@
     <template v-else-if="msg.role === 'user'">
       <div class="convUserBubble" :class="{ command: msg.command }">
         <div v-if="msg.attachments?.length" class="convAttachTags" data-quote-skip="1">
-          <span v-for="(att, idx) in msg.attachments" :key="idx" class="convAttachChip">
+          <component
+            :is="att.path ? 'button' : 'span'"
+            v-for="(att, idx) in msg.attachments"
+            :key="idx"
+            class="convAttachChip"
+            :type="att.path ? 'button' : undefined"
+            :data-link-path="att.path"
+            :title="att.path">
             <icon-paperclip :size="12" aria-hidden="true" />
             <span>{{ att.path || att.name }}</span>
-          </span>
+          </component>
         </div>
         <template v-if="userQuotes">
           <div class="convUserQuotes" aria-label="引用回复">
@@ -118,7 +125,6 @@
                   inTimeline
                   bodyOnly
                   open
-                  @openFile="emit('openFile', $event)"
                   @openImage="emit('openImage', $event)" />
               </template>
             </template>
@@ -178,7 +184,6 @@
                   inTimeline
                   :open="!state.closedTools[block.items[0]!.key]"
                   @toggle="toggle(state.closedTools, block.items[0]!.key)"
-                  @openFile="emit('openFile', $event)"
                   @openImage="emit('openImage', $event)" />
               </template>
               <template v-else>
@@ -206,7 +211,6 @@
                     inTimeline
                     :open="state.openBlocks[step.key]"
                     @toggle="toggle(state.openBlocks, step.key)"
-                    @openFile="emit('openFile', $event)"
                     @openImage="emit('openImage', $event)" />
                 </template>
               </template>
@@ -237,8 +241,8 @@
             <button
               type="button"
               class="convResourceChip"
-              :title="block.link.description || block.link.uri"
-              @click="openResourceLink(block.link)">
+              :data-link-href="block.link.uri"
+              :title="block.link.description || block.link.uri">
               <icon-external-link :size="13" aria-hidden="true" />
               <span>{{ block.link.title || block.link.name }}</span>
             </button>
@@ -263,7 +267,6 @@
             :directory="directory"
             :open="state.openBlocks[block.key]"
             @toggle="toggle(state.openBlocks, block.key)"
-            @openFile="emit('openFile', $event)"
             @openImage="emit('openImage', $event)" />
         </template>
       </div>
@@ -307,7 +310,6 @@
 // 历史消息不参与；展开收起状态由 `messageRows` 统一保管（按块的 key），切换会话再回来仍保留。
 import { computed, inject } from "vue";
 import { IconAlertCircle, IconArrowBackUp, IconAtom, IconChevronRight, IconCircleCheck, IconCopy, IconCornerDownRight, IconExternalLink, IconGitFork, IconPaperclip, IconPencil, IconTrash } from "@tabler/icons-vue";
-import type { AcpResourceLink } from "@coda/contracts/harnessAcp";
 import { useHost } from "../host";
 import toolStep from "./toolStep.vue";
 import { browserToolsOf, type BrowserPreviewTool } from "./browserTools";
@@ -361,7 +363,6 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
-  openFile: [path: string];
   openImage: [payload: { src: string; title: string }];
   rewrite: [msg: RowMessage];
   rewind: [msg: RowMessage];
@@ -373,16 +374,6 @@ const { remote, toast, components: { actionButton, messageMarkdown, browserPrevi
 
 function toggle(map: Record<string, boolean>, key: string) {
   map[key] = !map[key];
-}
-
-function openResourceLink(link: AcpResourceLink) {
-  if (link.uri.startsWith("file://")) {
-    emit("openFile", decodeURIComponent(link.uri.slice("file://".length)));
-    return;
-  }
-  if (/^https?:\/\//i.test(link.uri)) {
-    void remote.openExternal(link.uri);
-  }
 }
 
 const userQuotes = computed(() => {
@@ -647,8 +638,21 @@ const blocks = computed<AcpBlock[]>(() => {
   border-radius: var(--uiRadiusSm);
   background: var(--uiBgSurface);
   border: 1px solid var(--uiBorderDefault);
+  font-family: inherit;
   font-size: 11px;
   color: var(--uiTextSecondary);
+  text-align: left;
+}
+
+button.convAttachChip {
+  cursor: pointer;
+
+  &:hover { color: var(--uiTextPrimary); }
+
+  &:focus-visible {
+    outline: none;
+    background: var(--uiFocusPlate);
+  }
 }
 
 .convAssistantBody {

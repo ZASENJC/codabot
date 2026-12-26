@@ -353,13 +353,15 @@ export type HarnessHost = {
     // 换成可显示的地址；链接点击由 Harness 在外层接管。宿主不提供时只显示源码。
     markdownView?: Component;
     // 对话正文与思考的 Markdown 渲染，与内置内核同一实现（表格、有序列表、代码高亮、工作区文件链接）：props `content`、
-    // `streaming`（流式时未闭合的语法先不展开）与 `directory`（解析工作区文件链接）。宿主不提供时 ACP 会话只显示原文。
+    // `streaming`（流式时未闭合的语法先不展开）、`directory`（解析工作区文件链接）与 `localFiles`（`false` 时文件链接只显示文字，
+    // 原地址写在 `data-link-href` 上，由 `rows/conversationLinks` 到会话所在的主机上打开）。宿主不提供时 ACP 会话只显示原文。
     messageMarkdown?: Component;
     // 右侧边栏「浏览器」栏承载的受控浏览器交互视图（props `active`、`sessionId`、`directory`）。
     browserPane?: Component;
     // 会话内嵌的受控浏览器实时小窗（供外部 ACP 会话调用 Coda `browser` 工具时复用）。
     browserPreview?: Component;
     // 会话里的步骤与子代理（Harness 与 Science 共用）：步骤排成单列，运行中只露最近几行，结束后收成一行图标计数；子代理在原位显示成小块。
+    // 读写文件的步骤把路径写在 `data-step-path` 上，按住 ⌘ / Ctrl 点击由 `rows/conversationLinks` 打开。
     trajectoryGraph?: Component;
   };
 };

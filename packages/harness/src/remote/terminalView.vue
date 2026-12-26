@@ -49,11 +49,12 @@
         @close="selectionMenuState = null" />
     </Teleport>
     <div v-if="linkTip" class="linkTip" :style="{ left: `${linkTip.x}px`, top: `${linkTip.y}px` }" aria-hidden="true">{{ linkTip.text }}</div>
-    <fileViewer :hostId="terminal.hostId" :target="viewing" @close="closeViewer" @navigate="viewing = $event" />
+    <fileViewer :hostId="terminal.hostId" :target="viewing" @close="closeViewer" @navigate="viewing = $event" @download="downloadViewed" />
+    <workspacePicker ref="pickerRef" hideTrigger />
     <div v-if="terminal.status === 'reconnecting'" class="terminalOverlay" role="status">
       <span class="overlayDot" aria-hidden="true" />{{ hostAway ? "主机已断开，终端仍在服务端运行，重新连接后自动接回" : "连接中断，正在重连…重连前输入已暂停" }}
     </div>
-    <div v-if="hints.length || uploadList.length || openRequests.length || copyRequest" class="terminalStrips">
+    <div v-if="hints.length || uploads.items.value.length || transfers.items.value.length || openRequests.length || copyRequest" class="terminalStrips">
       <div v-if="copyRequest" class="stripItem" data-copy-request>
         <span class="stripText" :title="copyRequest.preview">远端程序请求复制 {{ copyRequest.chars }} 个字符：{{ copyRequest.preview }}</span>
         <button type="button" class="stripButton primary" @click="acceptCopyRequest">复制</button>
@@ -69,14 +70,8 @@
         <button type="button" class="stripButton primary" :disabled="forwarding === hint.port" @click="forwardHint(hint)">转发并打开</button>
         <button type="button" class="stripButton" @click="session.dismissPortHint(terminal.terminalId, hint.port)">忽略</button>
       </div>
-      <div v-for="item in uploadList" :key="item.uploadId" class="stripItem" :data-status="item.status">
-        <span class="stripText">
-          {{ item.name }} ·
-          {{ uploadState(item) }}
-        </span>
-        <button v-if="(item.status === 'queued' || item.status === 'running') && !cancelling.has(item.uploadId)" type="button" class="stripButton" @click="cancelUpload(item.uploadId)">取消</button>
-        <button v-if="item.status === 'failed'" type="button" class="stripButton" @click="session.dismissUpload(terminal.terminalId, item.uploadId)">关闭</button>
-      </div>
+      <transferList :items="uploads.items.value" @cancel="uploads.cancel" @dismiss="uploads.dismiss" />
+      <transferList :items="transfers.items.value" @retry="transfers.retry" @cancel="transfers.cancel" @dismiss="transfers.dismiss" />
     </div>
     <div v-if="notice" class="terminalNotice" role="status">{{ notice }}</div>
     <div v-else-if="terminal.status === 'ended'" class="terminalNotice" role="status">
@@ -97,21 +92,24 @@ import { useHost } from "../host";
 import { createControlGate } from "./controlGate";
 import fileViewer from "./files/fileViewer.vue";
 import { requestFileReveal } from "./files/fileReveal";
-import { cancelRemoteTransfer, statRemoteFiles } from "./files/filesApi";
+import { statRemoteFiles } from "./files/filesApi";
+import { useDirectoryPicker, useFileTransfers } from "./files/fileTransfers";
+import transferList from "./files/transferList.vue";
+import { urlTarget, type LinkTarget, type PathTarget } from "./linkResolver";
 import { errorMessage, resizeTerminal, terminalHistory } from "./remoteApi";
-import { dismissedOpenedBars, useRemoteSession, type PortHint, type TerminalFeedEvent, type UploadItem } from "./remoteSession";
+import { dismissedOpenedBars, useRemoteSession, type PortHint, type TerminalFeedEvent } from "./remoteSession";
 import { cleanPaste, decodeOsc52, isOnScreen } from "./terminalClipboard";
 import terminalFind from "./terminalFind.vue";
 import { isCopyKey, isFindKey, isMac, isPasteKey, withOpenKey } from "./terminalKeys";
 import { installReplyGuards } from "./terminalGuards";
 import { installImeText } from "./terminalIme";
 import { classifyOrigin, createInputQueue } from "./terminalInput";
-import { installTerminalLinks, type LinkTarget, type PathTarget } from "./terminalLinks";
+import { installTerminalLinks } from "./terminalLinks";
 import { dirsOf } from "./terminalTree";
 import { loopbackTarget, parseFileUri } from "./terminalUrls";
 import { openRemoteUrl, parseOpenRequest, shortUrl } from "./openRemoteUrl";
 import selectionMenu from "./sync/selectionMenu.vue";
-import { uploadBlobFiles } from "./terminalUpload";
+import { uploadBlobFiles, useTerminalUploads } from "./terminalUpload";
 import { fontKeyStep, resetTerminalFont, terminalFontFamily, terminalFontSize, zoomTerminalFont } from "./terminalFont";
 import { terminalAppearance } from "./terminalTheme";
 import { installWheelBoost } from "./terminalWheel";
@@ -120,7 +118,7 @@ const props = defineProps<{ terminal: HarnessRemoteTerminal }>();
 const session = useRemoteSession();
 /** 主机已断开且没有在自动重连（用户断开或连接失败）。 */
 const hostAway = computed(() => ["disconnected", "failed"].includes(session.hostStates.value[props.terminal.hostId]?.status ?? "disconnected"));
-const { remote, toast, isAppShortcut } = useHost();
+const { remote, toast, isAppShortcut, components: { workspacePicker } } = useHost();
 
 const rootRef = ref<HTMLElement>();
 const screenRef = ref<HTMLElement>();
@@ -131,7 +129,9 @@ const forwarding = ref(0);
 const markerDismissed = ref(dismissedOpenedBars.has(props.terminal.terminalId));
 const control = computed(() => props.terminal.control);
 const hints = computed(() => session.portHints.value[props.terminal.terminalId] ?? []);
-const uploadList = computed(() => session.uploads.value[props.terminal.terminalId] ?? []);
+const uploads = useTerminalUploads(session, () => props.terminal);
+const { pickerRef, pickDirectory } = useDirectoryPicker();
+const transfers = useFileTransfers(session, "terminal", { pickDirectory });
 const isTmux = () => props.terminal.persistence === "tmux";
 const inputBlocked = () => props.terminal.status === "ended" || props.terminal.status === "reconnecting";
 const resizeDebounceMs = 120;
@@ -569,7 +569,7 @@ function openPath(target: PathTarget) {
 // 程序输出的超链接（OSC 8）：网址同上；`file://` 与编辑器链接（如 Codex 的 `vscode://file/…`）指向远端路径，核实后在远端打开，
 // 绝不交给本机去打开；其他协议不处理。
 function oscTarget(uri: string): LinkTarget | null {
-  if (/^https?:\/\//iu.test(uri)) return { kind: "url", url: uri, local: Boolean(loopbackTarget(uri)) };
+  if (/^https?:\/\//iu.test(uri)) return urlTarget(uri);
   const file = parseFileUri(uri);
   return file ? { kind: "file", ...file } : null;
 }
@@ -618,6 +618,10 @@ function hideLinkTip() {
 function closeViewer(revealed: boolean) {
   viewing.value = null;
   if (!revealed) term?.focus();
+}
+
+async function downloadViewed(path: string) {
+  if (await transfers.downloadTo(props.terminal.hostId, [path])) closeViewer(false);
 }
 
 async function statPaths(paths: string[]) {
@@ -747,27 +751,6 @@ async function pasteImages(images: File[]) {
   }
   const message = await uploadBlobFiles(props.terminal.terminalId, images);
   if (message && !disposed) notice.value = message;
-}
-
-const cancelling = ref(new Set<string>());
-
-function uploadState(item: UploadItem) {
-  if (item.status === "done") return "已上传";
-  if (item.status === "failed") return `上传失败${item.error ? `：${item.error}` : ""}`;
-  if (cancelling.value.has(item.uploadId)) return "正在取消…";
-  return item.status === "queued" ? "等待中" : `${item.percent}%`;
-}
-
-// 取消整次上传：同一次粘贴或拖入的其余文件也不再传，路径不插入。
-async function cancelUpload(uploadId: string) {
-  cancelling.value.add(uploadId);
-  try {
-    const { cancelled } = await cancelRemoteTransfer(props.terminal.hostId, uploadId);
-    if (!cancelled) cancelling.value.delete(uploadId);
-  } catch (error) {
-    cancelling.value.delete(uploadId);
-    notice.value = errorMessage(error, "取消失败");
-  }
 }
 
 async function forwardHint(hint: PortHint) {
@@ -1030,10 +1013,6 @@ defineExpose({ focus: () => term?.focus() });
       color: var(--uiTextSecondary);
       font-size: var(--uiFontCaption);
       line-height: var(--uiLineCaption);
-
-      &[data-status="failed"] {
-        color: var(--uiDangerText);
-      }
     }
 
     .stripText {

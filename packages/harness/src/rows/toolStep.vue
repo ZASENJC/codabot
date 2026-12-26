@@ -7,11 +7,11 @@
       :status="imageGenLabel"
       :aspectRatio="imageGenRatio" />
     <template v-else>
-      <button v-if="!bodyOnly" type="button" class="stepRow" data-quote-skip="1" :aria-expanded="open" @click="emit('toggle')">
+      <button v-if="!bodyOnly" type="button" class="stepRow" data-quote-skip="1" :data-step-path="target.path" :aria-expanded="open" @click="emit('toggle')">
         <span v-if="state === 'running'" class="rowPulse" role="img" aria-label="执行中" />
         <component :is="icon" v-else class="rowIcon" :class="{ error: state === 'failed' }" :size="14" aria-hidden="true" />
         <span class="rowName">{{ label }}</span>
-        <span v-if="target" class="rowTarget" :title="target">{{ target }}</span>
+        <span v-if="target.text" class="rowTarget" :title="target.text">{{ target.text }}</span>
         <span class="rowMeta">
           <span v-if="totals" class="rowDiff" :aria-label="`新增 ${totals.added} 行，删除 ${totals.removed} 行`">
             <span v-if="totals.added || !totals.removed" class="added">+{{ totals.added }}</span>
@@ -24,15 +24,16 @@
       </button>
 
       <div v-if="open || bodyOnly" class="stepBody" :class="{ railed: !inTimeline && !bodyOnly, bare: bodyOnly }">
-        <!-- 涉及文件位置（可点击打开右栏文件检视） -->
+        <!-- 涉及文件位置（点击由 `conversationLinks` 打开，下面的改动标题与资源链接同此） -->
         <div v-if="locations.length" class="locationChips" data-quote-skip="1">
           <button
             v-for="(loc, idx) in locations"
             :key="`${loc.path}:${loc.line ?? ''}:${idx}`"
             type="button"
             class="locationChip"
-            :title="loc.line ? `${loc.path}:${loc.line}` : loc.path"
-            @click="emit('openFile', loc.path)">
+            :data-link-path="loc.path"
+            :data-link-line="loc.line"
+            :title="loc.line ? `${loc.path}:${loc.line}` : loc.path">
             <icon-file-text :size="12" aria-hidden="true" />
             <span>{{ shortPath(loc.path, directory) }}<template v-if="loc.line">:{{ loc.line }}</template></span>
           </button>
@@ -52,7 +53,7 @@
         <div v-for="(view, index) in diffs" :key="index" class="diffBlock">
           <div class="diffHead" data-quote-skip="1">
             <icon-file-diff class="diffHeadIcon" :size="14" aria-hidden="true" />
-            <span class="diffPath" :title="view.path">{{ shortPath(view.path, directory) }}</span>
+            <button type="button" class="diffPath" :data-link-path="view.path" :title="view.path">{{ shortPath(view.path, directory) }}</button>
             <span class="rowDiff">
               <span v-if="view.added || !view.removed" class="added">+{{ view.added }}</span>
               <span v-if="view.removed" class="removed">-{{ view.removed }}</span>
@@ -124,8 +125,8 @@
             :key="`${link.uri}:${idx}`"
             type="button"
             class="resourceChip"
-            :title="link.description || link.uri"
-            @click="openResourceLink(link)">
+            :data-link-href="link.uri"
+            :title="link.description || link.uri">
             <icon-external-link :size="12" aria-hidden="true" />
             <span>{{ link.title || link.name }}</span>
           </button>
@@ -169,7 +170,7 @@ import {
   IconFileDiff,
   IconFileText,
 } from "@tabler/icons-vue";
-import type { AcpLocation, AcpResourceLink, AcpToolCall } from "@coda/contracts/harnessAcp";
+import type { AcpLocation, AcpToolCall } from "@coda/contracts/harnessAcp";
 import { useHost } from "../host";
 import {
   diffTotals,
@@ -190,7 +191,7 @@ import {
   toolIcon,
   toolLabel,
   toolState,
-  toolTarget,
+  toolTargetInfo,
   type AcpTrajectoryStep,
 } from "./toolMeta";
 import { toolOutputSlotKey } from "./toolOutputSlot";
@@ -211,10 +212,9 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{
   toggle: [];
-  openFile: [path: string];
   openImage: [payload: { src: string; title: string }];
 }>();
-const { remote, components: { imageGenCard } } = useHost();
+const { components: { imageGenCard } } = useHost();
 
 const state = computed(() => toolState(props.tool.status));
 const running = computed(() => (props.step?.status ?? state.value) === "running");
@@ -223,7 +223,7 @@ const imageGenRatio = computed(() => imageGenAspectRatio(props.tool));
 const imageGenLabel = computed(() => imageGenStatus(props.tool));
 const icon = computed(() => toolIcon(props.tool));
 const label = computed(() => toolLabel(props.tool));
-const target = computed(() => toolTarget(props.tool, props.directory));
+const target = computed(() => toolTargetInfo(props.tool, props.directory));
 const terminal = computed(() => isTerminalTool(props.tool) && !props.tool.diffs?.length);
 const command = computed(() => terminalCommand(props.tool) || (props.tool.title !== props.tool.name ? props.tool.title : ""));
 const diffs = computed(() => (props.tool.diffs ?? []).map(diffView));
@@ -282,16 +282,6 @@ const subagentMeta = computed(() => {
   const info = subagentInfo.value;
   return [info?.typeName, info?.model, info?.workspace].filter((item): item is string => Boolean(item));
 });
-
-function openResourceLink(link: AcpResourceLink) {
-  if (link.uri.startsWith("file://")) {
-    emit("openFile", decodeURIComponent(link.uri.slice("file://".length)));
-    return;
-  }
-  if (/^https?:\/\//i.test(link.uri)) {
-    void remote.openExternal(link.uri);
-  }
-}
 </script>
 
 <style lang="scss" scoped>
@@ -418,14 +408,29 @@ function openResourceLink(link: AcpResourceLink) {
     }
 
     .diffPath {
-      flex: 1;
       min-width: 0;
+      margin-right: auto;
+      padding: 0;
       overflow: hidden;
+      border: 0;
+      border-radius: var(--uiRadiusXs);
+      background: transparent;
       color: var(--uiTextPrimary);
+      cursor: pointer;
       font-family: var(--uiFontMono);
       font-size: var(--uiFontLabel);
       text-overflow: ellipsis;
       white-space: nowrap;
+
+      &:hover {
+        text-decoration: underline 1px color-mix(in srgb, currentColor 35%, transparent);
+        text-underline-offset: 3px;
+      }
+
+      &:focus-visible {
+        outline: none;
+        background: var(--uiFocusPlate);
+      }
     }
 
     .rowDiff {
