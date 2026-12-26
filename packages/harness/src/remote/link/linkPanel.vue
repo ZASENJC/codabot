@@ -133,7 +133,7 @@ async function stop() {
 }
 
 function openSettings() {
-  store.dialogId.value = id.value;
+  store.openDialog(id.value);
 }
 
 async function openSession() {

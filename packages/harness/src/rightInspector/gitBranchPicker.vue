@@ -370,6 +370,14 @@ onBeforeUnmount(() => {
       padding: 0 var(--uiSpace8) 0 var(--uiSpace10);
 
       &.hasChanges { color: var(--uiTextPrimary); }
+
+      // 顶栏很窄时只留图标与改动数，分支名在悬停提示里
+      @container (max-width: 480px) {
+        padding: 0 var(--uiSpace8);
+
+        .branchText,
+        .branchChevron { display: none; }
+      }
     }
 
     &.inspector {
@@ -399,6 +407,9 @@ onBeforeUnmount(() => {
     &.open .branchChevron {
       transform: rotate(180deg);
     }
+
+    // 放不下时只截断分支名，图标与计数不压扁
+    > :not(.branchText) { flex-shrink: 0; }
 
     .branchText {
       max-width: 120px;

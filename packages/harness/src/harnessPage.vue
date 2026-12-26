@@ -202,7 +202,7 @@
           <header
             class="stageTopBar electrobun-webkit-app-region-drag"
             :class="{ reserveLeft: stageReserveLeft, reserveRight: stageReserveRight }">
-            <div class="barLeft">
+            <div class="barLeft" :class="{ titled: Boolean(displaySessionName) }">
               <button
                 v-if="agentState.parentFile"
                 type="button"
@@ -311,29 +311,27 @@
                     <span class="tabularNums">{{ agentState.subAgents.length }}</span>
                   </button>
                 </template>
-                <div class="subAgentPopover">
-                  <div class="subAgentHead">子 Agent <span class="tabularNums">{{ agentState.subAgents.length }}</span></div>
-                  <ul class="subAgentPopList">
-                    <li v-for="sub in agentState.subAgents" :key="sub.file">
-                      <button
-                        type="button"
-                        class="subAgentPopItem"
-                        :class="{ selected: sub.file === agentState.sessionFile }"
-                        @click="selectSubAgentFromPopover(sub.file)">
-                        <span class="subPopDot" :data-status="sub.status" aria-hidden="true" />
-                        <span class="subPopInfo">
-                          <span class="subPopNameRow">
-                            <span class="subPopName" :title="sub.name">{{ sub.name }}</span>
-                            <span v-if="sub.context === 'fork'" class="subPopForkTag" :title="forkSourceTitle(sub)">分叉</span>
-                          </span>
-                          <span v-if="sub.context === 'fork' && sub.forkedFrom" class="subPopForkSource" :title="forkSourceTitle(sub)">分叉自 {{ formatForkSource(sub.forkedFrom) }}</span>
-                          <span v-if="sub.result || sub.task" class="subPopSummary">{{ sub.result || sub.task }}</span>
-                        </span>
-                        <icon-check v-if="sub.file === agentState.sessionFile" :size="14" class="subPopCheck" aria-hidden="true" />
-                      </button>
-                    </li>
-                  </ul>
-                </div>
+                <ul class="subAgentPopList">
+                  <li v-for="sub in agentState.subAgents" :key="sub.file">
+                    <button
+                      type="button"
+                      class="subAgentPopItem"
+                      :class="{ selected: sub.file === agentState.sessionFile }"
+                      :data-status="sub.status"
+                      :aria-current="sub.file === agentState.sessionFile || undefined"
+                      :aria-label="`${sub.name}，${subAgentMarks[sub.status].label}`"
+                      :title="`${sub.name} · ${subAgentMarks[sub.status].label}`"
+                      @click="selectSubAgentFromPopover(sub.file)">
+                      <span class="subPopMark" aria-hidden="true">
+                        <component :is="subAgentMarks[sub.status].icon" v-if="subAgentMarks[sub.status].icon" :size="13" />
+                        <span v-else class="subPopPulse" />
+                      </span>
+                      <span class="subPopName">{{ sub.name }}</span>
+                      <icon-git-fork v-if="sub.context === 'fork'" class="subPopFork" :size="13" :title="forkSourceTitle(sub)" />
+                      <span v-if="sub.result || sub.task" class="subPopSummary">{{ sub.result || sub.task }}</span>
+                    </button>
+                  </li>
+                </ul>
               </popoverPanel>
 
               <button
@@ -345,8 +343,10 @@
                 @click="reconnectMirror(reconnectTarget.binding.hostId)">
                 <icon-plug-connected :size="13" aria-hidden="true" />
                 <!-- 主机名已在左侧镜像标签里，这里不再重复，免得顶栏变窄时挤到左侧上面 -->
-                <span>连接主机</span>
+                <span class="reconnectLabel">连接主机</span>
               </button>
+              <!-- 与「连接主机」同一处：主机连上后才出现，文字变长只占标题的位置，不推动右边的按钮 -->
+              <linkButton v-if="linkMirror" stage :status="linkMirror" :terminal="stageTerminal" />
 
               <!-- 内核切换条与分支选择器保持同等胶囊尺度（harnessTermViewDesign §6.1） -->
               <div
@@ -441,7 +441,7 @@
                 <button
                   v-if="hostCapabilities.kernelManage"
                   type="button"
-                  class="kernelSwitchBtn"
+                  class="kernelSwitchBtn kernelManage"
                   aria-label="管理本机内核"
                   title="管理本机内核"
                   @click="openSettingsPanel('kernels')">
@@ -828,21 +828,25 @@
 </template>
 
 <script setup lang="ts">
-import { computed, getCurrentInstance, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, toRef, watch } from "vue";
+import { computed, getCurrentInstance, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, toRef, watch, type Component } from "vue";
 import { onBeforeRouteLeave, useRoute } from "vue-router";
 import { useSessionActions, useSessionPreferences } from "./useSessionActions";
 import {
+  IconAlertCircle,
   IconAlertTriangle,
   IconArrowLeft,
   IconArrowsMaximize,
   IconArrowsMinimize,
   IconCheck,
+  IconClock,
   IconCloud,
   IconFolder,
   IconFolderOpen,
   IconFolderPlus,
+  IconGitFork,
   IconLayoutSidebar,
   IconLayoutSidebarRight,
+  IconPlayerStop,
   IconPlugConnected,
   IconPlus,
   IconServer,
@@ -865,6 +869,7 @@ import {
 import type { AgentSubAgent } from "@coda/contracts/agent/types";
 import type { AcpVendor, HarnessKernelId } from "@coda/contracts/harnessAcp";
 import type { HarnessKernelFamily } from "@coda/contracts/harnessKernels";
+import type { HarnessSyncStatus } from "@coda/contracts/harnessRemote";
 import type { AppShortcutId } from "@coda/contracts/appShortcuts";
 import sessionStart from "./sessionStart.vue";
 import fileMentionMenu from "./fileMentionMenu.vue";
@@ -893,11 +898,12 @@ import { useSessionTerminals } from "./useSessionTerminals";
 import { openTerminalChatKey } from "./remote/remoteSession";
 import archiveDialog from "./remote/sync/archiveDialog.vue";
 import approvalStack from "./remote/toolkit/approvalStack.vue";
-import { normalizePath, samePath } from "./remote/sync/syncFormat";
+import { normalizePath, pathWithin, samePath } from "./remote/sync/syncFormat";
 import { forgetNewAcpDrafts } from "./acp/acpDrafts";
 import { useProjectNavigation, waitForHistory, type ProjectAction, type NavigationResult } from "./useProjectNavigation";
 import { useWorktreeGroups } from "./remote/sync/worktreeGroups";
-import { useLinkStore } from "./remote/link/linkStore";
+import linkButton from "./remote/link/linkButton.vue";
+import { linkTerminalKey, useLinkStore } from "./remote/link/linkStore";
 import harnessInspectorPanel, { type HarnessInspectorTab } from "./rightInspector/harnessInspectorPanel.vue";
 import accountQuotaPopover from "./quota/accountQuotaPopover.vue";
 import selectionQuoteMenu from "./rows/selectionQuoteMenu.vue";
@@ -1842,6 +1848,37 @@ const linkHooks: Parameters<typeof linkStore.registerHooks>[0] = {
 
 const unregisterLinkHooks = linkStore.registerHooks(linkHooks);
 
+// 中栏顶栏的「联调」按钮：远程会话所在的终端，以及要联调的绑定（主机没连上且没在联调时缺省，由「连接主机」代替）。
+// 远程会话取它所在主机、所在目录的绑定；其余会话取正在联调的，再取右栏所选主机的。
+const stageTerminal = computed(() => {
+  const terminal = isRemoteTuiKernel(activeKernel.value) ? ccStore.activeTerminal.value : undefined;
+  return terminal?.status === "ended" ? undefined : terminal;
+});
+const linkMirror = computed(() => {
+  if (isGuidePreview.value || !currentDirectory.value) return undefined;
+  const linkOf = (item: HarnessSyncStatus) => {
+    const link = linkStore.links.value[item.binding.bindingId];
+    return link?.active ? link : undefined;
+  };
+  const isRemote = isRemoteTuiKernel(activeKernel.value);
+  const hostId = isRemote ? activeQuotaHostId.value : remoteSession.selectedHostId.value;
+  const terminal = stageTerminal.value;
+  const cwd = isRemote ? terminal?.workDir ?? ccStore.activeSession.value?.cwd ?? "" : "";
+  const mirrors = syncStore.forProject(currentDirectory.value).filter(item => !isRemote || item.binding.hostId === hostId);
+  // 已经加入联调的终端看那个联调；否则取它所在目录最里层的绑定：工作树另开成工程后有自己的绑定，本机命令要落在那个工程里。
+  const around = [...mirrors, ...syncStore.forHost(hostId)]
+    .filter(item => pathWithin(cwd, item.binding.remotePath))
+    .sort((a, b) => normalizePath(b.binding.remotePath).length - normalizePath(a.binding.remotePath).length);
+  const mirror = (terminal && syncStore.forHost(hostId).find(item => linkOf(item)?.settings.terminals.includes(linkTerminalKey(terminal))))
+    ?? around[0]
+    ?? mirrors.find(linkOf)
+    ?? mirrors.find(item => item.binding.hostId === hostId)
+    ?? mirrors[0];
+  if (!mirror) return undefined;
+  const connected = remoteSession.hostStates.value[mirror.binding.hostId]?.status === "connected";
+  return connected || linkOf(mirror) ? mirror : undefined;
+});
+
 watch(currentDirectory, directory => {
   syncStore.workspaceDirectory.value = directory;
   focusMirrorTerminal(directory);
@@ -1904,9 +1941,15 @@ function selectSubAgentFromPopover(file: string) {
   onSelectSession(file);
 }
 
-function formatForkSource(from: NonNullable<AgentSubAgent["forkedFrom"]>): string {
-  return from.leafId ? `节点 ${from.leafId.slice(0, 8)}` : from.file;
-}
+// 与会话里子代理小块同一套状态图标；进行中没有图标，画呼吸光点。
+const subAgentMarks: Record<AgentSubAgent["status"], { label: string; icon?: Component }> = {
+  running: { label: "进行中" },
+  completed: { label: "已完成", icon: IconCheck },
+  error: { label: "失败", icon: IconAlertCircle },
+  limited: { label: "达到限制", icon: IconPlayerStop },
+  cancelled: { label: "已取消", icon: IconPlayerStop },
+  inputRequired: { label: "等待补充", icon: IconClock },
+};
 
 function forkSourceTitle(item: AgentSubAgent): string {
   if (!item.forkedFrom) return "分叉自当前对话上下文";
@@ -3289,15 +3332,33 @@ onBeforeUnmount(() => {
           min-width: 0;
         }
 
-        // 左侧在顶栏变窄时让出空间：工程名、镜像主机名先截断，仍放不下时裁掉，不会压到右侧的按钮下面。
+        // 顶栏变窄时两侧都让：右侧的分支名先截断，左侧至少留 140px，再窄随顶栏减到 0，放不下的裁掉，不会压到右侧的按钮下面。
         // 撑满栏高，聚焦时的底板不被上下裁掉。
         .barLeft {
           flex: 1;
           align-self: stretch;
+          min-width: clamp(0px, 100cqi - 402px, 140px);
           overflow: hidden;
         }
 
-        .barRight { flex-shrink: 0; }
+        // 越窄越先保会话标题：工程名让给标题；不足 480px 时各胶囊只留图标或数字；再窄收起镜像标签（状态点在「远程」按钮上也有）
+        // 与设置里也有的内核管理；分屏里最窄时收起额度。
+        @container (max-width: 620px) {
+          .barLeft.titled .stageProjectPill { display: none; }
+        }
+
+        @container (max-width: 480px) {
+          .barRight { gap: var(--uiSpace4); }
+        }
+
+        @container (max-width: 400px) {
+          .barLeft.titled .mirrorTag,
+          .kernelSwitcher .kernelSwitchBtn.kernelManage { display: none; }
+        }
+
+        @container (max-width: 290px) {
+          .accountQuotaWrap { display: none; }
+        }
 
         .stageProjectPill {
           display: inline-flex;
@@ -4110,6 +4171,10 @@ onBeforeUnmount(() => {
 
     &:hover { background: var(--uiFillDefault); }
     &:focus-visible { outline: none; background: var(--uiFocusPlate); }
+
+    @container (max-width: 480px) {
+      .reconnectLabel { display: none; }
+    }
   }
 }
 
@@ -4178,125 +4243,96 @@ onBeforeUnmount(() => {
   }
 }
 
-.subAgentPopover {
-  .subAgentHead {
-    display: flex;
+.subAgentPopList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace2);
+  max-height: 360px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-y: auto;
+
+  .subAgentPopItem {
+    display: grid;
+    grid-template-columns: 24px minmax(0, 1fr) auto;
     align-items: center;
-    gap: var(--uiSpace6);
-    padding: 2px var(--uiSpace8) var(--uiSpace8);
+    column-gap: var(--uiSpace10);
+    width: 100%;
+    min-height: 44px;
+    padding: var(--uiSpace6) var(--uiSpace10) var(--uiSpace6) var(--uiSpace8);
+    border: 0;
+    border-radius: var(--uiRadiusMd);
+    background: transparent;
     color: var(--uiTextPrimary);
-    font-size: var(--uiFontBodySm);
-    font-weight: 600;
+    text-align: left;
+    cursor: pointer;
 
-    span { color: var(--uiTextSecondary); font-weight: 400; }
-  }
+    &:hover, &:focus-visible { outline: none; background: var(--uiFillSubtle); }
+    &.selected { background: var(--uiFillDefault); }
 
-  .subAgentPopList {
-    display: flex;
-    flex-direction: column;
-    gap: var(--uiSpace2);
-    max-height: 320px;
-    margin: 0;
-    padding: 0;
-    list-style: none;
-    overflow-y: auto;
+    .subPopMark {
+      display: grid;
+      grid-row: 1 / span 2;
+      place-items: center;
+      width: 24px;
+      height: 24px;
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiFillDefault);
+      color: var(--uiTextSecondary);
 
-    .subAgentPopItem {
-      display: flex;
-      align-items: flex-start;
-      gap: var(--uiSpace8);
-      width: 100%;
-      padding: var(--uiSpace8) var(--uiMenuItemPaddingX);
-      border: 0;
-      border-radius: var(--uiRadiusMd);
-      background: transparent;
-      color: var(--uiTextPrimary);
-      text-align: left;
-      cursor: pointer;
-
-      &.selected { background: var(--uiFillSubtle); }
-      &:hover, &:focus-visible { outline: none; background: var(--uiFillDefault); }
-
-      .subPopDot {
-        flex-shrink: 0;
+      .subPopPulse {
         width: 7px;
         height: 7px;
-        margin-top: 6px;
         border-radius: var(--uiRadiusFull);
-        background: var(--uiTextTertiary);
-
-        &[data-status="running"] { background: var(--uiBrand); }
-        &[data-status="completed"] { background: var(--uiSuccessIcon); }
-        &[data-status="error"] { background: var(--uiDangerIcon); }
-        &[data-status="limited"],
-        &[data-status="inputRequired"],
-        &[data-status="pending"] { background: var(--uiWarningIcon); }
-      }
-
-      .subPopInfo {
-        display: flex;
-        flex: 1;
-        flex-direction: column;
-        gap: 2px;
-        min-width: 0;
-
-        .subPopNameRow {
-          display: flex;
-          align-items: center;
-          gap: var(--uiSpace6);
-          min-width: 0;
-
-          .subPopName {
-            min-width: 0;
-            overflow: hidden;
-            font-size: var(--uiFontBodySm);
-            line-height: var(--uiLineBodySm);
-            text-overflow: ellipsis;
-            white-space: nowrap;
-          }
-
-          .subPopForkTag {
-            flex-shrink: 0;
-            padding: 0 var(--uiSpace6);
-            border: 1px solid var(--uiBorderSubtle);
-            border-radius: var(--uiRadiusSm);
-            background: var(--uiFillSubtle);
-            color: var(--uiTextSecondary);
-            font-size: var(--uiFontCaption);
-            line-height: var(--uiLineCaption);
-            font-weight: 500;
-            white-space: nowrap;
-          }
-        }
-
-        .subPopForkSource {
-          overflow: hidden;
-          color: var(--uiTextTertiary);
-          font-size: var(--uiFontCaption);
-          line-height: var(--uiLineCaption);
-          text-overflow: ellipsis;
-          white-space: nowrap;
-        }
-
-        .subPopSummary {
-          display: -webkit-box;
-          -webkit-box-orient: vertical;
-          -webkit-line-clamp: 2;
-          overflow: hidden;
-          overflow-wrap: anywhere;
-          color: var(--uiTextSecondary);
-          font-size: var(--uiFontCaption);
-          line-height: var(--uiLineCaption);
-        }
-      }
-
-      .subPopCheck {
-        flex-shrink: 0;
-        margin-top: 2px;
-        color: var(--uiBrandText);
+        background: var(--uiBrand);
+        animation: subPopPulse var(--uiDurationPulse) var(--uiEaseInOut) infinite;
       }
     }
+
+    &[data-status="running"] .subPopMark { background: var(--uiBrandContainer); }
+
+    &[data-status="error"] .subPopMark {
+      background: var(--uiDangerTint);
+      color: var(--uiDangerIcon);
+    }
+
+    .subPopName {
+      min-width: 0;
+      overflow: hidden;
+      font-size: var(--uiFontBodySm);
+      font-weight: 500;
+      line-height: var(--uiLineBodySm);
+      text-overflow: ellipsis;
+      white-space: nowrap;
+
+      // 没有第二行时名称与图标居中对齐。
+      &:nth-last-child(1), &:nth-last-child(2):has(+ .subPopFork) { grid-row: 1 / span 2; }
+    }
+
+    .subPopFork {
+      color: var(--uiTextTertiary);
+
+      &:last-child { grid-row: 1 / span 2; }
+    }
+
+    .subPopSummary {
+      grid-row: 2;
+      grid-column: 2 / -1;
+      min-width: 0;
+      overflow: hidden;
+      color: var(--uiTextTertiary);
+      font-size: var(--uiFontCaption);
+      line-height: var(--uiLineCaption);
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
   }
+}
+
+@keyframes subPopPulse {
+  0%, 100% { transform: scale(1); opacity: 0.92; }
+  50% { transform: scale(1.16); opacity: 1; }
 }
 
 .harnessDrawerLeft-enter-active,
@@ -4362,5 +4398,7 @@ html.macLiveResizing .harnessPage .harnessWorkspace {
       transform: none;
     }
   }
+
+  .subAgentPopList .subPopPulse { animation: none; }
 }
 </style>

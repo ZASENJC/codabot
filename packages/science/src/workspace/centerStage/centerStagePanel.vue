@@ -244,7 +244,7 @@
               </div>
             </div>
 
-            <!-- 单模型研讨有序展示块：连续思考与工具经多轨轨迹图分流串联；正文、授权卡与生图占位卡原位独立呈现 -->
+            <!-- 单模型研讨有序展示块：连续的思考与工具收成一组步骤；正文、授权卡与生图占位卡原位独立呈现 -->
             <template v-for="block in buildScienceVisibleBlocks(msg)" :key="block.key">
               <template v-if="block.kind === 'process'">
                 <component

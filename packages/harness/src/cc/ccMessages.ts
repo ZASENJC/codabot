@@ -103,6 +103,7 @@ function ccToolLane(name: string, kind: string, hasDiffs: boolean): TrajectoryLa
   if (
     name === "Task" || name === "Agent" || name === "invoke_subagent"
     || name === "define_subagent" || name === "manage_subagents" || name === "send_message"
+    || name.startsWith("mcp_")
   ) {
     return "delegate";
   }
@@ -163,7 +164,7 @@ export interface CcTaskUsage {
   durationMs?: number;
 }
 
-/** 固定显示在输入框上方的子代理或后台任务项（点击后展开查看输出与子代理会话记录）。 */
+/** 子代理或后台任务：消息流里的子代理小块与输入框上方的胶囊都用它。 */
 export interface CcTaskItem {
   key: string;
   kind: CcTaskKind;
@@ -332,7 +333,7 @@ export function hasCcMessages(entries: readonly HarnessConvEntry[]): boolean {
 }
 
 /** 逐层比对两次结果：内容相同的部分沿用上一次的对象，不同的部分用新的；不改动入参。 */
-function share<T>(previous: unknown, next: T): T {
+export function share<T>(previous: unknown, next: T): T {
   if (Object.is(previous, next)) return next;
   if (!previous || !next || typeof previous !== "object" || typeof next !== "object" || Array.isArray(previous) !== Array.isArray(next)) return next;
   const before = previous as Record<string, unknown>;

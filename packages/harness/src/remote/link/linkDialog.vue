@@ -98,7 +98,7 @@
 <script setup lang="ts">
 import { computed, h, nextTick, ref, watch } from "vue";
 import { IconAlertTriangle, IconCheck, IconChevronRight, IconClock, IconEyeOff, IconHandGrab, IconLock, IconMessage, IconMessageOff, IconTerminal2 } from "@tabler/icons-vue";
-import type { HarnessLinkCommandMode, HarnessLinkSettings, HarnessRemoteTerminal } from "@coda/contracts/harnessRemote";
+import type { HarnessLinkCommandMode, HarnessLinkSettings } from "@coda/contracts/harnessRemote";
 import { useHost } from "../../host";
 import launchIcon from "../launchIcon.vue";
 import { errorCode, errorMessage } from "../remoteApi";
@@ -108,7 +108,7 @@ import { useSyncStore } from "../sync/syncStore";
 import { enableLink, linkConfig, updateLink } from "./linkApi";
 import linkFlow from "./linkFlow.vue";
 import { commandModeIcons, rememberMode, rememberedMode } from "./linkMode";
-import { useLinkStore } from "./linkStore";
+import { linkTerminalKey, useLinkStore } from "./linkStore";
 
 // 开启远程联调与联调设置（设计 harnessRemoteLinkDesign §3、§16）：开启联调的终端、联调会话、本机命令授权模式、持续接管、追加排除与风险确认。
 // 用图示与图标表达选项，完整说明放悬停提示；两条风险确认始终写全。
@@ -130,11 +130,9 @@ const riskAccepted = ref(false);
 const moreOpen = ref(false);
 const moreBody = ref<HTMLElement>();
 const fixedExcludes = [".env", "私钥", "证书", ".git/", ".coda/"];
-// 终端标识与宿主一致：tmux 终端用会话名（重新接入后终端编号会变），普通终端用编号。
-const terminalKey = (item: HarnessRemoteTerminal) => (item.persistence === "tmux" && item.sessionName ? `tmux:${item.sessionName}` : item.terminalId);
 const terminalOptions = computed(() => session.terminals.value
   .filter(item => item.hostId === binding.value?.binding.hostId && item.status !== "ended")
-  .map(item => ({ key: terminalKey(item), id: item.terminalId, label: item.title || "终端", adapter: item.agent.adapter, hint: item.workDir ?? item.cwd ?? "" })));
+  .map(item => ({ key: linkTerminalKey(item), id: item.terminalId, label: item.title || "终端", adapter: item.agent.adapter, hint: item.workDir ?? item.cwd ?? "" })));
 // 已关闭的终端不再算选中
 const pickedLive = computed(() => picked.value.filter(key => terminalOptions.value.some(item => item.key === key)));
 
@@ -204,8 +202,11 @@ watch(() => store.dialogId.value, id => {
   current.value = store.hooks.currentSession?.() ?? null;
   const settings = store.links.value[id]?.active ? store.links.value[id]!.settings : undefined;
   takeover.value = settings?.takeover ?? false;
-  const active = terminalOptions.value.find(item => item.id === session.activeTerminalId.value);
-  picked.value = settings ? [...settings.terminals] : active ? [active.key] : [];
+  // 从中栏远程会话打开：选上它的终端（联调中则加进已选的里）；否则默认选右栏正看的终端
+  const keyOf = (terminalId: string) => terminalOptions.value.find(item => item.id === terminalId)?.key;
+  const asked = keyOf(store.dialogTerminalId.value);
+  const first = asked ?? (settings ? undefined : keyOf(session.activeTerminalId.value));
+  picked.value = [...new Set([...(settings?.terminals ?? []), ...(first ? [first] : [])])];
   excludeText.value = (settings?.excludes ?? []).join("\n");
   riskAccepted.value = false;
   moreOpen.value = false;

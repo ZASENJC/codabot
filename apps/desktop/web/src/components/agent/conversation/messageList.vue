@@ -54,7 +54,7 @@
             class="messageRow"
             :data-search-hit="item.id === searchHit || undefined"
             :style="{ transform: `translateY(${row.start}px)` }"
-            :class="{ userMessage: item.role === 'user' && !item.relay && !item.link && !item.goalRound, editingMessage: editingId === item.id, enteringMessage: enteringIds.has(item.id), flyingMessage: flyingIds.has(item.id), streamingMessage: scope.kind === 'bot' && item.streaming }">
+            :class="{ userMessage: item.role === 'user' && !item.relay && !item.link && !item.goalRound, editingMessage: editingId === item.id, lastMessage: row.index === displayedMessages.length - 1, enteringMessage: enteringIds.has(item.id), flyingMessage: flyingIds.has(item.id), streamingMessage: scope.kind === 'bot' && item.streaming }">
             <div v-if="timeLabels.has(item.id)" class="messageTime">{{ timeLabels.get(item.id) }}</div>
             <div
               v-if="item.goalRound"
@@ -140,18 +140,16 @@
                         :summary="block.trajectorySummary"
                         @layoutChange="remeasureMessageRow(item.id)">
                         <template #stepDetail="{ index }">
-                          <template v-if="block.items[index]">
-                            <div v-if="block.items[index]!.kind === 'thinking'" class="processSingleThinking">
-                              <messageMarkdown :content="block.items[index]!.part.content" :streaming="!!item.streaming" :directory="directory" />
-                            </div>
-                            <div v-else class="processSingleTool">
-                              <toolMessage
-                                :tool="block.items[index]!.part.tool"
-                                :durationMs="block.items[index]!.part.durationMs"
-                                :directory="directory"
-                                inTimeline
-                                @copy="emit('copy', $event)" />
-                            </div>
+                          <template v-for="source in [block.stepSources[index]]" :key="index">
+                            <subAgentDetail v-if="source?.task" :task="source.task" :agent="liveSubAgent(source.task)" :directory="directory" @copy="emit('copy', $event)" @open="emit('openSubAgent', $event)" />
+                            <messageMarkdown v-else-if="source?.item.kind === 'thinking'" class="processThinking" :content="source.item.part.content" :streaming="!!item.streaming" :directory="directory" />
+                            <toolMessage
+                              v-else-if="source?.item.kind === 'tool'"
+                              :tool="source.item.part.tool"
+                              :durationMs="source.item.part.durationMs"
+                              :directory="directory"
+                              inTimeline
+                              @copy="emit('copy', $event)" />
                           </template>
                         </template>
                       </trajectoryGraph>
@@ -307,7 +305,7 @@ const motionLimitMs = 3000;
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, watch, type ComponentPublicInstance } from "vue";
 import { defaultRangeExtractor, measureElement, observeElementRect, useVirtualizer, type VirtualItem } from "@tanstack/vue-virtual";
-import { IconArrowBackUp, IconArrowDown, IconArrowUpRight, IconAt, IconAtom, IconChevronDown, IconChevronRight, IconChevronUp, IconClock, IconCopy, IconCornerDownRight, IconGitFork, IconMessageForward, IconMovie, IconPencil, IconPhoto, IconPlugConnected, IconRefresh, IconRepeat, IconTrash, IconUsersGroup, IconVector, IconX } from "@tabler/icons-vue";
+import { IconArrowBackUp, IconArrowDown, IconArrowUpRight, IconAt, IconAtom, IconChevronDown, IconChevronRight, IconChevronUp, IconClock, IconCopy, IconCornerDownRight, IconGitFork, IconMessageForward, IconMovie, IconPencil, IconPhoto, IconPlugConnected, IconRefresh, IconRepeat, IconTrash, IconUsersGroup, IconVector, IconWorld, IconX } from "@tabler/icons-vue";
 import { botTools, harnessTools, readToolTodoPlan, type TodoPlanPayload } from "@coda/bot";
 import { isBrowserTool, parseBrowserToolSession } from "@/components/builtinTools/browser/browserClient";
 import { mentionAssetType } from "@coda/contracts/agent/mentionSources";
@@ -318,16 +316,18 @@ import { isActiveImageGenTool } from "@/components/ui/imageGenMeta";
 import thinkingOrb from "@/components/ui/thinkingOrb.vue";
 import trajectoryGraph from "@/components/ui/trajectoryGraph/trajectoryGraph.vue";
 import { resolveToolLane } from "@/components/ui/trajectoryGraph/classify";
-import type { TrajectoryStep, TrajectorySummary } from "@/components/ui/trajectoryGraph/types";
+import { formatDuration } from "@/components/ui/trajectoryGraph/layout";
+import type { TrajectoryAgent, TrajectoryStep, TrajectorySummary } from "@/components/ui/trajectoryGraph/types";
 import { isMobile } from "@/lib/platform";
 import attachmentList from "../attachmentList.vue";
 import mentionContent from "../mentionContent.vue";
 import { mentionPlainText } from "../mentionText";
 import toolMessage from "../toolMessage.vue";
+import subAgentDetail from "../subAgentDetail.vue";
 import codaSearchCard from "@/components/builtinTools/webSearch/codaSearchCard.vue";
 import { offersCodaSearch } from "@coda/contracts/webSearch";
 import { isAmapMapsToolName } from "@/components/builtinTools/amapMaps/amapMapsMeta";
-import type { AgentIntro, AgentMessage, AgentMessagePart } from "../types";
+import type { AgentIntro, AgentMessage, AgentMessagePart, LiveSubAgent } from "../types";
 import { useAgentScope } from "../scope";
 import { kernelLabels } from "@/components/bot/kernelMenu";
 import botAvatar from "@/components/bot/botAvatar.vue";
@@ -337,14 +337,14 @@ import { findBot, findBotByRef, formatBotTime } from "@/components/bot/botState"
 import { splitBotReplyBubbles } from "@/components/bot/botReplyBubbles";
 import { toolActionFromArgs, toolLabel } from "@/components/bot/botToolLabels";
 import { useMessageMotion } from "./messageMotion";
-import { extractDiffCounts, extractThinkingSnippet, formatDurationMs, formatHarnessMessageTime, formatToolStepTarget } from "../harnessToolMeta";
+import { extractDiffCounts, extractThinkingSnippet, formatDurationMs, formatHarnessMessageTime, formatToolStepTarget, readSubAgentTasks, type SubAgentTask } from "../harnessToolMeta";
 import { isLongQuoteText, splitLeadingQuotes } from "./quoteReply";
 
 const browserPanel = defineAsyncComponent(() => import("@/components/builtinTools/browser/browserPanel.vue"));
 
-const props = defineProps<{ messages: AgentMessage[]; directory?: string; active: boolean; disabled: boolean; locked: boolean; modelSaving?: boolean; busy: boolean; remoteRunning: boolean; compacting: boolean; editingId?: string; deletingId?: string; rewindingId?: string; forkingId?: string; isSubAgent?: boolean; voiceActive: boolean; draftOccupied?: boolean; intro?: AgentIntro; bottomInset?: number }>();
+const props = defineProps<{ messages: AgentMessage[]; directory?: string; active: boolean; disabled: boolean; locked: boolean; modelSaving?: boolean; busy: boolean; remoteRunning: boolean; compacting: boolean; editingId?: string; deletingId?: string; rewindingId?: string; forkingId?: string; isSubAgent?: boolean; subAgents?: readonly LiveSubAgent[]; voiceActive: boolean; draftOccupied?: boolean; intro?: AgentIntro; bottomInset?: number }>();
 const historyLocked = computed(() => props.locked || props.modelSaving || props.remoteRunning);
-const emit = defineEmits<{ fillPrompt: [prompt: string]; sendPrompt: [prompt: string]; retryIntro: []; copy: [content: string]; resend: [message: AgentMessage]; edit: [message: AgentMessage]; rewind: [message: AgentMessage]; fork: [message: AgentMessage]; delete: [message: AgentMessage]; cancelEdit: [] }>();
+const emit = defineEmits<{ fillPrompt: [prompt: string]; sendPrompt: [prompt: string]; retryIntro: []; copy: [content: string]; resend: [message: AgentMessage]; edit: [message: AgentMessage]; rewind: [message: AgentMessage]; fork: [message: AgentMessage]; delete: [message: AgentMessage]; cancelEdit: []; openSubAgent: [file: string] }>();
 const scope = useAgentScope();
 function readBrowserSessionHint(tool: AgentToolCall): { id?: string; closed?: boolean } {
   const parsed = parseBrowserToolSession(tool.result);
@@ -469,6 +469,8 @@ type HarnessProcessItem =
     diffCounts?: { added: number; removed: number };
     durationLabel: string;
   };
+/** 每个步骤对应的过程项；一次调用委派多个子代理时，每个任务各算一步。 */
+type HarnessStepSource = { key: string; item: HarnessProcessItem; task?: SubAgentTask };
 type HarnessProcessSummary = {
   status: "running" | "error" | "done";
   tickerKey: string;
@@ -489,8 +491,7 @@ type VisibleMessageBlock =
   | {
     kind: "harnessProcess";
     key: string;
-    items: HarnessProcessItem[];
-    summary: HarnessProcessSummary;
+    stepSources: HarnessStepSource[];
     trajectorySteps: TrajectoryStep[];
     trajectorySummary: TrajectorySummary;
   }
@@ -782,50 +783,11 @@ function buildVisibleBlocks(message: AgentMessage): VisibleMessageBlock[] {
       };
     });
     const summary = buildProcessSummary(items, trailingLive);
-    const trajectorySteps: TrajectoryStep[] = items.map(item => {
-      if (item.kind === "thinking") {
-        const startedAt = item.part.startedAt;
-        const durationMs = item.part.durationMs ?? (item.part.duration !== undefined ? Math.round(item.part.duration * 1000) : undefined);
-        return {
-          key: item.key,
-          lane: "thinking",
-          kind: "thinking",
-          status: item.live ? "running" : "done",
-          label: item.live ? "正在思考" : "思考",
-          target: item.snippet || undefined,
-          targetMono: false,
-          duration: item.durationLabel || undefined,
-          durationMs,
-          startedAt,
-          endedAt: startedAt !== undefined && durationMs !== undefined && !item.live ? startedAt + durationMs : undefined,
-        };
-      }
-      const { tool } = item.part;
-      const action = toolActionFromArgs(tool.name, tool.args);
-      const startedAt = item.part.startedAt ?? tool.startedAt;
-      const durationMs = item.part.durationMs ?? tool.durationMs;
-      const status = tool.status === "running"
-        ? "running"
-        : tool.status === "error"
-          ? "error"
-          : tool.status === "interrupted"
-            ? "interrupted"
-            : "done";
-      return {
-        key: item.key,
-        lane: resolveToolLane(tool),
-        kind: "tool",
-        status,
-        label: toolLabel(tool.name, status === "running" ? "running" : "done", action) || tool.name || "工具调用",
-        target: item.target || undefined,
-        targetMono: true,
-        diff: item.diffCounts,
-        duration: item.durationLabel || undefined,
-        durationMs,
-        startedAt,
-        endedAt: startedAt !== undefined && durationMs !== undefined && status !== "running" ? startedAt + durationMs : undefined,
-      };
+    const stepSources = items.flatMap((item): HarnessStepSource[] => {
+      const tasks = item.kind === "tool" ? readSubAgentTasks(item.part.tool) : [];
+      return tasks.length ? tasks.map((task, index) => ({ key: `${item.key}:${index}`, item, task })) : [{ key: item.key, item }];
     });
+    const trajectorySteps = stepSources.map(trajectoryStep);
     const trajectorySummary: TrajectorySummary = {
       status: summary.status,
       tickerKey: summary.tickerKey,
@@ -840,8 +802,7 @@ function buildVisibleBlocks(message: AgentMessage): VisibleMessageBlock[] {
     blocks.push({
       kind: "harnessProcess",
       key: `${message.id}:process:${processBuffer[0]!.id}`,
-      items,
-      summary,
+      stepSources,
       trajectorySteps,
       trajectorySummary,
     });
@@ -937,6 +898,70 @@ function buildVisibleBlocks(message: AgentMessage): VisibleMessageBlock[] {
     visibleBlocksCache.set(message, { tools: customCardTools.value, blocks });
   }
   return blocks;
+}
+
+const agentStatusOf: Record<LiveSubAgent["status"], TrajectoryAgent["status"]> = { running: "running", completed: "done", error: "error", limited: "stopped", cancelled: "stopped", inputRequired: "waiting" };
+const webTools = new Set(["web_search", "web_fetch"]);
+
+/** 任务对应的子代理会话：同名同指令反复委派过时，按返回结果认，认不出取最近一次。 */
+function liveSubAgent(task: SubAgentTask): LiveSubAgent | undefined {
+  const matches = props.subAgents?.filter(agent => agent.name === task.name && agent.task === task.task) ?? [];
+  return matches.find(agent => task.status && agent.result === task.result) ?? matches.at(-1);
+}
+
+function trajectoryStep({ key, item, task }: HarnessStepSource): TrajectoryStep {
+  if (item.kind === "thinking") {
+    const startedAt = item.part.startedAt;
+    const durationMs = item.part.durationMs ?? (item.part.duration !== undefined ? Math.round(item.part.duration * 1000) : undefined);
+    return {
+      key,
+      lane: "thinking",
+      kind: "thinking",
+      status: item.live ? "running" : "done",
+      label: "思考",
+      target: item.snippet || undefined,
+      targetMono: false,
+      duration: item.durationLabel || undefined,
+      durationMs,
+      startedAt,
+      endedAt: startedAt !== undefined && durationMs !== undefined && !item.live ? startedAt + durationMs : undefined,
+    };
+  }
+  const { tool } = item.part;
+  const startedAt = item.part.startedAt ?? tool.startedAt;
+  const durationMs = item.part.durationMs ?? tool.durationMs;
+  const running = tool.status === "running";
+  return {
+    key,
+    lane: resolveToolLane(tool),
+    kind: "tool",
+    status: tool.status === "success" ? "done" : tool.status,
+    label: toolLabel(tool.name, running ? "running" : "done", toolActionFromArgs(tool.name, tool.args)) || tool.name || "工具调用",
+    target: item.target || undefined,
+    targetMono: tool.name !== "web_search",
+    icon: webTools.has(tool.name) ? IconWorld : undefined,
+    agent: task && delegatedAgent(task, tool, durationMs),
+    diff: item.diffCounts,
+    duration: item.durationLabel || undefined,
+    durationMs,
+    startedAt,
+    endedAt: startedAt !== undefined && durationMs !== undefined && !running ? startedAt + durationMs : undefined,
+  };
+}
+
+function delegatedAgent(task: SubAgentTask, tool: AgentToolCall, durationMs?: number): TrajectoryAgent {
+  const running = tool.status === "running";
+  const live = running ? liveSubAgent(task) : undefined;
+  const brief = (text: string) => extractThinkingSnippet(text.trim().split(/\r?\n/)[0] ?? "")?.text;
+  return {
+    name: task.name,
+    type: task.team || (task.fork ? "分叉" : undefined),
+    status: agentStatusOf[task.status || live?.status || (running ? "running" : tool.status === "success" ? "completed" : tool.status === "error" ? "error" : "cancelled")],
+    activity: live?.activity || brief(task.task),
+    result: brief(task.result || live?.result || ""),
+    // 几个任务并行时只有整次调用的用时，分不到各自头上。
+    elapsed: task.only && durationMs && !running ? formatDuration(durationMs) : undefined,
+  };
 }
 
 function remeasureMessageRow(messageId: string) {
@@ -2337,17 +2362,10 @@ const welcomeSuggestions = [
         }
       }
 
-      .processSingleThinking {
-        min-width: 0;
-        padding: var(--uiSpace2) 0 var(--uiSpace4) var(--uiSpace6);
+      .processThinking {
         color: var(--uiTextSecondary);
         font-size: var(--uiFontBodySm);
         line-height: var(--uiLineBodySm);
-      }
-
-      .processSingleTool {
-        min-width: 0;
-        padding: var(--uiSpace2) 0 var(--uiSpace4) var(--uiSpace4);
       }
     }
   }
@@ -2361,15 +2379,20 @@ const welcomeSuggestions = [
         margin-inline: auto;
       }
 
+      // 时间与按钮就放在消息之间的空白里：悬停或键盘聚焦时才显示，最后一条与触屏上常显。
       .messageRow {
-        padding: 0 var(--uiSpace24) var(--uiSpace20);
+        padding: 0 var(--uiSpace24);
 
-        &.userMessage {
-          padding-bottom: var(--uiSpace24);
-        }
+        &:not(:has(> .messageActions)) { padding-bottom: var(--uiSpace20); }
 
         .messageActions {
-          margin-top: var(--uiSpace6);
+          min-height: 28px;
+          margin-top: 0;
+          transition: opacity var(--uiDurationFast) var(--uiEaseStandard);
+        }
+
+        @media (hover: hover) {
+          &:not(:hover, :focus-within, .lastMessage, .editingMessage) .messageActions { opacity: 0; }
         }
 
         .messageTimestamp {

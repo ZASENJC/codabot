@@ -363,6 +363,12 @@ watch([targetKey, canFetch], ([key, ready], [previous]) => {
       background: var(--uiWarningIcon);
       flex-shrink: 0;
     }
+
+    // 顶栏很窄时只留百分比，还没查到时只留图标
+    @container (max-width: 480px) {
+      .quotaText,
+      .quotaGlyph:has(+ .quotaPct) { display: none; }
+    }
   }
 }
 

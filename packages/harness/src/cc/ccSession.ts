@@ -1861,7 +1861,9 @@ export function createCcStore(remote: RemoteSession) {
     }
     const existing = subagents[key];
     if (existing && (existing.loading || (!force && !existing.error && existing.entries.length))) return;
-    const state = existing ?? (subagents[key] = { loading: false, error: "", entries: [], truncated: false });
+    // 写完再从响应式表里取：赋值表达式的值是原始对象，改它不会刷新界面。
+    if (!existing) subagents[key] = { loading: false, error: "", entries: [], truncated: false };
+    const state = subagents[key]!;
     state.loading = true;
     state.error = "";
     try {

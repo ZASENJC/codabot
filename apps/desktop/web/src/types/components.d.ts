@@ -186,6 +186,7 @@ declare module 'vue' {
     SpinnerIcon: typeof import('./../components/ui/spinnerIcon.vue')['default']
     Startup: typeof import('./../components/settings/panels/startup.vue')['default']
     StatusTag: typeof import('./../components/ui/statusTag.vue')['default']
+    SubAgentDetail: typeof import('./../components/agent/subAgentDetail.vue')['default']
     Surface: typeof import('./../components/deviceScreen/surface.vue')['default']
     TaperedSlider: typeof import('./../components/ui/imageEditor/taperedSlider.vue')['default']
     TextInput: typeof import('./../components/ui/textInput.vue')['default']

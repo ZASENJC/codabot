@@ -135,6 +135,7 @@
         <messageRows
           :messages="session.messages"
           :busy="busy"
+          :turnMarks="store.turnMarks"
           :directory="session.directory || directory"
           showBrowserPreview
           :activeBrowserSessionId="session.browserSessionId"
@@ -246,14 +247,15 @@
       <actionButton v-if="goal.status === 'active'" size="small" @click="pauseGoal">暂停目标</actionButton>
     </div>
 
-    <!-- 原生任务清单（update_steps / ACP plan）与活跃子代理 / 后台任务停靠栏 -->
+    <!-- 输入框上方一行：任务清单（update_steps / ACP plan）、子代理与后台任务 -->
     <acpPlanDock
       v-if="isReady && session && features.plan"
+      :sessionId="session.sessionId"
       :plan="session.plan ?? []"
       :messages="session.messages"
-      :busy="busy"
+      :turnMarks="store.turnMarks"
       :running="Boolean(session.running)"
-      :kernelName="vendorLabel"
+      :busy="busy"
       :expanded="composerExpanded"
       :directory="directory" />
 
@@ -2402,9 +2404,11 @@ defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom, ha
 
   // 阅读列宽与内置内核的 Harness 视图一致（§11.11 min(100%, 880px)）。
   .acpMessageList {
+    --rowGap: var(--uiSpace20);
+
     display: flex;
     flex-direction: column;
-    gap: var(--uiSpace20);
+    gap: var(--rowGap);
     max-width: 880px;
     width: 100%;
     margin: 0 auto;

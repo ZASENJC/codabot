@@ -42,7 +42,7 @@
         <div v-if="terminal" class="terminalBlock">
           <div v-if="command" class="terminalCommand"><span class="terminalPrompt" data-quote-skip="1" aria-hidden="true">$</span>{{ command }}</div>
           <button v-if="hiddenChars" type="button" class="outputMore" data-quote-skip="1" @click="showAll = true">显示前面 {{ hiddenChars.toLocaleString() }} 个字符</button>
-          <pre class="terminalOutput" tabindex="0" @vue:mounted="showTail" aria-label="终端输出">{{ shownOutput || (state === 'running' ? '正在执行…' : '(无输出)') }}</pre>
+          <pre class="terminalOutput" tabindex="0" @vue:mounted="showTail" aria-label="终端输出">{{ shownOutput || (running ? '正在执行…' : '(无输出)') }}</pre>
         </div>
         <div v-if="canLoadFull" class="outputFull" data-quote-skip="1">
           <button type="button" class="outputMore" :disabled="loadingFull" @click="loadFull">{{ loadingFull ? "正在读取…" : "显示完整输出" }}</button>
@@ -81,19 +81,19 @@
           </li>
         </ul>
 
-        <!-- 子代理委派（agy invoke_subagent / Task / Agent） -->
-        <div v-if="subagentInfo" class="subagentSummary">
-          <div class="subagentMetaChips" data-quote-skip="1">
-            <span class="subagentChip">{{ subagentInfo.role }}</span>
-            <span v-if="subagentInfo.typeName && subagentInfo.typeName !== subagentInfo.role" class="subagentChip muted">{{ subagentInfo.typeName }}</span>
-            <span v-if="subagentInfo.model && subagentInfo.model !== 'inherit'" class="subagentChip muted">{{ subagentInfo.model }}</span>
-            <span v-if="subagentInfo.workspace && subagentInfo.workspace !== 'inherit'" class="subagentChip muted">{{ subagentInfo.workspace }}</span>
-          </div>
-          <div v-if="subagentInfo.prompt" class="dataBlock">
-            <span class="dataLabel" data-quote-skip="1">委派指令</span>
-            <pre class="dataPre" tabindex="0">{{ subagentInfo.prompt }}</pre>
-          </div>
-        </div>
+        <!-- 子代理：结果、过程（自己的会话记录）与指令 -->
+        <taskPanel
+          v-if="subagentInfo"
+          kind="subagent"
+          :running="subagentRunning"
+          :result="subagentResult"
+          :prompt="subagentInfo.prompt"
+          :agentId="agentId"
+          :meta="subagentMeta"
+          :directory="directory"
+          :remoteFiles="Boolean(subagentSlot)"
+          :truncated="subagentTask?.truncated"
+          :loadFull="subagentSlot?.loadResult ? () => subagentSlot!.loadResult!(tool.toolCallId) : undefined" />
 
         <!-- 提问（agy 的 ask_question）：问题与选项，回答在输出里 -->
         <ol v-if="questions.length" class="questionList">
@@ -136,23 +136,21 @@
         </div>
 
         <!-- 其余工具：参数与输出 -->
-        <template v-if="!terminal">
-          <div v-if="!diffs.length && !questions.length && !planSteps.length && !subagentInfo && hasArgs(tool.args)" class="dataBlock">
+        <template v-if="!terminal && !subagentInfo">
+          <div v-if="!diffs.length && !questions.length && !planSteps.length && hasArgs(tool.args)" class="dataBlock">
             <span class="dataLabel" data-quote-skip="1">参数</span>
             <pre class="dataPre" tabindex="0" aria-label="工具参数">{{ formatJson(tool.args) }}</pre>
           </div>
-          <div v-if="tool.output && !planSteps.length" class="dataBlock">
-            <span class="dataLabel" data-quote-skip="1">{{ questions.length ? "回答" : subagentInfo ? "返回结果" : "输出" }}</span>
+          <!-- 改动已经显示在上面，成功时的回执不再重复 -->
+          <div v-if="tool.output && !planSteps.length && (!diffs.length || state === 'failed')" class="dataBlock">
+            <span class="dataLabel" data-quote-skip="1">{{ questions.length ? "回答" : "输出" }}</span>
             <button v-if="hiddenChars" type="button" class="outputMore" data-quote-skip="1" @click="showAll = true">显示前面 {{ hiddenChars.toLocaleString() }} 个字符</button>
             <pre class="dataPre" :class="{ error: state === 'failed' }" tabindex="0" aria-label="工具输出" @vue:mounted="showTail">{{ shownOutput }}</pre>
           </div>
         </template>
         <div v-if="!terminal && !diffs.length && !planSteps.length && !subagentInfo && !tool.media?.length && !tool.resourceLinks?.length && !hasArgs(tool.args) && !tool.output" class="dataEmpty" data-quote-skip="1">
-          {{ state === 'running' ? '正在执行…' : '没有可显示的参数或输出' }}
+          {{ running ? '正在执行…' : '没有可显示的参数或输出' }}
         </div>
-
-        <!-- 子代理自己的会话记录（远程 CC 内核提供） -->
-        <component :is="subagentSlot.view" v-if="subagentSlot && agentId" :agentId="agentId" />
       </div>
     </template>
   </div>
@@ -186,14 +184,18 @@ import {
   questionItems,
   shortPath,
   subagentInfoFromTool,
+  subagentOutput,
+  taskResult,
   terminalCommand,
   toolIcon,
   toolLabel,
   toolState,
   toolTarget,
+  type AcpTrajectoryStep,
 } from "./toolMeta";
 import { toolOutputSlotKey } from "./toolOutputSlot";
 import { subagentSlotKey } from "./subagentSlot";
+import taskPanel from "./taskPanel.vue";
 
 // 一次工具调用：一行摘要（图标、名称、目标、增删行数、状态），点开后显示终端输出、文件改动或参数与输出。
 // 单独出现时展开内容挂在竖轨上；在执行时间线里时间线本身已有竖轨，不再重复。
@@ -202,8 +204,10 @@ const props = defineProps<{
   open: boolean;
   directory?: string;
   inTimeline?: boolean;
-  /** 仅渲染展开详情体（嵌在多轨轨迹图步骤内时，行头已由轨迹图渲染）。 */
+  /** 仅渲染展开详情体（嵌在步骤列表里时行头已由列表渲染）。 */
   bodyOnly?: boolean;
+  /** 步骤列表里已算好的这一步：停在半路的状态、`codex` 由后续调用带回的子代理结果，这次调用自身都没有。 */
+  step?: AcpTrajectoryStep;
 }>();
 const emit = defineEmits<{
   toggle: [];
@@ -213,6 +217,7 @@ const emit = defineEmits<{
 const { remote, components: { imageGenCard } } = useHost();
 
 const state = computed(() => toolState(props.tool.status));
+const running = computed(() => (props.step?.status ?? state.value) === "running");
 const activeImageGen = computed(() => isActiveImageGenTool(props.tool));
 const imageGenRatio = computed(() => imageGenAspectRatio(props.tool));
 const imageGenLabel = computed(() => imageGenStatus(props.tool));
@@ -262,6 +267,21 @@ function showTail({ el }: VNode) {
 }
 const subagentSlot = inject(subagentSlotKey, null);
 const agentId = computed(() => subagentSlot?.agentOf(props.tool.toolCallId));
+const subagentTask = computed(() => subagentSlot?.taskOf(props.tool.toolCallId));
+const subagentRunning = computed(() => {
+  const status = props.step?.agent?.status ?? subagentTask.value?.status ?? state.value;
+  return status === "running" || status === "waiting";
+});
+const subagentResult = computed(() => {
+  if (props.step?.agent) return props.step.agent.output;
+  return subagentTask.value ? taskResult(subagentTask.value) : subagentOutput(props.tool);
+});
+const subagentMeta = computed(() => {
+  const meta = subagentSlot?.metaOf(props.tool.toolCallId);
+  if (meta?.length) return meta;
+  const info = subagentInfo.value;
+  return [info?.typeName, info?.model, info?.workspace].filter((item): item is string => Boolean(item));
+});
 
 function openResourceLink(link: AcpResourceLink) {
   if (link.uri.startsWith("file://")) {
@@ -566,8 +586,7 @@ function openResourceLink(link: AcpResourceLink) {
 
 .locationChips,
 .resourceLinks,
-.terminalRefs,
-.subagentMetaChips {
+.terminalRefs {
   display: flex;
   flex-wrap: wrap;
   gap: var(--uiSpace4);
@@ -606,8 +625,7 @@ function openResourceLink(link: AcpResourceLink) {
   }
 }
 
-.terminalRefChip,
-.subagentChip {
+.terminalRefChip {
   display: inline-flex;
   align-items: center;
   height: 22px;
@@ -617,17 +635,6 @@ function openResourceLink(link: AcpResourceLink) {
   color: var(--uiTextPrimary);
   font-size: var(--uiFontCaption);
   font-weight: 500;
-
-  &.muted {
-    color: var(--uiTextSecondary);
-    font-weight: 400;
-  }
-}
-
-.subagentSummary {
-  display: flex;
-  flex-direction: column;
-  gap: var(--uiSpace6);
 }
 
 .stepPlanList {

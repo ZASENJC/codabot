@@ -17,16 +17,7 @@
         <span v-if="transfer" class="barMeta" :title="transfer">{{ transferShort }}</span>
 
         <div class="barActions">
-          <button
-            type="button"
-            class="linkButton"
-            :class="{ on: link?.active, attention: linkAttention }"
-            :disabled="!link?.active && status.state === 'offline'"
-            :aria-label="link?.active ? `远程${linkText}` : '开启远程联调'"
-            :title="linkTitle"
-            @click="openLink">
-            <icon-plug-connected :size="14" aria-hidden="true" /><span class="linkLabel">{{ linkText }}</span>
-          </button>
+          <linkButton :status="status" />
           <button v-if="paused" type="button" class="barIcon" aria-label="恢复同步" title="恢复同步：重新检测两端提交（同步仍要你手动点）" :disabled="Boolean(busy)" @click="resume">
             <icon-player-play :size="15" aria-hidden="true" />
           </button>
@@ -64,12 +55,11 @@
 
 <script setup lang="ts">
 import { computed } from "vue";
-import { IconArrowBackUp, IconDots, IconFolderOpen, IconGitCompare, IconHammer, IconLayoutSidebarLeftExpand, IconPlayerPause, IconPlayerPlay, IconPlugConnected, IconSettings, IconTrash } from "@tabler/icons-vue";
+import { IconArrowBackUp, IconDots, IconFolderOpen, IconGitCompare, IconHammer, IconLayoutSidebarLeftExpand, IconPlayerPause, IconPlayerPlay, IconSettings, IconTrash } from "@tabler/icons-vue";
 import { useHost } from "../../host";
 import { useRemoteSession } from "../remoteSession";
 import { requestGitReview } from "../git/gitEntry";
-import { commandModeText } from "../link/linkMode";
-import { useLinkStore } from "../link/linkStore";
+import linkButton from "../link/linkButton.vue";
 import { requestSyncDialog } from "../syncEntry";
 import { pauseBinding, resumeBinding } from "./syncApi";
 import { useSyncAction } from "./syncActions";
@@ -84,8 +74,6 @@ const { remote, toast, components: { dropdownMenu, dropdownItem } } = useHost();
 const session = useRemoteSession();
 const store = useSyncStore();
 const { busy, run } = useSyncAction();
-// 远程联调按钮常驻右侧：未开启时点开开启弹窗，联调中在原位显示状态、点开联调面板
-const linkStore = useLinkStore();
 
 const host = computed(() => session.hosts.value.find(item => item.hostId === props.hostId));
 // 点了不在当前工程同步处的终端标签后改看该终端所在的绑定（`syncStore.pin`），否则是当前工程的绑定。
@@ -96,33 +84,6 @@ const pinnedAway = computed(() => {
   return Boolean(store.workspaceDirectory.value && pinned && pinned.binding.bindingId !== store.pickForHost(props.hostId)?.binding.bindingId);
 });
 const id = computed(() => status.value?.binding.bindingId ?? "");
-const link = computed(() => (id.value ? linkStore.links.value[id.value] : undefined));
-const linkStuck = computed(() => linkStore.stuckBindings.value.has(id.value));
-const linkAttention = computed(() => Boolean(link.value?.active && (link.value.pendingCards || link.value.paused || linkStuck.value)));
-const linkText = computed(() => {
-  const current = link.value;
-  if (!current?.active) return "联调";
-  const parts = ["联调中"];
-  if (current.settings.commandMode && current.settings.commandMode !== "ask") parts.push(commandModeText(current));
-  if (current.runs.length) parts.push(`命令 ${current.runs.length}`);
-  if (current.pendingCards) parts.push(`待批 ${current.pendingCards}`);
-  if (current.paused) parts.push("已暂停");
-  else if (linkStuck.value) parts.push("来信待投递");
-  else if (current.queuedMessages) parts.push(`来信 ${current.queuedMessages}`);
-  return parts.join(" · ");
-});
-const linkTitle = computed(() => (!link.value?.active
-  ? "开启远程联调：让选中的终端读本机工作区、在本机跑命令"
-  : link.value.paused
-  ? "连续 10 轮远端来信之间没有你的消息，已暂停自动来回：点开后选择「继续联调」"
-  : linkStuck.value
-    ? "有远端来信等着投到联调会话，但它不在当前工程或尚未打开：点开处理"
-    : `远程联调中：选中的终端可以读本机同步工作区、请求在本机跑命令（${commandModeHint[link.value?.settings.commandMode ?? "ask"]}）。点开看命令、来信与审计`));
-const commandModeHint = {
-  ask: "每条需你批准",
-  smart: "智能允许：规则与判断模型放行常规命令，其余需你批准",
-  full: "完全访问：不再逐条确认",
-} as const;
 const tone = computed(() => (status.value ? syncTone(status.value) : "offline"));
 const paused = computed(() => status.value?.state === "paused");
 const transfer = computed(() => (status.value ? transferText(status.value) : ""));
@@ -190,11 +151,6 @@ function onMore(command: unknown) {
   else if (command === "trash") store.openDetail(id.value, "trash");
   else if (command === "settings") store.openSettings(id.value);
   else if (typeof command === "string" && command.startsWith(buildPrefix)) startBuild(command.slice(buildPrefix.length));
-}
-
-function openLink() {
-  if (link.value?.active) linkStore.panelId.value = id.value;
-  else linkStore.dialogId.value = id.value;
 }
 
 function reviewRemote() {
@@ -281,35 +237,6 @@ async function resume() {
   height: 20px;
   padding: 0 var(--uiSpace6);
   &.attention { color: var(--uiWarningText); background: var(--uiWarningTint); }
-}
-
-// 联调按钮：未开启时与旁边的图标按钮同样安静，联调中才有底色
-.linkButton {
-  @include chipButton;
-  flex-shrink: 1;
-  min-width: 0;
-  height: 26px;
-  background: transparent;
-
-  &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-  &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
-  &:disabled { color: var(--uiTextDisabled); cursor: default; }
-  &.on { background: var(--uiFillSubtle); color: var(--uiInfoText, var(--uiTextPrimary)); }
-  &.on:hover { background: var(--uiFillDefault); }
-  &.on.attention { background: var(--uiWarningTint); color: var(--uiWarningText); }
-  > svg { flex-shrink: 0; }
-}
-
-.linkLabel { overflow: hidden; text-overflow: ellipsis; }
-
-// 窄侧栏里未开启时只留图标，尽量不换行
-@container (max-width: 440px) {
-  .linkButton:not(.on) {
-    justify-content: center;
-    width: 26px;
-    padding: 0;
-    .linkLabel { display: none; }
-  }
 }
 
 .barActions {

@@ -193,16 +193,17 @@
     </div>
     <backToLatest :visible="Boolean(session) && !stickToBottom" :pending="pendingBelow" @go="pinToBottom" />
 
-    <!-- 固定在输入框上方的子代理与后台任务状态槽：实时同步运行中的子代理动作与耗时，不把通知正文塞进中栏消息流 -->
+    <!-- 输入框上方一行：进行中的子代理与后台任务，完成通知的正文收在这里，不塞进消息流 -->
     <ccTaskBar
-      v-if="session && (view.tasks.length || (!ended && (liveTasks.length || liveBackground.length)))"
-      :tasks="view.tasks"
-      :liveTasks="liveTasks"
+      v-if="session && (tasks.length || (!ended && liveBackground.length))"
+      :tasks="tasks"
       :liveBackground="liveBackground"
       :ended="ended"
-      :store="store"
+      :sessionId="session.sessionId"
       :directory="session.cwd"
       :composerExpanded="composerExpanded"
+      :metaOf="taskMeta"
+      :loadFull="loadFullText"
       @openTerminal="openTerminal" />
 
     <div v-if="nextDraft" class="ccConflict" :class="{ isWide: composerExpanded }" role="status">
@@ -505,7 +506,7 @@
 // 中栏 Claude Code 内核视图（设计 harnessTermViewDesign §6）：会话来自远端终端里原版 CC 的会话记录（结构层）与屏幕（实时层），
 // 输入按真人输入经 `compose` 写进终端；工作中回车即走 CC 原生排队，停止发 `Escape`，对话框到终端作答。
 // 输入浮岛与 agy 同一套结构与样式：新建与续接时选模型与思考强度作启动参数，会话中直接切换（只改本会话）。
-import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, watch } from "vue";
+import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, shallowReactive, watch } from "vue";
 import {
   IconAlertTriangle,
   IconArrowBarToRight,
@@ -571,7 +572,7 @@ import { useReadingAnchor } from "./readingAnchor";
 import ccTaskBar from "./ccTaskBar.vue";
 import type { AcpMessagePart, AcpToolCall } from "@coda/contracts/harnessAcp";
 import type { RowMessage } from "../rows/toolMeta";
-import { buildCcMessages, isLiveTextCommitted, isLiveToolSettled, normalizeText, type CcConversationView } from "./ccMessages";
+import { buildCcMessages, isLiveTextCommitted, isLiveToolSettled, mergeLiveTasks, normalizeText, share, type CcConversationView, type CcTaskItem } from "./ccMessages";
 import {
   modelChoices,
   modelEffortLevels,
@@ -1264,11 +1265,40 @@ function modeIcon(mode: string) {
 // —— 子代理（TV5）：工具行展开时显示子代理自己的会话记录 ——
 
 const subagentView = defineComponent({
-  props: { agentId: { type: String, required: true } },
+  props: { agentId: { type: String, required: true }, running: Boolean, hidePrompt: Boolean },
   setup(slotProps) {
-    return () => h(ccSubagent, { agentId: slotProps.agentId, store: props.store, directory: session.value?.cwd });
+    return () => h(ccSubagent, { ...slotProps, store: props.store, directory: session.value?.cwd });
   },
 });
+
+const tasks = computed(() => mergeLiveTasks(view.value.tasks, liveTasks.value, ended.value));
+// 按工具调用取任务：只更新有变化的键，屏幕上的用时逐秒跳动时不牵动其他消息。
+const taskByTool = shallowReactive(new Map<string, CcTaskItem>());
+watch(tasks, list => {
+  const stale = new Set(taskByTool.keys());
+  for (const item of list) {
+    if (!item.toolUseId) continue;
+    stale.delete(item.toolUseId);
+    taskByTool.set(item.toolUseId, share(taskByTool.get(item.toolUseId), item));
+  }
+  for (const id of stale) taskByTool.delete(id);
+}, { immediate: true });
+
+/** 任务详情右上角的一行：类型、模型与强度、工作区、步数、用量；子代理的记录读到后补上实际模型。 */
+function taskMeta(item: CcTaskItem): string[] {
+  const own = item.agentId ? props.store.subagentOf(item.agentId) : undefined;
+  const model = own?.meta?.model || item.model;
+  const steps = item.usage?.toolUses ?? own?.entries.filter(entry => entry.kind === "toolUse").length;
+  const tokens = item.usage?.tokens ?? own?.meta?.contextTokens;
+  return [
+    item.subagentType,
+    model && [modelLabel(model, effectiveAdapter.value) || model, own?.meta?.effort].filter(Boolean).join(" "),
+    item.workspace,
+    steps ? `${steps} 步` : "",
+    tokens ? `${tokens >= 1000 ? `${(tokens / 1000).toFixed(tokens >= 100_000 ? 0 : 1)}k` : tokens} tokens` : "",
+    item.kind === "background" ? item.outputFile : "",
+  ].filter((part): part is string => Boolean(part));
+}
 
 // 会话记录里长输出只带开头：展开工具后按条目位置取回全文
 const truncatedResults = computed(() => {
@@ -1279,23 +1309,33 @@ const truncatedResults = computed(() => {
   return found;
 });
 
+async function loadFullText(at?: { offset: number; index: number }): Promise<string> {
+  if (!at) return "";
+  try {
+    const entry = await props.store.loadConversationItem(at.offset, at.index);
+    if (entry?.kind === "toolResult") return entry.text;
+    return entry?.kind === "taskNotification" ? entry.result ?? "" : "";
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : "读取完整输出失败");
+    return "";
+  }
+}
+
 provide(toolOutputSlotKey, {
   truncated: id => !ended.value && truncatedResults.value.has(id),
-  async load(id) {
-    const at = truncatedResults.value.get(id);
-    if (!at) return "";
-    try {
-      const entry = await props.store.loadConversationItem(at.offset, at.index);
-      return entry?.kind === "toolResult" ? entry.text : "";
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "读取完整输出失败");
-      return "";
-    }
-  },
+  load: id => loadFullText(truncatedResults.value.get(id)),
 });
 
 provide(subagentSlotKey, {
-  agentOf: toolCallId => props.store.agentIds.value.get(toolCallId),
+  agentOf: toolCallId => props.store.agentIds.value.get(toolCallId) ?? taskByTool.get(toolCallId)?.agentId,
+  taskOf: toolCallId => taskByTool.get(toolCallId),
+  metaOf: toolCallId => {
+    const item = taskByTool.get(toolCallId);
+    return item ? taskMeta(item) : [];
+  },
+  get loadResult() {
+    return ended.value ? undefined : (toolCallId: string) => loadFullText(taskByTool.get(toolCallId)?.fullEntry);
+  },
   view: subagentView,
 });
 
@@ -2180,9 +2220,11 @@ defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom, ha
 }
 
 .ccMessageList {
+  --rowGap: var(--uiSpace20);
+
   display: flex;
   flex-direction: column;
-  gap: var(--uiSpace20);
+  gap: var(--rowGap);
   max-width: 880px;
   width: 100%;
   margin: 0 auto;

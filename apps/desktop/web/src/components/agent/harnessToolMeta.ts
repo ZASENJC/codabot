@@ -1,4 +1,5 @@
-import type { AgentToolCall } from "@coda/contracts/agent/types";
+import type { AgentSubAgent, AgentToolCall } from "@coda/contracts/agent/types";
+import { toolActionFromArgs, toolLabel } from "@/components/bot/botToolLabels";
 
 export type DiffSegment = { text: string; strong?: boolean };
 
@@ -341,10 +342,57 @@ export function formatToolStepTarget(tool: AgentToolCall): string {
     return firstLine.length > 72 ? `${firstLine.slice(0, 72)}…` : firstLine;
   }
   if (tool.name === "bashOutput" || tool.name === "bashStop") return readString(args, ["id"]) || "全部后台服务";
-  const path = extractToolPath(tool);
-  if (path) return path;
   const pattern = readString(args, ["pattern", "query", "url"]);
+  // 搜索先看检索式，目录是次要信息。
+  const path = /^(?:grep|glob|find)$/i.test(tool.name) && pattern ? "" : extractToolPath(tool);
+  if (path) return path;
   return pattern.length > 72 ? `${pattern.slice(0, 72)}…` : pattern;
+}
+
+/** 运行中的一次工具调用写成一句，给子代理小块当「当前动作」。 */
+export function toolActivity(tool: AgentToolCall): string {
+  return [toolLabel(tool.name, "running", toolActionFromArgs(tool.name, tool.args)), formatToolStepTarget(tool)].filter(Boolean).join(" ");
+}
+
+export type SubAgentTask = {
+  name: string;
+  task: string;
+  /** 交给团队或远端 A2A 时的名称。 */
+  team: string;
+  fork: boolean;
+  /** 这次调用只委派了这一个。 */
+  only: boolean;
+  /** 调用返回后才有。 */
+  status: AgentSubAgent["status"] | "";
+  result: string;
+};
+
+/** 一次 `subAgent` / `runTeam` 调用里的各个任务；结果按下达的次序返回，还没返回时 `status` 为空。 */
+export function readSubAgentTasks(tool: AgentToolCall): SubAgentTask[] {
+  if (tool.name !== "subAgent" && tool.name !== "runTeam") return [];
+  const args = asRecord(tool.args);
+  const tasks = Array.isArray(args?.tasks) ? args.tasks : args?.task ? [args] : [];
+  let results: unknown;
+  try {
+    results = typeof tool.result === "string" ? asRecord(JSON.parse(tool.result))?.tasks : undefined;
+  } catch {
+    results = undefined;
+  }
+  return tasks.map((item, index) => {
+    const task = asRecord(item);
+    const output = Array.isArray(results) ? asRecord(results[index]) : undefined;
+    // 整次调用没跑起来时，各任务都显示同一条原因。
+    const result = output ? output.result : tool.status === "error" ? tool.result : undefined;
+    return {
+      name: readString(task, ["name", "team"]) || "子代理",
+      task: readString(task, ["task"]),
+      team: readString(task, ["team"]),
+      fork: task?.context === "fork",
+      only: tasks.length === 1,
+      status: readString(output, ["status"]) as SubAgentTask["status"],
+      result: typeof result === "string" ? result : result === undefined || result === null ? "" : JSON.stringify(result, null, 2),
+    };
+  });
 }
 
 export function extractThinkingSnippet(raw: string): { lineIndex: number; text: string } | null {

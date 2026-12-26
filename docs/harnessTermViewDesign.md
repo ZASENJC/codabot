@@ -124,7 +124,7 @@ flowchart LR
 | `text` | `assistant` 的 `text` 块 | Markdown 正文 |
 | `thinking` | `assistant` 的 `thinking` 块（为空或被遮蔽时只显示「思考」与时长） | 折叠的思考行 |
 | `tool` | `tool_use` + 配对的 `tool_result` / `toolUseResult` | 工具行（标题、目标、状态、差异统计），结果正文截断，展开再取全文；相邻同类工具合成「Ran N commands」类工具组 |
-| `subagent` / `taskNotification` | CC 的 `Task` / `Agent` 工具、后台 `Bash` 与 `<task-notification>`；`agy` 的 `invoke_subagent`、后台 `run_command` / `schedule`、`manage_subagents` / `manage_task` 与 `SYSTEM_MESSAGE` | 不直接把通知正文塞进消息流或排队列表；统一收进输入框上方的固定任务状态槽（运行中就地展示实时动作与耗时，结束后收敛为摘要条），点击展开列表或打开详情弹窗（含返回结果、按偏移补取全文与实时同步的子代理会话记录） |
+| `subagent` / `taskNotification` | CC 的 `Task` / `Agent` 工具、后台 `Bash` 与 `<task-notification>`；`agy` 的 `invoke_subagent`、后台 `run_command` / `schedule`、`manage_subagents` / `manage_task` 与 `SYSTEM_MESSAGE` | 不直接把通知正文塞进消息流或排队列表；子代理在消息流原位显示成小块（当前动作或结果首行、用时，点开看结果 / 过程 / 指令）；输入框上方另有一行胶囊，进行中的至多露出 2 个，其余收成带数量的一枚，点开看列表或详情弹窗（含返回结果、按偏移补取全文与实时同步的子代理会话记录） |
 | `divider` | `compact_boundary` | 分界线（`/clear`、`/new`、`/resume` 换会话不插分界线，见 `TV-D21`） |
 | `turnEnd` | `turn_duration` | 回合耗时 |
 | `meta` | `permission-mode`、`effort`、`message.model`、最后一条 `usage`、`custom-title` / `ai-title`（`custom-title` 优先于 `ai-title`），以及 `/model`、`/effort` 输出里的新模型与强度 | 不入列表，汇总成输入框状态条与会话标题（§6.6） |
@@ -212,7 +212,7 @@ Claude Code 的 `/usage` 就绪判定与额度解析只读取当前面板正文�
 
 ### 6.4 行渲染与输入框（`TV-D5`）
 
-- 行（用户气泡、正文、思考、工具、工具组、时间线）在公共目录 `src/rows/`（`messageRows.vue`、每条消息一个的 `messageRow.vue`、`toolStep.vue`、`toolMeta.ts`、`rowStyle.scss`），`agy`、`dsh` 与远程 TUI 共用，保证几种内核长相一致：连续的思考与工具步骤合成默认折叠的过程块，标题栏滚动显示当前动作，完成后收敛为步骤汇总；各内核的消息时间与气泡操作栏统一（时间在操作按钮之前），远程 TUI 与子代理的操作栏只有复制。
+- 行（用户气泡、正文、思考、工具、工具组、时间线）在公共目录 `src/rows/`（`messageRows.vue`、每条消息一个的 `messageRow.vue`、`toolStep.vue`、`toolMeta.ts`、`rowStyle.scss`），`agy`、`dsh` 与远程 TUI 共用，保证几种内核长相一致：连续的思考与工具步骤排成单列，运行中只露最近 3 行，结束后收成一行图标计数（设计规范 §11.13）；各内核的消息时间与气泡操作栏统一（时间在操作按钮之前），远程 TUI 与子代理的操作栏只有复制。
 - 正文里的路径都在远端主机上，只显示为文字，不当成本机文件打开、不解析成本机图片，网址照常可点；从正文直接打开远程文件查看器未实现（终端画面里的路径可以，见 `terminalPaths.ts`）。
 - 新路由 `POST /terminals/:terminalId/compose`（严格本机），动作与 `vpsTerminalSend` 相同（`message`、`files`、`command`、`key`、`queue`），走 `sendPipeline.rs`，以真人身份写入；Harness 接管中则先收回再发送，Harness 当前工具调用收到 `CONTROL_RECLAIMED`。发给 Claude Code 的常规多行消息（不超过 80 行且不超过 8000 UTF-16 单元）按行拆成不超 600 单元的短 bracketed paste 并以 `Ctrl+J`（`0x0a`）换行，避免触发 CC 折叠粘贴与 `<pasted_content>` 外部粘贴包裹；同时适配器识别滚动输入框（`─── ↑ N more ───`）与输入框内的多行编号清单，防止回显确认误判。
 - 工作中发送按 CC 的排队行为（回车即排队并写 `queue-operation`）显示「排队中」，进会话后消失；停止按钮发 `Escape`；斜杠命令原样作为 `command` 发送；附件走现有上传，类型不限，单条至多 20 个、合计 1 GiB：从 `+` 菜单选择或粘贴的单个文件至多 25 MiB，拖进输入框的按本机路径流式上传、单个至多 200 MiB，不支持文件夹。发送时先传到远端上传目录，图片粘贴路径由 CLI 识别，其他文件以「附件：路径」逐行写在正文最前，随上传目录清理，不进项目目录。

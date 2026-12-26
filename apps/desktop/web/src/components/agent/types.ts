@@ -89,6 +89,9 @@ export type AgentIntro = { greeting?: string; suggestions?: string[]; loading?: 
 
 export type AgentHistory = { file: string; name: string; modified: string; messageCount: number; archived?: boolean };
 
+/** 页面里的子代理：比会话记录多一项运行中的当前动作。 */
+export type LiveSubAgent = AgentSubAgent & { activity?: string };
+
 export type AgentConversation = {
   modelRetry?: number;
   historyId?: string;
@@ -106,7 +109,7 @@ export type AgentConversation = {
   stats?: AgentStats;
   contextUsage?: AgentContext;
   parentFile?: string;
-  subAgents?: AgentSubAgent[];
+  subAgents?: LiveSubAgent[];
   goal?: SessionGoalSnapshot | null;
   running?: boolean;
   archived?: boolean;

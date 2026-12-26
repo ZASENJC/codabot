@@ -1,5 +1,5 @@
 import { computed, reactive, ref, watch } from "vue";
-import type { HarnessLinkAuditEntry, HarnessLinkMessage, HarnessLinkStatus, HarnessRemoteEvent } from "@coda/contracts/harnessRemote";
+import type { HarnessLinkAuditEntry, HarnessLinkMessage, HarnessLinkStatus, HarnessRemoteEvent, HarnessRemoteTerminal } from "@coda/contracts/harnessRemote";
 import { samePath } from "../sync/syncFormat";
 import { useSyncStore } from "../sync/syncStore";
 import * as api from "./linkApi";
@@ -9,6 +9,9 @@ import * as api from "./linkApi";
 
 export type LinkDelivery = { sessionFile: string; messageId: string; text: string; source: string; kind: "ask" | "tell"; hostId?: string };
 export type LinkSessionRef = { directory: string; file?: string; title: string };
+
+/** 联调设置里的终端标识，与宿主一致：tmux 终端用会话名（重新接入后终端编号会变），普通终端用编号。 */
+export const linkTerminalKey = (item: HarnessRemoteTerminal) => (item.persistence === "tmux" && item.sessionName ? `tmux:${item.sessionName}` : item.terminalId);
 
 const auditMax = 200;
 // 投递后等宿主把来信标成「运行中」的时间；过了仍在排队（会话正忙、被别处抢先或宿主拒绝）就再投一次
@@ -23,6 +26,8 @@ const audits = ref<Record<string, HarnessLinkAuditEntry[]>>({});
 // 开启 / 设置弹窗与联调面板当前对应的绑定。
 const dialogId = ref("");
 const panelId = ref("");
+// 从中栏远程会话打开弹窗时，它所在的终端：弹窗预先选上；从别处打开时为空。
+const dialogTerminalId = ref("");
 // 投不出去的来信：编号 → 第一次投递失败的时间。
 const stuck = ref<Record<string, number>>({});
 const attempts = new Map<string, number>();
@@ -46,6 +51,12 @@ function applyHooks() {
   hooks.sendLink = top?.sendLink;
   hooks.currentSession = top?.currentSession;
   hooks.openSession = top?.openSession;
+}
+
+/** 打开开启 / 设置弹窗；给了终端时预先选上它。 */
+function openDialog(bindingId: string, terminalId = "") {
+  dialogTerminalId.value = terminalId;
+  dialogId.value = bindingId;
 }
 
 /** 登记页面的钩子，返回撤下函数（在页面卸载时调用）。 */
@@ -174,5 +185,5 @@ const stuckBindings = computed(() => {
 });
 
 export function useLinkStore() {
-  return { links, messages, audits, dialogId, panelId, stuck, stuckBindings, hooks, registerHooks, queuedOf, handleEvent, load, loadAudit, pump };
+  return { links, messages, audits, dialogId, dialogTerminalId, panelId, openDialog, stuck, stuckBindings, hooks, registerHooks, queuedOf, handleEvent, load, loadAudit, pump };
 }
