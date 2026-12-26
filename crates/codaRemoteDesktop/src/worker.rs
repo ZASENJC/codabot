@@ -4,7 +4,7 @@
 //! - `stdin` 读线程以 `Zeroizing` 缓冲读取指令并立刻清零，私钥解码后即刻销毁；
 //! - DTLS 握手完成且远端证书指纹恒定时间核对通过前，绝不打开桌面采集或视频编码器；
 //! - 采集与编码在专用线程中运行，通过容量为 2 的 `sync_channel` 低延迟送帧，静止桌面在有限补帧后保持 0 fps；
-//! - 会话活跃期间在 Windows 和 macOS 上申请防息屏，退出时经 `Drop` 守卫自动恢复。
+//! - 会话活跃期间在 Windows、macOS 和 Linux 上申请防息屏，退出时经 `Drop` 守卫自动恢复。
 #![allow(non_snake_case, non_upper_case_globals)]
 
 use crate::capture::{self, CapturePoll, ScreenCapturer};
@@ -117,6 +117,115 @@ impl Drop for SleepInhibitGuard {
             unsafe {
                 IOPMAssertionRelease(self.0);
             }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+struct SleepInhibitGuard {
+    releaseTx: Option<mpsc::Sender<()>>,
+    worker: Option<JoinHandle<()>>,
+}
+
+#[cfg(target_os = "linux")]
+impl SleepInhibitGuard {
+    fn acquire() -> Self {
+        const inhibitService: &str = "org.freedesktop.portal.Desktop";
+        const inhibitPath: &str = "/org/freedesktop/portal/desktop";
+        const inhibitInterface: &str = "org.freedesktop.portal.Inhibit";
+        const requestInterface: &str = "org.freedesktop.portal.Request";
+        const inhibitIdleFlag: u32 = 8;
+        const acquireTimeout: Duration = Duration::from_secs(2);
+        const closeTimeout: Duration = Duration::from_millis(150);
+
+        let (releaseTx, releaseRx) = mpsc::channel::<()>();
+        let worker = thread::Builder::new()
+            .name("coda-rd-inhibit".to_owned())
+            .spawn(move || {
+                use async_io::Timer;
+                use futures_lite::future;
+                use std::collections::HashMap;
+                use zbus::{
+                    Connection, Proxy,
+                    zvariant::{OwnedObjectPath, Value},
+                };
+
+                let acquired: Result<Proxy<'static>, String> = future::block_on(future::or(
+                    async {
+                        let conn = Connection::session()
+                            .await
+                            .map_err(|e| format!("无法连接 D-Bus 会话总线：{e}"))?;
+                        let inhibit =
+                            Proxy::new(&conn, inhibitService, inhibitPath, inhibitInterface)
+                                .await
+                                .map_err(|e| format!("无法创建 Inhibit 代理：{e}"))?;
+                        let options = HashMap::<&str, Value<'_>>::from([(
+                            "reason",
+                            Value::from("Coda Bot Remote Desktop"),
+                        )]);
+                        let handle: OwnedObjectPath = inhibit
+                            .call("Inhibit", &("", inhibitIdleFlag, options))
+                            .await
+                            .map_err(|e| format!("调用 Portal Inhibit 失败：{e}"))?;
+                        Proxy::new(&conn, inhibitService, handle, requestInterface)
+                            .await
+                            .map_err(|e| format!("无法创建 Inhibit Request 代理：{e}"))
+                    },
+                    async {
+                        Timer::after(acquireTimeout).await;
+                        Err("调用 Portal Inhibit 超时".to_owned())
+                    },
+                ));
+
+                let requestProxy = match acquired {
+                    Ok(proxy) => proxy,
+                    Err(err) => {
+                        crate::diagStderr(format_args!("[codaRemoteDesktop] Linux 防息屏抑制降级：{err}"));
+                        return;
+                    }
+                };
+
+                // 阻塞等待守卫析构信号，保持会话总线连接与 Portal 抑制句柄存活。
+                let _ = releaseRx.recv();
+
+                let _ = future::block_on(future::or(
+                    async { requestProxy.call_noreply("Close", &()).await.is_ok() },
+                    async {
+                        Timer::after(closeTimeout).await;
+                        false
+                    },
+                ));
+            });
+
+        match worker {
+            Ok(handle) => Self {
+                releaseTx: Some(releaseTx),
+                worker: Some(handle),
+            },
+            Err(err) => {
+                crate::diagStderr(format_args!("[codaRemoteDesktop] 启动 Linux 防息屏抑制线程失败：{err}"));
+                Self {
+                    releaseTx: None,
+                    worker: None,
+                }
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for SleepInhibitGuard {
+    fn drop(&mut self) {
+        let _ = self.releaseTx.take();
+        if let Some(handle) = self.worker.take() {
+            let stopping = Instant::now();
+            while !handle.is_finished() {
+                if stopping.elapsed() >= Duration::from_millis(150) {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(2));
+            }
+            let _ = handle.join();
         }
     }
 }
@@ -357,6 +466,17 @@ impl CapturePipeline {
                     thread::sleep(Duration::from_millis(2));
                 }
             }
+            #[cfg(target_os = "linux")]
+            {
+                // 隐藏参数工作进程随后会退出，避免在异常 PipeWire 或 X11 上无限等待 join。
+                let stopping = Instant::now();
+                while !handle.is_finished() {
+                    if self.encodeTimedOut() || stopping.elapsed() >= Duration::from_millis(200) {
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(2));
+                }
+            }
             let _ = handle.join();
         }
     }
@@ -573,6 +693,8 @@ fn runCaptureEncodeLoop(
     let mut info = MediaRuntimeInfo::new(capturer.as_ref(), encoder.as_ref(), codec);
     let mut restartSource = false;
     let mut switchCodec = false;
+    #[allow(unused_mut)]
+    let mut reinitEncoder = false;
     let mut lastSwitch: Option<Instant> = None;
     let sessionStart = Instant::now();
     let mut lastTimestampUs: u64 = 0;
@@ -640,6 +762,7 @@ fn runCaptureEncodeLoop(
         if !sentFirstFrame
             && !switchCodec
             && !restartSource
+            && !reinitEncoder
             && change.is_none()
             && firstSubmission.is_some_and(|start| start.elapsed() >= Duration::from_secs(2))
         {
@@ -670,7 +793,7 @@ fn runCaptureEncodeLoop(
         {
             switchCodec = true;
         }
-        if restartSource || change.is_some() || switchCodec || size != newSize {
+        if restartSource || change.is_some() || switchCodec || reinitEncoder || size != newSize {
             info.active.store(false, Ordering::Release);
             #[cfg(target_os = "macos")]
             {
@@ -697,7 +820,7 @@ fn runCaptureEncodeLoop(
                     }
                 };
                 displayId = capturer.displayId().or_else(|| id.map(str::to_owned));
-            } else if cfg!(target_os = "macos") && newSize != size {
+            } else if (cfg!(target_os = "macos") && newSize != size) || reinitEncoder {
                 lastFrame = None;
             }
             size = resolution.dimensions(capturer.width(), capturer.height());
@@ -726,6 +849,10 @@ fn runCaptureEncodeLoop(
             lastEncodeAt = None;
             restartSource = false;
             switchCodec = false;
+            #[cfg(target_os = "linux")]
+            {
+                reinitEncoder = false;
+            }
             forceKeyframe.store(true, Ordering::Release);
         }
         // 不在编码器初始化前写运行时参数。调节不会重启采集，也不清空参考帧。
@@ -809,6 +936,16 @@ fn runCaptureEncodeLoop(
                 pendingCapturedAt = frame.capturedAt;
                 lastFrame = Some(frame);
                 hasPendingRawFrame = true;
+            }
+            #[cfg(target_os = "linux")]
+            Ok(CapturePoll::ModeChanged { .. }) if isPortal() => {
+                // Wayland PipeWire 格式重协商时保留当前 Portal 会话与流，仅重建编码器与流描述。
+                info.active.store(false, Ordering::Release);
+                lastFrame = None;
+                hasPendingRawFrame = false;
+                consecutiveCaptureErrors = 0;
+                reinitEncoder = true;
+                continue;
             }
             other => {
                 // 重建前立即停用旧坐标和已排队的旧帧。空轮询不能清除连续失败次数。
@@ -1196,7 +1333,7 @@ struct WorkerState {
     pendingMove: Option<(u64, f64, f64)>,
     viewportWidth: u32,
     viewportHeight: u32,
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     sleepGuard: Option<SleepInhibitGuard>,
     pipeline: Option<CapturePipeline>,
     mediaInfo: Option<Arc<MediaRuntimeInfo>>,
@@ -1276,7 +1413,7 @@ impl WorkerState {
             cursorSeparated: Arc::clone(&self.cursorSeparated),
         }) {
             Ok(pipe) => {
-                #[cfg(any(windows, target_os = "macos"))]
+                #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
                 {
                     self.sleepGuard = Some(SleepInhibitGuard::acquire());
                 }
@@ -2327,7 +2464,7 @@ impl WorkerState {
         if let Some(mut pipe) = self.pipeline.take() {
             pipe.shutdown();
         }
-        #[cfg(any(windows, target_os = "macos"))]
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         let _ = self.sleepGuard.take();
 
         let _ = emitHost(&WorkerToHost::Closed { reason });
@@ -2533,7 +2670,7 @@ pub fn runSessionWorker() -> i32 {
         pendingMove: None,
         viewportWidth,
         viewportHeight,
-        #[cfg(any(windows, target_os = "macos"))]
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         sleepGuard: None,
         pipeline: None,
         mediaInfo: None,

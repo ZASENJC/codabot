@@ -1,10 +1,10 @@
 //! 运行时加载 libpipewire-0.3 的稳定 C ABI。工作进程不连接默认服务器，
 //! 仅消费 Portal 返回的 FD 与单个共享源。监听器与回调数据存活到事件循环停止。
-use super::{CapturedFrame, revoked};
+use super::{CapturePoll, CapturedFrame, revoked};
 use libloading::Library;
 use std::{
     cell::UnsafeCell,
-    ffi::{CString, c_char, c_void},
+    ffi::{CStr, CString, c_char, c_void},
     os::fd::{IntoRawFd, OwnedFd},
     ptr::{null, null_mut},
     sync::{
@@ -17,6 +17,8 @@ use std::{
 const missing: &str = "Wayland 共享需要系统提供 libpipewire-0.3.so.0。";
 const invalidFormat: &str = "PipeWire 未协商到受支持的 CPU 可读 RGB 画面。";
 const invalidBuffer: &str = "PipeWire 返回的画面缓冲区无效。";
+const pwStateUnconnected: i32 = 0;
+const unconnectedGrace: Duration = Duration::from_secs(1);
 type Handle = *mut c_void;
 type Params = *const *const u32;
 
@@ -273,6 +275,9 @@ impl Format {
 #[derive(Default)]
 struct Pending {
     format: Option<Format>,
+    lastSize: Option<(u32, u32)>,
+    modeChanged: Option<(u32, u32)>,
+    unconnectedSince: Option<Instant>,
     frame: Option<CapturedFrame>,
     error: Option<&'static str>,
     sequence: u64,
@@ -291,16 +296,49 @@ impl Source {
         self.live.store(false, Ordering::Release);
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         pending.frame = None;
+        pending.modeChanged = None;
         pending.error.get_or_insert(cause);
         self.ready.notify_one();
     }
 }
 
 // 所有回调均在 PipeWire 事件线程上执行，未开启 RT_PROCESS。
-unsafe extern "C" fn stateChanged(data: Handle, old: i32, state: i32, _: *const c_char) {
-    if state < 0 || (state == 0 && old != 0) || (old == 3 && state != 3) {
-        unsafe { &*data.cast::<Source>() }.fail(revoked);
+unsafe extern "C" fn stateChanged(data: Handle, old: i32, state: i32, error: *const c_char) {
+    let source = unsafe { &*data.cast::<Source>() };
+    if state < 0 {
+        let detail = if error.is_null() {
+            ""
+        } else {
+            unsafe { CStr::from_ptr(error) }.to_str().unwrap_or("")
+        };
+        if detail.is_empty() {
+            crate::diagStderr(format_args!("[codaRemoteDesktop] PipeWire 流进入错误状态 (old={old}, state={state})"));
+        } else {
+            crate::diagStderr(format_args!(
+                "[codaRemoteDesktop] PipeWire 流进入错误状态 (old={old}, state={state}): {detail}"
+            ));
+        }
+        source.fail(revoked);
+        return;
     }
+    if state == pwStateUnconnected {
+        if old != pwStateUnconnected {
+            if !source.live.load(Ordering::Acquire) {
+                source.fail(revoked);
+            } else {
+                let mut pending = source.pending.lock().unwrap_or_else(|e| e.into_inner());
+                pending.unconnectedSince.get_or_insert_with(Instant::now);
+                source.ready.notify_one();
+            }
+        }
+        return;
+    }
+    // CONNECTING(1)、PAUSED(2)（含 STREAMING(3) -> PAUSED(2) 瞬态暂停）与 STREAMING(3) 均等待恢复或继续推流，不判定为吊销。
+    source
+        .pending
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .unconnectedSince = None;
 }
 
 unsafe extern "C" fn paramChanged(data: Handle, id: u32, pod: *const u32) {
@@ -309,28 +347,28 @@ unsafe extern "C" fn paramChanged(data: Handle, id: u32, pod: *const u32) {
     }
     let source = unsafe { &*data.cast::<Source>() };
     if pod.is_null() {
-        let wasActive = source
-            .pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .format
-            .is_some();
-        if wasActive {
-            source.fail(revoked);
-        }
+        // PipeWire 格式重协商的标准前导通知：清空当前格式，等待下一次有效格式通知，不判定为吊销。
+        let mut pending = source.pending.lock().unwrap_or_else(|e| e.into_inner());
+        pending.format = None;
+        pending.frame = None;
         return;
     }
     let Some(format) = (unsafe { Format::fromPod(pod) }) else {
         return source.fail(invalidFormat);
     };
     let mut pending = source.pending.lock().unwrap_or_else(|e| e.into_inner());
-    if pending
-        .format
-        .is_some_and(|prev| prev.width != format.width || prev.height != format.height)
-    {
-        drop(pending);
-        return source.fail("Wayland 共享屏幕尺寸已变化，请重新连接并选择屏幕。");
+    let sizeChanged = pending
+        .lastSize
+        .is_some_and(|(w, h)| w != format.width || h != format.height);
+    if sizeChanged {
+        crate::diagStderr(format_args!(
+            "[codaRemoteDesktop] PipeWire 画面尺寸重协商为 {}x{}，通知重建编码管线",
+            format.width, format.height
+        ));
+        pending.modeChanged = Some((format.width, format.height));
+        pending.frame = None;
     }
+    pending.lastSize = Some((format.width, format.height));
     pending.format = Some(format);
     drop(pending);
     // SPA_PARAM_Buffers.dataType 为 Flags(Int)，只接受 MemPtr 或 MemFd。
@@ -356,6 +394,10 @@ unsafe extern "C" fn paramChanged(data: Handle, id: u32, pod: *const u32) {
     } < 0
     {
         source.fail(invalidFormat);
+        return;
+    }
+    if sizeChanged {
+        source.ready.notify_one();
     }
 }
 
@@ -383,17 +425,22 @@ unsafe extern "C" fn process(data: Handle) {
     match copied {
         Some((f, Ok(Some(pixels)))) => {
             let mut pending = source.pending.lock().unwrap_or_else(|e| e.into_inner());
-            pending.sequence = pending.sequence.wrapping_add(1);
-            pending.frame = Some(CapturedFrame {
-                width: f.width,
-                height: f.height,
-                stride: f.width * 4,
-                bgra: pixels,
-                capturedAt,
-                seq: pending.sequence,
-                isDxgi: false,
-            });
-            source.ready.notify_one();
+            if pending
+                .format
+                .is_some_and(|cur| cur.width == f.width && cur.height == f.height)
+            {
+                pending.sequence = pending.sequence.wrapping_add(1);
+                pending.frame = Some(CapturedFrame {
+                    width: f.width,
+                    height: f.height,
+                    stride: f.width * 4,
+                    bgra: pixels,
+                    capturedAt,
+                    seq: pending.sequence,
+                    isDxgi: false,
+                });
+                source.ready.notify_one();
+            }
         }
         Some((_, Err(cause))) => source.fail(cause),
         _ => {}
@@ -496,7 +543,7 @@ impl Stream {
         Ok(owner)
     }
 
-    pub(super) fn next(&mut self, timeout: Duration) -> Result<Option<CapturedFrame>, String> {
+    pub(super) fn next(&mut self, timeout: Duration) -> Result<CapturePoll, String> {
         let pending = self
             .source
             .pending
@@ -506,7 +553,13 @@ impl Stream {
             .source
             .ready
             .wait_timeout_while(pending, timeout, |p| {
-                p.frame.is_none() && p.error.is_none() && self.source.live.load(Ordering::Acquire)
+                p.frame.is_none()
+                    && p.modeChanged.is_none()
+                    && p.error.is_none()
+                    && !p
+                        .unconnectedSince
+                        .is_some_and(|since| since.elapsed() >= unconnectedGrace)
+                    && self.source.live.load(Ordering::Acquire)
             })
             .unwrap_or_else(|e| e.into_inner());
         if let Some(error) = pending.error {
@@ -515,7 +568,27 @@ impl Stream {
         if !self.source.live.load(Ordering::Acquire) {
             return Err(revoked.into());
         }
-        Ok(pending.frame.take())
+        if let Some(since) = pending.unconnectedSince
+            && since.elapsed() >= unconnectedGrace
+        {
+            self.source.live.store(false, Ordering::Release);
+            pending.error.get_or_insert(revoked);
+            return Err(revoked.into());
+        }
+        if let Some((width, height)) = pending.modeChanged.take() {
+            if pending
+                .frame
+                .as_ref()
+                .is_some_and(|f| f.width != width || f.height != height)
+            {
+                pending.frame = None;
+            }
+            return Ok(CapturePoll::ModeChanged { width, height });
+        }
+        Ok(pending
+            .frame
+            .take()
+            .map_or(CapturePoll::Unchanged, CapturePoll::Frame))
     }
 }
 

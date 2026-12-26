@@ -166,8 +166,11 @@ impl InputInjector {
     }
 
     pub(super) fn text(&self, text: &str) {
+        const xkShiftL: u32 = 0xffe1;
+        const fallbackShiftKeycode: u8 = 50;
+
         // 仅使用当前布局已有字符，不改全局键盘映射、剪贴板或输入法。
-        if !self.pressedKeys.is_empty() {
+        if text.is_empty() || !self.pressedKeys.is_empty() {
             return;
         }
         if let Some(portal) = &self.portal {
@@ -186,12 +189,26 @@ impl InputInjector {
         if stride == 0 {
             return;
         }
+        let shiftKeycode = map
+            .keysyms
+            .chunks_exact(stride)
+            .enumerate()
+            .find_map(|(i, row)| {
+                row.contains(&xkShiftL)
+                    .then(|| u8::try_from(usize::from(first) + i).ok())
+                    .flatten()
+            })
+            .unwrap_or(fallbackShiftKeycode);
         let mut keys = Vec::with_capacity(text.len());
+        let mut skippedChars: usize = 0;
         for ch in text.chars() {
             let sym = match ch {
                 '\n' | '\r' => 0xff0d,
                 '\t' => 0xff09,
-                c if c.is_control() => return,
+                c if c.is_control() => {
+                    skippedChars += 1;
+                    continue;
+                }
                 c if c as u32 <= 255 => c as u32,
                 c => 0x01000000 | c as u32,
             };
@@ -206,19 +223,31 @@ impl InputInjector {
                             .map(|level| (i, level))
                     })
             else {
-                // 任一字符无法表示就拒绝整段，避免漏字后仍提交回车。
-                return;
+                skippedChars += 1;
+                continue;
             };
-            keys.push((first + i as u8, level));
+            if let Ok(keycode) = u8::try_from(usize::from(first) + i) {
+                keys.push((keycode, level));
+            } else {
+                skippedChars += 1;
+            }
+        }
+        if skippedChars > 0 {
+            crate::diagStderr(format_args!(
+                "[codaRemoteDesktop] X11 文本注入跳过 {skippedChars} 个当前键盘布局无法映射的字符"
+            ));
+        }
+        if keys.is_empty() {
+            return;
         }
         for (key, level) in keys {
             if level == 1 {
-                input.send(KEY_PRESS_EVENT, 50, None);
+                input.send(KEY_PRESS_EVENT, shiftKeycode, None);
             }
             input.send(KEY_PRESS_EVENT, key, None);
             input.send(KEY_RELEASE_EVENT, key, None);
             if level == 1 {
-                input.send(KEY_RELEASE_EVENT, 50, None);
+                input.send(KEY_RELEASE_EVENT, shiftKeycode, None);
             }
         }
         input.flush();

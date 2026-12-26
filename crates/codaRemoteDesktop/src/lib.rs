@@ -21,6 +21,14 @@ pub mod worker;
 #[cfg(target_os = "linux")]
 mod wayland;
 
+/// 远控独立子进程无 tracing 订阅器，统一经 stderr 写入脱敏诊断行。
+#[cfg(target_os = "linux")]
+pub(crate) fn diagStderr(args: std::fmt::Arguments<'_>) {
+    use std::io::Write;
+    let mut err = std::io::stderr().lock();
+    let _ = writeln!(err, "{args}");
+}
+
 /// 启动媒体工作进程的隐藏命令行参数。
 pub const workerArg: &str = "--coda-remote-desktop-worker";
 

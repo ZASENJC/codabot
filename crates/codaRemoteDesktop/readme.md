@@ -6,7 +6,7 @@ Coda Bot 宿主机桌面远程控制的独立媒体面工作进程 crate（Cargo
 
 - Windows 沿用 DXGI/GDI、Media Foundation 和 SendInput。
 - macOS 由各子目录的 `macos.rs` 接入 ScreenCaptureKit、VideoToolbox 与 CGEvent，视频帧直接持有 Core Video 像素缓冲，异步编码按提交顺序取回输出，主循环独立监视编码超时。
-- Linux 由各子目录的 `linux.rs` 接入 X11、OpenH264 和 XTEST。编译 OpenH264 需要 C++ 工具链。Wayland 经 `wayland/` 接入 Portal 和系统 PipeWire，仅使用用户本次授权的受限连接。
+- Linux 由各子目录的 `linux.rs` 接入 X11、OpenH264 和 XTEST（动态查询修饰键码并跳过无法映射的字符）。编译 OpenH264 需要 C++ 工具链。Wayland 经 `wayland/` 接入 Portal 和系统 PipeWire，仅使用用户本次授权的受限连接，支持光标模式与协商尺寸回退、有界异步输入派发及 PipeWire 暂停与分辨率重协商重建编码器。
 - 授权步骤、能力字段与待实机验收范围见[设计 §8](../../docs/remoteDesktopDesign.md)。以下 Windows 实现细节仅适用于对应后端。
 
 ## 职责与模块
@@ -21,7 +21,7 @@ Coda Bot 宿主机桌面远程控制的独立媒体面工作进程 crate（Cargo
 - `quality.rs`：汇总三端 RTCP 和可选查看端反馈，按媒体路径、丢包、延迟与编解码耗时调节码率目标和帧率上限。调节策略及旧端兼容见[设计 §5.6](../../docs/remoteDesktopDesign.md)。
 - `protocol.rs`：宿主机控制面与工作进程间的 stdin/stdout NDJSON 契约（`HostToWorker` / `WorkerToHost` / `ProbeResult`）、`control` DataChannel 契约（含 `PinChallenge` / `PinProof` / `PinResult` / `SetMode` / `ModeChanged`）、`input` / `pointer` 输入契约（`InputInbound` / `PointerInbound`）以及 `cursor` DataChannel 契约（`CursorOutbound`）。
 - `webrtc.rs`：基于 `str0m` sans-IO 的 WebRTC 封装，负责宿主机持久 DTLS 证书注入、双向 SHA-256 指纹恒定时间校验（`RD-D15`）、局域网 / 回环 / STUN 反射候选与按远端候选类型及凭据来源判定的 `mediaPath()`（含 `selfHostedRelay` / `officialRelay`）、H.264 / HEVC / AV1 RTP 推流、`abs-capture-time` 扩展头、ICE restart、`control` / `cursor` / `input` / `pointer` 四条 DataChannel 收发。
-- `worker.rs`：首个关键帧发出后才报告就绪，重建采集时停用旧帧、暂停输入并释放按键。负责`--coda-remote-desktop-probe` 短生命周期能力探测与 `--coda-remote-desktop-worker` 会话主循环，包含防休眠/防息屏守卫、PIN 认证门禁（`pinVerified` 通过且指纹核对通过前严禁启动采集/推流/接收输入，60 秒 PIN 认证超时）、零整帧拷贝且背压可控（避免积压丢 P 帧触发关键帧风暴）的专用采集编码线程（意外 panic 经 `catch_unwind` 捕获后以 `capture_internal_error` 结束会话）、8 ms 节流合并的 `pumpCursor` 泵、有限补帧后回到静止 0 fps与优雅退出清理。
+- `worker.rs`：首个关键帧发出后才报告就绪，重建采集时停用旧帧、暂停输入并释放按键。负责`--coda-remote-desktop-probe` 短生命周期能力探测与 `--coda-remote-desktop-worker` 会话主循环，包含防休眠/防息屏守卫（Windows `SetThreadExecutionState`、macOS `IOPMAssertion`、Linux `org.freedesktop.portal.Inhibit` 空闲抑制并失败降级）、PIN 认证门禁（`pinVerified` 通过且指纹核对通过前严禁启动采集/推流/接收输入，60 秒 PIN 认证超时）、零整帧拷贝且背压可控（避免积压丢 P 帧触发关键帧风暴）的专用采集编码线程（意外 panic 经 `catch_unwind` 捕获后以 `capture_internal_error` 结束会话，macOS 与 Linux 关停带 join 超时保护）、8 ms 节流合并的 `pumpCursor` 泵、有限补帧后回到静止 0 fps 与优雅退出清理。
 
 ## 进程入口与管道边界
 
