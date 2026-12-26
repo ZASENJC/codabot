@@ -1653,6 +1653,7 @@ export interface HarnessCcHistoryRequest {
 export interface HarnessCcHistoryItem {
   sessionId: string;
   title: string;
+  /** 最后活动时间（毫秒）：Claude Code 是最后一条对话的时间，读不到时才用记录文件的修改时间。 */
   modifiedAt: number;
   size: number;
   cwd?: string;

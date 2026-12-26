@@ -40,7 +40,7 @@ const maxBatchWorkspaces: usize = 32;
 /// - Claude Code：跳过 `agent-*` 与 `isSidechain`/`agentId` 子代理、筛掉空文件与仅含元数据/隐藏设置命令的记录，字节预过滤减少 JSON 解析；
 /// - Antigravity：只读非凭据 `conversation_summaries.db`（一次打开、按时间倒序流式过滤子代理与 `conversation_parents`），
 ///   对命中工作区的 `brain/<uuid>/.../transcript.jsonl` 校验存在真实 `USER_INPUT`，每个 `(工作区, 适配器)` 找到 `limit + 1` 条后立刻停止。
-const batchHistoryPy: &str = r#"import json, os, re, sqlite3, sys
+const batchHistoryPy: &str = r#"import calendar, heapq, json, os, re, sqlite3, sys, time
 from urllib.parse import quote, unquote
 
 limit = max(1, min(100, int(sys.argv[1])))
@@ -136,6 +136,10 @@ if "claudeCode" in adapters:
         cleaned = unwrap_pasted(s)
         return (bool(cleaned), first_line(cleaned))
 
+    def synthetic(rec):
+        # 用户记录里由 CLI 自己写入的：提示、压缩后的摘要等
+        return rec.get("isMeta") is True or rec.get("isCompactSummary") is True or rec.get("isVisibleInTranscriptOnly") is True
+
     def inspect_cc_record(rec, state):
         t = rec.get("type")
         if t == "ai-title":
@@ -168,7 +172,7 @@ if "claudeCode" in adapters:
                         state["readable"] = True
                         break
         elif t == "user":
-            if rec.get("isMeta") is True or rec.get("isCompactSummary") is True or rec.get("isVisibleInTranscriptOnly") is True:
+            if synthetic(rec):
                 return
             msg = rec.get("message")
             content = msg.get("content") if isinstance(msg, dict) else None
@@ -198,6 +202,40 @@ if "claudeCode" in adapters:
                         if not state["first"] and cand:
                             state["first"] = cand
 
+    def last_turn(path, size, mtime):
+        # 最后一条对话的时间。关掉、重开会话或空闲压缩时 CLI 会补写内容，文件修改时间跟着变新，不等于聊过
+        span = 262144
+        try:
+            with open(path, "rb") as fh:
+                while True:
+                    fh.seek(max(0, size - span))
+                    for raw in reversed(fh.read(span).splitlines()):
+                        if b'"timestamp"' not in raw or not (b'"user"' in raw or b'"assistant"' in raw):
+                            continue
+                        try:
+                            rec = json.loads(raw)
+                        except ValueError:
+                            continue
+                        if rec.get("type") in ("user", "assistant") and not synthetic(rec):
+                            return min(mtime, calendar.timegm(time.strptime(rec["timestamp"][:19], "%Y-%m-%dT%H:%M:%S")))
+                    if span >= size or span >= 4194304:
+                        return mtime
+                    span *= 4
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return mtime
+
+    def by_last_turn(ranked):
+        # 由近到远逐个给出。最后一条对话不会晚于文件修改时间，所以只在修改时间比手上最近的还新时才去读
+        queue = []
+        for sid, (mtime, size, path) in ranked:
+            while queue and -queue[0][0] >= mtime:
+                at, *rest = heapq.heappop(queue)
+                yield (-at, *rest)
+            heapq.heappush(queue, (-last_turn(path, size, mtime), sid, size, path))
+        while queue:
+            at, *rest = heapq.heappop(queue)
+            yield (-at, *rest)
+
     for idx, cwd in enumerate(ws_norm):
         dirs = []
         for p in (cwd, ws_real[idx]):
@@ -225,7 +263,7 @@ if "claudeCode" in adapters:
         ranked = sorted(cands.items(), key=lambda kv: kv[1][0], reverse=True)
         found = 0
         has_more = False
-        for sid, (mtime, size, path) in ranked[:scan_max]:
+        for at, sid, size, path in by_last_turn(ranked[:scan_max]):
             state = {"readable": False, "custom_title": "", "ai_title": "", "first": "", "seen_turn": False, "subagent": False}
             try:
                 with open(path, "rb") as fh:
@@ -299,7 +337,7 @@ if "claudeCode" in adapters:
                 has_more = True
                 break
             title = (state["custom_title"] or state["ai_title"] or state["first"]).replace("\t", " ").replace("\r", " ").replace("\n", " ").strip()
-            print("I\t{}\tclaudeCode\t{}\t{}\t{}\t{}\t{}".format(idx, sid, size, int(mtime), cwd, title))
+            print("I\t{}\tclaudeCode\t{}\t{}\t{}\t{}\t{}".format(idx, sid, size, int(at), cwd, title))
             found += 1
         if not has_more and len(ranked) > scan_max and found >= limit:
             has_more = True
@@ -328,7 +366,6 @@ if "codex" in adapters and ws_norm:
     for idx, path in enumerate(ws_norm):
         for key in (path,ws_real[idx]):
             by_dir.setdefault(key, set()).add(idx)
-    import heapq
     skip = ("<environment_context", "<user_instructions", "<permissions", "<collaboration_mode", "<skills_instructions", '# AGENTS.md', "<INSTRUCTIONS", "<user_shell_command", "<turn_aborted", "<skill>", "<app_context>", "<developer_instructions>")
     for mtime, size, sid, filename in heapq.nlargest(max(512, limit * 12), codex_files(root, 0)):
         if all(n > limit for n in counts):
@@ -1633,7 +1670,9 @@ ls -t 2>/dev/null | awk '/\\.jsonl$/ && !/^agent-/{{print}}' | while IFS= read -
     break\n\
   fi\n\
   t=$(awk 'BEGIN{{ct=\"\";at=\"\"}} /\"customTitle\"[[:space:]]*:/{{s=$0;sub(/.*\"customTitle\"[[:space:]]*:[[:space:]]*\"/,\"\",s);sub(/\".*/,\"\",s);if(s!=\"\") ct=s}} /\"aiTitle\"[[:space:]]*:/{{s=$0;sub(/.*\"aiTitle\"[[:space:]]*:[[:space:]]*\"/,\"\",s);sub(/\".*/,\"\",s);if(s!=\"\") at=s}} END{{if(ct!=\"\") printf \"%s\", ct; else if(at!=\"\") printf \"%s\", at}}' \"$f\" 2>/dev/null)\n\
-  printf '%s\\t%s\\t%s\\t%s\\n' \"${{f%.jsonl}}\" \"$1\" \"$2\" \"$t\"\n\
+  at=$(tail -c 1048576 \"$f\" 2>/dev/null | grep -E '\"type\"[[:space:]]*:[[:space:]]*\"(assistant|user)\"' | grep -Ev '\"(isMeta|isCompactSummary|isVisibleInTranscriptOnly)\"[[:space:]]*:[[:space:]]*true' | tail -n 1 | sed -n 's/.*\"timestamp\"[[:space:]]*:[[:space:]]*\"\\([0-9-]*\\)T\\([0-9:]*\\).*/\\1 \\2/p')\n\
+  [ -z \"$at\" ] || at=$(date -u -d \"$at\" +%s 2>/dev/null || date -j -u -f '%Y-%m-%d %H:%M:%S' \"$at\" +%s 2>/dev/null)\n\
+  printf '%s\\t%s\\t%s\\t%s\\n' \"${{f%.jsonl}}\" \"$1\" \"${{at:-$2}}\" \"$t\"\n\
   [ \"$n\" -ge {probeLimit} ] && break\n\
 done\n\
 exit 0\n",

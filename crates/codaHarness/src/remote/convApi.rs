@@ -497,6 +497,7 @@ pub struct CcHistoryRequest {
 pub struct CcHistoryItem {
     pub sessionId: String,
     pub title: String,
+    /// 最后活动时间（毫秒）。Claude Code 取最后一条对话的时间：关掉、重开会话或空闲压缩时 CLI 会补写内容，文件修改时间不能当作聊过；读不到时才用它。
     pub modifiedAt: u64,
     pub size: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
