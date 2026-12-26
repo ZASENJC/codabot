@@ -353,7 +353,19 @@ pub(super) fn copyExclusive(source: &Path, target: &Path) -> Result<(), Fail> {
     copied
 }
 
-/// 对应 `renameWorkspaceFile`：目录要求目标不存在；文件先独占复制完整再删源。调用方须持有两端写锁。
+#[cfg(target_os = "linux")]
+fn shouldFallbackFromHardLink(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::CrossesDevices | io::ErrorKind::Unsupported
+    ) || matches!(
+        error.raw_os_error(),
+        Some(libc::EXDEV | libc::EPERM | libc::EOPNOTSUPP | libc::ENOSYS | libc::EMLINK)
+    )
+}
+
+/// 对应 `renameWorkspaceFile`：目录要求目标不存在；Linux 普通文件优先原子 `hard_link` + 删除源（不覆盖已有目标），
+/// 跨文件系统或不支持硬链接（如 FAT/exFAT）时回退独占复制；其他平台先独占复制完整再删源。调用方须持有两端写锁。
 pub(super) fn rename(source: &Path, target: &Path) -> Result<(), Fail> {
     let info = fs::symlink_metadata(source).map_err(ioFail)?;
     let caseOnly = cfg!(windows)
@@ -369,6 +381,20 @@ pub(super) fn rename(source: &Path, target: &Path) -> Result<(), Fail> {
             return Err(ioFail(io::ErrorKind::AlreadyExists.into()));
         }
         return fs::rename(source, target).map_err(ioFail);
+    }
+    #[cfg(target_os = "linux")]
+    if info.is_file() {
+        match fs::hard_link(source, target) {
+            Ok(()) => {
+                if let Err(error) = fs::remove_file(source) {
+                    let _ = fs::remove_file(target);
+                    return Err(ioFail(error));
+                }
+                return Ok(());
+            }
+            Err(error) if shouldFallbackFromHardLink(&error) => {}
+            Err(error) => return Err(ioFail(error)),
+        }
     }
     copyExclusive(source, target)?;
     // ACT: 目标完整写入后才移除源文件；移除失败只回滚本次目标。

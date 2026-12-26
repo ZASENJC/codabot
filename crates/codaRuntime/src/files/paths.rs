@@ -60,6 +60,17 @@ fn isBotStoreId(val: &str) -> bool {
         && uuid::Uuid::try_parse(&val[3..]).is_ok()
 }
 
+fn matchesBotStoreId(first: &str, id: &str) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        first == id
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        first.eq_ignore_ascii_case(id)
+    }
+}
+
 fn top(path: &Path) -> &str {
     path.iter().next().and_then(|s| s.to_str()).unwrap_or("")
 }
@@ -400,7 +411,7 @@ impl WorkspaceFiles {
                 && let Some(rel) = relative(&self.workspace.path, &target.absolute)
             {
                 let first = top(&rel);
-                if !(first.eq_ignore_ascii_case(id)
+                if !(matchesBotStoreId(first, id)
                     || matches!(first, "shared" | "assets" | "skill"))
                 {
                     return Err("请写入自己的文件夹或共享目录".into());
@@ -461,7 +472,7 @@ impl WorkspaceFiles {
             && let Some(rel) = relative(&self.workspace.path, &t.absolute)
         {
             let first = top(&rel);
-            if !(first.eq_ignore_ascii_case(id) || matches!(first, "shared" | "assets" | "skill")) {
+            if !(matchesBotStoreId(first, id) || matches!(first, "shared" | "assets" | "skill")) {
                 return Err("请写入自己的文件夹或共享目录".into());
             }
             if self.grant.restricted && first == "skill" {

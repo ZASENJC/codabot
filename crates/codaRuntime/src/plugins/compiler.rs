@@ -356,9 +356,12 @@ async fn runWorkerSubprocess(
     coda_core::diagnostics::forwardStderr("pluginCompiler", stderrReader);
 
     let mut command = Command::new(exe);
+    #[cfg(target_os = "linux")]
+    coda_core::linuxEnv::applyIsolatedWorkerEnv(&mut command);
+    #[cfg(not(target_os = "linux"))]
+    command.env_clear();
     command
         .arg(compilerWorkerArg)
-        .env_clear()
         .stdin(stdinReader)
         .stdout(stdoutWriter)
         .stderr(stderrWriter);

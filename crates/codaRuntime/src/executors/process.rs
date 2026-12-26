@@ -68,6 +68,8 @@ pub(crate) struct Owned(WinProcess, processGroup::Group);
 impl Owned {
     /// `command` 按值传入：启动后立即丢弃，宿主不再持有管道写端。
     pub fn spawn(mut command: Command) -> io::Result<Self> {
+        #[cfg(target_os = "linux")]
+        coda_core::linuxEnv::stripFlatpakLibraryPath(&mut command);
         command.stdin(Stdio::null());
         // FFREPORT 即使没有 -report 也会让 ffmpeg 写日志，不能继承到媒体子进程。
         for (key, _) in std::env::vars_os() {

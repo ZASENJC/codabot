@@ -215,6 +215,11 @@ async fn moveToTrash(target: &Path) -> bool {
             tokio::process::Command::new("/usr/bin/trash")
         } else {
             let mut command = tokio::process::Command::new("gio");
+            #[cfg(target_os = "linux")]
+            {
+                coda_core::linuxEnv::stripFlatpakLibraryPath(command.as_std_mut());
+                command.env("PATH", coda_core::linuxEnv::augmentedPath(None));
+            }
             command.args(["trash", "--"]);
             command
         };

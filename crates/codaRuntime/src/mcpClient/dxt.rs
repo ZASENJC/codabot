@@ -260,14 +260,22 @@ enum Variable {
 type Variables = HashMap<String, Variable>;
 
 fn systemVariables(home: &Path) -> Variables {
-    // ACT: 使用宿主默认用户目录；重定向目录可在导入表单改写，后续可接入宿主已知文件夹接口。
-    let directory = |name: &str| home.join(name).to_string_lossy().into_owned();
+    // ACT: Linux 优先读取 XDG user-dirs.dirs 本地化目录；其他平台与未配置项回退到宿主默认用户目录，重定向目录可在导入表单改写。
+    let directory = |xdgKey: &str, name: &str| {
+        #[cfg(target_os = "linux")]
+        if let Some(resolved) = coda_core::linuxEnv::xdgUserDir(xdgKey, name) {
+            return resolved.to_string_lossy().into_owned();
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = xdgKey;
+        home.join(name).to_string_lossy().into_owned()
+    };
     let separator = std::path::MAIN_SEPARATOR.to_string();
     [
         ("HOME", home.to_string_lossy().into_owned()),
-        ("DESKTOP", directory("Desktop")),
-        ("DOCUMENTS", directory("Documents")),
-        ("DOWNLOADS", directory("Downloads")),
+        ("DESKTOP", directory("XDG_DESKTOP_DIR", "Desktop")),
+        ("DOCUMENTS", directory("XDG_DOCUMENTS_DIR", "Documents")),
+        ("DOWNLOADS", directory("XDG_DOWNLOAD_DIR", "Downloads")),
         ("pathSeparator", separator.clone()),
         ("/", separator),
     ]

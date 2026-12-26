@@ -9,6 +9,22 @@ use std::{
     time::Duration,
 };
 
+#[cfg(target_os = "linux")]
+fn onPath(name: &str) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let raw = coda_core::linuxEnv::augmentedPath(None);
+    env::split_paths(&raw)
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .map(|dir| dir.join(name))
+        .find(|path| {
+            let Ok(meta) = path.metadata() else {
+                return false;
+            };
+            meta.is_file() && meta.permissions().mode() & 0o111 != 0
+        })
+}
+
+#[cfg(not(target_os = "linux"))]
 fn onPath(name: &str) -> Option<PathBuf> {
     env::split_paths(&env::var_os("PATH")?)
         .map(|dir| dir.join(name))
@@ -119,13 +135,27 @@ fn clearInternalEnv(command: &mut Command) {
 
 fn environment(command: &mut Command) -> io::Result<()> {
     let bin = agentDirectory()?.join("bin");
-    let path = env::var_os("PATH").unwrap_or_default();
-    if !env::split_paths(&path).any(|p| p == bin) {
-        let mut dirs = vec![bin];
-        if !path.is_empty() {
-            dirs.extend(env::split_paths(&path));
+    #[cfg(target_os = "linux")]
+    {
+        let augmented = coda_core::linuxEnv::augmentedPath(None);
+        let mut dirs = Vec::new();
+        if !env::split_paths(&augmented).any(|p| p == bin) {
+            dirs.push(bin);
         }
+        dirs.extend(env::split_paths(&augmented).filter(|p| !p.as_os_str().is_empty()));
         command.env("PATH", env::join_paths(dirs).map_err(io::Error::other)?);
+        coda_core::linuxEnv::stripFlatpakLibraryPath(command);
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let path = env::var_os("PATH").unwrap_or_default();
+        if !env::split_paths(&path).any(|p| p == bin) {
+            let mut dirs = vec![bin];
+            if !path.is_empty() {
+                dirs.extend(env::split_paths(&path));
+            }
+            command.env("PATH", env::join_paths(dirs).map_err(io::Error::other)?);
+        }
     }
     clearInternalEnv(command);
     Ok(())

@@ -201,6 +201,11 @@ async fn runGitWithOptions(
         wsl
     } else {
         let mut git = Command::new("git");
+        #[cfg(target_os = "linux")]
+        {
+            coda_core::linuxEnv::stripFlatpakLibraryPath(git.as_std_mut());
+            git.env("PATH", coda_core::linuxEnv::augmentedPath(None));
+        }
         git.current_dir(dir).env("GIT_TERMINAL_PROMPT", "0");
         if disableOptionalLocks {
             git.env("GIT_OPTIONAL_LOCKS", "0").env("GIT_NO_LAZY_FETCH", "1");

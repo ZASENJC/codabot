@@ -34,6 +34,11 @@ use hyper_util::{
 use parking_lot::Mutex;
 use ring::rand::{SecureRandom, SystemRandom};
 use subtle::ConstantTimeEq;
+#[cfg(target_os = "linux")]
+use std::{
+    io,
+    net::{IpAddr, Ipv6Addr},
+};
 use std::{
     collections::{HashMap, HashSet},
     convert::Infallible,
@@ -65,6 +70,8 @@ const replyTimeout: Duration = Duration::from_secs(30);
 const oauthCallbackTtl: Duration = Duration::from_secs(5 * 60);
 const streamIdleTimeout: Duration = Duration::from_secs(5 * 60);
 const routeTokenHeader: &str = "x-coda-route-token";
+#[cfg(target_os = "linux")]
+const maxDualStackBindAttempts: usize = 16;
 
 fn fail(status: i64, code: &str, message: impl Into<String>) -> HostFailure {
     HostFailure {
@@ -72,6 +79,63 @@ fn fail(status: i64, code: &str, message: impl Into<String>) -> HostFailure {
         code: HostId::try_from(code).expect("static host code"),
         message: message.into(),
     }
+}
+
+#[cfg(target_os = "linux")]
+fn isIpv6UnavailableError(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::AddrNotAvailable | io::ErrorKind::Unsupported
+    ) || matches!(
+        error.raw_os_error(),
+        Some(libc::EAFNOSUPPORT | libc::EPROTONOSUPPORT | libc::EADDRNOTAVAIL)
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn isAddrInUseError(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::AddrInUse || error.raw_os_error() == Some(libc::EADDRINUSE)
+}
+
+/// 尝试在相同随机端口同时绑定 `127.0.0.1` 与 `[::1]`：
+/// - 仅当系统不支持 IPv6 时允许降级为单 IPv4 监听；
+/// - 若 `[::1]:port` 已被其他本机进程占用（`AddrInUse`），放弃当前端口并重试（最多 16 次），
+///   杜绝 Linux 将 `localhost` 解析为 `::1` 时 OAuth 回调被其他进程劫持。
+#[cfg(target_os = "linux")]
+async fn bindLocalhostDualStack() -> Result<(TcpListener, Option<TcpListener>, u16), HostFailure> {
+    // 暂存本轮冲突的 IPv4 监听器，避免重试时内核立刻重新分配刚冲突的端口，返回前自动全部释放。
+    let mut rejected = Vec::new();
+    for _ in 0..maxDualStackBindAttempts {
+        let socketV4 = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+            .await
+            .map_err(|_| fail(503, "SERVICE_UNAVAILABLE", "无法绑定本地回环端口"))?;
+        let port = socketV4
+            .local_addr()
+            .map_err(|_| fail(503, "SERVICE_UNAVAILABLE", "无法读取本地回环端口"))?
+            .port();
+        match TcpListener::bind(SocketAddr::from((Ipv6Addr::LOCALHOST, port))).await {
+            Ok(socketV6) => return Ok((socketV4, Some(socketV6), port)),
+            Err(error) if isIpv6UnavailableError(&error) => {
+                return Ok((socketV4, None, port));
+            }
+            Err(error) if isAddrInUseError(&error) => {
+                rejected.push(socketV4);
+                continue;
+            }
+            Err(_) => {
+                return Err(fail(
+                    503,
+                    "SERVICE_UNAVAILABLE",
+                    "无法绑定本地 IPv6 回环端口",
+                ));
+            }
+        }
+    }
+    Err(fail(
+        503,
+        "SERVICE_UNAVAILABLE",
+        "重试后仍无法找到同时可用的本地 IPv4/IPv6 回环端口",
+    ))
 }
 
 fn generateToken() -> Result<Zeroizing<String>, HostFailure> {
@@ -285,9 +349,10 @@ impl LoopbackRouteManager {
             .count()
     }
 
-    /// 供宿主原生 OAuth 流程（如 `mailbox`）复用同一套 127.0.0.1 回环监听与即时撤销机制。
+    /// 供宿主原生 OAuth 流程（如 `mailbox`）复用同一套回环监听与即时撤销机制。
     /// OAuth 回调不把令牌放进路径，主机名与路径与上游应用注册保持一致（如 Outlook 为 `localhost:{port}/mailbox`，
-    /// Gmail 为 `127.0.0.1:{port}`），仅绑 IPv4 `127.0.0.1:0`（对齐旧 `authorization.ts`），
+    /// Gmail 为 `127.0.0.1:{port}`）；Linux 下当主机名为 `localhost` 时在同端口严格并绑 `127.0.0.1` 与 `[::1]`
+    ///（`[::1]:port` 被其他进程占用时自动换端口重试，仅 IPv6 不可用时降级为单 IPv4），其他平台保持单绑 `127.0.0.1:0`，
     /// 安全由一次性 256-bit `state` + PKCE + 单次回调关闭 + 5 分钟 TTL 保证。
     #[cfg(feature = "bot")]
     pub(crate) async fn openOauthCallback(
@@ -314,13 +379,30 @@ impl LoopbackRouteManager {
         if instanceCount >= maxRegistrationsPerInstance || totalCount >= maxTotalRegistrations {
             return Err(fail(429, "BUSY", "已达到本地回环路由数量上限"));
         }
-        let socket = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
-            .await
-            .map_err(|_| fail(503, "SERVICE_UNAVAILABLE", "无法绑定本地 OAuth 回调端口"))?;
-        let port = socket
-            .local_addr()
-            .map_err(|_| fail(503, "SERVICE_UNAVAILABLE", "无法读取本地 OAuth 回调端口"))?
-            .port();
+        #[cfg(target_os = "linux")]
+        let (socket, socketV6, port) = if hostName == "localhost" {
+            bindLocalhostDualStack().await?
+        } else {
+            let socket = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+                .await
+                .map_err(|_| fail(503, "SERVICE_UNAVAILABLE", "无法绑定本地 OAuth 回调端口"))?;
+            let port = socket
+                .local_addr()
+                .map_err(|_| fail(503, "SERVICE_UNAVAILABLE", "无法读取本地 OAuth 回调端口"))?
+                .port();
+            (socket, None, port)
+        };
+        #[cfg(not(target_os = "linux"))]
+        let (socket, port) = {
+            let socket = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+                .await
+                .map_err(|_| fail(503, "SERVICE_UNAVAILABLE", "无法绑定本地 OAuth 回调端口"))?;
+            let port = socket
+                .local_addr()
+                .map_err(|_| fail(503, "SERVICE_UNAVAILABLE", "无法读取本地 OAuth 回调端口"))?
+                .port();
+            (socket, port)
+        };
         let registrationId = format!("rt-{}", Uuid::new_v4().simple());
         let expectedOrigin = format!("http://{hostName}:{port}");
         let callbackUrl = if routePath == "/" {
@@ -336,6 +418,9 @@ impl LoopbackRouteManager {
             onCallback,
         });
         let serverStop = stop.clone();
+        #[cfg(target_os = "linux")]
+        let server = tokio::spawn(serveHostOauth(socket, socketV6, state, serverStop));
+        #[cfg(not(target_os = "linux"))]
         let server = tokio::spawn(serveHostOauth(socket, state, serverStop));
         let innerForTtl = self.inner.clone();
         let regForTtl = registrationId.clone();
@@ -470,7 +555,80 @@ async fn handleHostOauth(State(state): State<Arc<HostOauthState>>, request: Requ
     out
 }
 
-#[cfg(feature = "bot")]
+#[cfg(target_os = "linux")]
+fn isLoopbackPeer(peer: SocketAddr) -> bool {
+    match peer.ip() {
+        IpAddr::V4(v4) => v4 == Ipv4Addr::LOCALHOST,
+        IpAddr::V6(v6) => {
+            v6 == Ipv6Addr::LOCALHOST || v6.to_ipv4_mapped() == Some(Ipv4Addr::LOCALHOST)
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn acceptOptional(
+    socket: Option<&TcpListener>,
+) -> std::io::Result<(tokio::net::TcpStream, SocketAddr)> {
+    match socket {
+        Some(listener) => listener.accept().await,
+        None => std::future::pending().await,
+    }
+}
+
+#[cfg(all(feature = "bot", target_os = "linux"))]
+async fn serveHostOauth(
+    socket: TcpListener,
+    socketV6: Option<TcpListener>,
+    state: Arc<HostOauthState>,
+    stop: CancellationToken,
+) {
+    let app = Router::new().fallback(handleHostOauth).with_state(state);
+    let mut connections = JoinSet::new();
+    loop {
+        tokio::select! {
+            biased;
+            _ = stop.cancelled() => break,
+            Some(_) = connections.join_next(), if !connections.is_empty() => {},
+            next = socket.accept() => {
+                let Ok((stream, peer)) = next else {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                };
+                if !isLoopbackPeer(peer) {
+                    continue;
+                }
+                let service = TowerToHyperService::new(app.clone());
+                connections.spawn(async move {
+                    let _ = http1::Builder::new()
+                        .timer(TokioTimer::new())
+                        .serve_connection(TokioIo::new(stream), service)
+                        .await;
+                });
+            }
+            next = acceptOptional(socketV6.as_ref()), if socketV6.is_some() => {
+                let Ok((stream, peer)) = next else {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                };
+                if !isLoopbackPeer(peer) {
+                    continue;
+                }
+                let service = TowerToHyperService::new(app.clone());
+                connections.spawn(async move {
+                    let _ = http1::Builder::new()
+                        .timer(TokioTimer::new())
+                        .serve_connection(TokioIo::new(stream), service)
+                        .await;
+                });
+            }
+        }
+    }
+    drop(socket);
+    drop(socketV6);
+    connections.shutdown().await;
+}
+
+#[cfg(all(feature = "bot", not(target_os = "linux")))]
 async fn serveHostOauth(
     socket: TcpListener,
     state: Arc<HostOauthState>,
@@ -776,6 +934,61 @@ fn buildHttpResponse(status: u16, respHeaders: HashMap<String, String>, body: Bo
     out
 }
 
+#[cfg(target_os = "linux")]
+async fn servePluginRoute(
+    socket: TcpListener,
+    socketV6: Option<TcpListener>,
+    state: Arc<RegistrationState>,
+) {
+    let app = Router::new()
+        .fallback(handlePluginRoute)
+        .with_state(state.clone());
+    let mut connections = JoinSet::new();
+    loop {
+        tokio::select! {
+            biased;
+            _ = state.stop.cancelled() => break,
+            Some(_) = connections.join_next(), if !connections.is_empty() => {},
+            next = socket.accept() => {
+                let Ok((stream, peer)) = next else {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                };
+                if !isLoopbackPeer(peer) {
+                    continue;
+                }
+                let service = TowerToHyperService::new(app.clone());
+                connections.spawn(async move {
+                    let _ = http1::Builder::new()
+                        .timer(TokioTimer::new())
+                        .serve_connection(TokioIo::new(stream), service)
+                        .await;
+                });
+            }
+            next = acceptOptional(socketV6.as_ref()), if socketV6.is_some() => {
+                let Ok((stream, peer)) = next else {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                };
+                if !isLoopbackPeer(peer) {
+                    continue;
+                }
+                let service = TowerToHyperService::new(app.clone());
+                connections.spawn(async move {
+                    let _ = http1::Builder::new()
+                        .timer(TokioTimer::new())
+                        .serve_connection(TokioIo::new(stream), service)
+                        .await;
+                });
+            }
+        }
+    }
+    drop(socket);
+    drop(socketV6);
+    connections.shutdown().await;
+}
+
+#[cfg(not(target_os = "linux"))]
 async fn servePluginRoute(socket: TcpListener, state: Arc<RegistrationState>) {
     let app = Router::new()
         .fallback(handlePluginRoute)
@@ -843,13 +1056,31 @@ impl RouteBridge for LoopbackRouteManager {
                 return Err(fail(429, "BUSY", "本地回环路由注册数量已达上限"));
             }
             let token = generateToken()?;
-            let socket = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
-                .await
-                .map_err(|_| fail(503, "SERVICE_UNAVAILABLE", "无法监听本地回环端口"))?;
-            let port = socket
-                .local_addr()
-                .map_err(|_| fail(503, "SERVICE_UNAVAILABLE", "无法读取本地回环端口"))?
-                .port();
+            #[cfg(target_os = "linux")]
+            let (socket, socketV6, port) =
+                if input.mode == HostRoutesRegisterInputMode::OauthCallback {
+                    bindLocalhostDualStack().await?
+                } else {
+                    let socket = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+                        .await
+                        .map_err(|_| fail(503, "SERVICE_UNAVAILABLE", "无法监听本地回环端口"))?;
+                    let port = socket
+                        .local_addr()
+                        .map_err(|_| fail(503, "SERVICE_UNAVAILABLE", "无法读取本地回环端口"))?
+                        .port();
+                    (socket, None, port)
+                };
+            #[cfg(not(target_os = "linux"))]
+            let (socket, port) = {
+                let socket = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+                    .await
+                    .map_err(|_| fail(503, "SERVICE_UNAVAILABLE", "无法监听本地回环端口"))?;
+                let port = socket
+                    .local_addr()
+                    .map_err(|_| fail(503, "SERVICE_UNAVAILABLE", "无法读取本地回环端口"))?
+                    .port();
+                (socket, port)
+            };
             let regStr = format!("rt-{}", Uuid::new_v4().simple());
             let registration = HostId::try_from(regStr.as_str())
                 .map_err(|_| fail(500, "INTERNAL", "无效的路由注册标识"))?;
@@ -887,6 +1118,9 @@ impl RouteBridge for LoopbackRouteManager {
                 streamCount: Arc::new(AtomicUsize::new(0)),
                 manager: self.inner.clone(),
             });
+            #[cfg(target_os = "linux")]
+            let server = tokio::spawn(servePluginRoute(socket, socketV6, state));
+            #[cfg(not(target_os = "linux"))]
             let server = tokio::spawn(servePluginRoute(socket, state));
             let ttl = if input.mode == HostRoutesRegisterInputMode::OauthCallback {
                 let innerForTtl = self.inner.clone();

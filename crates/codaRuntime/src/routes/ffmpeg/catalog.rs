@@ -274,6 +274,15 @@ pub(super) fn isExecutable(path: &Path) -> bool {
 }
 
 pub(super) fn findOnPath(name: &str) -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "linux")]
+    let paths = {
+        let raw = coda_core::linuxEnv::augmentedPath(None);
+        if raw.is_empty() {
+            return None;
+        }
+        raw
+    };
+    #[cfg(not(target_os = "linux"))]
     let paths = std::env::var_os("PATH")?;
     std::env::split_paths(&paths)
         .map(|dir| dir.join(name))

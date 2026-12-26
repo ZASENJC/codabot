@@ -134,21 +134,44 @@ pub(super) fn openConnection(
     Ok(db)
 }
 
-/// 本机磁盘用 WAL；网络共享上 WAL 的共享内存不可用，改用 DELETE。
+/// 本机磁盘用 WAL；网络共享或 Linux 网络文件系统 / FUSE 上 WAL 的共享内存不可用，改用 DELETE。
 pub(super) fn setJournalMode(
     db: &Connection,
     share: Option<&UncSqliteShare>,
     label: &str,
 ) -> MemoryResult<()> {
-    let wanted = if share.is_some() { "delete" } else { "wal" };
-    let mode: String =
-        db.query_row(&format!("pragma journal_mode = {wanted}"), [], |r| r.get(0))?;
-    if mode.eq_ignore_ascii_case(wanted) {
-        Ok(())
-    } else if share.is_some() {
-        Err(MemoryError::new(500, format!("{label}无法切换到网络共享可用的日志模式")))
-    } else {
-        Err(MemoryError::new(500, format!("{label}无法启用 WAL")))
+    #[cfg(target_os = "linux")]
+    {
+        let networkOrFuse = share.is_some()
+            || db
+                .path()
+                .map(Path::new)
+                .is_some_and(coda_core::linuxEnv::isNetworkOrFuseFs);
+        let wanted = if networkOrFuse { "delete" } else { "wal" };
+        let mode: String =
+            db.query_row(&format!("pragma journal_mode = {wanted}"), [], |r| r.get(0))?;
+        if mode.eq_ignore_ascii_case(wanted)
+            || (share.is_none() && networkOrFuse && mode.eq_ignore_ascii_case("wal"))
+        {
+            Ok(())
+        } else if networkOrFuse {
+            Err(MemoryError::new(500, format!("{label}无法切换到网络共享可用的日志模式")))
+        } else {
+            Err(MemoryError::new(500, format!("{label}无法启用 WAL")))
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let wanted = if share.is_some() { "delete" } else { "wal" };
+        let mode: String =
+            db.query_row(&format!("pragma journal_mode = {wanted}"), [], |r| r.get(0))?;
+        if mode.eq_ignore_ascii_case(wanted) {
+            Ok(())
+        } else if share.is_some() {
+            Err(MemoryError::new(500, format!("{label}无法切换到网络共享可用的日志模式")))
+        } else {
+            Err(MemoryError::new(500, format!("{label}无法启用 WAL")))
+        }
     }
 }
 

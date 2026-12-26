@@ -56,13 +56,26 @@ fn lockExtFile(
     }
     let canon = dunce::canonicalize(&dir)
         .map_err(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, format!("无法解析文件扩展目录：{e}")))?;
-    let key = PathKey::resolve(&canon)
+    #[cfg(target_os = "linux")]
+    let keys = {
+        let baseKey = PathKey::resolve(&canon)
+            .map_err(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        let lowerName = name.to_ascii_lowercase();
+        let mut keys = vec![baseKey.joinParts(&[&format!("{name}.umd.js")])];
+        if lowerName != name {
+            // Linux 路径键区分大小写，同时锁定小写规范键以串行化仅大小写不同的并发安装与冲突校验。
+            keys.push(baseKey.joinParts(&[&format!("{lowerName}.umd.js")]));
+        }
+        keys
+    };
+    #[cfg(not(target_os = "linux"))]
+    let keys = [PathKey::resolve(&canon)
         .map_err(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-        .joinParts(&[&format!("{name}.umd.js")]);
+        .joinParts(&[&format!("{name}.umd.js")])];
     let scope = Uuid::new_v4().to_string();
     let guard = WriteQueue::global()
         .acquireLocal(
-            std::slice::from_ref(&key),
+            &keys,
             LockKind::Write,
             false,
             Some(&scope),
@@ -307,6 +320,26 @@ async fn installExtSource(
 
     tokio::task::spawn_blocking(move || -> Result<Value, Fail> {
         let (_guard, scope, canonDir) = lockExtFile(&dataRoot, &nameOwned)?;
+        #[cfg(target_os = "linux")]
+        if let Some(conflict) = fs::read_dir(&canonDir)
+            .map_err(|e| {
+                fail(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("无法读取文件扩展目录：{e}"),
+                )
+            })?
+            .flatten()
+            .find_map(|entry| {
+                let entryName = entry.file_name().to_string_lossy().into_owned();
+                (entryName.eq_ignore_ascii_case(&fileNameOwned) && entryName != fileNameOwned)
+                    .then_some(entryName)
+            })
+        {
+            return Err(fail(
+                StatusCode::CONFLICT,
+                format!("文件扩展“{conflict}”与“{fileNameOwned}”大小写冲突，请先统一名称"),
+            ));
+        }
         let targetPath = canonDir.join(&fileNameOwned);
         let current = match fs::symlink_metadata(&targetPath) {
             Ok(m) => Some(m),

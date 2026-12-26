@@ -16,15 +16,132 @@ const documentExtensions: &[&str] = &[
     "pptx", "ppsx", "potx", "odt", "ods", "odp", "epub",
 ];
 
-#[cfg(unix)]
-fn executable(info: &fs::Metadata) -> bool {
+#[cfg(target_os = "linux")]
+fn isExecutableMagic(head: &[u8]) -> bool {
+    if head.starts_with(b"#!") {
+        return true;
+    }
+    if head.len() < 4 {
+        return false;
+    }
+    matches!(
+        &head[..4],
+        b"\x7fELF"
+            | [0xfe, 0xed, 0xfa, 0xce]
+            | [0xce, 0xfa, 0xed, 0xfe]
+            | [0xfe, 0xed, 0xfa, 0xcf]
+            | [0xcf, 0xfa, 0xed, 0xfe]
+            | [0xca, 0xfe, 0xba, 0xbe]
+            | [0xbe, 0xba, 0xfe, 0xca]
+            | [0xca, 0xfe, 0xba, 0xbf]
+            | [0xbf, 0xba, 0xfe, 0xca]
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn executable(path: &Path, info: &fs::Metadata) -> bool {
+    use std::io::Read;
+    use std::os::unix::fs::PermissionsExt;
+    if info.permissions().mode() & 0o111 == 0 {
+        return false;
+    }
+    // NTFS/exFAT/CIFS 挂载卷常默认带 +x 位；仅当文件头为 ELF、Shebang 或 Mach-O，或无法读取头部时拒绝。
+    let Ok(mut file) = fs::File::open(path) else {
+        return true;
+    };
+    let mut head = [0u8; 4];
+    let mut filled = 0;
+    while filled < head.len() {
+        match file.read(&mut head[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return true,
+        }
+    }
+    isExecutableMagic(&head[..filled])
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn executable(_: &Path, info: &fs::Metadata) -> bool {
     use std::os::unix::fs::PermissionsExt;
     info.permissions().mode() & 0o111 != 0
 }
 
 #[cfg(not(unix))]
-fn executable(_: &fs::Metadata) -> bool {
+fn executable(_: &Path, _: &fs::Metadata) -> bool {
     false
+}
+
+#[cfg(target_os = "linux")]
+fn fileUrlForDbus(path: &Path) -> Option<String> {
+    let url = url::Url::from_file_path(path).ok()?;
+    let encoded = url
+        .as_str()
+        .replace('\\', "%5C")
+        .replace('"', "%22")
+        .replace('\'', "%27")
+        .replace(',', "%2C");
+    if encoded
+        .chars()
+        .any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        return None;
+    }
+    Some(encoded)
+}
+
+/// Linux 上优先经 D-Bus `org.freedesktop.FileManager1.ShowItems` 高亮目标文件，参数数组直传不经 shell。
+#[cfg(target_os = "linux")]
+fn tryRevealViaDbus(path: &Path) -> bool {
+    let Some(uri) = fileUrlForDbus(path) else {
+        return false;
+    };
+    let gdbusArg = format!(r#"["{uri}"]"#);
+    let mut gdbus = Command::new("gdbus");
+    coda_core::linuxEnv::stripFlatpakLibraryPath(&mut gdbus);
+    if let Ok(status) = gdbus
+        .args([
+            "call",
+            "--session",
+            "--timeout",
+            "2",
+            "--dest",
+            "org.freedesktop.FileManager1",
+            "--object-path",
+            "/org/freedesktop/FileManager1",
+            "--method",
+            "org.freedesktop.FileManager1.ShowItems",
+            &gdbusArg,
+            r#""""#,
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+    {
+        return status.success();
+    }
+
+    let dbusArg = format!("array:string:{uri}");
+    let mut dbusSend = Command::new("dbus-send");
+    coda_core::linuxEnv::stripFlatpakLibraryPath(&mut dbusSend);
+    dbusSend
+        .args([
+            "--session",
+            "--print-reply",
+            "--reply-timeout=2000",
+            "--dest=org.freedesktop.FileManager1",
+            "/org/freedesktop/FileManager1",
+            "org.freedesktop.FileManager1.ShowItems",
+            &dbusArg,
+            "string:",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
 }
 
 /// 参数数组直接启动系统程序，不经 shell。
@@ -48,6 +165,8 @@ fn opener(op: Op, path: &Path) -> Command {
         command
     } else {
         let mut command = Command::new("xdg-open");
+        #[cfg(target_os = "linux")]
+        coda_core::linuxEnv::stripFlatpakLibraryPath(&mut command);
         command.arg(if reveal {
             path.parent().unwrap_or(path)
         } else {
@@ -101,12 +220,18 @@ pub(super) fn handle(op: Op, scope: &Scope, input: &Map<String, Value>) -> Resul
             .and_then(|e| e.to_str())
             .unwrap_or_default()
             .to_ascii_lowercase();
-        if !info.is_file() || !documentExtensions.contains(&extension.as_str()) || executable(&info)
+        if !info.is_file()
+            || !documentExtensions.contains(&extension.as_str())
+            || executable(&path, &info)
         {
             return Err(forbidden(
                 "此文件类型不支持直接打开，请右键选择在文件夹中打开",
             ));
         }
+    }
+    #[cfg(target_os = "linux")]
+    if op == Op::FileReveal && tryRevealViaDbus(&path) {
+        return Ok(Out::Data(Value::Null));
     }
     let mut child = opener(op, &path)
         .stdin(std::process::Stdio::null())

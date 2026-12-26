@@ -252,6 +252,15 @@ fn hasKdeProxy() -> bool {
     use std::{io::Read, path::PathBuf};
 
     let nonEmpty = |key: &str| std::env::var_os(key).filter(|value| !value.is_empty());
+    #[cfg(target_os = "linux")]
+    let Some(configDir) = nonEmpty("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| nonEmpty("HOME").map(|home| PathBuf::from(home).join(".config")))
+    else {
+        return false;
+    };
+    #[cfg(not(target_os = "linux"))]
     let Some(configDir) = nonEmpty("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| nonEmpty("HOME").map(|home| PathBuf::from(home).join(".config")))
@@ -268,8 +277,85 @@ fn hasKdeProxy() -> bool {
     parseKioslavercProxy(&String::from_utf8_lossy(&bytes))
 }
 
+#[cfg(target_os = "linux")]
+fn hasKdeEnvProxy(customVarNames: &[Option<&str>; 4]) -> bool {
+    if hasEnvProxy() {
+        return true;
+    }
+    let hasSocksEnv = std::env::vars_os().any(|(key, value)| {
+        key.to_str()
+            .is_some_and(|name| name.eq_ignore_ascii_case("socks_proxy"))
+            && !value.to_string_lossy().trim().is_empty()
+    });
+    if hasSocksEnv {
+        return true;
+    }
+    customVarNames.iter().flatten().any(|varName| {
+        !varName.is_empty()
+            && !varName.contains(['\0', '='])
+            && std::env::var_os(varName)
+                .is_some_and(|value| !value.to_string_lossy().trim().is_empty())
+    })
+}
+
+/// KDE `[Proxy Settings]` 的 `ProxyType`：0 直连，1 手动，2 PAC，3 WPAD，4 读取环境变量。
+/// KDE Plasma 6 默认可写 `ProxyType=4`；此时除标准 `http_proxy`/`https_proxy`/`all_proxy`/`socks_proxy`
+/// 外，还需按 `kioslaverc` 中 `httpProxy`/`httpsProxy`/`ftpProxy`/`socksProxy` 指定的自定义环境变量名
+/// 核查进程环境，仅当实际存在非空代理值时才视为已配置系统代理，避免无代理环境被误关本机 SSRF 过滤代理。
+#[cfg(target_os = "linux")]
+fn parseKioslavercProxy(text: &str) -> bool {
+    let mut inProxySection = false;
+    let mut proxyType: Option<Result<u32, ()>> = None;
+    let mut customVarNames: [Option<&str>; 4] = [None; 4];
+
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if line.starts_with('[') {
+            inProxySection = line == "[Proxy Settings]";
+            continue;
+        }
+        if !inProxySection {
+            continue;
+        }
+        let Some((rawKey, rawValue)) = line.split_once('=') else {
+            continue;
+        };
+        let key = rawKey.trim();
+        let key = key.strip_suffix("[$i]").unwrap_or(key);
+        let value = rawValue.trim();
+        match key {
+            "ProxyType" => {
+                proxyType = Some(value.parse::<u32>().map_err(|_| ()));
+            }
+            "httpProxy" => {
+                customVarNames[0] = (!value.is_empty()).then_some(value);
+            }
+            "httpsProxy" => {
+                customVarNames[1] = (!value.is_empty()).then_some(value);
+            }
+            "ftpProxy" => {
+                customVarNames[2] = (!value.is_empty()).then_some(value);
+            }
+            "socksProxy" => {
+                customVarNames[3] = (!value.is_empty()).then_some(value);
+            }
+            _ => {}
+        }
+    }
+
+    match proxyType {
+        Some(Ok(0)) => false,
+        Some(Ok(4)) => hasKdeEnvProxy(&customVarNames),
+        Some(Ok(_)) => true,
+        Some(Err(())) | None => false,
+    }
+}
+
 /// KDE `[Proxy Settings]` 的 `ProxyType`：0 直连，1 手动，2 PAC，3 WPAD，4 读取环境变量（变量名可自定义）；非 0 即视为已配置。
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(all(not(target_os = "linux"), not(any(windows, target_os = "macos"))))]
 fn parseKioslavercProxy(text: &str) -> bool {
     let mut inProxySection = false;
     for line in text.lines() {
@@ -308,7 +394,10 @@ fn runProbe(program: &str, args: &[&str]) -> Probe {
         process::{Command, Stdio},
     };
 
-    let Ok(mut child) = Command::new(program)
+    let mut command = Command::new(program);
+    #[cfg(target_os = "linux")]
+    coda_core::linuxEnv::stripFlatpakLibraryPath(&mut command);
+    let Ok(mut child) = command
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

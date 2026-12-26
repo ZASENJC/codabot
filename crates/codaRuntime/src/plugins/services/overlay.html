@@ -4,8 +4,10 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>大肥鱼桌宠</title>
 <style>
+/* 无 IPC 悬浮页安全边界：不接入任何窗口拖拽 IPC；-webkit-app-region:drag 在 Linux WebKitGTK 下不生效，Linux 桌面可通过窗口管理器修饰键（如 Alt/Super + 拖拽）移动窗口。 */
 *{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;background:transparent;overflow:hidden}
 body{font-family:"PingFang SC","Hiragino Sans GB","Microsoft YaHei UI",sans-serif;display:grid;place-items:end center;user-select:none;-webkit-user-select:none;color:#283d56}
+html[data-linux="1"] body{font-family:"PingFang SC","Hiragino Sans GB","Microsoft YaHei UI","Noto Sans CJK SC","Source Han Sans SC","WenQuanYi Micro Hei",sans-serif}
 .petScene{width:280px;height:376px;position:relative}
 .pet{position:absolute;bottom:6px;left:52px;width:176px;height:256px;padding:0;border:0;background:transparent;cursor:grab;-webkit-app-region:drag}
 .pet:active{cursor:grabbing}.pet:focus-visible{outline:2px dotted #719ec1;outline-offset:2px;border-radius:50%}
@@ -22,6 +24,7 @@ body{font-family:"PingFang SC","Hiragino Sans GB","Microsoft YaHei UI",sans-seri
 <button role="menuitem" data-action="pat">摸摸头</button><button role="menuitem" data-action="feed">投喂小鱼干</button><button role="menuitem" data-action="sleep">休息 / 叫醒</button><button role="menuitem" data-action="status">看看状态</button><button role="menuitem" data-action="close">收起桌宠</button>
 </div>
 <script>
+{const u=(navigator.platform||"")+" "+(navigator.userAgent||"");if(!/mac|win|android/i.test(u)&&/linux|x11/i.test(u))document.documentElement.dataset.linux="1"}
 const token=new URLSearchParams(location.search).get("token")||"";
 if(token&&history.replaceState)try{history.replaceState(null,"","/")}catch{}
 const pet=document.getElementById("pet"),petImg=document.getElementById("petImg"),speech=document.getElementById("speech"),menu=document.getElementById("petMenu");

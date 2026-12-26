@@ -19,6 +19,8 @@ use tokio::sync::Semaphore;
 
 const maxSeconds: f64 = 1200.0;
 const probeTimeout: Duration = Duration::from_secs(30);
+#[cfg(target_os = "linux")]
+const maxStderrSummaryChars: usize = 300;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AsrEngine {
@@ -110,11 +112,47 @@ fn whisperProgram(settings: &AsrSettings) -> Option<PathBuf> {
         if installed.exists() {
             return Some(installed);
         }
-        std::env::split_paths(&std::env::var_os("PATH")?)
-            .map(|directory| directory.join(name))
-            .find(|path| executable(path))
+        #[cfg(target_os = "linux")]
+        {
+            let paths = coda_core::linuxEnv::augmentedPath(None);
+            std::env::split_paths(&paths)
+                .filter(|directory| !directory.as_os_str().is_empty())
+                .map(|directory| directory.join(name))
+                .find(|path| executable(path))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            std::env::split_paths(&std::env::var_os("PATH")?)
+                .map(|directory| directory.join(name))
+                .find(|path| executable(path))
+        }
     })?;
     (found.is_absolute() && executable(&found)).then_some(found)
+}
+
+#[cfg(target_os = "linux")]
+fn summarizeStderr(raw: &str) -> String {
+    let redacted = coda_core::redact::redactTokens(raw);
+    let compact = redacted
+        .lines()
+        .map(|line| line.replace(char::is_control, " "))
+        .map(|line| line.trim().to_owned())
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" | ");
+    if compact.is_empty() {
+        return String::new();
+    }
+    let total = compact.chars().count();
+    if total <= maxStderrSummaryChars {
+        compact
+    } else {
+        let tail: String = compact
+            .chars()
+            .skip(total - maxStderrSummaryChars)
+            .collect();
+        format!("…{tail}")
+    }
 }
 
 fn whisperModel(settings: &AsrSettings) -> Option<PathBuf> {
@@ -130,6 +168,8 @@ fn whisperModel(settings: &AsrSettings) -> Option<PathBuf> {
 
 async fn duration(ffprobe: &Path, path: &Path, format: &str) -> Result<(), HostFailure> {
     let mut command = Command::new(ffprobe);
+    #[cfg(target_os = "linux")]
+    coda_core::linuxEnv::stripFlatpakLibraryPath(&mut command);
     command
         .args([
             "-v",
@@ -270,6 +310,8 @@ impl NativeAsrBridge {
         // 固定解码器和协议，避免伪装成音频的播放列表访问其他地址；
         // 多转一秒再校验实际时长。各步骤只受整次调用的 600 秒期限约束。
         let mut convert = Command::new(ffmpeg);
+        #[cfg(target_os = "linux")]
+        coda_core::linuxEnv::stripFlatpakLibraryPath(&mut convert);
         convert
             .args([
                 "-nostdin",
@@ -294,6 +336,8 @@ impl NativeAsrBridge {
         let language = lang.split('-').next().unwrap_or("zh").to_ascii_lowercase();
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
         let mut whisper = Command::new(program);
+        #[cfg(target_os = "linux")]
+        coda_core::linuxEnv::stripFlatpakLibraryPath(&mut whisper);
         whisper
             .arg("--model")
             .arg(model)
@@ -302,12 +346,29 @@ impl NativeAsrBridge {
             .args(["--language", &language, "--threads", &threads.to_string()])
             .args(["--no-gpu", "--output-txt", "--output-file"])
             .arg(&transcript);
-        if !process::run(whisper, 64 * 1024, defaultAsrTimeout)
-            .await?
-            .status
-            .success()
-        {
-            return Err(failure(502, "ASR_FAILED", "Whisper 转写失败"));
+        let output = process::run(whisper, 64 * 1024, defaultAsrTimeout).await?;
+        if !output.status.success() {
+            #[cfg(target_os = "linux")]
+            {
+                let detail = summarizeStderr(&output.stderrTail);
+                if !detail.is_empty() {
+                    tracing::warn!(
+                        exitCode = ?output.status.code(),
+                        stderr = %detail,
+                        "Whisper 转写子进程执行失败"
+                    );
+                }
+                let message = if detail.is_empty() {
+                    "Whisper 转写失败".to_owned()
+                } else {
+                    format!("Whisper 转写失败：{detail}")
+                };
+                return Err(failure(502, "ASR_FAILED", message));
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                return Err(failure(502, "ASR_FAILED", "Whisper 转写失败"));
+            }
         }
         let result = transcript.with_extension("txt");
         let size = std::fs::metadata(&result)

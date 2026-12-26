@@ -260,13 +260,40 @@ fn lockKernel(vendor: AcpVendorId) -> Result<File, AcpError> {
     let root = coda_core::lease::syncBindingLockRoot()
         .and_then(|path| Some(path.parent()?.join("kernelInstallLocks")))
         .ok_or_else(|| fail("找不到用户目录".to_owned()))?;
-    std::fs::create_dir_all(&root).map_err(|err| fail(err.to_string()))?;
-    let file = File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(root.join(format!("{}.lock", vendor.asStr())))
-        .map_err(|err| fail(err.to_string()))?;
+    #[cfg(target_os = "linux")]
+    let file = {
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&root)
+            .map_err(|err| fail(err.to_string()))?;
+        if let Ok(meta) = std::fs::symlink_metadata(&root)
+            && meta.is_dir()
+            && !meta.file_type().is_symlink()
+        {
+            let _ = std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700));
+        }
+        let file = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .mode(0o600)
+            .open(root.join(format!("{}.lock", vendor.asStr())))
+            .map_err(|err| fail(err.to_string()))?;
+        let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+        file
+    };
+    #[cfg(not(target_os = "linux"))]
+    let file = {
+        std::fs::create_dir_all(&root).map_err(|err| fail(err.to_string()))?;
+        File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(root.join(format!("{}.lock", vendor.asStr())))
+            .map_err(|err| fail(err.to_string()))?
+    };
     match file.try_lock() {
         Ok(()) => Ok(file),
         Err(std::fs::TryLockError::WouldBlock) => {
@@ -839,13 +866,38 @@ async fn installOfficial(job: &Arc<Job>, vendor: AcpVendorId) -> Result<(), JobE
         let args = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"];
         (program, args.map(str::to_owned).into_iter().chain([file]).collect())
     } else if vendor == AcpVendorId::Agy {
-        (PathBuf::from("/bin/bash"), vec![file])
+        #[cfg(target_os = "linux")]
+        let bash = resolveBashProgram();
+        #[cfg(not(target_os = "linux"))]
+        let bash = PathBuf::from("/bin/bash");
+        (bash, vec![file])
     } else {
         (PathBuf::from("/bin/sh"), vec![file])
     };
     let env = vec![("CODEX_NON_INTERACTIVE".to_owned(), "1".to_owned())];
     job.run(program, args, env, Some(dir.path().to_path_buf())).await?;
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn resolveBashProgram() -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let fhs = PathBuf::from("/bin/bash");
+    let executable = |path: &Path| {
+        std::fs::metadata(path)
+            .is_ok_and(|meta| meta.is_file() && (meta.permissions().mode() & 0o111) != 0)
+    };
+    if executable(&fhs) {
+        return fhs;
+    }
+    let path = coda_core::linuxEnv::augmentedPath(None);
+    if let Some(found) = std::env::split_paths(&path)
+        .map(|dir| dir.join("bash"))
+        .find(|candidate| executable(candidate))
+    {
+        return found;
+    }
+    fhs
 }
 
 /// 按原来的安装方式更新（`KM-U3`）。替换前断开空闲连接，并确认 Harness 与 Bot 都没有在用。

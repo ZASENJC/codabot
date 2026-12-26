@@ -37,7 +37,48 @@ const inherited: &[&str] = &[
     "WINDIR",
 ];
 #[cfg(unix)]
-const inherited: &[&str] = &["HOME", "LOGNAME", "PATH", "SHELL", "TERM", "USER"];
+const inherited: &[&str] = &[
+    "HOME",
+    "LOGNAME",
+    "PATH",
+    "SHELL",
+    "TERM",
+    "USER",
+    #[cfg(target_os = "linux")]
+    "LANG",
+    #[cfg(target_os = "linux")]
+    "LC_ALL",
+    #[cfg(target_os = "linux")]
+    "LC_CTYPE",
+    #[cfg(target_os = "linux")]
+    "XDG_CONFIG_HOME",
+    #[cfg(target_os = "linux")]
+    "XDG_DATA_HOME",
+    #[cfg(target_os = "linux")]
+    "XDG_CACHE_HOME",
+    #[cfg(target_os = "linux")]
+    "XDG_RUNTIME_DIR",
+    #[cfg(target_os = "linux")]
+    "DISPLAY",
+    #[cfg(target_os = "linux")]
+    "WAYLAND_DISPLAY",
+    #[cfg(target_os = "linux")]
+    "HTTP_PROXY",
+    #[cfg(target_os = "linux")]
+    "HTTPS_PROXY",
+    #[cfg(target_os = "linux")]
+    "NO_PROXY",
+    #[cfg(target_os = "linux")]
+    "http_proxy",
+    #[cfg(target_os = "linux")]
+    "https_proxy",
+    #[cfg(target_os = "linux")]
+    "no_proxy",
+    #[cfg(target_os = "linux")]
+    "SSL_CERT_FILE",
+    #[cfg(target_os = "linux")]
+    "NODE_EXTRA_CA_CERTS",
+];
 
 pub(super) struct Launch<'a> {
     pub command: &'a str,
@@ -186,6 +227,14 @@ pub(super) fn spawn(launch: Launch<'_>) -> io::Result<Spawned> {
             {
                 command.env(key, value);
             }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let augmented = coda_core::linuxEnv::augmentedPath(None);
+            if !augmented.is_empty() {
+                command.env("PATH", augmented);
+            }
+            coda_core::linuxEnv::stripFlatpakLibraryPath(&mut command);
         }
         if let Some(home) = launch.home {
             command.env(if cfg!(windows) { "USERPROFILE" } else { "HOME" }, home);

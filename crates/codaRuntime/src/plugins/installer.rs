@@ -51,18 +51,55 @@ static toolOpLocks: LazyLock<parking_lot::Mutex<HashMap<String, Weak<tokio::sync
     LazyLock::new(|| parking_lot::Mutex::new(HashMap::new()));
 
 pub(crate) async fn lockTool(name: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    #[cfg(target_os = "linux")]
+    let lockKey = name.to_ascii_lowercase();
+    #[cfg(not(target_os = "linux"))]
+    let lockKey = name.to_owned();
     let mutex = {
         let mut map = toolOpLocks.lock();
         map.retain(|_, v| v.strong_count() > 0);
-        if let Some(existing) = map.get(name).and_then(Weak::upgrade) {
+        if let Some(existing) = map.get(&lockKey).and_then(Weak::upgrade) {
             existing
         } else {
             let fresh = Arc::new(tokio::sync::Mutex::new(()));
-            map.insert(name.to_owned(), Arc::downgrade(&fresh));
+            map.insert(lockKey, Arc::downgrade(&fresh));
             fresh
         }
     };
     mutex.lock_owned().await
+}
+
+/// 构造工具安装与卸载共用的 `WriteQueue` 写锁集合：
+/// 在 Linux 大小写敏感文件系统上，除精确路径外一并纳入小写归一化规范锁键，
+/// 使仅大小写不同的并发安装/卸载在冲突校验前互斥，且不锁整个 `toolsV2` 目录，
+/// 避免与持锁期间独立 scope 读写 `toolsV2/grants.json` 发生自死锁。
+#[cfg(target_os = "linux")]
+fn buildToolLockKeys(
+    canonicalV2Dir: &Path,
+    legacyDir: &Path,
+    name: &str,
+) -> Result<Vec<PathKey>, InstallerError> {
+    let baseKey = PathKey::resolve(canonicalV2Dir)
+        .map_err(|e| InstallerError::gateway(500, e.to_string()))?;
+    let lowerName = name.to_ascii_lowercase();
+    let mut keys = vec![
+        baseKey.joinParts(&[&format!("{name}.tool.js")]),
+        baseKey.joinParts(&["packages", name]),
+    ];
+    if lowerName != name {
+        keys.push(baseKey.joinParts(&[&format!("{lowerName}.tool.js")]));
+        keys.push(baseKey.joinParts(&["packages", &lowerName]));
+    }
+    if legacyDir.is_dir()
+        && let Ok(canonLegacy) = dunce::canonicalize(legacyDir)
+        && let Ok(legacyKey) = PathKey::resolve(&canonLegacy)
+    {
+        keys.push(legacyKey.joinParts(&[&format!("{name}.tool.js")]));
+        if lowerName != name {
+            keys.push(legacyKey.joinParts(&[&format!("{lowerName}.tool.js")]));
+        }
+    }
+    Ok(keys)
 }
 
 const coreBotTools: &[&str] = &["files", "documents", "askUser", "canvas", "pluginBuilder"];
@@ -766,6 +803,22 @@ fn ensureNotSymlink(path: &Path, label: &str) -> Result<(), InstallerError> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+fn findCaseConflict(dir: &Path, expectedName: &str) -> Result<Option<String>, InstallerError> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(InstallerError::gateway(500, format!("无法读取插件目录：{err}"))),
+    };
+    for entry in entries.flatten() {
+        let entryName = entry.file_name().to_string_lossy().into_owned();
+        if entryName.eq_ignore_ascii_case(expectedName) && entryName != expectedName {
+            return Ok(Some(entryName));
+        }
+    }
+    Ok(None)
+}
+
 fn readInstalledToolVersion(dataRoot: &Path, name: &str) -> Option<(String, String)> {
     let v2Path = dataRoot.join("toolsV2").join(format!("{name}.tool.js"));
     if let Ok(bytes) = fs::read(&v2Path) {
@@ -889,16 +942,23 @@ pub async fn installToolV2(
 
     let canonicalDir = dunce::canonicalize(&toolsV2Dir)
         .map_err(|e| InstallerError::gateway(500, format!("无法解析工具目录：{e}")))?;
-    let publishedKey = PathKey::resolve(&canonicalDir)
-        .map_err(|e| InstallerError::gateway(500, e.to_string()))?
-        .joinParts(&[&format!("{name}.tool.js")]);
-    let pkgKey = PathKey::resolve(&canonicalDir)
-        .map_err(|e| InstallerError::gateway(500, e.to_string()))?
-        .joinParts(&["packages", &name]);
+    #[cfg(target_os = "linux")]
+    let legacyToolsDir = dataRoot.join("tools");
+    #[cfg(target_os = "linux")]
+    let keys = buildToolLockKeys(&canonicalDir, &legacyToolsDir, &name)?;
+    #[cfg(not(target_os = "linux"))]
+    let keys = [
+        PathKey::resolve(&canonicalDir)
+            .map_err(|e| InstallerError::gateway(500, e.to_string()))?
+            .joinParts(&[&format!("{name}.tool.js")]),
+        PathKey::resolve(&canonicalDir)
+            .map_err(|e| InstallerError::gateway(500, e.to_string()))?
+            .joinParts(&["packages", &name]),
+    ];
     let scope = Uuid::new_v4().to_string();
     let _lock = WriteQueue::global()
         .acquireLocal(
-            &[publishedKey, pkgKey],
+            &keys,
             LockKind::Write,
             false,
             Some(&scope),
@@ -908,6 +968,26 @@ pub async fn installToolV2(
 
     // 在同名写锁内恢复该插件自身可能遗留的未提交事务，不扫描其他插件的暂存目录。
     recoverNamedJournal(dataRoot, "toolsV2", &name);
+
+    #[cfg(target_os = "linux")]
+    {
+        let publishedFileName = format!("{name}.tool.js");
+        if let Some(conflict) = findCaseConflict(&toolsV2Dir, &publishedFileName)? {
+            return Err(InstallerError::conflict(format!(
+                "工具文件“{conflict}”与“{publishedFileName}”大小写冲突，请先统一名称"
+            )));
+        }
+        if let Some(conflict) = findCaseConflict(&packagesDir, &name)? {
+            return Err(InstallerError::conflict(format!(
+                "工具包目录“{conflict}”与“{name}”大小写冲突，请先统一名称"
+            )));
+        }
+        if let Some(conflict) = findCaseConflict(&legacyToolsDir, &publishedFileName)? {
+            return Err(InstallerError::conflict(format!(
+                "旧版工具文件“{conflict}”与“{publishedFileName}”大小写冲突，请先统一名称"
+            )));
+        }
+    }
 
     let existing = readInstalledToolVersion(dataRoot, &name);
     if let Some((ref currentVer, _)) = existing
@@ -1233,19 +1313,25 @@ pub(crate) async fn uninstallToolV2Locked(
         .map_err(|e| InstallerError::gateway(500, format!("无法访问工具目录：{e}")))?;
     let canonicalDir = dunce::canonicalize(&toolsV2Dir)
         .map_err(|e| InstallerError::gateway(500, format!("无法解析工具目录：{e}")))?;
-    let publishedKey = PathKey::resolve(&canonicalDir)
-        .map_err(|e| InstallerError::gateway(500, e.to_string()))?
-        .joinParts(&[&format!("{name}.tool.js")]);
-    let pkgKey = PathKey::resolve(&canonicalDir)
-        .map_err(|e| InstallerError::gateway(500, e.to_string()))?
-        .joinParts(&["packages", name]);
-    let mut keys = vec![publishedKey, pkgKey];
-    if legacyDir.is_dir()
-        && let Ok(canonLegacy) = dunce::canonicalize(&legacyDir)
-        && let Ok(baseKey) = PathKey::resolve(&canonLegacy)
-    {
-        keys.push(baseKey.joinParts(&[&format!("{name}.tool.js")]));
-    }
+    #[cfg(target_os = "linux")]
+    let keys = buildToolLockKeys(&canonicalDir, &legacyDir, name)?;
+    #[cfg(not(target_os = "linux"))]
+    let keys = {
+        let publishedKey = PathKey::resolve(&canonicalDir)
+            .map_err(|e| InstallerError::gateway(500, e.to_string()))?
+            .joinParts(&[&format!("{name}.tool.js")]);
+        let pkgKey = PathKey::resolve(&canonicalDir)
+            .map_err(|e| InstallerError::gateway(500, e.to_string()))?
+            .joinParts(&["packages", name]);
+        let mut keys = vec![publishedKey, pkgKey];
+        if legacyDir.is_dir()
+            && let Ok(canonLegacy) = dunce::canonicalize(&legacyDir)
+            && let Ok(baseKey) = PathKey::resolve(&canonLegacy)
+        {
+            keys.push(baseKey.joinParts(&[&format!("{name}.tool.js")]));
+        }
+        keys
+    };
     let scope = Uuid::new_v4().to_string();
     let _lock = WriteQueue::global()
         .acquireLocal(&keys, LockKind::Write, false, Some(&scope), Some(lockWait))

@@ -53,6 +53,8 @@ fn run(program: &Path, args: &[&str], input: Vec<u8>, timeout: Duration) -> Opti
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    #[cfg(target_os = "linux")]
+    coda_core::linuxEnv::stripFlatpakLibraryPath(&mut command);
     for (key, _) in std::env::vars_os() {
         if key.to_string_lossy().eq_ignore_ascii_case("FFREPORT") {
             command.env_remove(key);
@@ -104,6 +106,25 @@ fn run(program: &Path, args: &[&str], input: Vec<u8>, timeout: Duration) -> Opti
     status?.success().then_some(output)
 }
 
+#[cfg(target_os = "linux")]
+fn isExecutable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    meta.is_file() && (meta.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(target_os = "linux")]
+fn onPath(name: &str) -> Option<PathBuf> {
+    let paths = coda_core::linuxEnv::augmentedPath(None);
+    std::env::split_paths(&paths)
+        .filter(|directory| !directory.as_os_str().is_empty())
+        .map(|directory| directory.join(name))
+        .find(|path| isExecutable(path))
+}
+
+#[cfg(not(target_os = "linux"))]
 fn onPath(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?)
         .map(|directory| directory.join(name))

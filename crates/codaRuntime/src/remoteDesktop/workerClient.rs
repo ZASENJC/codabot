@@ -63,6 +63,14 @@ const allowedEnvKeys: &[&str] = &[
     "WAYLAND_DISPLAY",
     #[cfg(target_os = "linux")]
     "DBUS_SESSION_BUS_ADDRESS",
+    #[cfg(target_os = "linux")]
+    "LD_LIBRARY_PATH",
+    #[cfg(target_os = "linux")]
+    "PIPEWIRE_REMOTE",
+    #[cfg(target_os = "linux")]
+    "PIPEWIRE_RUNTIME_DIR",
+    #[cfg(target_os = "linux")]
+    "XDG_CURRENT_DESKTOP",
 ];
 
 /// 宿主发往媒体工作进程的 stdio NDJSON 指令（与 `crates/codaRemoteDesktop` 字节级一致）。
@@ -414,6 +422,13 @@ fn buildIsolatedCommand(arg: &str) -> Result<Command, String> {
     let mut command = Command::new(exe);
     command.arg(arg).env_clear().stderr(stderrWriter);
     for key in allowedEnvKeys {
+        #[cfg(target_os = "linux")]
+        if let Some(value) = std::env::var_os(key)
+            && !value.is_empty()
+        {
+            command.env(key, value);
+        }
+        #[cfg(not(target_os = "linux"))]
         if let Some(value) = std::env::var_os(key) {
             command.env(key, value);
         }

@@ -1,6 +1,11 @@
 //! 查找并启动本机 Chromium 内核浏览器，每次使用独立临时 profile，经 `--remote-debugging-pipe` 匿名管道通信。
 use super::super::{failure, internal, invalid, process::Owned};
 use coda_contracts::HostFailure;
+#[cfg(target_os = "linux")]
+use std::{
+    sync::{Arc, Condvar, Mutex},
+    time::{Duration, Instant},
+};
 use std::{
     ffi::OsString,
     io::{self, PipeReader, PipeWriter, Read},
@@ -8,9 +13,112 @@ use std::{
 };
 use tokio::{runtime::Handle, task::JoinHandle};
 
+#[cfg(target_os = "linux")]
+const stderrTailLimit: usize = 4096;
+#[cfg(target_os = "linux")]
+const stderrDrainWait: Duration = Duration::from_millis(100);
+
+#[cfg(target_os = "linux")]
+struct StderrTail {
+    bytes: Mutex<Vec<u8>>,
+    done: (Mutex<bool>, Condvar),
+}
+
+#[cfg(target_os = "linux")]
+impl StderrTail {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            bytes: Mutex::new(Vec::new()),
+            done: (Mutex::new(false), Condvar::new()),
+        })
+    }
+
+    fn markDone(&self) {
+        let (lock, cvar) = &self.done;
+        let mut done = lock.lock().unwrap_or_else(|e| e.into_inner());
+        *done = true;
+        cvar.notify_all();
+    }
+
+    /// 短暂等待后台排空线程收尾，超时立即返回已收集内容，避免孙进程持有 stderr 写端时永久阻塞回收。
+    fn waitBrief(&self, timeout: Duration) {
+        let (lock, cvar) = &self.done;
+        let deadline = Instant::now() + timeout;
+        let mut done = lock.lock().unwrap_or_else(|e| e.into_inner());
+        while !*done {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            let (next, result) = cvar
+                .wait_timeout(done, remaining)
+                .unwrap_or_else(|e| e.into_inner());
+            done = next;
+            if result.timed_out() {
+                break;
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+struct ProcessParts {
+    owned: Owned,
+    profile: tempfile::TempDir,
+    stderrTail: Arc<StderrTail>,
+}
+
+/// 浏览器进程与临时 profile。释放顺序：先结束进程树，再删除 profile。
+#[cfg(target_os = "linux")]
+pub(super) struct Process(Option<ProcessParts>);
+
 /// 浏览器进程与临时 profile。元组顺序即释放顺序：先结束进程树，再删除 profile。
+#[cfg(not(target_os = "linux"))]
 pub(super) struct Process(Option<(Owned, tempfile::TempDir)>);
 
+#[cfg(target_os = "linux")]
+impl Process {
+    /// 浏览器主进程是否已退出（已回收或查询失败也算退出）；不阻塞。
+    pub fn exited(&mut self) -> bool {
+        self.0
+            .as_mut()
+            .is_none_or(|parts| parts.owned.exited().unwrap_or(true))
+    }
+
+    /// 等待子进程与删除 profile 都会阻塞，交给阻塞线程；返回值可用来等回收完成。
+    pub fn reap(&mut self) -> Option<JoinHandle<()>> {
+        let parts = self.0.take()?;
+        let cleanup = move || {
+            let ProcessParts {
+                mut owned,
+                profile,
+                stderrTail,
+            } = parts;
+            let crashed = owned.exited().unwrap_or(false);
+            let status = owned.finish().ok();
+            if crashed {
+                stderrTail.waitBrief(stderrDrainWait);
+                let diag = formatStderrTail(&stderrTail);
+                if !diag.is_empty() {
+                    tracing::warn!(
+                        exitCode = ?status.and_then(|s| s.code()),
+                        stderr = %diag,
+                        "受控浏览器进程异常退出"
+                    );
+                }
+            }
+            drop(profile);
+        };
+        match Handle::try_current() {
+            Ok(runtime) => Some(runtime.spawn_blocking(cleanup)),
+            Err(_) => {
+                cleanup();
+                None
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
 impl Process {
     /// 浏览器主进程是否已退出（已回收或查询失败也算退出）；不阻塞。
     pub fn exited(&mut self) -> bool {
@@ -91,20 +199,28 @@ fn candidates() -> Vec<PathBuf> {
     }
     #[cfg(target_os = "linux")]
     {
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        std::env::split_paths(&path)
-            .flat_map(|root| {
-                [
-                    "google-chrome",
-                    "google-chrome-stable",
-                    "chromium",
-                    "chromium-browser",
-                    "microsoft-edge",
-                    "microsoft-edge-stable",
-                ]
-                .map(|name| root.join(name))
-            })
-            .collect()
+        const pathNames: &[&str] = &[
+            "google-chrome",
+            "google-chrome-stable",
+            "chromium",
+            "chromium-browser",
+            "microsoft-edge",
+            "microsoft-edge-stable",
+        ];
+        // 仅自动探测原生浏览器与 Snap Chromium；Flatpak 导出脚本由 bwrap 隔离文件描述符，
+        // 无法透传 `--remote-debugging-pipe` 依赖的裸 fd 3/4，不纳入自动候选。
+        let mut list = Vec::new();
+        let path = coda_core::linuxEnv::augmentedPath(None);
+        for root in std::env::split_paths(&path).filter(|p| !p.as_os_str().is_empty()) {
+            for name in pathNames {
+                list.push(root.join(name));
+            }
+        }
+        let snapChromium = PathBuf::from("/snap/bin/chromium");
+        if !list.contains(&snapChromium) {
+            list.push(snapChromium);
+        }
+        list
     }
 }
 
@@ -174,7 +290,51 @@ fn buildArgs(profilePath: &Path, proxyUrl: Option<&str>) -> Vec<OsString> {
     args
 }
 
+#[cfg(target_os = "linux")]
+struct DrainDoneGuard(Arc<StderrTail>);
+
+#[cfg(target_os = "linux")]
+impl Drop for DrainDoneGuard {
+    fn drop(&mut self) {
+        self.0.markDone();
+    }
+}
+
+/// 后台排空浏览器 stderr，避免管道缓冲区写满导致子进程阻塞，并保留最后 4 KiB 供启动或异常退出诊断。
+/// 线程随子进程管道写端关闭自然退出，不在 `start`/`reap` 中做无界 `join()`。
+#[cfg(target_os = "linux")]
+fn drainStderr(mut reader: PipeReader) -> Arc<StderrTail> {
+    let tail = StderrTail::new();
+    let shared = Arc::clone(&tail);
+    let spawned = std::thread::Builder::new()
+        .name("coda-browser-stderr".to_owned())
+        .spawn(move || {
+            let _doneGuard = DrainDoneGuard(Arc::clone(&shared));
+            let mut buffer = [0u8; 4096];
+            loop {
+                match reader.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(count) => {
+                        let mut guard = shared.bytes.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.extend_from_slice(&buffer[..count]);
+                        let excess = guard.len().saturating_sub(stderrTailLimit);
+                        if excess > 0 {
+                            guard.drain(..excess);
+                        }
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
+        });
+    if spawned.is_err() {
+        tail.markDone();
+    }
+    tail
+}
+
 /// 后台排空浏览器 stderr，避免管道缓冲区写满导致子进程阻塞。
+#[cfg(not(target_os = "linux"))]
 fn drainStderr(mut reader: PipeReader) {
     std::thread::spawn(move || {
         let mut buffer = [0u8; 4096];
@@ -187,6 +347,86 @@ fn drainStderr(mut reader: PipeReader) {
             }
         }
     });
+}
+
+#[cfg(target_os = "linux")]
+fn formatStderrTail(tail: &StderrTail) -> String {
+    let bytes = tail.bytes.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if bytes.is_empty() {
+        return String::new();
+    }
+    let raw = String::from_utf8_lossy(&bytes);
+    let redacted = coda_core::redact::redactTokens(&raw);
+    let compact = redacted
+        .lines()
+        .map(|line| line.replace(char::is_control, " "))
+        .map(|line| line.trim().to_owned())
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" | ");
+    const maxDiagChars: usize = 600;
+    let total = compact.chars().count();
+    if total <= maxDiagChars {
+        compact
+    } else {
+        let suffix: String = compact.chars().skip(total - maxDiagChars).collect();
+        format!("…{suffix}")
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn isSnapBrowser(program: &Path) -> bool {
+    program.to_string_lossy().contains("/snap/")
+        || std::fs::canonicalize(program)
+            .is_ok_and(|real| real.to_string_lossy().contains("/snap/"))
+}
+
+#[cfg(target_os = "linux")]
+fn linuxProfileBase(program: &Path) -> Option<PathBuf> {
+    let base = if isSnapBrowser(program) {
+        // Snap Chromium 的 AppArmor 策略拒绝访问 `~/.cache`，临时 profile 需置于 Snap 可写目录。
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())?
+            .join("snap")
+            .join("chromium")
+            .join("common")
+            .join("coda-browser")
+    } else {
+        let cacheHome = std::env::var_os("XDG_CACHE_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .map(PathBuf::from)
+                    .filter(|p| p.is_absolute())
+                    .map(|home| home.join(".cache"))
+            })?;
+        cacheHome.join("coda-browser")
+    };
+    if std::fs::symlink_metadata(&base)
+        .is_ok_and(|meta| meta.file_type().is_symlink() || !meta.is_dir())
+    {
+        return None;
+    }
+    if std::fs::create_dir_all(&base).is_err() {
+        return None;
+    }
+    std::fs::symlink_metadata(&base)
+        .is_ok_and(|meta| meta.is_dir() && !meta.file_type().is_symlink())
+        .then_some(base)
+}
+
+#[cfg(target_os = "linux")]
+fn createProfileDir(program: &Path) -> io::Result<tempfile::TempDir> {
+    if let Some(base) = linuxProfileBase(program)
+        && let Ok(dir) = tempfile::Builder::new()
+            .prefix("codaBrowser")
+            .tempdir_in(&base)
+    {
+        return Ok(dir);
+    }
+    tempfile::Builder::new().prefix("codaBrowser").tempdir()
 }
 
 #[cfg(unix)]
@@ -232,6 +472,8 @@ fn spawnUnix(program: &Path, args: &[OsString]) -> io::Result<(Owned, CdpPipe, P
         .args(args)
         .stdout(Stdio::null())
         .stderr(stderrWriter);
+    #[cfg(target_os = "linux")]
+    coda_core::linuxEnv::stripFlatpakLibraryPath(&mut command);
     // SAFETY: pre_exec 仅调用异步信号安全的 fcntl/dup2/close，不分配内存；
     // childRead/childWrite 在下方 spawn 返回前保持有效。
     unsafe {
@@ -661,6 +903,56 @@ mod win {
 }
 
 /// 启动受托管浏览器并返回进程句柄与 `--remote-debugging-pipe` 匿名管道。
+#[cfg(target_os = "linux")]
+pub(super) async fn start(
+    configured: Option<&Path>,
+    proxyUrl: Option<&str>,
+) -> Result<(Process, CdpPipe), HostFailure> {
+    let program = executable(configured)?;
+    let profile = createProfileDir(&program).map_err(|_| internal("无法创建浏览器临时目录"))?;
+    let args = buildArgs(profile.path(), proxyUrl);
+    let (mut child, pipe, stderrReader) = spawnUnix(&program, &args).map_err(|error| {
+        tracing::warn!(program = %program.display(), error = %error, "无法启动受控浏览器");
+        internal(format!("无法启动浏览器：{error}"))
+    })?;
+    let stderrTail = drainStderr(stderrReader);
+    if child.exited().unwrap_or(false) {
+        let tailForWait = Arc::clone(&stderrTail);
+        let status = tokio::task::spawn_blocking(move || {
+            let status = child.finish().ok();
+            tailForWait.waitBrief(stderrDrainWait);
+            drop(profile);
+            status
+        })
+        .await
+        .ok()
+        .flatten();
+        let diag = formatStderrTail(&stderrTail);
+        tracing::warn!(
+            program = %program.display(),
+            exitCode = ?status.and_then(|s| s.code()),
+            stderr = %diag,
+            "受控浏览器启动后立即退出"
+        );
+        let message = if diag.is_empty() {
+            "浏览器启动后立即退出，请检查本机浏览器安装与运行环境".to_owned()
+        } else {
+            format!("浏览器启动后立即退出：{diag}")
+        };
+        return Err(internal(message));
+    }
+    Ok((
+        Process(Some(ProcessParts {
+            owned: child,
+            profile,
+            stderrTail,
+        })),
+        pipe,
+    ))
+}
+
+/// 启动受托管浏览器并返回进程句柄与 `--remote-debugging-pipe` 匿名管道。
+#[cfg(not(target_os = "linux"))]
 pub(super) async fn start(
     configured: Option<&Path>,
     proxyUrl: Option<&str>,

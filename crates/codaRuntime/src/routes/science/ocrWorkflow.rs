@@ -121,7 +121,10 @@ pub(super) async fn run(
     let runSystemOcr = input
         .get("runSystemOcr")
         .and_then(Value::as_bool)
-        .unwrap_or(matches!(sourceKind, WorkflowSourceKind::Paper | WorkflowSourceKind::Pdf));
+        .unwrap_or(
+            cfg!(not(target_os = "linux"))
+                && matches!(sourceKind, WorkflowSourceKind::Paper | WorkflowSourceKind::Pdf),
+        );
     let writePaperFulltext = input
         .get("writePaperFulltext")
         .and_then(Value::as_bool)

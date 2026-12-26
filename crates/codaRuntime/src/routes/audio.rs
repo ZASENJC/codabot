@@ -241,9 +241,20 @@ impl AudioManager {
             } else {
                 match fs::symlink_metadata(&installed) {
                     Ok(_) => installed.to_string_lossy().into_owned(),
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => whichOnPath(program)
-                        .map(|p| p.to_string_lossy().into_owned())
-                        .unwrap_or_default(),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                        let found = whichOnPath(program);
+                        #[cfg(target_os = "linux")]
+                        let found = found.or_else(|| {
+                            let paths = coda_core::linuxEnv::augmentedPath(None);
+                            std::env::split_paths(&paths)
+                                .filter(|dir| !dir.as_os_str().is_empty())
+                                .map(|dir| dir.join(program))
+                                .find(|candidate| isExecutableFile(candidate))
+                        });
+                        found
+                            .map(|p| p.to_string_lossy().into_owned())
+                            .unwrap_or_default()
+                    }
                     Err(e) => return Err(fsPath::ioFail(e)),
                 }
             };
@@ -276,6 +287,9 @@ impl AudioManager {
                     if !isExecutableFile(&realExe) {
                         return Err("程序不可执行".to_owned());
                     }
+                    #[cfg(target_os = "linux")]
+                    let modelMeta = fs::metadata(&model).map_err(|e| e.to_string())?;
+                    #[cfg(not(target_os = "linux"))]
                     let modelMeta = fs::symlink_metadata(&model).map_err(|e| e.to_string())?;
                     if !modelMeta.is_file() || modelMeta.len() == 0 {
                         return Err("模型不是有效文件".to_owned());
