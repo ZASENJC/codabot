@@ -69,6 +69,26 @@ pub(crate) fn currentAppName() -> &'static str {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn linuxPkgSlug() -> &'static str {
+    match currentAppProduct() {
+        "work" => "coda-work",
+        "harness" => "coda-harness",
+        "science" => "coda-science",
+        _ => "coda-bot",
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn linuxOptDirName() -> &'static str {
+    match currentAppProduct() {
+        "work" => "CodaForWork",
+        "harness" => "CodaHarness",
+        "science" => "CodaForScience",
+        _ => "codaBot",
+    }
+}
+
 /// 为当前桌面应用实例 + 数据目录派生稳定的首选回环端口（`[44200, 48199]`），
 /// 使 WebView 的 `IndexedDB` 与 `localStorage` 跨重启复用同一 origin；
 /// 隔离冒烟检查模式返回 `0` 以避免与日常实例冲突。
@@ -271,18 +291,63 @@ impl coda_runtime::executors::browser::BrowserSettingsProvider for SettingsBrows
 
 const defaultUpdateUrl: &str = "https://dl.codabot.app/desktop";
 
+#[cfg(target_os = "linux")]
+fn detectLinuxPackageFormat() -> String {
+    let fromEnv = std::env::var("CODA_LINUX_PACKAGE_FORMAT")
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    if !fromEnv.is_empty() {
+        return fromEnv;
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let optPrefix = PathBuf::from("/opt").join(linuxOptDirName());
+        if exe.starts_with(&optPrefix) {
+            let wrapper = PathBuf::from("/usr/bin").join(linuxPkgSlug());
+            if let Ok(mut file) = std::fs::File::open(wrapper) {
+                use std::io::Read;
+                let mut buf = [0u8; 512];
+                if let Ok(n) = file.read(&mut buf) {
+                    let head = String::from_utf8_lossy(&buf[..n]);
+                    for line in head.lines() {
+                        let trimmed = line.trim();
+                        if let Some(rest) = trimmed
+                            .strip_prefix("export CODA_LINUX_PACKAGE_FORMAT=")
+                            .or_else(|| trimmed.strip_prefix("CODA_LINUX_PACKAGE_FORMAT="))
+                        {
+                            let val = rest.trim().trim_matches(['"', '\'']).to_ascii_lowercase();
+                            if matches!(val.as_str(), "rpm" | "deb" | "flatpak") {
+                                return val;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    String::new()
+}
+
+#[cfg(target_os = "linux")]
 fn linuxInstallerUrl() -> String {
     if cfg!(target_arch = "x86_64") {
-        let format = std::env::var("CODA_LINUX_PACKAGE_FORMAT").unwrap_or_default();
-        let flatpak = std::env::var("FLATPAK_ID").as_deref() == Ok("app.codabot.Coda");
-        let suffix = if flatpak || format == "flatpak" {
-            "?format=flatpak"
+        let format = detectLinuxPackageFormat();
+        let flatpak = std::env::var_os("FLATPAK_ID").is_some_and(|v| !v.is_empty());
+        let product = currentAppProduct();
+        let mut params = Vec::new();
+        if product != "bot" {
+            params.push(format!("product={product}"));
+        }
+        if flatpak || format == "flatpak" {
+            params.push("format=flatpak".to_owned());
         } else if format == "rpm" {
-            "?format=rpm"
+            params.push("format=rpm".to_owned());
+        }
+        if params.is_empty() {
+            "https://codabot.app/download/linuxX64".to_owned()
         } else {
-            ""
-        };
-        format!("https://codabot.app/download/linuxX64{suffix}")
+            format!("https://codabot.app/download/linuxX64?{}", params.join("&"))
+        }
     } else {
         "https://github.com/ZASENJC/codabot/releases".to_owned()
     }
@@ -357,7 +422,10 @@ fn loadLocalUpdateInfo(app: &AppHandle, layout: &Layout, appVersion: &str) -> Lo
     };
     let (modeManual, unavailable) = app.state::<crate::update::Updater>().mode();
     let manualUpdate = modeManual || channel == "dev";
-    let downloadUrl = (manualUpdate && cfg!(target_os = "linux")).then(linuxInstallerUrl);
+    #[cfg(target_os = "linux")]
+    let downloadUrl = manualUpdate.then(linuxInstallerUrl);
+    #[cfg(not(target_os = "linux"))]
+    let downloadUrl = None;
     LocalUpdateInfo {
         identifier,
         version,
@@ -440,22 +508,51 @@ impl Shell for NativeShell {
         window::dispatchProtocol(&self.app, action, detail)
     }
     async fn readClipboardText(&self) -> Result<Option<String>, String> {
-        tokio::task::spawn_blocking(crate::clipboard::readText)
-            .await
-            .map_err(|e| e.to_string())?
+        #[cfg(target_os = "linux")]
+        {
+            crate::clipboard::readText(&self.app).await
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            tokio::task::spawn_blocking(crate::clipboard::readText)
+                .await
+                .map_err(|e| e.to_string())?
+        }
     }
     async fn writeClipboardText(&self, text: String) -> Result<(), String> {
-        tokio::task::spawn_blocking(move || crate::clipboard::writeText(&text))
-            .await
-            .map_err(|e| e.to_string())?
+        #[cfg(target_os = "linux")]
+        {
+            crate::clipboard::writeText(&self.app, text).await
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            tokio::task::spawn_blocking(move || crate::clipboard::writeText(&text))
+                .await
+                .map_err(|e| e.to_string())?
+        }
     }
     async fn readClipboardImage(&self) -> Result<Option<Vec<u8>>, String> {
-        // ACT: Tauri 外壳暂未启用 arboard 的 image-data，与 clipboard.rs 保持一致。
-        Ok(None)
+        #[cfg(target_os = "linux")]
+        {
+            crate::clipboard::readImage(&self.app).await
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            // ACT: Tauri 外壳在 macOS / Windows 暂未启用 arboard 的 image-data，与 clipboard.rs 保持一致。
+            Ok(None)
+        }
     }
-    async fn writeClipboardImage(&self, _png: Vec<u8>) -> Result<(), String> {
-        // ACT: Tauri 外壳暂未启用 arboard 的 image-data，与 clipboard.rs 保持一致。
-        Err("当前版本不支持写入图片到系统剪贴板".to_owned())
+    async fn writeClipboardImage(&self, png: Vec<u8>) -> Result<(), String> {
+        #[cfg(target_os = "linux")]
+        {
+            crate::clipboard::writeImage(&self.app, png).await
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = png;
+            // ACT: Tauri 外壳在 macOS / Windows 暂未启用 arboard 的 image-data，与 clipboard.rs 保持一致。
+            Err("当前版本不支持写入图片到系统剪贴板".to_owned())
+        }
     }
     async fn selectDirectory(&self) -> Result<Option<PathBuf>, String> {
         let (tx, rx) = tokio::sync::oneshot::channel();

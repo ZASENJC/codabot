@@ -62,12 +62,25 @@ pub mod splash {
 
 /// 模块独立窗口的标签前缀：每个模块最多一个窗口，标签为 `module-<模块 ID>`（`docs/moduleSplitDesign.md` MS-D8）。
 const moduleLabelPrefix: &str = "module-";
+#[cfg(target_os = "linux")]
+const mainDefaultSize: (f64, f64) = (1200.0, 820.0);
+#[cfg(target_os = "linux")]
+const mainMinSize: (f64, f64) = (680.0, 500.0);
 const moduleDefaultSize: (f64, f64) = (1100.0, 780.0);
 const moduleMinSize: (f64, f64) = (480.0, 360.0);
 /// 页面没有接住关闭请求时，同一窗口在这段时间内再次请求关闭就直接关闭。
 const moduleCloseRetry: Duration = Duration::from_secs(3);
 /// 页面接手关闭请求（走离开确认）后，这段时间内重复的关闭请求只交给页面，不强制关闭；超时视为页面卡住，恢复兜底规则。
 const moduleCloseHold: Duration = Duration::from_secs(120);
+
+/// 当前是否运行在 Linux Wayland 会话（`WAYLAND_DISPLAY` 非空或 `XDG_SESSION_TYPE=wayland`）。
+#[cfg(target_os = "linux")]
+pub(crate) fn isWayland() -> bool {
+    std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
+        || std::env::var("XDG_SESSION_TYPE")
+            .ok()
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("wayland"))
+}
 
 /// 模块窗口最近一次记录的位置尺寸与上次关闭请求时间。
 #[derive(Default)]
@@ -92,6 +105,8 @@ pub struct Navigation {
     protocolReady: AtomicBool,
     pendingProtocols: Mutex<Vec<(String, Value)>>,
     trayCreated: AtomicBool,
+    #[cfg(target_os = "linux")]
+    trayAvailable: AtomicBool,
     deferredTarget: Mutex<Option<(u16, bool)>>,
     creatingWindow: AtomicBool,
     pendingActivate: AtomicBool,
@@ -106,6 +121,8 @@ impl Default for Navigation {
             protocolReady: AtomicBool::new(false),
             pendingProtocols: Mutex::new(Vec::new()),
             trayCreated: AtomicBool::new(false),
+            #[cfg(target_os = "linux")]
+            trayAvailable: AtomicBool::new(false),
             deferredTarget: Mutex::new(None),
             creatingWindow: AtomicBool::new(false),
             pendingActivate: AtomicBool::new(false),
@@ -344,7 +361,14 @@ fn tray(app: &AppHandle, open: &str, quit: &str) -> tauri::Result<()> {
     let icon = tauri::image::Image::from_bytes(include_bytes!(
         "../../../../brand/logo/macos/trayIcon@2x.png"
     ))?;
-    let builder = TrayIconBuilder::new()
+    #[cfg(target_os = "linux")]
+    let builder = {
+        let trayId = format!("coda-tray-{}", crate::native::currentAppProduct());
+        TrayIconBuilder::with_id(trayId).tooltip(crate::native::currentAppName())
+    };
+    #[cfg(not(target_os = "linux"))]
+    let builder = TrayIconBuilder::new();
+    let builder = builder
         .icon(icon)
         .menu(&menu)
         .on_menu_event(|app, event| match event.id().as_ref() {
@@ -369,6 +393,129 @@ fn tray(app: &AppHandle, open: &str, quit: &str) -> tauri::Result<()> {
         });
     builder.build(app)?;
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn shouldHideMainWindowOnClose(app: &AppHandle) -> bool {
+    app.state::<Navigation>()
+        .trayAvailable
+        .load(Ordering::Acquire)
+}
+
+#[cfg(target_os = "linux")]
+fn isVanillaGnomeDesktop() -> bool {
+    let Ok(raw) = std::env::var("XDG_CURRENT_DESKTOP") else {
+        return false;
+    };
+    let mut hasGnome = false;
+    let mut hasTrayVariant = false;
+    for part in raw.split(':') {
+        let lower = part.trim().to_ascii_lowercase();
+        if lower == "gnome" || lower.starts_with("gnome-") {
+            hasGnome = true;
+        }
+        if matches!(
+            lower.as_str(),
+            "ubuntu"
+                | "pop"
+                | "zorin"
+                | "budgie"
+                | "cinnamon"
+                | "flashback"
+                | "kde"
+                | "xfce"
+                | "mate"
+                | "lxqt"
+                | "deepin"
+                | "ukui"
+        ) {
+            hasTrayVariant = true;
+        }
+    }
+    hasGnome && !hasTrayVariant
+}
+
+#[cfg(target_os = "linux")]
+fn probeStatusNotifierWatcher() -> bool {
+    use std::process::{Command, Stdio};
+
+    let mut gdbus = Command::new("gdbus");
+    coda_core::linuxEnv::stripFlatpakLibraryPath(&mut gdbus);
+    gdbus
+        .args([
+            "call",
+            "--session",
+            "--timeout",
+            "2",
+            "--dest",
+            "org.freedesktop.DBus",
+            "--object-path",
+            "/org/freedesktop/DBus",
+            "--method",
+            "org.freedesktop.DBus.NameHasOwner",
+            "org.kde.StatusNotifierWatcher",
+        ])
+        .stdin(Stdio::null());
+    if let Ok(output) = gdbus.output()
+        && output.status.success()
+    {
+        return String::from_utf8_lossy(&output.stdout).contains("true");
+    }
+
+    let mut dbusSend = Command::new("dbus-send");
+    coda_core::linuxEnv::stripFlatpakLibraryPath(&mut dbusSend);
+    dbusSend
+        .args([
+            "--session",
+            "--print-reply=literal",
+            "--reply-timeout=2000",
+            "--dest=org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus.NameHasOwner",
+            "string:org.kde.StatusNotifierWatcher",
+        ])
+        .stdin(Stdio::null());
+    if let Ok(output) = dbusSend.output()
+        && output.status.success()
+    {
+        return String::from_utf8_lossy(&output.stdout).contains("true");
+    }
+    false
+}
+
+#[cfg(target_os = "linux")]
+fn markTrayReady(app: &AppHandle, waitForProbe: bool) {
+    if !isVanillaGnomeDesktop() {
+        app.state::<Navigation>()
+            .trayAvailable
+            .store(true, Ordering::Release);
+        return;
+    }
+    // 原生 GNOME 默认没有 AppIndicator 托盘扩展：先保守标记不可用，再后台探测是否存在活跃的
+    // StatusNotifierWatcher（例如用户自行安装了 AppIndicator 扩展）。
+    app.state::<Navigation>()
+        .trayAvailable
+        .store(false, Ordering::Release);
+    let handle = app.clone();
+    let (tx, rx) = std::sync::mpsc::sync_channel::<bool>(1);
+    let _ = std::thread::Builder::new()
+        .name("coda-tray-probe".to_owned())
+        .spawn(move || {
+            let available = probeStatusNotifierWatcher();
+            handle
+                .state::<Navigation>()
+                .trayAvailable
+                .store(available, Ordering::Release);
+            if !available {
+                tracing::info!(
+                    "检测到原生 GNOME 桌面且未启用 StatusNotifierWatcher 托盘服务，关闭主窗口将直接退出应用"
+                );
+            }
+            let _ = tx.send(available);
+        });
+    if waitForProbe {
+        let _ = rx.recv_timeout(Duration::from_millis(150));
+    }
 }
 
 fn navigateUrl(port: u16, remote: bool) -> std::io::Result<tauri::Url> {
@@ -463,6 +610,39 @@ fn buildMainWindow(app: &AppHandle, port: u16, remote: bool) -> tauri::Result<()
                 nav.policy.mark_loading();
             }
         });
+    #[cfg(target_os = "linux")]
+    {
+        let monitor = match app.primary_monitor()? {
+            Some(monitor) => Some(monitor),
+            None => app.available_monitors()?.into_iter().next(),
+        };
+        if let Some(monitor) = monitor {
+            let area = monitor.work_area();
+            let size = area.size.to_logical::<f64>(monitor.scale_factor());
+            let origin = area.position.to_logical::<f64>(monitor.scale_factor());
+            if size.width > 0.0 && size.height > 0.0 {
+                let min = (mainMinSize.0.min(size.width), mainMinSize.1.min(size.height));
+                let w = (size.width - 64.0).clamp(min.0, 1280.0);
+                let h = (size.height - 64.0).clamp(min.1, 960.0);
+                builder = builder.inner_size(w, h).min_inner_size(min.0, min.1);
+                if !isWayland() {
+                    builder = builder.position(
+                        origin.x + (size.width - w) / 2.0,
+                        origin.y + (size.height - h) / 2.0,
+                    );
+                }
+            } else {
+                builder = builder
+                    .inner_size(mainDefaultSize.0, mainDefaultSize.1)
+                    .min_inner_size(mainMinSize.0, mainMinSize.1);
+            }
+        } else {
+            builder = builder
+                .inner_size(mainDefaultSize.0, mainDefaultSize.1)
+                .min_inner_size(mainMinSize.0, mainMinSize.1);
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
     if let Some(monitor) = app.primary_monitor()? {
         let area = monitor.work_area();
         let size = area.size.to_logical::<f64>(monitor.scale_factor());
@@ -487,7 +667,16 @@ fn buildMainWindow(app: &AppHandle, port: u16, remote: bool) -> tauri::Result<()
     main.on_window_event(move |event| match event {
         WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
-            let _ = window.hide();
+            #[cfg(target_os = "linux")]
+            if shouldHideMainWindowOnClose(window.app_handle()) {
+                let _ = window.hide();
+            } else {
+                window.app_handle().exit(0);
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = window.hide();
+            }
         }
         WindowEvent::DragDrop(drop) => forwardFileDrop(&window, drop),
         _ => (),
@@ -495,7 +684,7 @@ fn buildMainWindow(app: &AppHandle, port: u16, remote: bool) -> tauri::Result<()
     #[cfg(any(windows, target_os = "macos"))]
     chrome::attach(&main)?;
     #[cfg(target_os = "linux")]
-    allowWebNotifications(&main);
+    configureLinuxWebView(&main);
     if holding_splash {
         app.state::<splash::Splash>()
             .ensure_visible_if_revealed(app);
@@ -503,23 +692,88 @@ fn buildMainWindow(app: &AppHandle, port: u16, remote: bool) -> tauri::Result<()
     Ok(())
 }
 
-/// WebKitGTK 不处理授权请求时默认拒绝，页面的网页通知（任务完成、提问与授权提醒）永远弹不出来；
-/// 这里只放行通知授权，其余请求照旧交给默认处理。
+/// WebKitGTK 不处理授权请求时默认拒绝，页面的网页通知与麦克风录音请求都会静默失败；
+/// 这里仅对受控本机回环源放行网页通知与纯音频麦克风授权（拒绝摄像头与屏幕采集），并挂接通知点击信号以唤起聚焦主窗口。
 #[cfg(target_os = "linux")]
-fn allowWebNotifications(window: &WebviewWindow) {
-    let _ = window.with_webview(|view| {
+fn configureLinuxWebView(window: &WebviewWindow) {
+    let appHandle = window.app_handle().clone();
+    let _ = window.with_webview(move |view| {
+        use glib::prelude::*;
         use webkit2gtk::{
-            NotificationPermissionRequest, PermissionRequestExt, WebViewExt, glib::prelude::*,
+            NotificationPermissionRequest, PermissionRequestExt, UserMediaPermissionRequest,
+            UserMediaPermissionRequestExt, WebViewExt,
         };
-        view.inner().connect_permission_request(|_, request| {
+        let webview = view.inner();
+        let permApp = appHandle.clone();
+        webview.connect_permission_request(move |view, request| {
+            let allowedOrigin = view
+                .uri()
+                .and_then(|raw| tauri::Url::parse(raw.as_str()).ok())
+                .is_some_and(|url| permApp.state::<Navigation>().policy.allows_navigation(&url));
+            if !allowedOrigin {
+                return false;
+            }
             if request.is::<NotificationPermissionRequest>() {
                 request.allow();
-                true
-            } else {
-                false
+                return true;
             }
+            if let Some(mediaReq) = request.downcast_ref::<UserMediaPermissionRequest>() {
+                let isDisplay = mediaReq
+                    .has_property("is-for-display-device", Some(bool::static_type()))
+                    && mediaReq.property::<bool>("is-for-display-device");
+                if mediaReq.is_for_audio_device() && !mediaReq.is_for_video_device() && !isDisplay {
+                    request.allow();
+                    return true;
+                }
+            }
+            false
+        });
+        webview.connect_show_notification(move |_, notification| {
+            let app = appHandle.clone();
+            notification.connect_local("clicked", false, move |_| {
+                activate(&app);
+                None
+            });
+            false
         });
     });
+}
+
+#[cfg(target_os = "linux")]
+fn readLinuxPreferDarkTheme(layout: &crate::layout::Layout) -> Option<bool> {
+    let Ok((roots, _, _)) = layout.resolve_data_roots() else {
+        return Some(true);
+    };
+    let Ok(raw) = std::fs::read(roots.data.join("settings.json")) else {
+        return Some(true);
+    };
+    let Ok(parsed) = serde_json::from_slice::<Value>(&raw) else {
+        return Some(true);
+    };
+    match parsed
+        .get("settings")
+        .and_then(|s| s.get("ui"))
+        .and_then(|u| u.get("theme"))
+        .and_then(Value::as_str)
+    {
+        Some("light") => Some(false),
+        Some("system") => None,
+        _ => Some(true),
+    }
+}
+
+/// 启动时按 `settings.json` 中的 `ui.theme`（缺省暗色）同步 GTK 暗色标题栏偏好，
+/// 避免浅色 KDE / GNOME 系统主题下出现白标题栏配深色页面的割裂观感。
+#[cfg(target_os = "linux")]
+pub(crate) fn applyLinuxGtkTheme(layout: &crate::layout::Layout) {
+    use glib::prelude::ObjectExt;
+
+    let Some(preferDark) = readLinuxPreferDarkTheme(layout) else {
+        return;
+    };
+    if let Some(settings) = gtk::Settings::default() {
+        settings.set_property("gtk-application-prefer-dark-theme", preferDark);
+    }
 }
 
 fn moduleLabel(module: &str) -> String {
@@ -574,6 +828,44 @@ pub(crate) fn focusedPageWindow(app: &AppHandle) -> Option<WebviewWindow> {
 
 /// 窗口当前的位置尺寸（逻辑像素）；最小化、最大化或全屏时不记录，保留上一次的普通位置。
 /// 位置取外框左上角，尺寸取内容区（与打开时的 `inner_size` 对应；macOS 叠加标题栏与 Windows 无边框窗口两者相同）。
+/// Linux Wayland 不提供全局窗口坐标，仅采集有效宽高，不读取无意义的 `(0, 0)` 坐标。
+#[cfg(target_os = "linux")]
+fn normalBounds(window: &WebviewWindow) -> Option<WindowBounds> {
+    let wayland = isWayland();
+    let minimized = if wayland {
+        window.is_minimized().unwrap_or(false)
+    } else {
+        window.is_minimized().unwrap_or(true)
+    };
+    if minimized
+        || window.is_maximized().unwrap_or(false)
+        || window.is_fullscreen().unwrap_or(false)
+    {
+        return None;
+    }
+    let scale = window.scale_factor().ok()?;
+    let size = window.inner_size().ok()?.to_logical::<f64>(scale);
+    if size.width <= 0.0 || size.height <= 0.0 {
+        return None;
+    }
+    if wayland {
+        return Some(WindowBounds {
+            x: 0.0,
+            y: 0.0,
+            width: size.width,
+            height: size.height,
+        });
+    }
+    let position = window.outer_position().ok()?.to_logical::<f64>(scale);
+    Some(WindowBounds {
+        x: position.x,
+        y: position.y,
+        width: size.width,
+        height: size.height,
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
 fn normalBounds(window: &WebviewWindow) -> Option<WindowBounds> {
     if window.is_minimized().unwrap_or(true)
         || window.is_maximized().unwrap_or(false)
@@ -596,13 +888,22 @@ const moduleBoundsSettle: Duration = Duration::from_millis(600);
 
 /// 记下模块窗口的普通位置尺寸，停下后转告主窗口保存：应用直接退出时收不到 `closed`，重启只能靠这份记录恢复位置。
 fn recordModuleBounds(window: &WebviewWindow, module: &str) {
-    let Some(bounds) = normalBounds(window) else {
+    #[allow(unused_mut)]
+    let Some(mut bounds) = normalBounds(window) else {
         return;
     };
     let revision = {
         let nav = window.state::<Navigation>();
         let mut windows = nav.moduleWindows.lock().unwrap();
         let state = windows.entry(module.to_owned()).or_default();
+        #[cfg(target_os = "linux")]
+        if isWayland()
+            && let Some(prev) = state.bounds
+        {
+            // Wayland 下不覆写历史坐标，仅保留宽高变更。
+            bounds.x = prev.x;
+            bounds.y = prev.y;
+        }
         if state.bounds == Some(bounds) {
             return;
         }
@@ -788,15 +1089,84 @@ fn buildModuleWindow(
     url: tauri::Url,
     request: &ModuleWindowOpen,
 ) -> tauri::Result<WebviewWindow> {
-    let mut builder = pageWindowBuilder(app, label, url, &request.title)?
-        .min_inner_size(moduleMinSize.0, moduleMinSize.1);
-    builder = match moduleWindowPlacement(app, request.bounds) {
-        Some(bounds) => builder
-            .inner_size(bounds.width, bounds.height)
-            .position(bounds.x, bounds.y),
-        None => builder.inner_size(moduleDefaultSize.0, moduleDefaultSize.1),
+    #[cfg(target_os = "linux")]
+    let (window, wayland) = {
+        let wayland = isWayland();
+        let mut builder = pageWindowBuilder(app, label, url, &request.title)?;
+        if wayland {
+            // Wayland 下不应用屏幕坐标，仅按工作区与最小尺寸安全约束宽高。
+            let (_, primary) = workAreas(app);
+            let (preferredWidth, preferredHeight) = request
+                .bounds
+                .map(|bounds| (bounds.width, bounds.height))
+                .unwrap_or(moduleDefaultSize);
+            let (minSize, width, height) =
+                match primary.filter(|area| area.width > 0.0 && area.height > 0.0) {
+                    Some(area) => {
+                        let min = (
+                            moduleMinSize.0.min(area.width),
+                            moduleMinSize.1.min(area.height),
+                        );
+                        let width = preferredWidth
+                            .min((area.width - 32.0).max(min.0))
+                            .max(min.0);
+                        let height = preferredHeight
+                            .min((area.height - 32.0).max(min.1))
+                            .max(min.1);
+                        (min, width, height)
+                    }
+                    None => (
+                        moduleMinSize,
+                        preferredWidth.max(moduleMinSize.0),
+                        preferredHeight.max(moduleMinSize.1),
+                    ),
+                };
+            builder = builder
+                .min_inner_size(minSize.0, minSize.1)
+                .inner_size(width, height);
+        } else {
+            builder = builder.min_inner_size(moduleMinSize.0, moduleMinSize.1);
+            builder = match moduleWindowPlacement(app, request.bounds) {
+                Some(bounds) => builder
+                    .inner_size(bounds.width, bounds.height)
+                    .position(bounds.x, bounds.y),
+                None => {
+                    let (width, height) = request
+                        .bounds
+                        .map(|bounds| {
+                            (
+                                bounds.width.max(moduleMinSize.0),
+                                bounds.height.max(moduleMinSize.1),
+                            )
+                        })
+                        .unwrap_or(moduleDefaultSize);
+                    builder.inner_size(width, height)
+                }
+            };
+        }
+        let window = builder.build()?;
+        if wayland
+            && let Some(prev) = request.bounds
+            && (prev.x != 0.0 || prev.y != 0.0)
+        {
+            let nav = window.state::<Navigation>();
+            let mut windows = nav.moduleWindows.lock().unwrap();
+            windows.entry(request.module.clone()).or_default().bounds = Some(prev);
+        }
+        (window, wayland)
     };
-    let window = builder.build()?;
+    #[cfg(not(target_os = "linux"))]
+    let window = {
+        let mut builder = pageWindowBuilder(app, label, url, &request.title)?
+            .min_inner_size(moduleMinSize.0, moduleMinSize.1);
+        builder = match moduleWindowPlacement(app, request.bounds) {
+            Some(bounds) => builder
+                .inner_size(bounds.width, bounds.height)
+                .position(bounds.x, bounds.y),
+            None => builder.inner_size(moduleDefaultSize.0, moduleDefaultSize.1),
+        };
+        builder.build()?
+    };
     let module = request.module.clone();
     let handle = window.clone();
     window.on_window_event(move |event| match event {
@@ -807,7 +1177,11 @@ fn buildModuleWindow(
                     .eval("window.dispatchEvent(new CustomEvent('coda:window-close-requested'))");
             }
         }
-        WindowEvent::Moved(_) | WindowEvent::Resized(_) => recordModuleBounds(&handle, &module),
+        #[cfg(target_os = "linux")]
+        WindowEvent::Moved(_) if !wayland => recordModuleBounds(&handle, &module),
+        #[cfg(not(target_os = "linux"))]
+        WindowEvent::Moved(_) => recordModuleBounds(&handle, &module),
+        WindowEvent::Resized(_) => recordModuleBounds(&handle, &module),
         WindowEvent::Focused(true) => notifyMainWindow(
             handle.app_handle(),
             &json!({ "type": "focused", "module": module }),
@@ -831,7 +1205,7 @@ fn buildModuleWindow(
     });
     recordModuleBounds(&window, &request.module);
     #[cfg(target_os = "linux")]
-    allowWebNotifications(&window);
+    configureLinuxWebView(&window);
     #[cfg(any(windows, target_os = "macos"))]
     if let Err(err) = chrome::attach(&window) {
         let _ = window.destroy();
@@ -1009,14 +1383,37 @@ pub fn event(app: &AppHandle, event: Event) -> tauri::Result<()> {
                 println!("桌面服务：http://127.0.0.1:{port}");
             }
             tracing::info!(port, "桌面服务已启动");
-            if !state.trayCreated.swap(true, Ordering::AcqRel)
-                && let Err(err) = tray(app, &open, &quit)
-            {
-                state.trayCreated.store(false, Ordering::Release);
-                return Err(err);
-            }
-            let mut activateRequested = state.pendingActivate.swap(false, Ordering::SeqCst);
-            let effectiveHidden = startHidden && !activateRequested;
+            #[cfg(target_os = "linux")]
+            let (mut activateRequested, effectiveHidden) = {
+                if !state.trayCreated.swap(true, Ordering::AcqRel) {
+                    match tray(app, &open, &quit) {
+                        Ok(()) => markTrayReady(app, startHidden),
+                        Err(err) => {
+                            state.trayAvailable.store(false, Ordering::Release);
+                            tracing::warn!("系統托盤初始化失敗，將以降級模式運行：{err}");
+                        }
+                    }
+                }
+                let activateRequested = state.pendingActivate.swap(false, Ordering::SeqCst);
+                let canHideToTray = shouldHideMainWindowOnClose(app);
+                let effectiveHidden = startHidden && !activateRequested && canHideToTray;
+                if startHidden && !activateRequested && !canHideToTray {
+                    tracing::info!("当前桌面环境无可用系统托盘，已取消无窗常驻并直接显示主窗口");
+                }
+                (activateRequested, effectiveHidden)
+            };
+            #[cfg(not(target_os = "linux"))]
+            let (mut activateRequested, effectiveHidden) = {
+                if !state.trayCreated.swap(true, Ordering::AcqRel)
+                    && let Err(err) = tray(app, &open, &quit)
+                {
+                    state.trayCreated.store(false, Ordering::Release);
+                    return Err(err);
+                }
+                let activateRequested = state.pendingActivate.swap(false, Ordering::SeqCst);
+                let effectiveHidden = startHidden && !activateRequested;
+                (activateRequested, effectiveHidden)
+            };
             if let Some(main) = app.get_webview_window("main") {
                 *state.deferredTarget.lock().unwrap() = Some((port, remote));
                 main.navigate(url)?;

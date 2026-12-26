@@ -84,7 +84,62 @@ fn initDiagnostics(app: &AppHandle, layout: &layout::Layout) {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn initLinuxAppIdentity() {
+    let prgName = std::env::var("FLATPAK_ID")
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| crate::native::linuxPkgSlug().to_owned());
+    glib::set_prgname(Some(&prgName));
+    glib::set_application_name(crate::native::currentAppName());
+}
+
+#[cfg(target_os = "linux")]
+fn installUnixSignalHandlers(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut sigterm = match signal(SignalKind::terminate()) {
+            Ok(sig) => Some(sig),
+            Err(err) => {
+                tracing::warn!("注册 SIGTERM 处理器失败：{err}");
+                None
+            }
+        };
+        let mut sigint = match signal(SignalKind::interrupt()) {
+            Ok(sig) => Some(sig),
+            Err(err) => {
+                tracing::warn!("注册 SIGINT 处理器失败：{err}");
+                None
+            }
+        };
+        if sigterm.is_none() && sigint.is_none() {
+            return;
+        }
+        let signalName = tokio::select! {
+            _ = async {
+                if let Some(sig) = sigterm.as_mut() {
+                    sig.recv().await
+                } else {
+                    std::future::pending::<Option<()>>().await
+                }
+            } => "SIGTERM",
+            _ = async {
+                if let Some(sig) = sigint.as_mut() {
+                    sig.recv().await
+                } else {
+                    std::future::pending::<Option<()>>().await
+                }
+            } => "SIGINT",
+        };
+        tracing::info!(signal = signalName, "收到系统终止信号，开始优雅退出");
+        app.exit(0);
+    });
+}
+
 pub(crate) fn run(options: crate::LaunchOptions) {
+    #[cfg(target_os = "linux")]
+    initLinuxAppIdentity();
     let transaction = std::env::var("CODA_UPDATE_TRANSACTION")
         .ok()
         .filter(|id| update::valid_transaction(id));
@@ -155,6 +210,10 @@ pub(crate) fn run(options: crate::LaunchOptions) {
             let handle = app.handle();
             // 单实例已确立：此后本进程是该数据目录日志的唯一写入者。
             initDiagnostics(handle, &layout);
+            #[cfg(target_os = "linux")]
+            window::applyLinuxGtkTheme(&layout);
+            #[cfg(target_os = "linux")]
+            installUnixSignalHandlers(handle.clone());
             #[cfg(target_os = "macos")]
             window::menu::install(handle)?;
             #[cfg(target_os = "macos")]

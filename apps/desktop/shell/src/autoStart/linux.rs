@@ -2,7 +2,12 @@ use super::{
     AutoStartSpec, AutoStartState, sanitizeAppName, startHiddenArg, validateExePath,
     writeFileAtomic,
 };
-use std::{fs, io, path::PathBuf};
+use std::{
+    ffi::CString,
+    fs, io,
+    os::unix::ffi::OsStrExt,
+    path::{Path, PathBuf},
+};
 
 fn isFlatpak() -> bool {
     std::env::var_os("FLATPAK_ID").is_some_and(|v| !v.is_empty())
@@ -129,8 +134,34 @@ fn desktopExecHasArg(execLine: &str, target: &str) -> bool {
         .any(|arg| arg == target)
 }
 
-fn buildDesktopEntry(appName: &str, exe: &str, startHidden: bool) -> String {
+fn isExecutableFile(path: &Path) -> bool {
+    if !fs::metadata(path).is_ok_and(|meta| meta.is_file()) {
+        return false;
+    }
+    let Ok(cPath) = CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    unsafe { libc::access(cPath.as_ptr(), libc::X_OK) == 0 }
+}
+
+/// 系统包安装（`/opt/<optDir>/bin/launcher`）时优先写入 `/usr/bin/<pkgSlug>` 包装脚本，
+/// 保留其中的 `CODA_LINUX_PACKAGE_FORMAT=deb|rpm` 环境变量；开发态或便携解压目录照常指向当前可执行文件。
+fn resolveAutostartExe(spec: &AutoStartSpec, currentExe: &Path) -> PathBuf {
+    if !spec.isDev {
+        let optPrefix = PathBuf::from("/opt").join(crate::native::linuxOptDirName());
+        if currentExe.starts_with(&optPrefix) {
+            let wrapper = PathBuf::from("/usr/bin").join(crate::native::linuxPkgSlug());
+            if isExecutableFile(&wrapper) {
+                return wrapper;
+            }
+        }
+    }
+    currentExe.to_path_buf()
+}
+
+fn buildDesktopEntry(appName: &str, exe: &str, icon: &str, startHidden: bool) -> String {
     let escapedName = escapeDesktopString(appName);
+    let escapedIcon = escapeDesktopString(icon);
     let escapedExe = escapeDesktopExecArg(exe);
     let execLine = if startHidden {
         format!("{escapedExe} {startHiddenArg}")
@@ -138,7 +169,7 @@ fn buildDesktopEntry(appName: &str, exe: &str, startHidden: bool) -> String {
         escapedExe
     };
     format!(
-        "[Desktop Entry]\nType=Application\nVersion=1.0\nName={escapedName}\nExec={execLine}\nX-GNOME-Autostart-enabled=true\nHidden=false\nTerminal=false\n"
+        "[Desktop Entry]\nType=Application\nVersion=1.0\nName={escapedName}\nIcon={escapedIcon}\nExec={execLine}\nX-GNOME-Autostart-enabled=true\nHidden=false\nTerminal=false\n"
     )
 }
 
@@ -195,9 +226,9 @@ pub(super) fn status(_spec: &AutoStartSpec, safeId: &str) -> Result<AutoStartSta
         };
         let key = rawKey.trim();
         let val = rawVal.trim();
-        if key == "Hidden" && val.eq_ignore_ascii_case("true") {
-            disabled = true;
-        } else if key == "X-GNOME-Autostart-enabled" && val.eq_ignore_ascii_case("false") {
+        if (key == "Hidden" && val.eq_ignore_ascii_case("true"))
+            || (key == "X-GNOME-Autostart-enabled" && val.eq_ignore_ascii_case("false"))
+        {
             disabled = true;
         } else if key == "Exec" {
             execLine = Some(val);
@@ -244,11 +275,13 @@ pub(super) fn apply(
     }
     let path = desktopFilePath(safeId)?;
     if enabled {
-        let exePath =
+        let currentExe =
             std::env::current_exe().map_err(|err| format!("无法获取当前可执行文件路径：{err}"))?;
+        let exePath = resolveAutostartExe(spec, &currentExe);
         let exe = validateExePath(&exePath)?;
         let appName = sanitizeAppName(&spec.appName, safeId);
-        let content = buildDesktopEntry(&appName, &exe, startHidden);
+        let icon = crate::native::linuxPkgSlug();
+        let content = buildDesktopEntry(&appName, &exe, icon, startHidden);
         writeFileAtomic(&path, &content)?;
         return Ok(AutoStartState {
             supported: true,

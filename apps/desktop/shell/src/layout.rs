@@ -56,6 +56,9 @@ impl Layout {
         let home = user_home_dir()?;
         let data_override = env_absolute_path("CODA_DATA_DIR")?;
         let bot_override = env_absolute_path("CODA_BOT_HOME")?;
+        #[cfg(target_os = "linux")]
+        let xdg_data_home = coda_core::linuxEnv::resolveXdgDataHome();
+        #[cfg(not(target_os = "linux"))]
         let xdg_data_home = env_absolute_path("XDG_DATA_HOME")?;
         let inject_bot_home = cfg!(debug_assertions) || cfg!(windows) || bot_override.is_some();
         let isolated_vault_profile =
@@ -88,7 +91,21 @@ impl Layout {
             let root = parent(parent(&exe)?)?.to_owned();
             #[cfg(target_os = "macos")]
             let (root, install) = (root.join("Resources"), parent(parent(&root)?)?.to_owned());
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(target_os = "linux")]
+            let install = if parent(&exe)?.file_name() == Some(std::ffi::OsStr::new("bin"))
+                && root.file_name() != Some(std::ffi::OsStr::new("app"))
+            {
+                // Linux 打包布局为 `<appDir>/bin/launcher` + `<appDir>/Resources/app`：
+                // 自更新布局为 `<install>/app/bin/launcher`（`root` 为 `app/`），必须保持 `parent(&root)`，
+                // 使 `data/` 与 `app/` 同级，防止下次自更新换包删除旧 `app/` 时误删全部用户数据；
+                // 其余目录（`/opt/<appDir>`、Flatpak `/app/<appDir>` 或便携解压目录）取 `root`：
+                // 便携目录落到 `<appDir>/data`（不污染上级父目录），系统只读安装由 `DataRoots::resolve`
+                // 自动回退到 `<XDG_DATA_HOME 或 ~/.local/share>/coda-<product>/data`。
+                root.clone()
+            } else {
+                parent(&root)?.to_owned()
+            };
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
             let install = parent(&root)?.to_owned();
             #[cfg(target_os = "macos")]
             let assets = root.join("app");
