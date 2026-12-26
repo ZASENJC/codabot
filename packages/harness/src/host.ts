@@ -46,6 +46,7 @@ export type HarnessWorkspaceFiles = {
   rename(path: string, target: string): Promise<void>;
   remove(path: string, recursive?: boolean): Promise<void>;
   mkdir(path: string, recursive?: boolean): Promise<void>;
+  /** 在系统文件管理器里选中；空串打开工程目录本身。 */
   reveal(path: string): Promise<void>;
   openFile(path: string): Promise<void>;
 };
@@ -188,6 +189,7 @@ export type HarnessRemoteBridge = {
   request<T>(method: "GET" | "POST" | "PATCH" | "DELETE", path: string, body?: unknown, signal?: AbortSignal): Promise<T>;
   /** 读取 NDJSON 事件流，逐行回调（忽略空心跳行）；流结束或中断时 resolve / reject，由调用方决定重连。 */
   stream(path: string, onEvent: (event: unknown) => void, signal: AbortSignal): Promise<void>;
+  /** 在系统文件管理器里选中本机的文件或目录，不打开；`path` 为完整路径，可以在工程以外，不收网络位置。 */
   revealInFileManager(path: string): Promise<void>;
   /** 仅 http / https。 */
   openExternal(url: string): Promise<void>;

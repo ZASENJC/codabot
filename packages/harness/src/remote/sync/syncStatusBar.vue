@@ -70,7 +70,7 @@ import { useSyncStore } from "./syncStore";
 import worktreeMenu from "./worktreeMenu.vue";
 
 const props = defineProps<{ hostId: string }>();
-const { remote, toast, components: { dropdownMenu, dropdownItem } } = useHost();
+const { toast, useWorkspaceFiles, components: { dropdownMenu, dropdownItem } } = useHost();
 const session = useRemoteSession();
 const store = useSyncStore();
 const { busy, run } = useSyncAction();
@@ -171,7 +171,7 @@ async function openLeft() {
 
 function reveal() {
   if (!status.value) return;
-  void remote.revealInFileManager(status.value.binding.localDirectory).catch(() => toast.error("无法打开本机目录"));
+  void useWorkspaceFiles(status.value.binding.localDirectory).reveal("").catch(() => toast.error("无法打开本机目录"));
 }
 
 async function pause() {

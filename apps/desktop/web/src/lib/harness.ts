@@ -132,10 +132,20 @@ async function openExternal(url: string) {
   if (!openExternalUrl(url)) throw new Error("链接地址无效");
 }
 
+// 路径可能来自会话内容：只收本机（含 WSL）的完整路径，不去访问网络上的其他主机。
+const localFullPath = /^(?:\/(?![\\/])|[a-z]:[\\/]|[\\/]{2}wsl(?:\$|\.localhost)[\\/])/iu;
+
+async function revealInFileManager(path: string) {
+  if (!localFullPath.test(path)) throw new Error("只能定位本机上的完整路径");
+  // 后端收「目录 + 其中的相对路径」。以分隔符结尾时没有名称，用 `.` 指目录本身：空串是打开它，macOS 上会启动应用。
+  const name = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1;
+  await useWorkspaceFiles(path.slice(0, name)).reveal(path.slice(name) || ".");
+}
+
 const remote: HarnessRemoteBridge = {
   request: remoteRequest,
   stream: remoteStream,
-  revealInFileManager: path => useWorkspaceFiles().reveal(path),
+  revealInFileManager,
   openExternal,
   writeClipboard: writeClipboardText,
   readClipboard: readClipboardText,
