@@ -5,10 +5,12 @@
 // 或失焦时立即清除，避免空格/数字/标点上屏后紧跟按回车发送被误吞。只在 WebKit 上这样做：安卓软键盘组字时按回车是先结束组字再提交，
 // 那一下是真的提交。在窗口捕获阶段最先拦下，各组件不必各自判断；终端、代码编辑器与富文本编辑器自己处理组字，不介入。
 
+import { isLinux } from "@/lib/platform";
+
 const selfManaged = ".xterm, .cm-editor, .monaco-editor, .ProseMirror";
 const webkit = /Apple Computer/.test(navigator.vendor);
-// 同一次按键先后派发的 compositionend 与 keydown 相隔仅数毫秒；窗口收紧到一帧内，避免空格/选词上屏后滚键连按回车被误吞。
-const followWindowMs = 16;
+// 同一次按键先后派发的 compositionend 与 keydown 相隔仅数毫秒；macOS 收紧到一帧内避免滚键误吞，Linux 上 IBus / Fcitx5 跨进程派发延迟更高，放宽至 40ms。
+const followWindowMs = isLinux ? 40 : 16;
 
 let compositionEndedAt = -Infinity;
 let compositionEndRoot: HTMLElement | null = null;

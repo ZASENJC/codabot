@@ -15,6 +15,7 @@
       <span class="dialogSubtitle">{{ error ? "说说刚才发生了什么，开发者会照着去修" : "遇到问题或有想法，都可以告诉开发者" }}</span>
     </template>
     <form
+      ref="formRef"
       :class="{ isDraggingImages: draggingImages }"
       @submit.prevent="submit"
       @dragenter.prevent="onDragEnter"
@@ -118,6 +119,7 @@
 </template>
 
 <script setup lang="ts">
+import { clientApi } from "@coda/contracts/clientApi";
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from "vue";
 import { toast, type ToastHandle } from "@/components/ui/toast";
 import { IconBug, IconCircleCheck, IconClipboard, IconMessageReport, IconPhotoPlus, IconSend, IconX } from "@tabler/icons-vue";
@@ -128,8 +130,13 @@ import imagePreview from "@/components/ui/imagePreview.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
 import textInput from "@/components/ui/textInput.vue";
+import { botDirectory, botRequest } from "@/components/bot/botState";
+import { isStandaloneApp } from "@/lib/appProduct";
 import { readClipboardFiles, readClipboardImage } from "@/lib/clipboard";
-import { isMobile } from "@/lib/platform";
+import { onFileDrop, type ShellFileDropEvent } from "@/lib/fileDrop";
+import { isLinuxWindow, isMobile } from "@/lib/platform";
+import useWorkspaceFiles from "@/lib/workspaceFiles";
+import { useWorkspaceStore } from "@/stores/workspace";
 import {
   backendFeedbackLogs,
   buildFeedbackReport,
@@ -162,13 +169,26 @@ const sending = ref(false);
 const sent = ref(false);
 const failure = ref("");
 const face = useTemplateRef<HTMLElement>("face");
+const formRef = useTemplateRef<HTMLFormElement>("formRef");
 const imageInput = useTemplateRef<HTMLInputElement>("imageInput");
+const workspaceStore = useWorkspaceStore();
 let dragDepth = 0;
+let shellDropPaths: string[] = [];
+let shellDragging = false;
+let stopShellFileDrop: (() => void) | undefined;
 let mounted = false;
 let unmounted = false;
 let pendingImageOps = 0;
 let imageAppendQueue: Promise<void> = Promise.resolve();
 let activeMotion: ReturnType<typeof foldIntoCard> = null;
+const feedbackImageMimeTypes: Record<string, string> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  webp: "image/webp",
+  gif: "image/gif",
+};
+const maxLocalFeedbackImageBytes = 30 * 1024 * 1024;
 
 const previewUrls = computed(() => images.value.map(item => item.previewUrl));
 const build = () => buildFeedbackReport({
@@ -334,15 +354,118 @@ function onDragOver(event: DragEvent) {
 
 function onDragLeave() {
   dragDepth = Math.max(0, dragDepth - 1);
-  if (dragDepth === 0) draggingImages.value = false;
+  if (dragDepth === 0 && !shellDragging) draggingImages.value = false;
 }
 
 function onDropImages(event: DragEvent) {
   dragDepth = 0;
+  shellDragging = false;
   draggingImages.value = false;
   if (sending.value) return;
   const files = Array.from(event.dataTransfer?.files ?? []).filter(file => file.type.startsWith("image/"));
   if (files.length) void appendImageBlobs(files);
+}
+
+function hitFeedbackForm(event: ShellFileDropEvent): boolean {
+  const form = formRef.value;
+  if (!form || !visible.value || sending.value || unmounted) return false;
+  const host = form.closest<HTMLElement>(".modalDialogPanel") ?? form;
+  const ratio = window.devicePixelRatio || 1;
+  const hit = document.elementFromPoint(event.x / ratio, event.y / ratio);
+  return Boolean(hit && host.contains(hit));
+}
+
+async function resolveDropDirectory(): Promise<string | undefined> {
+  if (botDirectory.value) return botDirectory.value;
+  if (!isStandaloneApp) {
+    try {
+      const state = await botRequest<{ directory: string }>("get", clientApi.botState.path);
+      if (state.directory) {
+        botDirectory.value = state.directory;
+        return state.directory;
+      }
+    } catch {
+      // 兜底使用当前工作区目录
+    }
+  }
+  return workspaceStore.project?.directory;
+}
+
+async function importShellDroppedImages(paths: string[]) {
+  const candidates = paths.flatMap(source => {
+    const name = source.split(/[\\/]/).filter(Boolean).pop() ?? source;
+    const ext = name.includes(".") ? name.split(".").pop()!.toLowerCase() : "";
+    const mimeType = feedbackImageMimeTypes[ext];
+    return mimeType ? [{ source, name, ext, mimeType }] : [];
+  });
+  if (!candidates.length) {
+    toast.warning("仅支持拖入 PNG、JPEG、WebP 或 GIF 图片");
+    return;
+  }
+  const remaining = maxFeedbackImages - images.value.length;
+  if (remaining <= 0) {
+    toast.warning(`最多可添加 ${maxFeedbackImages} 张图片`);
+    return;
+  }
+  const selected = candidates.slice(0, remaining);
+  if (candidates.length > remaining) {
+    toast.warning(`最多可添加 ${maxFeedbackImages} 张图片，已取前 ${remaining} 张`);
+  }
+  const dir = await resolveDropDirectory();
+  if (unmounted || sending.value || !visible.value) return;
+  if (!dir) {
+    toast.warning("当前工作区未就绪，请点击「添加图片」选择文件");
+    return;
+  }
+  const filesApi = useWorkspaceFiles(dir);
+  const loaded: File[] = [];
+  for (const item of selected) {
+    if (unmounted || sending.value || !visible.value) break;
+    const tempDir = `codaDropTmp-${crypto.randomUUID()}`;
+    let created = false;
+    try {
+      await filesApi.mkdir(tempDir);
+      created = true;
+      const copied = await filesApi.importLocal(item.source, `${tempDir}/${crypto.randomUUID()}.${item.ext}`);
+      if (!copied.size || copied.size > maxLocalFeedbackImageBytes) {
+        toast.warning(`${item.name} 不能为空且不能超过 30 MB`);
+        continue;
+      }
+      const bytes = await filesApi.read(copied.path);
+      if (unmounted || sending.value || !visible.value) break;
+      loaded.push(new File([bytes], item.name, { type: item.mimeType }));
+    } catch (err) {
+      if (!unmounted) toast.error(err instanceof Error ? err.message : `读取 ${item.name} 失败`);
+    } finally {
+      if (created) await filesApi.remove(tempDir, true).catch(() => {});
+    }
+  }
+  if (loaded.length && !unmounted && !sending.value && visible.value) {
+    await appendImageBlobs(loaded);
+  }
+}
+
+function handleShellFileDrop(event: ShellFileDropEvent) {
+  if (event.phase === "enter") shellDropPaths = event.paths;
+  if (event.phase === "leave") {
+    shellDropPaths = [];
+    shellDragging = false;
+    if (dragDepth === 0) draggingImages.value = false;
+    return;
+  }
+  const inside = hitFeedbackForm(event);
+  if (event.phase === "enter" || event.phase === "over") {
+    shellDragging = inside;
+    if (inside) draggingImages.value = true;
+    else if (dragDepth === 0) draggingImages.value = false;
+    return;
+  }
+  const paths = event.paths.length ? event.paths : shellDropPaths;
+  shellDropPaths = [];
+  shellDragging = false;
+  if (dragDepth === 0) draggingImages.value = false;
+  if (!inside || !paths.length) return;
+  void importShellDroppedImages(paths);
 }
 
 function handleDialogClosed() {
@@ -355,10 +478,15 @@ onMounted(() => {
   mounted = true;
   markFeedbackDialogVisible(props.sessionId, visible.value);
   window.addEventListener("paste", onWindowPaste, true);
+  if (isLinuxWindow) {
+    stopShellFileDrop = onFileDrop(handleShellFileDrop);
+  }
 });
 
 onBeforeUnmount(() => {
   unmounted = true;
+  stopShellFileDrop?.();
+  stopShellFileDrop = undefined;
   activeMotion?.restore();
   activeMotion = null;
   window.removeEventListener("paste", onWindowPaste, true);

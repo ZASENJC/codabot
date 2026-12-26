@@ -254,6 +254,7 @@
 
     <!-- D5 永不锁死输入框 + 附件选择/粘贴/拖拽 + 统一 @ 成员浮层（无群模型选择器、无 directTo） -->
     <div
+      ref="composerRef"
       class="roomComposer"
       :class="{ dragOver }"
       @dragover.prevent="dragOver = true"
@@ -328,10 +329,12 @@ import {
   IconX,
 } from "@tabler/icons-vue";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
-import { getReadableFileExtension, getReadableFileMimeType } from "@coda/contracts/documentFormats";
+import { documentFormats, getReadableFileExtension, getReadableFileMimeType } from "@coda/contracts/documentFormats";
 import type { AgentAttachment, AgentConversation, AgentMessage } from "@/components/agent/types";
 import { checkDraftAttachment } from "@/components/agent/textAttachments";
 import { useAgentScope, type GroupMentionMember } from "@/components/agent/scope";
+import { onFileDrop, type ShellFileDropEvent } from "@/lib/fileDrop";
+import { isLinux, isLinuxWindow } from "@/lib/platform";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import messageMarkdown from "@/components/messageMarkdown.vue";
 import { toast } from "@/components/ui/toast";
@@ -364,6 +367,7 @@ const {
 } = room;
 
 const scroller = ref<HTMLElement>();
+const composerRef = ref<HTMLElement>();
 const textareaRef = ref<HTMLTextAreaElement>();
 const fileInputRef = ref<HTMLInputElement>();
 const mentionMenuRef = ref<InstanceType<typeof groupMentionMenu>>();
@@ -376,6 +380,22 @@ const highlightedId = ref<string | null>(null);
 const searchTarget = ref("");
 const nowTick = ref(Date.now());
 let countdownTimer: ReturnType<typeof setInterval> | undefined;
+let stopShellFileDrop: (() => void) | undefined;
+let shellDropPaths: string[] = [];
+let unmounted = false;
+const shellMediaMimeTypes: Record<string, string> = {
+  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif",
+  avif: "image/avif", apng: "image/apng", bmp: "image/bmp", svg: "image/svg+xml", ico: "image/x-icon",
+  mp4: "video/mp4", m4v: "video/mp4", webm: "video/webm", mov: "video/quicktime", mkv: "video/x-matroska",
+  avi: "video/x-msvideo", flv: "video/x-flv", ts: "video/mp2t", mts: "video/mp2t", m2ts: "video/mp2t",
+  wmv: "video/x-ms-wmv", mpg: "video/mpeg", mpeg: "video/mpeg", "3gp": "video/3gpp", ogv: "video/ogg",
+  mp3: "audio/mpeg", wav: "audio/wav", ogg: "audio/ogg", opus: "audio/ogg", flac: "audio/flac",
+  m4a: "audio/mp4", aac: "audio/aac",
+};
+// 对齐后端 importLocal.rs 实际允许的文本后缀白名单（图片、音视频、24 种文档及以下文本后缀）。
+const shellImportableTextExts = new Set([
+  "txt", "md", "markdown", "csv", "log", "json", "xml", "html", "css", "js", "ndjson",
+]);
 
 watch(
   () => props.initialSession?.messages,
@@ -559,7 +579,7 @@ function onKeydown(event: KeyboardEvent) {
   if (mentionQuery.value !== null && mentionMenuRef.value?.handleKeydown(event)) {
     return;
   }
-  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing && (!isLinux || event.keyCode !== 229)) {
     event.preventDefault();
     void onSend();
   }
@@ -602,6 +622,89 @@ function onPasteFiles(event: ClipboardEvent) {
 function onDropFiles(event: DragEvent) {
   dragOver.value = false;
   if (event.dataTransfer?.files?.length) addFiles(event.dataTransfer.files);
+}
+
+function hitComposer(event: ShellFileDropEvent): boolean {
+  const container = composerRef.value;
+  if (!container || !props.active || uploading.value) return false;
+  const ratio = window.devicePixelRatio || 1;
+  const hit = document.elementFromPoint(event.x / ratio, event.y / ratio);
+  return Boolean(hit && container.contains(hit));
+}
+
+async function importShellDroppedFiles(paths: string[], directory: string) {
+  const files = useWorkspaceFiles(directory);
+  for (const source of paths) {
+    if (unmounted || uploading.value) break;
+    if (draftAttachments.value.length >= 20) {
+      toast.warning("每条消息最多添加 20 个附件");
+      break;
+    }
+    const name = source.split(/[\\/]/).filter(Boolean).pop() ?? source;
+    const ext = name.includes(".") ? name.split(".").pop()!.toLowerCase() : "";
+    if (!ext) {
+      toast.warning(`${name}：暂不支持拖入文件夹或没有扩展名的文件`);
+      continue;
+    }
+    const mimeType = getReadableFileMimeType(name) ?? shellMediaMimeTypes[ext];
+    if (!mimeType) {
+      toast.warning("只支持图片、视频、音频和受支持的文本或文档文件");
+      continue;
+    }
+    const importableByShell = Object.hasOwn(shellMediaMimeTypes, ext)
+      || Object.hasOwn(documentFormats, ext)
+      || shellImportableTextExts.has(ext);
+    if (!importableByShell) {
+      toast.warning(`${name}：桌面拖入暂不支持此文件后缀，请点击附件按钮选择`);
+      continue;
+    }
+    const tempDir = `codaDropTmp-${crypto.randomUUID()}`;
+    let created = false;
+    try {
+      await files.mkdir(tempDir);
+      created = true;
+      const copied = await files.importLocal(source, `${tempDir}/${crypto.randomUUID()}.${ext}`);
+      if (!copied.size || copied.size > 100 * 1024 * 1024) {
+        toast.warning("附件不能为空且不能超过 100 MB");
+        continue;
+      }
+      if (mimeType === "text/plain" && copied.size > 400000) {
+        toast.warning("文本附件不能超过 400000 字节");
+        continue;
+      }
+      const bytes = await files.read(copied.path);
+      if (unmounted) break;
+      addFiles([new File([bytes], name, { type: mimeType })]);
+    } catch (error) {
+      if (!unmounted) toast.warning(errorMessage(error, `读取 ${name} 失败`));
+    } finally {
+      if (created) await files.remove(tempDir, true).catch(() => {});
+    }
+  }
+}
+
+function handleShellFileDrop(event: ShellFileDropEvent) {
+  if (event.phase === "enter") shellDropPaths = event.paths;
+  if (event.phase === "leave") {
+    shellDropPaths = [];
+    dragOver.value = false;
+    return;
+  }
+  const inside = hitComposer(event);
+  if (event.phase === "enter" || event.phase === "over") {
+    dragOver.value = inside;
+    return;
+  }
+  const paths = event.paths.length ? event.paths : shellDropPaths;
+  shellDropPaths = [];
+  dragOver.value = false;
+  if (!inside || !paths.length) return;
+  const dir = scope.directory();
+  if (!dir) {
+    toast.warning("当前工作区未就绪，暂无法添加本地附件");
+    return;
+  }
+  void importShellDroppedFiles(paths, dir);
 }
 
 function removeAttachment(index: number) {
@@ -679,9 +782,15 @@ function canEvict() {
 onMounted(() => {
   void room.connect();
   countdownTimer = setInterval(() => { nowTick.value = Date.now(); }, 1000);
+  if (isLinuxWindow) {
+    stopShellFileDrop = onFileDrop(handleShellFileDrop);
+  }
 });
 
 onBeforeUnmount(() => {
+  unmounted = true;
+  stopShellFileDrop?.();
+  stopShellFileDrop = undefined;
   room.disconnect();
   if (countdownTimer) clearInterval(countdownTimer);
 });

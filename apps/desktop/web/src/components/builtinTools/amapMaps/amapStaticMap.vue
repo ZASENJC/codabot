@@ -36,6 +36,6 @@ withDefaults(defineProps<{
 .tileGrid { display: grid; grid-template-columns: repeat(3, 1fr); width: 100%; height: 100%; }
 .tileGrid img { display: block; width: 100%; height: 100%; min-width: 0; min-height: 0; object-fit: cover; }
 .tileOverlay { position: absolute; inset: 0; display: block; width: 100%; height: 100%; pointer-events: none; }
-.mapPin circle { fill: #2878f0; stroke: #fff; stroke-width: 1.2; }.mapPin circle.active { fill: #ef6a6a; }.mapPin text { fill: #1d3c45; font-size: 3.1px; font-weight: 650; paint-order: stroke; stroke: rgba(255,255,255,.82); stroke-width: .8px; }.mapScale { position: absolute; right: 9px; bottom: 8px; padding: 3px 7px; border-radius: 999px; background: rgba(255,255,255,.82); color: #42616a; font-size: 10px; backdrop-filter: blur(8px); }
+.mapPin circle { fill: #2878f0; stroke: #fff; stroke-width: 1.2; }.mapPin circle.active { fill: #ef6a6a; }.mapPin text { fill: #1d3c45; font-size: 3.1px; font-weight: 650; paint-order: stroke; stroke: rgba(255,255,255,.82); stroke-width: .8px; }.mapScale { position: absolute; right: 9px; bottom: 8px; padding: 3px 7px; border-radius: 999px; background: rgba(255,255,255,.82); color: #42616a; font-size: 10px; -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
 .routeLine { fill: none; stroke: #2878f0; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; filter: drop-shadow(0 1px 1px rgba(28,88,180,.32)); }.routeOrigin { fill: #20a875; stroke: #fff; stroke-width: 1.2; }.routeDestination { fill: #e85b62; stroke: #fff; stroke-width: 1.2; }
 </style>

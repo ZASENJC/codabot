@@ -142,8 +142,10 @@ import modalDialog from "@/components/ui/modalDialog.vue";
 import popoverPanel from "@/components/ui/popoverPanel.vue";
 import { toast } from "@/components/ui/toast";
 import qqCommunityQr from "@/assets/qqCommunity.png";
+import { writeClipboardText } from "@/lib/clipboard";
 import { peekDesktopAccount, readAccount, selectedSite, type DesktopAccount } from "@/lib/cloudClient";
 import { hostCapabilities } from "@/lib/host";
+import { isLinuxWindow } from "@/lib/platform";
 
 const accountPanel = defineAsyncComponent(() => import("@/components/settings/panels/account.vue"));
 const providersPanel = defineAsyncComponent(() => import("@/components/settings/panels/providers.vue"));
@@ -159,7 +161,7 @@ async function openExternalLink(url: string, label: string) {
   }
   if ("__TAURI_INTERNALS__" in window) return;
   try {
-    await navigator.clipboard?.writeText(url);
+    await (isLinuxWindow ? writeClipboardText(url) : navigator.clipboard?.writeText(url));
     toast.info(`已复制${label}，请在浏览器中粘贴打开`);
   } catch {
     toast.info(`请在浏览器中打开：${url}`);

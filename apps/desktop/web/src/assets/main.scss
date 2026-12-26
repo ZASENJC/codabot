@@ -984,3 +984,32 @@ textarea {
 *::-webkit-scrollbar-track {
   background-color: transparent;
 }
+
+html[data-linux="1"] {
+  // Linux（WebKitGTK / Wayland）下禁用外层半透明缩放进离场过渡，确保实色弹窗首帧即完全不透明，避免过渡期底层空态透射与全屏阴影合成掉帧。
+  .modalDialogFade-enter-active,
+  .modalDialogFade-leave-active {
+    transition: none !important;
+
+    .modalDialogPanel {
+      transition: none !important;
+    }
+  }
+
+  .modalDialogFade-enter-from .modalDialogPanel {
+    transform: none !important;
+  }
+
+  // Linux 常驻非悬浮滚动条会紧贴无内边距的 modalDialogBody 右侧控件：桌面常规表单弹窗将滚动条外移入右侧留白带并适度放宽可用高度上限。
+  @media (min-width: 641px) {
+    .modalDialogPanel:not(.is-fullscreen):not(.wideDialog):not(.settingsDialog):not(.dualPaneDialog):not(.browserPanelDialog):not(.detailDialog):not(.accountLoginDialog):not(.browserDockDialog) {
+      max-height: min(90vh, calc(100dvh - 32px));
+
+      > .modalDialogBody {
+        margin-right: -12px;
+        padding-right: 12px;
+        padding-bottom: 4px;
+      }
+    }
+  }
+}

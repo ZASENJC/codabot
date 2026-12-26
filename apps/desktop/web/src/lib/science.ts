@@ -27,7 +27,8 @@ import { confirmDialog } from "@/components/ui/confirmDialog";
 import { changeTheme, darkTheme, ensureAiModelsLoaded, modelChoices, resolveModelChoice, saveSettings, settings, type ResolvedAiModel } from "@/stores/settings";
 import { hostCapabilities, isWeb } from "@/lib/host";
 import { isStandaloneApp } from "@/lib/appProduct";
-import { isDesktop, isRemoteConnection } from "@/lib/platform";
+import { isDesktop, isLinuxWindow, isRemoteConnection } from "@/lib/platform";
+import { writeClipboardText } from "@/lib/clipboard";
 import { paneContext, paneNarrowScreen } from "@/lib/paneContext";
 import { appMode, harnessAvailable, pendingHarnessDirectory, pendingScienceDirectory } from "@/lib/appMode";
 import { appShortcutHintFor } from "@/lib/appShortcuts";
@@ -132,6 +133,7 @@ function createScienceHost(): ScienceHost {
     useMenuCommand,
     appShortcutHint: appShortcutHintFor,
     selectDirectory,
+    writeClipboardText: isLinuxWindow ? writeClipboardText : undefined,
     clientId,
     confirmLeaseAfterRejection,
     // Science 的占用单独一个槽位，分屏时可与画布工作台同时持有。

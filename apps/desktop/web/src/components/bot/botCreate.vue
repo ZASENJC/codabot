@@ -1,11 +1,12 @@
 <template>
   <section
+    ref="rootRef"
     class="botCreate"
     aria-label="新建 Coda"
     :data-member-drop="canGroup ? '' : undefined"
     @dragover.prevent="onFileDragOver"
     @dragleave="onFileDragLeave"
-    @drop.prevent="onFileDrop">
+    @drop.prevent="onDomFileDrop">
     <div class="hero">
       <span class="halo" aria-hidden="true" />
       <button
@@ -142,13 +143,15 @@ import { paneContext } from "@/lib/paneContext";
 import { workspaceDisplayName } from "@/lib/codaFiles";
 import { hostCapabilities } from "@/lib/host";
 import { mobileConnection } from "@/lib/mobile";
-import { isRemoteConnection } from "@/lib/platform";
+import { isLinuxWindow, isRemoteConnection } from "@/lib/platform";
+import { onFileDrop, type ShellFileDropEvent } from "@/lib/fileDrop";
+import useWorkspaceFiles from "@/lib/workspaceFiles";
 import modelPopover from "@/components/modelPopover.vue";
 import workspacePicker from "@/components/workspacePicker.vue";
 import botAvatar from "./botAvatar.vue";
 import botAvatarPicker, { type AvatarDraftChoice } from "./botAvatarPicker.vue";
 import { draggingFiles, dropKey } from "./cardDrag";
-import { botLastModel, botRequest, bots, byCreation, canPickMember, errorMessage, maxMembers, pickedMembers, rememberBotModel, type BotSummary } from "./botState";
+import { botDirectory, botLastModel, botRequest, bots, byCreation, canPickMember, errorMessage, maxMembers, pickedMembers, rememberBotModel, type BotSummary } from "./botState";
 
 // 首次打开和添加新的 bot 都是这一页：正中是头像和名称框，输入角色后回车就建好；也可选内置预设（如养鱼）、导入角色卡、自选或上传头像、绑定默认文件夹工作区，或选两位以上已有的 bot 创建群聊。Esc 取消。
 const emit = defineEmits<{ created: [bot: BotSummary]; cancel: [] }>();
@@ -162,8 +165,18 @@ const avatarDraft = ref<AvatarDraftChoice>();
 const avatarPickerVisible = ref(false);
 const selectedWorkspace = ref("");
 const workspacePickerRef = ref<InstanceType<typeof workspacePicker>>();
+const rootRef = ref<HTMLElement>();
 const cardInput = ref<HTMLInputElement>();
 const fileDragOver = ref(false);
+let shellDropPaths: string[] = [];
+let unmounted = false;
+let stopShellFileDrop: (() => void) | undefined;
+const cardMimeTypes: Record<string, string> = {
+  png: "image/png",
+  json: "application/json",
+  md: "text/markdown",
+  txt: "text/plain",
+};
 const selectedModel = ref("");
 const reasoningEffort = ref("");
 const saving = ref(false);
@@ -220,7 +233,12 @@ watch(pickedMembers, list => {
 });
 
 // 选中状态与卡牌栏共享，离开新建页即清空。
-onBeforeUnmount(() => { pickedMembers.value = []; });
+onBeforeUnmount(() => {
+  unmounted = true;
+  stopShellFileDrop?.();
+  stopShellFileDrop = undefined;
+  pickedMembers.value = [];
+});
 
 // 按宽度算出一行放得下几位（放不下时留出省略号的位置）：其余的排到省略号之后，换到被裁掉的第二行并隐藏。
 // 不用 text-overflow 截断：Chromium 截断时仍会画出头像这类自带图层的子元素。
@@ -341,11 +359,77 @@ function onFileDragLeave(event: DragEvent) {
   fileDragOver.value = false;
 }
 
-async function onFileDrop(event: DragEvent) {
+async function onDomFileDrop(event: DragEvent) {
   fileDragOver.value = false;
   if (draggingFiles.value.length) return;
   const file = event.dataTransfer?.files?.[0];
   if (file) await importCardFile(file);
+}
+
+function hitBotCreate(event: ShellFileDropEvent): boolean {
+  const container = rootRef.value;
+  if (!container || saving.value || avatarPickerVisible.value || draggingFiles.value.length) return false;
+  const rect = container.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return false;
+  const ratio = window.devicePixelRatio || 1;
+  const hit = document.elementFromPoint(event.x / ratio, event.y / ratio);
+  return Boolean(hit && container.contains(hit));
+}
+
+async function importLocalCardPath(source: string) {
+  const name = source.split(/[\\/]/).filter(Boolean).pop() ?? source;
+  const ext = name.includes(".") ? name.split(".").pop()!.toLowerCase() : "";
+  const mimeType = cardMimeTypes[ext];
+  if (!mimeType) {
+    toast.warning("角色卡仅支持 .png、.json、.md 或 .txt 文件");
+    return;
+  }
+  const dir = botDirectory.value;
+  if (!dir) {
+    toast.warning("当前工作区未就绪，暂无法导入本地角色卡");
+    return;
+  }
+  const files = useWorkspaceFiles(dir);
+  const tempDir = `codaDropTmp-${crypto.randomUUID()}`;
+  let created = false;
+  try {
+    await files.mkdir(tempDir);
+    created = true;
+    const copied = await files.importLocal(source, `${tempDir}/${crypto.randomUUID()}.${ext}`);
+    if (!copied.size || copied.size > maxCharacterCardBytes) {
+      throw new Error("角色卡文件不能为空且不能超过 20MB");
+    }
+    const bytes = await files.read(copied.path);
+    if (unmounted) return;
+    await importCardFile(new File([bytes], name, { type: mimeType }));
+  } catch (error) {
+    if (!unmounted) toast.error(errorMessage(error, "读取角色卡失败"));
+  } finally {
+    if (created) await files.remove(tempDir, true).catch(() => {});
+  }
+}
+
+function handleShellFileDrop(event: ShellFileDropEvent) {
+  if (event.phase === "enter") shellDropPaths = event.paths;
+  if (event.phase === "leave") {
+    shellDropPaths = [];
+    fileDragOver.value = false;
+    return;
+  }
+  const inside = hitBotCreate(event);
+  if (event.phase === "enter" || event.phase === "over") {
+    fileDragOver.value = inside;
+    return;
+  }
+  const paths = event.paths.length ? event.paths : shellDropPaths;
+  shellDropPaths = [];
+  fileDragOver.value = false;
+  if (!inside || !paths.length) return;
+  void importLocalCardPath(paths[0]!);
+}
+
+if (isLinuxWindow) {
+  stopShellFileDrop = onFileDrop(handleShellFileDrop);
 }
 
 function toggle(file: string) {
@@ -497,7 +581,7 @@ async function submit() {
     isolation: isolate;
     width: 100%;
 
-    // 与对话输入框相同的模型图标，展开时盖在名称框上。
+    // 与对话输入框相同的模型图标，展开时盖在名称框上；Linux 下收起态收缩实际盒宽避免遮挡名称框左侧热区。
     .modelSlot {
       position: absolute;
       top: 10px;
@@ -505,6 +589,30 @@ async function submit() {
       z-index: 1;
       width: 32px;
       height: 32px;
+
+      html[data-linux="1"] & {
+        :deep(.modelPopover.compact) {
+          overflow: hidden;
+          transition:
+            width var(--uiDurationBase) var(--uiEaseStandard),
+            clip-path var(--uiDurationBase) var(--uiEaseStandard),
+            background-color var(--uiDurationBase) var(--uiEaseStandard);
+
+          @media (prefers-reduced-motion: reduce) {
+            transition: none;
+          }
+        }
+
+        :deep(.modelPopover.compact:not(:hover):not(:focus-within):not(.expanded)) {
+          width: 100%;
+          clip-path: none;
+
+          .modelSelectHost {
+            flex: none;
+            width: min(244px, calc(100vw - 64px));
+          }
+        }
+      }
     }
 
     input {

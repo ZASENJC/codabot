@@ -116,6 +116,26 @@ const titleId = useId();
     outline: none;
     scrollbar-width: thin;
 
+    html[data-linux="1"] & {
+      &::-webkit-scrollbar {
+        width: 5px;
+        height: 5px;
+      }
+
+      &::-webkit-scrollbar-track {
+        background: transparent;
+      }
+
+      &::-webkit-scrollbar-thumb {
+        border-radius: var(--uiRadiusFull);
+        background: var(--uiBorderControl);
+
+        &:hover {
+          background: var(--uiTextTertiary);
+        }
+      }
+    }
+
     &:focus-visible { background: var(--uiFillSubtle); }
   }
 

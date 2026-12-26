@@ -4,6 +4,7 @@
   <div
     ref="root"
     class="setupGuide"
+    :class="{ pageHidden }"
     :data-variant="current.windowVariant"
     role="dialog"
     aria-modal="true"
@@ -147,7 +148,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { IconShieldCheck } from "@tabler/icons-vue";
 import router from "@/router";
 import { toast } from "@/components/ui/toast";
@@ -165,7 +166,7 @@ import {
   type AppMode,
 } from "@/lib/appMode";
 import { enterMode } from "@/lib/modeRoute";
-import { hasInsetTitlebar } from "@/lib/platform";
+import { hasInsetTitlebar, isLinux } from "@/lib/platform";
 import { finishSetupGuide } from "@/lib/setupGuide";
 import guideArt from "./guideArt.vue";
 import guideModules from "./guideModules.vue";
@@ -179,6 +180,11 @@ const dragStrip = ref<HTMLDivElement>();
 const nextButton = ref<HTMLButtonElement>();
 const index = ref(0);
 const finishing = ref(false);
+const pageHidden = ref(isLinux && typeof document !== "undefined" && document.visibilityState !== "visible");
+
+function syncPageHidden() {
+  pageHidden.value = document.visibilityState !== "visible";
+}
 
 const current = computed(() => guideSteps[index.value]!);
 const last = computed(() => index.value === guideSteps.length - 1);
@@ -256,7 +262,14 @@ watch(current, step => {
 
 watch(index, () => void nextTick(keepFocus));
 
-onMounted(() => void nextTick(() => nextButton.value?.focus()));
+onMounted(() => {
+  if (isLinux) document.addEventListener("visibilitychange", syncPageHidden);
+  void nextTick(() => nextButton.value?.focus());
+});
+
+onBeforeUnmount(() => {
+  if (isLinux) document.removeEventListener("visibilitychange", syncPageHidden);
+});
 
 function hasNestedOverlay() {
   return Boolean(document.querySelector('.modalDialogOverlay, .popoverSurface, [role="alertdialog"]'));
@@ -838,5 +851,62 @@ function onKeydown(event: KeyboardEvent) {
 @media (prefers-reduced-motion: reduce) {
   .stepPanel { animation: none; }
   .spotlight::after { animation: none; }
+}
+
+html[data-linux="1"] .setupGuide {
+  &.pageHidden .spotlight::after {
+    animation-play-state: paused;
+  }
+
+  .windowRegion {
+    padding-inline: var(--uiSpace16);
+
+    &[data-side="right"] {
+      padding-left: 0;
+      padding-right: var(--uiSpace16);
+    }
+  }
+
+  .guideWindow {
+    box-sizing: border-box;
+    width: min(var(--winW), 100%, calc(100vw - 32px));
+    max-width: calc(100vw - 32px);
+    min-width: 0;
+    min-height: 0;
+    max-height: min(100%, calc(100dvh - var(--windowInsetTop, 0px) - 32px));
+  }
+
+  .windowBody {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+    padding: var(--uiSpace20) var(--uiSpace32) var(--uiSpace32);
+    container: guideBody / inline-size;
+  }
+
+  .stepPanel,
+  .bodyWelcome > *,
+  .bodyShowcase > *,
+  .bodyCompact > *,
+  .bodyFinale > * {
+    min-width: 0;
+  }
+
+  @container guideBody (max-width: 620px) {
+    .bodyWelcome,
+    .bodyShowcase,
+    .bodyShowcase[data-variant="splitLeft"],
+    .bodyCompact {
+      grid-template-columns: minmax(0, 1fr);
+      gap: var(--uiSpace20);
+    }
+  }
+
+  @media (max-width: 780px) {
+    .windowBody {
+      padding: var(--uiSpace12) var(--uiSpace16) var(--uiSpace24);
+    }
+  }
 }
 </style>

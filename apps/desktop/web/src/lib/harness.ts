@@ -47,14 +47,14 @@ import textInput from "@/components/ui/textInput.vue";
 import { toast } from "@/components/ui/toast";
 import { confirmDialog } from "@/components/ui/confirmDialog";
 import useWorkspaceFiles, { isMediaFile } from "@/lib/workspaceFiles";
-import { readClipboardText, writeClipboardText } from "@/lib/clipboard";
+import { readClipboardFiles, readClipboardText, writeClipboardText } from "@/lib/clipboard";
 import { openExternalUrl } from "@/lib/externalLinks";
 import { clientId } from "@/lib/projectLease";
 import { useHarnessWorkspaceStore } from "@/stores/harnessWorkspace";
 import { isStandaloneApp } from "@/lib/appProduct";
 import { hostCapabilities } from "@/lib/host";
 import { kernelPrefs } from "@/lib/kernelPrefs";
-import { hasInsetTitlebar, isDesktop, isRemoteConnection } from "@/lib/platform";
+import { hasInsetTitlebar, isDesktop, isLinuxWindow, isRemoteConnection } from "@/lib/platform";
 import { paneContext, paneNarrowScreen } from "@/lib/paneContext";
 import { appMode, pendingHarnessDirectory, pendingHarnessNewsDraft, pendingHarnessPulseTarget } from "@/lib/appMode";
 import { appShortcutHintFor, matchAppShortcut } from "@/lib/appShortcuts";
@@ -139,9 +139,10 @@ const remote: HarnessRemoteBridge = {
   openExternal,
   writeClipboard: writeClipboardText,
   readClipboard: readClipboardText,
+  readClipboardFiles: isLinuxWindow ? readClipboardFiles : undefined,
   onFileDrop,
-  // 经本机运行时让桌面外壳发起系统拖拽；请求在拖拽会话结束（放下或取消）后才返回，失败会 reject。
-  startFileDrag: async paths => { await remoteRequest("POST", "/stages/drag", { paths }); },
+  // 经本机运行时让桌面外壳发起系统拖拽；Linux WebKitGTK 暂不支持向外系统拖出文件，不暴露入口以免先下载到本地再报错。
+  startFileDrag: isLinuxWindow ? undefined : async paths => { await remoteRequest("POST", "/stages/drag", { paths }); },
 };
 
 // ACP 单次请求的客户端兜底超时：覆盖后端冷启动、模型目录拉取与 RPC 耗时，同时防止连接异常时界面无限转圈。

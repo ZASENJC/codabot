@@ -75,6 +75,7 @@ import type { AgentToolCall } from "@coda/contracts/agent/types";
 import amapInteractiveMap from "./amapInteractiveMap.vue";
 import amapStaticMap from "./amapStaticMap.vue";
 import { loadAmap } from "./amapMapLoader";
+import { isLinux } from "@/lib/platform";
 
 const props = defineProps<{ tool: AgentToolCall }>();
 type RecordValue = Record<string, unknown>;
@@ -383,11 +384,21 @@ function scrollRail(rail: HTMLElement | undefined, direction: number) {
 
 function onRailWheel(event: WheelEvent) {
   const rail = event.currentTarget as HTMLElement | null;
-  if (!rail || rail.scrollWidth <= rail.clientWidth) return;
-  const canMove = event.deltaY < 0 ? rail.scrollLeft > 0 : rail.scrollLeft + rail.clientWidth < rail.scrollWidth - 1;
+  if (!isLinux) {
+    if (!rail || rail.scrollWidth <= rail.clientWidth) return;
+    const canMove = event.deltaY < 0 ? rail.scrollLeft > 0 : rail.scrollLeft + rail.clientWidth < rail.scrollWidth - 1;
+    if (!canMove) return;
+    event.preventDefault();
+    rail.scrollBy({ left: event.deltaY || event.deltaX, behavior: "auto" });
+    return;
+  }
+  if (!rail || event.ctrlKey || event.metaKey || Math.abs(event.deltaX) >= Math.abs(event.deltaY) || rail.scrollWidth <= rail.clientWidth) return;
+  const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 40 : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? rail.clientWidth : 1;
+  const delta = event.deltaY * unit;
+  const canMove = delta < 0 ? rail.scrollLeft > 0 : rail.scrollLeft + rail.clientWidth < rail.scrollWidth - 1;
   if (!canMove) return;
   event.preventDefault();
-  rail.scrollBy({ left: event.deltaY || event.deltaX, behavior: "auto" });
+  rail.scrollBy({ left: delta, behavior: "auto" });
 }
 </script>
 

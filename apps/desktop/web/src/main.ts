@@ -17,7 +17,7 @@ import router from "@/router";
 import { registerDesktopProtocol } from "@/lib/desktopProtocol";
 import { registerExternalLinks } from "@/lib/externalLinks";
 import { registerDownloads } from "@/lib/saveFile";
-import { isMobile, isDesktop, isRemoteConnection, isRemoteMobile, isCloudRelay, isMacWindow, isMacSplashHolding, isWindowsWindow, hasInsetTitlebar, isModuleWindow } from "@/lib/platform";
+import { isMobile, isDesktop, isRemoteConnection, isRemoteMobile, isCloudRelay, isLinux, isMacWindow, isMacSplashHolding, isWindowsWindow, hasInsetTitlebar, isModuleWindow } from "@/lib/platform";
 import "@/lib/mobile";
 import "@/lib/haptics";
 import { getMissingBrowserFeatures } from "@/lib/browserCapabilities";
@@ -41,6 +41,7 @@ import mobileStartupError from "@/components/mobile/mobileStartupError.vue";
 import actionButton from "@/components/ui/actionButton.vue";
 
 document.title = appProductName;
+if (isLinux) document.documentElement.dataset.linux = "1";
 
 // 桌面融合标题栏独立于业务 App 挂载：启动等待、设置加载失败与 WebView2 升级提示页均保留窗口拖动与右上角控制按钮。
 if (hasInsetTitlebar) {
@@ -73,6 +74,8 @@ app.onUnmount(registerLanguage());
 app.onUnmount(registerExternalLinks());
 const requiresWebView2Update = isDesktop && /Windows/i.test(navigator.userAgent)
   && [Map.groupBy, URL.canParse, Promise.withResolvers].some(method => typeof method !== "function");
+const requiresLinuxWebKitUpdate = isLinux && isDesktop
+  && [typeof AbortSignal === "function" ? AbortSignal.any : undefined, Promise.withResolvers, URL.canParse].some(method => typeof method !== "function");
 const requiresMobileWebViewUpdate = isMobile && getMissingBrowserFeatures().length > 0;
 let isMounted = false;
 
@@ -217,9 +220,11 @@ function mountMobileStartupError(error: unknown) {
   if (fallback) void leaveRemote();
 }
 
-// ACT: 已安装客户端的自动更新不经过 NSIS；启动时阻止缺少所需 API 的旧 WebView2 进入业务页面。
+// ACT: 已安装客户端的自动更新不经过 NSIS；启动时阻止缺少所需 API 的旧 WebView2 或旧 WebKitGTK 进入业务页面。
 (requiresWebView2Update
   ? Promise.reject(new Error(`当前 Microsoft Edge WebView2 Runtime 版本过旧。请以管理员身份运行微软最新版安装器；若仍提示已安装，请修复 WebView2 或联系管理员检查更新服务。更新完成后，请完全退出 ${appProductName} 再重新打开。`))
+  : requiresLinuxWebKitUpdate
+  ? Promise.reject(new Error(`当前系统 WebKitGTK（webkit2gtk-4.1）版本过旧，缺少 ${appProductName} 所需能力。请通过系统包管理器将 webkit2gtk-4.1 升级至 2.44 及以上版本；更新完成后，请完全退出 ${appProductName} 再重新打开。`))
   : requiresMobileWebViewUpdate
   ? Promise.reject(new Error("当前移动端浏览器内核缺少 Coda Bot 所需能力。请更新 Coda Bot 和系统浏览器内核；部分系统需要通过系统更新升级。更新完成后，请完全退出并重新打开 Coda Bot。"))
   : bootSettings()).then(async () => {
@@ -323,7 +328,13 @@ function mountMobileStartupError(error: unknown) {
             lineHeight: "var(--uiLineHeading)",
             fontWeight: "600",
           },
-        }, requiresWebView2Update ? translate("需要更新 WebView2") : requiresMobileWebViewUpdate ? "需要更新系统浏览器内核" : translate("启动失败")),
+        }, requiresWebView2Update
+          ? translate("需要更新 WebView2")
+          : requiresLinuxWebKitUpdate
+            ? "需要更新 WebKitGTK"
+            : requiresMobileWebViewUpdate
+              ? "需要更新系统浏览器内核"
+              : translate("启动失败")),
         h("p", {
           role: "alert",
           style: {

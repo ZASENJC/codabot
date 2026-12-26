@@ -470,6 +470,7 @@ html {
 .el-loading-mask {
   border-radius: inherit;
   background-color: var(--uiMaterialGlass) !important;
+  -webkit-backdrop-filter: blur(4px);
   backdrop-filter: blur(4px);
 }
 

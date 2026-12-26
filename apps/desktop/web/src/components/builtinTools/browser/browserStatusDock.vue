@@ -668,6 +668,7 @@ onBeforeUnmount(() => {
   border: 1px solid var(--uiBorderDefault);
   border-radius: var(--uiRadiusFull);
   background: var(--uiMaterialGlass);
+  -webkit-backdrop-filter: blur(18px) saturate(1.15);
   backdrop-filter: blur(18px) saturate(1.15);
   box-shadow: var(--uiShadowFloat);
   color: var(--uiTextPrimary);

@@ -2,7 +2,7 @@
   <span
     ref="root"
     class="botAvatar"
-    :class="{ group: faces.length > 1, follow, animate: animated }"
+    :class="{ group: faces.length > 1, follow, animate: animated, paused }"
     :data-mood="mood"
     :style="{ '--avatarSize': typeof size === 'number' ? `${size}px` : size, '--gazeX': gaze.x, '--gazeY': gaze.y }"
     aria-hidden="true">
@@ -32,8 +32,39 @@
   </span>
 </template>
 
+<script lang="ts">
+import { ref as moduleRef } from "vue";
+import { isLinux } from "@/lib/platform";
+
+// 全局共享页面可见性监听：Linux 下页面隐藏或常驻托盘时暂停所有头像的 SVG/CSS 循环动画，避免 WebKitGTK 空转重绘。
+const pageHidden = moduleRef(isLinux && typeof document !== "undefined" && document.visibilityState !== "visible");
+let visibilitySubscribers = 0;
+
+function syncPageVisibility() {
+  pageHidden.value = document.visibilityState !== "visible";
+}
+
+function retainPageVisibility() {
+  if (!isLinux || typeof document === "undefined") return () => {};
+  if (visibilitySubscribers === 0) {
+    syncPageVisibility();
+    document.addEventListener("visibilitychange", syncPageVisibility);
+  }
+  visibilitySubscribers += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    visibilitySubscribers = Math.max(0, visibilitySubscribers - 1);
+    if (visibilitySubscribers === 0) {
+      document.removeEventListener("visibilitychange", syncPageVisibility);
+    }
+  };
+}
+</script>
+
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { isCustomBotAvatar } from "@coda/bot";
 import defaultAvatar from "@/assets/codaAvatar.svg";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
@@ -139,10 +170,15 @@ const faces = computed(() => rawEntries.value.map(({ file: item, id }) => {
   };
 }));
 const root = ref<HTMLElement>();
+const inView = ref(true);
+const paused = computed(() => isLinux && (pageHidden.value || !inView.value));
 const gaze = reactive({ x: 0, y: 0 });
+const releasePageVisibility = retainPageVisibility();
+let viewObserver: IntersectionObserver | undefined;
 
 let frame = 0;
 function look(event: PointerEvent) {
+  if (paused.value) return;
   cancelAnimationFrame(frame);
   frame = requestAnimationFrame(() => {
     const rect = root.value?.getBoundingClientRect();
@@ -163,7 +199,19 @@ watch(() => follow, active => {
     gaze.x = gaze.y = 0;
   }
 }, { immediate: true });
+onMounted(() => {
+  if (isLinux && typeof IntersectionObserver !== "undefined" && root.value) {
+    viewObserver = new IntersectionObserver(entries => {
+      const entry = entries.at(-1);
+      if (entry) inView.value = entry.isIntersecting;
+    });
+    viewObserver.observe(root.value);
+  }
+});
 onBeforeUnmount(() => {
+  releasePageVisibility();
+  viewObserver?.disconnect();
+  viewObserver = undefined;
   window.removeEventListener("pointermove", look);
   cancelAnimationFrame(frame);
   for (const lease of customLeases.values()) lease.release();
@@ -283,6 +331,15 @@ onBeforeUnmount(() => {
   }
 
   &.follow .face i { animation: blink 5.2s var(--uiEaseStandard) infinite; }
+
+  html[data-linux="1"] & {
+    &.animate.paused .face.portrait .open,
+    &.animate.paused[data-mood] .gaze,
+    &.animate.paused[data-mood] .eye,
+    &.follow.paused .face i {
+      animation-play-state: paused;
+    }
+  }
 
   &.group .face {
     inset: auto;

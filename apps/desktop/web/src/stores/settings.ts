@@ -13,7 +13,7 @@ import { hostCapabilities, isWeb } from "@/lib/host";
 import { mobileConnection } from "@/lib/mobile";
 import { sessionUser } from "@/lib/webSession";
 import { useWorkspaceStore } from "@/stores/workspace";
-import { isCloudRelay, isMacGlassWindow, isMobile, readMacSystemDark } from "@/lib/platform";
+import { isCloudRelay, isLinux, isMacGlassWindow, isMobile, readMacSystemDark } from "@/lib/platform";
 
 export const settings = ref<Record<string, unknown>>({});
 // ACT: 页面在 loadSettings 完成后才挂载，加载标记仅保留在设置初始化与自动保存内部。
@@ -67,13 +67,17 @@ export const uiFontPresets: readonly {
     value: "kai",
     label: "楷体",
     sample: "Aa 永",
-    stack: '"Kaiti SC", "STKaiti", "LXGW WenKai", "KaiTi", "FangSong", Georgia, serif',
+    stack: isLinux
+      ? '"Kaiti SC", "STKaiti", "LXGW WenKai", "KaiTi", "AR PL UKai CN", "FZKai-Z03", "FangSong", "Noto Serif CJK SC", Georgia, serif'
+      : '"Kaiti SC", "STKaiti", "LXGW WenKai", "KaiTi", "FangSong", Georgia, serif',
   },
   {
     value: "mono",
     label: "等宽字体",
     sample: "Aa 永",
-    stack: 'ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Mono", Menlo, Consolas, "PingFang SC", "Microsoft YaHei UI", monospace',
+    stack: isLinux
+      ? 'ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Mono", Menlo, Consolas, "DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono", "PingFang SC", "Microsoft YaHei UI", "Noto Sans Mono CJK SC", "Noto Sans CJK SC", monospace'
+      : 'ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Mono", Menlo, Consolas, "PingFang SC", "Microsoft YaHei UI", monospace',
   },
   {
     value: "custom",
@@ -169,7 +173,8 @@ export function changeTheme(theme: string, _point?: { x: number; y: number }) {
     updateUiSettings({ theme });
     await nextTick();
   });
-  void transition.finished.finally(() => {
+  const finished = isLinux ? transition.finished.catch(() => {}) : transition.finished;
+  void finished.finally(() => {
     root.classList.remove("themeTransitioning");
   });
 }

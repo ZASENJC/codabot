@@ -215,7 +215,7 @@ onBeforeUnmount(() => {
 .interactiveMap-loading .amapSdkCanvas { opacity: 0; }
 .mapLoading { position: absolute; inset: 0; display: grid; place-items: center; background: linear-gradient(135deg, rgba(232,241,246,.92), rgba(204,224,231,.76)); }
 .mapLoading span { width: 28px; height: 28px; border: 3px solid rgba(40,120,240,.22); border-top-color: #2878f0; border-radius: 50%; animation: mapSpin .8s linear infinite; }
-.mapStatus { position: absolute; right: 10px; bottom: 10px; padding: 4px 8px; border-radius: 999px; background: rgba(255,255,255,.86); color: #55717a; font-size: 11px; backdrop-filter: blur(8px); }
+.mapStatus { position: absolute; right: 10px; bottom: 10px; padding: 4px 8px; border-radius: 999px; background: rgba(255,255,255,.86); color: #55717a; font-size: 11px; -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
 .mapAttribution { position: absolute; right: 8px; bottom: 7px; padding: 3px 7px; border-radius: 999px; background: rgba(255,255,255,.82); color: #496872; font-size: 10px; pointer-events: none; }
 @keyframes mapSpin { to { transform: rotate(360deg); } }
 </style>

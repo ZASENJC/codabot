@@ -245,7 +245,7 @@ import { locale, t, translate } from "@coda/i18n/vue";
 import { computed, inject, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import { IconArrowUp, IconAt, IconBook, IconLetterCase, IconMicrophone, IconPaperclip, IconPhoto, IconPlayerStopFilled, IconPlus, IconTarget, IconX } from "@tabler/icons-vue";
 import { toast } from "@/components/ui/toast";
-import { readableFileAccept } from "@coda/contracts/documentFormats";
+import { documentFormats, getReadableFileMimeType, readableFileAccept } from "@coda/contracts/documentFormats";
 import type { SlashActionItem, AgentContext, AgentMention, AgentStats } from "@coda/contracts/agent/types";
 import type { CanvasContext } from "@coda/contracts/canvas";
 import { readNodeModelId } from "@coda/nodes-scaffold/nodeAi";
@@ -277,7 +277,9 @@ import groupMentionMenu from "@/components/bot/groupMentionMenu.vue";
 import { botLastModel, type BotModelPick } from "@/components/bot/botState";
 import useVoiceInput from "./useVoiceInput";
 import { keyboardOpen, touchInput } from "@/lib/viewport";
-import { isMobile } from "@/lib/platform";
+import { isLinux, isLinuxWindow, isMobile } from "@/lib/platform";
+import { onFileDrop, type ShellFileDropEvent } from "@/lib/fileDrop";
+import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { matchAppShortcut } from "@/lib/appShortcuts";
 import xSender, { type AnyTagProps } from "x-sender";
 import "x-sender/lib/XSender.css";
@@ -313,6 +315,23 @@ const hasQuoteReply = computed(() => draftQuotes.value.some(item => Boolean(item
 const attachmentInput = ref<HTMLInputElement>();
 const draggingAttachments = ref(false);
 let attachmentDragDepth = 0;
+let shellDropPaths: string[] = [];
+let shellDragging = false;
+let unmounted = false;
+let stopShellFileDrop: (() => void) | undefined;
+const shellMediaMimeTypes: Record<string, string> = {
+  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif",
+  avif: "image/avif", apng: "image/apng", bmp: "image/bmp", svg: "image/svg+xml", ico: "image/x-icon",
+  mp4: "video/mp4", m4v: "video/mp4", webm: "video/webm", mov: "video/quicktime", mkv: "video/x-matroska",
+  avi: "video/x-msvideo", flv: "video/x-flv", ts: "video/mp2t", mts: "video/mp2t", m2ts: "video/mp2t",
+  wmv: "video/x-ms-wmv", mpg: "video/mpeg", mpeg: "video/mpeg", "3gp": "video/3gpp", ogv: "video/ogg",
+  mp3: "audio/mpeg", wav: "audio/wav", ogg: "audio/ogg", opus: "audio/ogg", flac: "audio/flac",
+  m4a: "audio/mp4", aac: "audio/aac",
+};
+// 对齐后端 importLocal.rs 实际允许的文本后缀白名单（图片、音视频、24 种文档及以下文本后缀）。
+const shellImportableTextExts = new Set([
+  "txt", "md", "markdown", "csv", "log", "json", "xml", "html", "css", "js", "ndjson",
+]);
 const nativeModel = computed(() => props.localKernel === "agy" || props.localKernel === "codex");
 const attachmentAccept = computed(() => {
   const media = props.localKernel === "codexCoda" ? "image/*" : props.localKernel ? "image/*,audio/*" : "image/*,video/*,audio/*";
@@ -676,6 +695,9 @@ watch(voiceActive, active => {
   if (active) voiceWaveTimer = setInterval(() => { voiceHistory.value = [...voiceHistory.value.slice(1), voiceLevel.value]; }, voiceWaveInterval);
 });
 onBeforeUnmount(() => {
+  unmounted = true;
+  stopShellFileDrop?.();
+  stopShellFileDrop = undefined;
   clearInterval(voiceWaveTimer);
   clearTimeout(harnessOverflowTimer);
   clearTimeout(harnessIntroDelayTimer);
@@ -816,7 +838,7 @@ function updateMentionQuery() {
 
 function handleSenderKeydown(event: KeyboardEvent) {
   const id = event.target instanceof HTMLElement ? event.target.closest<HTMLElement>("[data-agent-mention]")?.dataset.agentMention : undefined;
-  if (id && ["Enter", " "].includes(event.key)) {
+  if (id && (!isLinux || (!event.isComposing && event.keyCode !== 229)) && ["Enter", " "].includes(event.key)) {
     event.preventDefault();
     event.stopPropagation();
     draftMentionPreview.value?.preview(id);
@@ -851,7 +873,7 @@ function endHistoryBrowsing() {
 }
 function browseInputHistory(event: KeyboardEvent) {
   if (scope.kind !== "bot" || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
-  if (event.isComposing || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
+  if (event.isComposing || (isLinux && event.keyCode === 229) || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
   const history = props.inputHistory ?? [];
   if (!history.length || locked.value || editingId.value || !sender) return;
   const draft = getDraftContent();
@@ -1243,7 +1265,100 @@ function selectAttachments(event: Event) {
 
 function resetAttachmentDrag() {
   attachmentDragDepth = 0;
+  shellDragging = false;
+  shellDropPaths = [];
   draggingAttachments.value = false;
+}
+
+function hitMessageInput(event: ShellFileDropEvent): boolean {
+  const container = messageInputRef.value;
+  if (!container || !props.active || attachmentLocked.value || voiceActive.value) return false;
+  const ratio = window.devicePixelRatio || 1;
+  const hit = document.elementFromPoint(event.x / ratio, event.y / ratio);
+  return Boolean(hit && container.contains(hit));
+}
+
+async function importShellDroppedFiles(paths: string[], directory: string) {
+  const files = useWorkspaceFiles(directory);
+  for (const source of paths) {
+    if (unmounted || attachmentLocked.value) break;
+    if (draftAttachments.value.length >= 20) {
+      toast.warning("每条消息最多添加 20 个附件");
+      break;
+    }
+    const name = source.split(/[\\/]/).filter(Boolean).pop() ?? source;
+    const ext = name.includes(".") ? name.split(".").pop()!.toLowerCase() : "";
+    if (!ext) {
+      toast.warning(`${name}：暂不支持拖入文件夹或没有扩展名的文件`);
+      continue;
+    }
+    const mimeType = getReadableFileMimeType(name) ?? shellMediaMimeTypes[ext];
+    if (!mimeType) {
+      toast.warning("只支持图片、视频、音频和受支持的文本或文档文件");
+      continue;
+    }
+    const importableByShell = Object.hasOwn(shellMediaMimeTypes, ext)
+      || Object.hasOwn(documentFormats, ext)
+      || shellImportableTextExts.has(ext);
+    if (!importableByShell) {
+      toast.warning(`${name}：桌面拖入暂不支持此文件后缀，请点击附件按钮选择`);
+      continue;
+    }
+    const tempDir = `codaDropTmp-${crypto.randomUUID()}`;
+    let created = false;
+    try {
+      await files.mkdir(tempDir);
+      created = true;
+      const copied = await files.importLocal(source, `${tempDir}/${crypto.randomUUID()}.${ext}`);
+      if (!copied.size || copied.size > 100 * 1024 * 1024) {
+        toast.warning("附件不能为空且不能超过 100 MB");
+        continue;
+      }
+      if (mimeType === "text/plain" && copied.size > 400000) {
+        toast.warning("文本附件不能超过 400000 字节");
+        continue;
+      }
+      const bytes = await files.read(copied.path);
+      if (unmounted || attachmentLocked.value) break;
+      addAttachments([new File([bytes], name, { type: mimeType })]);
+    } catch (error) {
+      if (!unmounted) toast.warning(error instanceof Error ? error.message : `读取 ${name} 失败`);
+    } finally {
+      if (created) await files.remove(tempDir, true).catch(() => {});
+    }
+  }
+}
+
+function handleShellFileDrop(event: ShellFileDropEvent) {
+  if (event.phase === "enter") shellDropPaths = event.paths;
+  if (event.phase === "leave") {
+    shellDropPaths = [];
+    shellDragging = false;
+    if (attachmentDragDepth === 0) draggingAttachments.value = false;
+    return;
+  }
+  const inside = hitMessageInput(event);
+  if (event.phase === "enter" || event.phase === "over") {
+    shellDragging = inside;
+    if (inside) draggingAttachments.value = true;
+    else if (attachmentDragDepth === 0) draggingAttachments.value = false;
+    return;
+  }
+  const paths = event.paths.length ? event.paths : shellDropPaths;
+  shellDropPaths = [];
+  shellDragging = false;
+  if (attachmentDragDepth === 0) draggingAttachments.value = false;
+  if (!inside || !paths.length) return;
+  const directory = props.directory || scope.directory();
+  if (!directory) {
+    toast.warning("当前工作区未就绪，暂无法添加本地附件");
+    return;
+  }
+  void importShellDroppedFiles(paths, directory);
+}
+
+if (isLinuxWindow) {
+  stopShellFileDrop = onFileDrop(handleShellFileDrop);
 }
 
 function dragEnterAttachments(event: DragEvent) {
@@ -1264,7 +1379,7 @@ function dragOverAttachments(event: DragEvent) {
 function dragLeaveAttachments(event: DragEvent) {
   if (!attachmentDragDepth) return;
   event.stopPropagation();
-  if (--attachmentDragDepth === 0) resetAttachmentDrag();
+  if (--attachmentDragDepth === 0 && !shellDragging) resetAttachmentDrag();
 }
 
 function dropAttachments(event: DragEvent) {
@@ -1311,7 +1426,7 @@ watch(senderElement, (element, _previous, onCleanup) => {
       }
       return !touchInput.value || event.ctrlKey || event.metaKey;
     },
-    keyboardWrapFun: event => event.key === "Enter" && !event.isComposing && (event.shiftKey || event.altKey || touchInput.value && !event.ctrlKey && !event.metaKey),
+    keyboardWrapFun: event => event.key === "Enter" && !event.isComposing && (!isLinux || event.keyCode !== 229) && (event.shiftKey || event.altKey || touchInput.value && !event.ctrlKey && !event.metaKey),
   });
   sender = instance;
   const stopCompositionGuard = guardXSenderComposition(instance, {
@@ -1849,6 +1964,29 @@ defineExpose({
                   clip-path: inset(0 0 0 0 round var(--uiRadiusFull));
                 }
 
+                // Linux 下收起态把实际盒宽收缩到图标槽内，避免 WebKitGTK 对 clip-path 的命中偏差导致遮挡输入区与邻近按钮热区。
+                html[data-linux="1"] & {
+                  overflow: hidden;
+                  transition:
+                    width var(--uiDurationBase) var(--uiEaseStandard),
+                    clip-path var(--uiDurationBase) var(--uiEaseStandard),
+                    background-color var(--uiDurationBase) var(--uiEaseStandard);
+
+                  &:not(:hover):not(:focus-within):not(.expanded) {
+                    width: 28px;
+                    clip-path: none;
+
+                    .modelSelectHost {
+                      flex: none;
+                      width: var(--harnessModelPillW, 220px);
+                    }
+                  }
+
+                  @media (prefers-reduced-motion: reduce) {
+                    transition: none;
+                  }
+                }
+
                 .modelSelectInput .selectTrigger {
                   gap: 6px;
                   min-height: 28px;
@@ -2133,6 +2271,29 @@ defineExpose({
         width: 32px;
         height: 32px;
         margin-bottom: 4px;
+
+        // Linux 下收起态把实际盒宽严格限制在 32px 槽位内（内部按展开宽度排版），避免 WebKitGTK 下不可见裁切区截获输入区左侧点击。
+        html[data-linux="1"] & .modelPopover.compact {
+          overflow: hidden;
+          transition:
+            width var(--uiDurationBase) var(--uiEaseStandard),
+            clip-path var(--uiDurationBase) var(--uiEaseStandard),
+            background-color var(--uiDurationBase) var(--uiEaseStandard);
+
+          &:not(:hover):not(:focus-within):not(.expanded) {
+            width: 100%;
+            clip-path: none;
+
+            .modelSelectHost {
+              flex: none;
+              width: min(244px, calc(100vw - 64px));
+            }
+          }
+
+          @media (prefers-reduced-motion: reduce) {
+            transition: none;
+          }
+        }
       }
 
       .senderInput {

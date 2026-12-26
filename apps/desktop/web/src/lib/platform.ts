@@ -11,7 +11,13 @@ export const isCloudRelay = import.meta.env.VITE_CODA_HOST !== "web" && !isMobil
 // macOS 与 Windows 桌面窗口使用融合无标题栏样式：macOS 避让左上角红黄绿按钮，Windows 在右上角内嵌窗口控制按钮。
 export const isMacWindow = isDesktop && /mac/i.test(navigator.platform);
 export const isWindowsWindow = isDesktop && /win/i.test(navigator.platform);
-export const isLinuxDesktop = isTauriShell && isDesktop && /linux/i.test(navigator.platform || navigator.userAgent);
+const platformUa = `${navigator.platform} ${navigator.userAgent}`;
+export const isLinux = !isMacWindow
+  && !isWindowsWindow
+  && !/mac|win|android|iphone|ipad|ipod/i.test(platformUa)
+  && /linux|x11/i.test(platformUa);
+export const isLinuxWindow = isDesktop && !isRemoteConnection && isLinux;
+export const isLinuxDesktop = isLinuxWindow;
 export const hasInsetTitlebar = isMacWindow || isWindowsWindow;
 // 模块独立窗口（docs/moduleSplitDesign.md §2.6、MS-D8）：外壳以 `window=<模块>` 打开，只显示这一个模块。
 const windowParameter = isDesktop ? parameters.get("window") : null;

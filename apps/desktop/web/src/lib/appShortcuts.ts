@@ -14,7 +14,7 @@ import { getShortcutBindings } from "@coda/contracts/canvasShortcuts";
 import { appMode, hasAvailableModules, isModuleAvailable, primaryEntries } from "@/lib/appMode";
 import { dispatchMenuCommand } from "@/lib/menuCommand";
 import { isSplit } from "@/lib/moduleLayout";
-import { isDesktop, isMobile, isWindowsWindow } from "@/lib/platform";
+import { isDesktop, isLinuxWindow, isMobile, isWindowsWindow } from "@/lib/platform";
 import { settings } from "@/stores/settings";
 
 // 应用快捷键的唯一分发入口：目录与默认键位见 @coda/contracts/appShortcuts，主人改过的绑定存 settings.shortcuts（只存与默认不同的项）。
@@ -85,10 +85,10 @@ function onKeydown(event: KeyboardEvent) {
   }
   // WebView 自带的页面缩放一律取消，字体大小只经上面的命令调整。
   if ((event.ctrlKey || event.metaKey) && !event.altKey && ["=", "+", "-", "0"].includes(event.key)) event.preventDefault();
-  else if (isWindowsWindow && !event.defaultPrevented && isWebViewBrowserKey(event)) event.preventDefault();
+  else if ((isWindowsWindow || isLinuxWindow) && !event.defaultPrevented && isWebViewBrowserKey(event)) event.preventDefault();
 }
 
-// Windows 的 WebView2 自带浏览器快捷键：页面内查找（Ctrl+F、F3、Ctrl+G）、打印（Ctrl+P）、光标浏览（F7）、
+// Windows WebView2 与 Linux WebKitGTK 自带的浏览器快捷键：页面内查找（Ctrl+F、F3、Ctrl+G）、打印（Ctrl+P）、光标浏览（F7）、
 // 前进后退（Alt+←/→ 与键盘上的浏览器键）不属于应用，页面没处理时一律取消。Ctrl+R / F5 重新载入保留，与 macOS 菜单的 ⌘R 一致。
 function isWebViewBrowserKey(event: KeyboardEvent) {
   const ctrlOnly = event.ctrlKey && !event.altKey && !event.metaKey;

@@ -884,6 +884,7 @@ import { toast } from "@/components/ui/toast";
 import { writeClipboardImage } from "@/lib/clipboard";
 import { acquireOverlayZIndex, registerEscDismiss } from "@/lib/floating";
 import { isWeb } from "@/lib/host";
+import { isLinux } from "@/lib/platform";
 import saveFile from "@/lib/saveFile";
 import { narrowScreen } from "@/lib/viewport";
 import {
@@ -1411,7 +1412,7 @@ function resetViewTransform() {
 }
 
 function stepZoom(delta: number) {
-  const next = Math.max(minZoom, Math.min(maxZoom, Number((zoom.value + delta).toFixed(2))));
+  const next = Math.max(minZoom, Math.min(maxZoom, Number((zoom.value + delta).toFixed(isLinux ? 3 : 2))));
   zoom.value = next;
   if (next <= 1.01) {
     pan.x = 0;
@@ -1420,9 +1421,24 @@ function stepZoom(delta: number) {
 }
 
 function onStageWheel(event: WheelEvent) {
+  if (!isLinux) {
+    if (event.ctrlKey || !isDrawingMode.value) {
+      const step = event.deltaY < 0 ? 0.14 : -0.14;
+      stepZoom(step);
+    }
+    return;
+  }
+  if (event.deltaY === 0) return;
   if (event.ctrlKey || !isDrawingMode.value) {
-    const step = event.deltaY < 0 ? 0.14 : -0.14;
-    stepZoom(step);
+    // 兼容 Linux 触控板细粒度滚轮与双指捏合：按增量比例平滑缩放并限制单次幅度，避免微滑剧烈跳变。
+    const normalizedDelta = event.deltaMode === 1
+      ? event.deltaY * 32
+      : event.deltaMode === 2
+        ? event.deltaY * 400
+        : event.deltaY;
+    const factor = event.ctrlKey ? 0.006 : 0.0015;
+    const step = Math.max(-0.24, Math.min(0.24, -normalizedDelta * factor));
+    if (Math.abs(step) >= 0.001) stepZoom(step);
   }
 }
 

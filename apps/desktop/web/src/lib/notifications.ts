@@ -1,5 +1,5 @@
 import axios from "axios";
-import { isMacWindow, isTauriShell } from "@/lib/platform";
+import { isLinux, isMacWindow, isTauriShell } from "@/lib/platform";
 import { notificationSettings, type NotificationDeliveryMode, type NotificationSoundStyle } from "@/stores/settings";
 
 export type AttentionEventKind = "done" | "ask" | "approval";
@@ -57,6 +57,61 @@ type SynthGraph = {
 
 let graph: SynthGraph | undefined;
 let unlockBound = false;
+// 发声结束后静默 1.5s 主动挂起 AudioContext，释放 Linux PipeWire 等系统的常驻活跃音频流。
+const idleSuspendMs = 1_500;
+const soundTailMs: Record<Exclude<NotificationSoundStyle, "off" | "system">, number> = {
+  glass: 1_150,
+  marimba: 1_050,
+  rhodes: 1_250,
+};
+let suspendTimer: ReturnType<typeof setTimeout> | undefined;
+let suspendDeadlineMs = 0;
+let suspendToken = 0;
+let playToken = 0;
+let suspending: Promise<void> | undefined;
+
+function clearIdleSuspend() {
+  if (suspendTimer !== undefined) {
+    clearTimeout(suspendTimer);
+    suspendTimer = undefined;
+  }
+  suspendDeadlineMs = 0;
+}
+
+function suspendContext(ctx: AudioContext, expectedToken: number) {
+  if (expectedToken !== playToken || suspendTimer !== undefined || ctx.state !== "running" || suspending) return;
+  let task: Promise<void>;
+  task = ctx.suspend().catch(() => {}).finally(() => {
+    if (suspending === task) suspending = undefined;
+  });
+  suspending = task;
+}
+
+async function ensureRunning(ctx: AudioContext): Promise<boolean> {
+  while (suspending) await suspending;
+  if (ctx.state !== "running") {
+    await ctx.resume();
+  }
+  while (suspending) {
+    await suspending;
+    if (ctx.state !== "running") await ctx.resume();
+  }
+  return ctx.state === "running";
+}
+
+function scheduleIdleSuspend(tailMs: number) {
+  suspendToken = playToken;
+  const target = Date.now() + Math.max(0, tailMs) + idleSuspendMs;
+  if (target <= suspendDeadlineMs && suspendTimer !== undefined) return;
+  suspendDeadlineMs = target;
+  if (suspendTimer !== undefined) clearTimeout(suspendTimer);
+  const delay = Math.max(0, suspendDeadlineMs - Date.now());
+  suspendTimer = setTimeout(() => {
+    suspendTimer = undefined;
+    suspendDeadlineMs = 0;
+    if (graph) suspendContext(graph.ctx, suspendToken);
+  }, delay);
+}
 
 function ensureGraph(): SynthGraph | undefined {
   if (typeof window === "undefined") return undefined;
@@ -98,7 +153,7 @@ function ensureGraph(): SynthGraph | undefined {
     masterGain.connect(ctx.destination);
     graph = { ctx, bus, reverbSend };
   }
-  if (graph.ctx.state === "suspended") {
+  if (!isLinux && graph.ctx.state === "suspended") {
     void graph.ctx.resume().catch(() => {});
   }
   return graph;
@@ -115,18 +170,31 @@ function getNoiseBuffer(active: SynthGraph): AudioBuffer {
   return active.noiseBuffer;
 }
 
-// 在首次用户手势时解锁 AudioContext，保证后续后台任务结束时可直接发声。
+// 在首次用户手势时解锁 AudioContext；Linux 下验证成功立即挂起，等真正发声时再唤醒并在播完后挂起，避免空转音频流。
 export function initNotificationAudio() {
   if (unlockBound || typeof window === "undefined") return;
   unlockBound = true;
   const unlock = () => {
     const active = ensureGraph();
     if (!active) return;
-    void active.ctx.resume().then(() => {
-      if (active.ctx.state === "running") {
-        window.removeEventListener("pointerdown", unlock, true);
-        window.removeEventListener("keydown", unlock, true);
-        window.removeEventListener("touchstart", unlock, true);
+    if (!isLinux) {
+      void active.ctx.resume().then(() => {
+        if (active.ctx.state === "running") {
+          window.removeEventListener("pointerdown", unlock, true);
+          window.removeEventListener("keydown", unlock, true);
+          window.removeEventListener("touchstart", unlock, true);
+        }
+      }).catch(() => {});
+      return;
+    }
+    const token = playToken;
+    void ensureRunning(active.ctx).then(running => {
+      if (!running) return;
+      window.removeEventListener("pointerdown", unlock, true);
+      window.removeEventListener("keydown", unlock, true);
+      window.removeEventListener("touchstart", unlock, true);
+      if (token === playToken && suspendTimer === undefined) {
+        suspendContext(active.ctx, token);
       }
     }).catch(() => {});
   };
@@ -279,17 +347,36 @@ function playRhodes(active: SynthGraph, start: number) {
 export function playSynthesizedSound(style: Exclude<NotificationSoundStyle, "off" | "system">) {
   const active = ensureGraph();
   if (!active) return;
+  if (!isLinux) {
+    const playNow = () => {
+      const start = active.ctx.currentTime + 0.01;
+      if (style === "marimba") playMarimba(active, start);
+      else if (style === "rhodes") playRhodes(active, start);
+      else playGlass(active, start);
+    };
+    if (active.ctx.state === "running") {
+      playNow();
+    } else {
+      void active.ctx.resume().then(() => {
+        if (active.ctx.state === "running") playNow();
+      }).catch(() => {});
+    }
+    return;
+  }
+  playToken += 1;
+  clearIdleSuspend();
   const playNow = () => {
     const start = active.ctx.currentTime + 0.01;
     if (style === "marimba") playMarimba(active, start);
     else if (style === "rhodes") playRhodes(active, start);
     else playGlass(active, start);
+    scheduleIdleSuspend(soundTailMs[style]);
   };
-  if (active.ctx.state === "running") {
+  if (!suspending && active.ctx.state === "running") {
     playNow();
   } else {
-    void active.ctx.resume().then(() => {
-      if (active.ctx.state === "running") playNow();
+    void ensureRunning(active.ctx).then(running => {
+      if (running) playNow();
     }).catch(() => {});
   }
 }

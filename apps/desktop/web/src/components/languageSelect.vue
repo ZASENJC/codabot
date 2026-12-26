@@ -6,6 +6,7 @@
       role="radio"
       :aria-checked="uiSettings.language === 'system'"
       :tabindex="uiSettings.language === 'system' ? 0 : -1"
+      :title="isLinux ? (systemLanguageName ? `${translate('跟随系统')} · ${systemLanguageName}` : translate('跟随系统')) : undefined"
       data-language="system"
       @click="changeLanguage('system')">
       <span class="systemIcon"><icon-device-desktop :size="22" aria-hidden="true" /></span>
@@ -39,6 +40,7 @@ import { IconCheck, IconDeviceDesktop } from "@tabler/icons-vue";
 import { detectLocale, supportedLocales, type Locale } from "@coda/i18n";
 import { locale, translate } from "@coda/i18n/vue";
 import { uiSettings, updateUiSettings } from "@/stores/settings";
+import { isLinux } from "@/lib/platform";
 import languageFlags from "@/assets/languageFlags.svg?url";
 
 const panel = ref<HTMLDivElement>();
@@ -142,6 +144,15 @@ function navigateLanguages(event: KeyboardEvent) {
       overflow-wrap: anywhere;
       strong { font-size: var(--uiFontBodySm); font-weight: 500; line-height: var(--uiLineBodySm); }
       small { color: var(--uiTextSecondary); font-size: var(--uiFontLabel); line-height: var(--uiLineLabel); }
+    }
+  }
+
+  // Linux 下在多列语言卡片网格（设置 → 界面）中横跨两列，避免「跟随系统 简体中文」因单列宽度不足被截断。
+  html[data-linux="1"] &.languageCards .systemCard {
+    grid-column: span 2;
+
+    .systemText small {
+      flex-shrink: 0;
     }
   }
   .languageGrid {
