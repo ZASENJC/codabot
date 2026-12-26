@@ -152,7 +152,8 @@ pub fn copyWorkspaceFileToSnapshot(
     snapshotPath: &Path,
 ) -> Result<(String, u64), DocError> {
     let scope = ScopedFiles::openUnleased(workspaceRoot).map_err(mapReadError)?;
-    let mut dst = File::create(snapshotPath).map_err(|_| DocError::bad("创建文档会话快照失败"))?;
+    let mut dst =
+        createPrivateFile(snapshotPath).map_err(|_| DocError::bad("创建文档会话快照失败"))?;
     let (shaHex, totalBytes) = scope
         .readStreaming(relPath, |reader| {
             let mut hasher = Sha256::new();
@@ -291,4 +292,80 @@ pub fn joinNormalizedPath(workspaceRoot: &Path, relPath: &str) -> PathBuf {
         out.push(seg);
     }
     out
+}
+
+/// 创建权限收紧的私有目录（仅 Linux 显式设为 `0o700`，其他平台保持 `std::fs::create_dir_all` 原有行为）。
+pub(crate) fn createPrivateDirAll(dir: &Path) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
+        if let Ok(meta) = std::fs::symlink_metadata(dir)
+            && meta.is_dir()
+            && !meta.file_type().is_symlink()
+        {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        std::fs::create_dir_all(dir)
+    }
+}
+
+/// 以原子权限创建并截断私有文件（仅 Linux 显式设为 `0o600`，其他平台保持 `File::create` 原有行为）。
+pub(crate) fn createPrivateFile(path: &Path) -> io::Result<File> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true).mode(0o600);
+        let file = opts.open(path)?;
+        let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+        Ok(file)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        File::create(path)
+    }
+}
+
+/// 将既有私有文件权限显式收紧为 `0o600`（仅 Linux 对非符号链接普通文件生效，其他平台空操作）。
+pub(crate) fn tightenPrivateFilePermissions(path: &Path) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = std::fs::symlink_metadata(path)
+            && meta.is_file()
+            && !meta.file_type().is_symlink()
+        {
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = path;
+    }
+}
+
+/// 将既有私有目录权限显式收紧为 `0o700`（仅 Linux 对非符号链接目录生效，其他平台空操作）。
+pub(crate) fn tightenPrivateDirPermissions(dir: &Path) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = std::fs::symlink_metadata(dir)
+            && meta.is_dir()
+            && !meta.file_type().is_symlink()
+        {
+            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = dir;
+    }
 }

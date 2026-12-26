@@ -25,6 +25,11 @@ use crate::{
     },
     text::{CidCollection, FontDescriptor, FontProvider, FontStyleKind, SystemFontProvider},
 };
+#[cfg(target_os = "linux")]
+use crate::{
+    pdf::outline::PdfOutlineNode,
+    text::{isStrongNonLatinChar, pickFontSampleChar},
+};
 use hayro::{RenderCache, RenderSettings, render_into};
 use hayro_cmap::{BfString, CidFamily};
 use hayro_interpret::{
@@ -84,10 +89,17 @@ impl HayroPdfBackend {
         })?;
 
         let fontProvider = Arc::new(SystemFontProvider::new(fontCachePath));
-        let interpreterSettings = buildInterpreterSettings(fontProvider);
         let pageMap = buildPageIdMap(&pdf);
         let namedDests = extractNamedDests(&pdf, &pageMap);
         let outlineRes = extractOutlineAndLabels(&pdf);
+        #[cfg(target_os = "linux")]
+        let interpreterSettings = {
+            let docInfo = extractDocInfo(&pdf);
+            let docSampleChar = extractDocNonAsciiSample(&docInfo, &outlineRes);
+            buildInterpreterSettings(fontProvider, docSampleChar)
+        };
+        #[cfg(not(target_os = "linux"))]
+        let interpreterSettings = buildInterpreterSettings(fontProvider);
         let signatureSummary = inspectPdfSignatures(&pdf);
 
         Ok(Self {
@@ -393,7 +405,10 @@ impl PdfBackend for HayroPdfBackend {
     }
 }
 
-fn buildInterpreterSettings(provider: Arc<SystemFontProvider>) -> InterpreterSettings {
+fn buildInterpreterSettings(
+    provider: Arc<SystemFontProvider>,
+    #[cfg(target_os = "linux")] docSampleChar: Option<char>,
+) -> InterpreterSettings {
     let mut settings = InterpreterSettings::default();
     let fontResolver = Arc::new(move |query: &FontQuery| -> Option<(FontData, u32)> {
         match query {
@@ -425,23 +440,56 @@ fn buildInterpreterSettings(provider: Arc<SystemFontProvider>) -> InterpreterSet
                         return Some((data, loaded.faceIndex));
                     }
                 }
-                // 2. 按家族名 / PostScript 名走系统字体与度量等价别名链
-                let candidateFamily = fb
-                    .font_family
-                    .as_deref()
-                    .or(fb.font_name.as_deref())
-                    .or(fb.post_script_name.as_deref())
-                    .unwrap_or("");
-                if !candidateFamily.is_empty() {
-                    let desc = FontDescriptor {
-                        family: candidateFamily.to_owned(),
-                        weight,
-                        style,
-                        sampleChar: None,
-                    };
-                    if let Some(loaded) = provider.resolveFont(&desc) {
-                        let data: FontData = loaded.data;
-                        return Some((data, loaded.faceIndex));
+                #[cfg(target_os = "linux")]
+                {
+                    // 2. 按家族名 / PostScript 名走系统字体与度量等价别名链，并传入代表性样例字符执行 cmap 校验
+                    let rawNames = [
+                        fb.font_family.as_deref(),
+                        fb.font_name.as_deref(),
+                        fb.post_script_name.as_deref(),
+                    ];
+                    let cleanFamily = rawNames
+                        .iter()
+                        .flatten()
+                        .map(|s| stripPdfSubsetPrefix(s.trim()))
+                        .find(|s| !s.is_empty())
+                        .unwrap_or("");
+                    let cidFamily = fb.character_collection.as_ref().map(|cc| &cc.family);
+                    let sampleChar =
+                        inferFallbackSampleChar(cidFamily, &rawNames, cleanFamily, docSampleChar);
+                    if !cleanFamily.is_empty() || sampleChar.is_some() {
+                        let desc = FontDescriptor {
+                            family: cleanFamily.to_owned(),
+                            weight,
+                            style,
+                            sampleChar,
+                        };
+                        if let Some(loaded) = provider.resolveFont(&desc) {
+                            let data: FontData = loaded.data;
+                            return Some((data, loaded.faceIndex));
+                        }
+                    }
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    // 2. 按家族名 / PostScript 名走系统字体与度量等价别名链
+                    let candidateFamily = fb
+                        .font_family
+                        .as_deref()
+                        .or(fb.font_name.as_deref())
+                        .or(fb.post_script_name.as_deref())
+                        .unwrap_or("");
+                    if !candidateFamily.is_empty() {
+                        let desc = FontDescriptor {
+                            family: candidateFamily.to_owned(),
+                            weight,
+                            style,
+                            sampleChar: None,
+                        };
+                        if let Some(loaded) = provider.resolveFont(&desc) {
+                            let data: FontData = loaded.data;
+                            return Some((data, loaded.faceIndex));
+                        }
                     }
                 }
                 // 3. 退回 hayro 内置 Standard 14 兜底字体
@@ -451,6 +499,189 @@ fn buildInterpreterSettings(provider: Arc<SystemFontProvider>) -> InterpreterSet
     });
     settings.font_resolver = fontResolver;
     settings
+}
+
+/// 剥离 PDF 字体名常见的 6 位大写字母子集前缀（如 `ABCDEF+SimSun` → `SimSun`）。
+#[cfg(target_os = "linux")]
+fn stripPdfSubsetPrefix(name: &str) -> &str {
+    let bytes = name.as_bytes();
+    if bytes.len() > 7
+        && bytes[6] == b'+'
+        && bytes[..6].iter().all(|b| b.is_ascii_uppercase())
+    {
+        &name[7..]
+    } else {
+        name
+    }
+}
+
+/// 根据 PDF 字体描述符线索推导代表性样例字符（优先非 ASCII / CJK，兜底取首个可见字符）。
+#[cfg(target_os = "linux")]
+fn inferFallbackSampleChar(
+    cidFamily: Option<&CidFamily>,
+    rawNames: &[Option<&str>],
+    cleanFamily: &str,
+    docSampleChar: Option<char>,
+) -> Option<char> {
+    if let Some(fam) = cidFamily {
+        match fam {
+            CidFamily::AdobeGB1 | CidFamily::AdobeCNS1 => return Some('中'),
+            CidFamily::AdobeJapan1 => return Some('あ'),
+            CidFamily::AdobeKorea1 => return Some('한'),
+            _ => {}
+        }
+    }
+    for name in rawNames.iter().flatten() {
+        let stripped = stripPdfSubsetPrefix(name.trim());
+        if let Some(ch) = pickFontSampleChar(stripped).filter(|c| !c.is_ascii()) {
+            return Some(ch);
+        }
+    }
+    for name in rawNames.iter().flatten() {
+        let stripped = stripPdfSubsetPrefix(name.trim());
+        if let Some(ch) = inferCjkSampleFromFontName(stripped) {
+            return Some(ch);
+        }
+    }
+    if (cidFamily.is_some() || cleanFamily.is_empty())
+        && let Some(ch) = docSampleChar
+    {
+        return Some(ch);
+    }
+    pickFontSampleChar(cleanFamily)
+}
+
+#[cfg(target_os = "linux")]
+fn inferCjkSampleFromFontName(name: &str) -> Option<char> {
+    let lower: String = name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    if lower.is_empty() {
+        return None;
+    }
+    if [
+        "hiragino",
+        "yugothic",
+        "yumincho",
+        "msgothic",
+        "msmincho",
+        "ipagothic",
+        "ipamincho",
+        "meiryo",
+        "cjkjp",
+        "sansjp",
+        "serifjp",
+        "kozuka",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+    {
+        return Some('あ');
+    }
+    if [
+        "malgun",
+        "batang",
+        "dotum",
+        "gulim",
+        "gungsuh",
+        "applesdgothic",
+        "undotum",
+        "cjkkr",
+        "sanskr",
+        "serifkr",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+    {
+        return Some('한');
+    }
+    if [
+        "simsun",
+        "nsimsun",
+        "simhei",
+        "yahei",
+        "msyh",
+        "songti",
+        "stsong",
+        "heiti",
+        "stheiti",
+        "kaiti",
+        "stkaiti",
+        "fangsong",
+        "stfangsong",
+        "pingfang",
+        "dengxian",
+        "youyuan",
+        "lisu",
+        "mingliu",
+        "pmingliu",
+        "jhenghei",
+        "sourcehan",
+        "notosanscjk",
+        "notoserifcjk",
+        "notosansmonocjk",
+        "wenquanyi",
+        "wqy",
+        "droidsansfallback",
+        "cjk",
+        "gb18030",
+        "gb2312",
+        "gbk",
+        "big5",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+    {
+        return Some('中');
+    }
+    None
+}
+
+/// 从 PDF `/Info` 与书签标题中轻量采集首个代表性非 ASCII 字符，用于匿名或 Identity CID 字体脚本推断。
+#[cfg(target_os = "linux")]
+fn extractDocNonAsciiSample(info: &PdfDocInfo, outline: &PdfOutlineResult) -> Option<char> {
+    let mut fallbackAlpha: Option<char> = None;
+    let mut consider = |text: &str| -> Option<char> {
+        if let Some(ch) = text.chars().find(|c| isStrongNonLatinChar(*c)) {
+            return Some(ch);
+        }
+        if fallbackAlpha.is_none() {
+            fallbackAlpha = text.chars().find(|c| !c.is_ascii() && c.is_alphabetic());
+        }
+        None
+    };
+
+    for field in [
+        info.title.as_deref(),
+        info.subject.as_deref(),
+        info.keywords.as_deref(),
+        info.author.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Some(ch) = consider(field) {
+            return Some(ch);
+        }
+    }
+
+    let mut stack: Vec<&PdfOutlineNode> = outline.items.iter().rev().collect();
+    let mut visited = 0usize;
+    while let Some(node) = stack.pop() {
+        visited += 1;
+        if visited > 64 {
+            break;
+        }
+        if let Some(ch) = consider(&node.title) {
+            return Some(ch);
+        }
+        for child in node.children.iter().rev() {
+            stack.push(child);
+        }
+    }
+    fallbackAlpha
 }
 
 fn detectEncryptTrailer(bytes: &[u8]) -> bool {

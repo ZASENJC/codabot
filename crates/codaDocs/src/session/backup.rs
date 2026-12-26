@@ -8,7 +8,12 @@
 //!   首次创建时仍以 `WriteMode::Exclusive` 写入，绝不覆盖、不自动淘汰；
 //! - 备份目录内写入 `.gitignore`（内容 `*`），总量超 1 GiB 返回告警文案供前端提示。
 
-use crate::error::DocError;
+use crate::{
+    error::DocError,
+    session::safeWrite::{
+        createPrivateDirAll, tightenPrivateDirPermissions, tightenPrivateFilePermissions,
+    },
+};
 use coda_core::storage::{FileKind, ScopedFiles, StorageError, WriteMode};
 use sha2::{Digest, Sha256};
 use std::{
@@ -97,16 +102,18 @@ pub fn ensureOriginalBackupFromFile(
             }
             Err(_) => return Err(DocError::bad("创建文档原件备份目录失败")),
         }
+        let projectBackupDir = workspaceRoot.join(".coda").join("docs").join("backups");
+        tightenPrivateDirPermissions(&projectBackupDir);
         (
             scope,
             projectBackupRelDir.to_owned(),
             format!("{projectBackupRelDir}/.gitignore"),
             format!("{projectBackupRelDir}/{fileName}"),
-            workspaceRoot.join(".coda").join("docs").join("backups").join(&fileName),
+            projectBackupDir.join(&fileName),
         )
     } else {
         let backupDir = dataDir.join("docBackups");
-        std::fs::create_dir_all(&backupDir)
+        createPrivateDirAll(&backupDir)
             .map_err(|_| DocError::bad("创建文档原件备份目录失败"))?;
         let scope = ScopedFiles::openUnleased(&backupDir)
             .map_err(|_| DocError::bad("打开文档原件备份目录失败"))?;
@@ -143,7 +150,10 @@ pub fn ensureOriginalBackupFromFile(
                 Ok(())
             },
         ) {
-            Ok(_) => true,
+            Ok(_) => {
+                tightenPrivateFilePermissions(&backupPath);
+                true
+            }
             Err(ref err) if err.code() == "EEXIST" => false,
             Err(StorageError::Forbidden) => {
                 return Err(DocError::forbidden("原件备份路径存在符号链接或越界"));

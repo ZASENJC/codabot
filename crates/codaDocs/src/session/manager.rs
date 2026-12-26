@@ -17,11 +17,14 @@ use crate::{
         opLog::{CommittedOp, DocOp, DocOpLog, OpOrigin},
         safeWrite::{
             SafeAppendParams, SafeWriteParams, appendTailToWorkspaceFile,
-            copyWorkspaceFileToSnapshot, joinNormalizedPath, readWorkspaceFileState,
-            saveStagedFileToWorkspace, statWorkspaceFile, stripRevisionPrefix,
+            copyWorkspaceFileToSnapshot, createPrivateFile, joinNormalizedPath,
+            readWorkspaceFileState, saveStagedFileToWorkspace, statWorkspaceFile,
+            stripRevisionPrefix, tightenPrivateDirPermissions,
         },
     },
 };
+#[cfg(target_os = "linux")]
+use crate::session::safeWrite::{createPrivateDirAll, tightenPrivateFilePermissions};
 #[cfg(all(
     feature = "sessionWorker",
     any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
@@ -940,6 +943,7 @@ impl DocSessionManager {
             let digest = hexDigest(&input.bytes);
             let byteLen = input.bytes.len() as u64;
             let bytes = input.bytes;
+            let tempRootForWrite = self.tempRoot.clone();
             let dirForWrite = sessionTempDir.clone();
             let pathForWrite = tempFilePath.clone();
             let hintName = Some(input.fileName.clone());
@@ -950,9 +954,9 @@ impl DocSessionManager {
             let revForWorker = Some(baseRev.clone());
 
             let (worker, opened) = tokio::task::spawn_blocking(move || {
-                std::fs::create_dir_all(&dirForWrite)
+                ensurePrivateTempDir(&tempRootForWrite, &dirForWrite)
                     .map_err(|_| DocError::bad("创建附件临时会话目录失败"))?;
-                std::fs::write(&pathForWrite, &bytes)
+                writePrivateFile(&pathForWrite, &bytes)
                     .map_err(|_| DocError::bad("写入附件临时文件失败"))?;
                 let mut worker = SessionWorkerClient::spawn()?;
                 let out = worker
@@ -2208,11 +2212,14 @@ impl DocSessionManager {
             let mergeDir = self
                 .tempRoot
                 .join(format!("merge-{}", Uuid::new_v4().simple()));
+            let tempRootForMerge = self.tempRoot.clone();
             let mergeDirForCreate = mergeDir.clone();
-            tokio::task::spawn_blocking(move || std::fs::create_dir_all(&mergeDirForCreate))
-                .await
-                .map_err(|_| DocError::unavailable())?
-                .map_err(|_| DocError::bad("创建 PDF 合并临时目录失败"))?;
+            tokio::task::spawn_blocking(move || {
+                ensurePrivateTempDir(&tempRootForMerge, &mergeDirForCreate)
+            })
+            .await
+            .map_err(|_| DocError::unavailable())?
+            .map_err(|_| DocError::bad("创建 PDF 合并临时目录失败"))?;
 
             struct MergeTempCleanup(PathBuf);
             impl Drop for MergeTempCleanup {
@@ -2236,7 +2243,7 @@ impl DocSessionManager {
                             .await?;
                         let tmpFile = mergeDir.join(format!("src-{idx}.pdf"));
                         let tmpForWrite = tmpFile.clone();
-                        tokio::task::spawn_blocking(move || std::fs::write(&tmpForWrite, &bytes))
+                        tokio::task::spawn_blocking(move || writePrivateFile(&tmpForWrite, &bytes))
                             .await
                             .map_err(|_| DocError::unavailable())?
                             .map_err(|_| DocError::bad("写入 PDF 合并暂存源失败"))?;
@@ -2667,17 +2674,34 @@ impl DocSessionManager {
                                 "旧会话快照缺失",
                             ));
                         };
-                        std::fs::copy(oldSnap, &newSnapForMove)?;
-                        let tail = std::fs::read(&stageForMove)?;
-                        let mut f = std::fs::OpenOptions::new()
-                            .append(true)
-                            .open(&newSnapForMove)?;
-                        f.write_all(&tail)?;
-                        f.flush()?;
-                        let _ = std::fs::remove_file(&stageForMove);
-                        Ok(())
+                        #[cfg(target_os = "linux")]
+                        {
+                            let mut src = File::open(oldSnap)?;
+                            let mut dst = createPrivateFile(&newSnapForMove)?;
+                            std::io::copy(&mut src, &mut dst)?;
+                            let tail = std::fs::read(&stageForMove)?;
+                            dst.write_all(&tail)?;
+                            dst.flush()?;
+                            let _ = std::fs::remove_file(&stageForMove);
+                            Ok(())
+                        }
+                        #[cfg(not(target_os = "linux"))]
+                        {
+                            std::fs::copy(oldSnap, &newSnapForMove)?;
+                            let tail = std::fs::read(&stageForMove)?;
+                            let mut f = std::fs::OpenOptions::new()
+                                .append(true)
+                                .open(&newSnapForMove)?;
+                            f.write_all(&tail)?;
+                            f.flush()?;
+                            let _ = std::fs::remove_file(&stageForMove);
+                            Ok(())
+                        }
                     } else {
-                        std::fs::rename(&stageForMove, &newSnapForMove)
+                        std::fs::rename(&stageForMove, &newSnapForMove)?;
+                        #[cfg(target_os = "linux")]
+                        tightenPrivateFilePermissions(&newSnapForMove);
+                        Ok(())
                     }
                 })
                 .await
@@ -2897,6 +2921,7 @@ impl DocSessionManager {
             return Ok(());
         };
 
+        let tempRootForSnap = self.tempRoot.clone();
         let snapDir = inner.sessionTempDir.clone();
         let snapPath = snapDir.join(format!("snapshot-{}.bin", Uuid::new_v4().simple()));
         let snapPathForCopy = snapPath.clone();
@@ -2905,7 +2930,7 @@ impl DocSessionManager {
         let expectedSha = stripRevisionPrefix(&inner.baseRevision).to_owned();
 
         let snapRes = tokio::task::spawn_blocking(move || -> Result<(), DocError> {
-            std::fs::create_dir_all(&snapDir)
+            ensurePrivateTempDir(&tempRootForSnap, &snapDir)
                 .map_err(|_| DocError::bad("创建文档会话快照目录失败"))?;
             let (actualSha, _) = copyWorkspaceFileToSnapshot(&ws, &rel, &snapPathForCopy)?;
             if actualSha != expectedSha {
@@ -3200,7 +3225,7 @@ impl DocSessionManager {
             let cancelTok = cancel.cloned();
             let mut worker = inner.worker.take().ok_or_else(DocError::unavailable)?;
             let (workerBack, callRes) = tokio::task::spawn_blocking(move || {
-                let file = match File::create(&pathForWrite) {
+                let file = match createPrivateFile(&pathForWrite) {
                     Ok(f) => f,
                     Err(_) => {
                         return (
@@ -3308,6 +3333,7 @@ fn toWorkerOps(ops: &[CommittedOp]) -> Vec<WorkerReplayOp> {
 }
 
 fn cleanupStaleSessionTemps(tempRoot: &Path) {
+    tightenPrivateDirPermissions(tempRoot);
     let Ok(entries) = std::fs::read_dir(tempRoot) else {
         return;
     };
@@ -3318,6 +3344,40 @@ fn cleanupStaleSessionTemps(tempRoot: &Path) {
         } else {
             let _ = std::fs::remove_file(&path);
         }
+    }
+}
+
+#[cfg(all(
+    feature = "sessionWorker",
+    any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
+))]
+fn ensurePrivateTempDir(tempRoot: &Path, subDir: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        createPrivateDirAll(tempRoot)?;
+        createPrivateDirAll(subDir)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = tempRoot;
+        std::fs::create_dir_all(subDir)
+    }
+}
+
+#[cfg(all(
+    feature = "sessionWorker",
+    any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "ios")
+))]
+fn writePrivateFile(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        let mut file = createPrivateFile(path)?;
+        file.write_all(bytes)?;
+        file.flush()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        std::fs::write(path, bytes)
     }
 }
 

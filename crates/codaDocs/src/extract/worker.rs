@@ -1,7 +1,7 @@
 //! 桌面端隔离抽取子进程（`--coda-doc-extract-worker`）、512 MiB 堆总量硬上限分配器与帧协议。
 //!
 //! 所有桌面不可信二进制文档解析（`anydoc` / `lopdf` / `pdf-inspector`）都在独立子进程内运行：
-//! 清空环境变量、限制 `RAYON_NUM_THREADS=2`、独占 Unix 进程组 / Windows Job Object、
+//! 按平台最小白名单隔离环境变量、限制 `RAYON_NUM_THREADS=2`、独占 Unix 进程组 / Windows Job Object、
 //! 30 秒超时与取消强杀回收、单子进程 512 MiB 堆硬上限（超限退出码 74）、并发上限 2。
 
 use crate::{
@@ -456,9 +456,15 @@ pub fn tryRunDocExtractWorker() -> Option<i32> {
 
     #[cfg(target_os = "linux")]
     unsafe {
+        // 主程序动态链接 WebKitGTK/GTK3 且 glibc 多线程 arena 会预留大量虚拟地址空间，
+        // 真实物理堆已由 BoundedWorkerAlloc 严格限制在 512 MiB，1536 MiB 虚存上限在 Linux 下会误杀合法大文档。
+        #[cfg(target_pointer_width = "64")]
+        let asLimit: libc::rlim_t = 4096 * 1024 * 1024;
+        #[cfg(not(target_pointer_width = "64"))]
+        let asLimit: libc::rlim_t = 1536 * 1024 * 1024;
         let limit = libc::rlimit {
-            rlim_cur: 1536 * 1024 * 1024,
-            rlim_max: 1536 * 1024 * 1024,
+            rlim_cur: asLimit,
+            rlim_max: asLimit,
         };
         let _ = libc::setrlimit(libc::RLIMIT_AS, &limit);
     }
@@ -618,9 +624,12 @@ fn spawnWorkerProcess(
     coda_core::diagnostics::forwardStderr("docExtract", stderrReader);
 
     let mut command = Command::new(exe);
+    #[cfg(target_os = "linux")]
+    coda_core::linuxEnv::applyIsolatedWorkerEnv(&mut command);
+    #[cfg(not(target_os = "linux"))]
+    command.env_clear();
     command
         .arg(docExtractWorkerArg)
-        .env_clear()
         .env("RAYON_NUM_THREADS", "2")
         .stdin(stdinReader)
         .stdout(stdoutWriter)

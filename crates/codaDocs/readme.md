@@ -23,7 +23,7 @@ Coda 通用原生文档引擎的基础能力层独立 crate，隶属于客户端
 | --- | --- | --- |
 | `error` | 始终 | `DocError` 错误结构（HTTP 状态码、错误码、中文文案与可选结构化 `data` 负载，遵循白皮书 §2.5） |
 | `format` | 始终 | 24 种二进制 / 格式文档扩展名与 MIME 映射（含 `.dotx` / `.xltx` / `.potx`，对齐 `packages/contracts/src/documentFormats.ts`）、零解压宿主侧魔数探测（`detectBinaryDocument` / `detectBinaryDocumentByMagic`）与纯文本严格解码（`decodeTextBytes`） |
-| `text` | `render` | `FontProvider` / `SystemFontProvider`（跨平台字体扫描、mtime 索引缓存、精确/度量等价/CJK 别名表与 CID 集合回退）、`Shaper`（`harfrust` + `skrifa` 整形与 16 MiB 字形轮廓缓存）与 `layoutParagraph`（UAX #9 双向、UAX #14 断行、CJK 避头尾与标点挤压） |
+| `text` | `render` | `FontProvider` / `SystemFontProvider`（跨平台字体扫描、mtime 索引缓存、精确/度量等价/CJK 别名表与 CID 集合回退；Linux 覆盖 XDG / NixOS 字体目录、大型可变 CJK `.ttc` 与 cmap 字形覆盖核验）、`Shaper`（`harfrust` + `skrifa` 整形与 16 MiB 字形轮廓缓存）与 `layoutParagraph`（UAX #9 双向、UAX #14 断行、CJK 避头尾、标点挤压，Linux 支持缺失字形按子段回退） |
 | `render` | `render` | `Rasterizer` trait / `DisplayList` / `VelloRasterizer`（基于 `vello_cpu 0.4`）、RGBA/PNG/JPEG 编码器、`TileCache`（128 MiB LRU）与受控并发瓦片渲染（`min(CPU/2, 4)`） |
 | `pdf` | `pdf` | `PdfBackend` / `HayroPdfBackend`（`hayro 0.10`：密码解密、CJK CMap 字体解析、0.5× 预渲染与 512×512 仿射 Tile、500k 操作符上限、多列文本层、正则检索、安全链接过滤与扫描页探测）、`PdfSession`、`annot`/`form`/`pageOps`/`incremental`/`rewrite`/`signature`/`writer`（10 类标准批注 `/AP /N`、AcroForm 填写与拍平、旋转/重排/删除/水印/书签/元数据增量追加、`ScopedFiles::appendWithCas` 单遍 CAS 落盘、整份重写物理清除删页与提取/拆分/合并、数字签名与 DocMDP 检测、`krilla 0.8.2` 原生 PDF 生成与跨格式导出） |
 | `word` | `word` | `WordSession` 与 `ir`/`ids`/`styles`/`docxReader`/`crossBlock`/`docxPatcher`/`trackChanges`/`docxWriter`/`compat`：`w14:paraId` 稳定块 ID、ECMA-376 样式与编号级联、`PreservedOpaque` 复杂块与格式/表格修订分档保护、跨块结构配对与 `sectPr` 修正、字节区间局部写回与属性三方合并、原生 `w:ins`/`w:del` 修订与 `comments*` 嵌套批注、DocIR/Markdown 从零生成 `.docx`、`.docm → .docx` 宏剥离及 `.doc`/`.rtf`/`.odt`/HTML 兼容读取 |
@@ -34,11 +34,11 @@ Coda 通用原生文档引擎的基础能力层独立 crate，隶属于客户端
 | `container` | `ooxml` | `ZipPackage`（安全预检、OPC 大小写无关去重拦截、本地头与中央目录一致性核验、按需解压、未改条目 `raw_copy_file` 原样拷贝、>4 MiB 部件 1 MiB 分块并行 Deflate 与 `writePatchedToStream` 流式写出）与 `cfbf`（OLE2 / CFBF 只读解析与加密 OOXML 探测） |
 | `ooxml` | `ooxml` | `opc`（`ContentTypes`、`Relationships`、`resolveOpcTarget` 与 `validateSafeXml` 禁 DTD/XXE、嵌套深度 ≤ 256、属性 ≤ 512）、`xmlPatch`（字节区间局部替换、跨块结构配对检查与属性三方合并）、`docProps`（`docProps/core.xml` 与 `app.xml` 局部修补）与 `theme`（DrawingML 配色变换与 EMU/Twip/Pt/Px 换算） |
 | `sandbox` | 公开入口（`session` + `desktopWorker` 桌面下启用实装） | `--coda-doc-session-worker` 隐藏会话子进程与 `SessionWorkerClient`：长度前缀帧协议（`CDS1`）、取消帧、每 2 秒心跳/堆用量上报与 30 秒无进度强杀看门狗 |
-| `session` | `session` | `DocSessionManager`（同规范路径单会话复用，区分只读预览、可写编辑器和工具临时引用、首次编辑生成私有快照、常驻子进程 ≤ 4 与总堆用量 ≤ 1 GiB LRU 挂起/恢复、崩溃自动重建并重放操作日志、同一操作连续两次崩溃丢弃）、`DocOpLog`（事务合并与权威撤销/重做）、`DocEventBus`、`backup`（工程 `.coda/docs/backups/` 或普通目录 `<dataDir>/docBackups/`，`WriteMode::Exclusive` 保留原件 + `.gitignore`）与 `safeWrite`（`Leases::assertWrite` + `WriteQueue(LockKind::Write)` SHA-256 CAS + `ScopedFiles::writeStreamingAtomic`） |
+| `session` | `session` | `DocSessionManager`（同规范路径单会话复用，区分只读预览、可写编辑器和工具临时引用、首次编辑生成私有快照、常驻子进程 ≤ 4 与总堆用量 ≤ 1 GiB LRU 挂起/恢复、崩溃自动重建并重放操作日志、同一操作连续两次崩溃丢弃）、`DocOpLog`（事务合并与权威撤销/重做）、`DocEventBus`、`backup`（工程 `.coda/docs/backups/` 或普通目录 `<dataDir>/docBackups/`，`WriteMode::Exclusive` 保留原件 + `.gitignore`）与 `safeWrite`（`Leases::assertWrite` + `WriteQueue(LockKind::Write)` SHA-256 CAS + `ScopedFiles::writeStreamingAtomic`）；Linux 下会话临时目录与备份目录收紧为 `0o700`，快照与备份文件收紧为 `0o600` |
 
 ## 安全边界与硬上限
 
-- **隔离执行**：桌面所有不可信二进制文档抽取、打开、编辑与序列化均在隔离受限子进程内运行——清空宿主环境变量、无凭据、由 `coda_core::supervisor::processGroup` 独占进程组 / Job Object 托管、`BoundedWorkerAlloc` 512 MiB 硬上限（超限退出码 74）；一次性抽取上限 30 秒 / 并发 2，会话子进程常驻 ≤ 4 / 合计堆用量 ≤ 1 GiB / 按请求 30 秒心跳看门狗。
+- **隔离执行**：桌面所有不可信二进制文档抽取、打开、编辑与序列化均在隔离受限子进程内运行——清空宿主环境变量（Windows 仅保留系统根目录，Linux 经 `coda_core::linuxEnv::applyIsolatedWorkerEnv` 保留最小动态库与字体目录白名单）、无凭据、由 `coda_core::supervisor::processGroup` 独占进程组 / Job Object 托管、`BoundedWorkerAlloc` 512 MiB 物理堆硬上限（超限退出码 74，Linux 64 位辅以 `RLIMIT_AS` 4 GiB 虚存上限兼容 GTK/glibc 映射）；一次性抽取上限 30 秒 / 并发 2，会话子进程常驻 ≤ 4 / 合计堆用量 ≤ 1 GiB / 按请求 30 秒心跳看门狗。
 - **容器与 XML 上限**：ZIP 条目 ≤ 10,000、单条目解压 ≤ 64 MiB、总解压 ≤ 256 MiB、`Read::take(limit + 1)` 二次计数；拒绝加密位、路径穿越、OPC 忽略大小写重名与 LFH/CD 不一致；XML 禁 DTD 与外部实体、深度 ≤ 256、单元素属性 ≤ 512；内嵌资源读取强制拒绝 SVG/HTML。
 - **许可与零 C 构建红线**：遵循 `CD-D2` / `CD-D3`，仅引入许可白名单内纯 Rust 依赖，除经 `coda-core` 既有传递链外不得新增 C/C++ 构建路径；测试、样本与基准位于仓库外，不在本 crate 内建测试模块或样本夹。
 
