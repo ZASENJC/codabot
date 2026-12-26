@@ -22,6 +22,50 @@ fn context(routes: &ControlRoutes, caller: &Caller) -> RequestContext {
     RequestContext::withSource(caller.source.clone(), true, None, routes.locale.clone())
 }
 
+/// 助手的一轮按片段顺序拆成多行，正文、思考与工具保持生成时的先后；附件与错误跟在最后一行。
+fn ordered(mut message: Value) -> Vec<Value> {
+    let Some(parts) = message["parts"].as_array_mut().filter(|p| !p.is_empty()).map(std::mem::take) else {
+        return vec![message];
+    };
+    if message["role"] != "assistant" {
+        message["parts"] = Value::Array(parts);
+        return vec![message];
+    }
+    let base = message["id"].as_str().unwrap_or_default().to_owned();
+    let mut rows: Vec<Value> = vec![];
+    for (index, part) in parts.into_iter().enumerate() {
+        let id = part["id"].as_str().map_or_else(|| format!("{base}:{index}"), str::to_owned);
+        let content = part["content"].as_str().unwrap_or_default();
+        match part["type"].as_str() {
+            Some("text") if content.is_empty() => {}
+            Some("text") => rows.push(json!({"id":id,"role":"assistant","text":content})),
+            Some("thinking") if content.trim().is_empty() => {}
+            Some("thinking") => rows.push(json!({"id":id,"role":"assistant","text":"","parts":[{"type":"tool","tool":{
+                "id":id,"name":"thinking","title":"思考","status":"success","detail":true,"loaded":true,
+                "thinking":super::message::clip(content, 8000)}}]})),
+            _ => rows.push(json!({"id":id,"role":"assistant","text":"","parts":[part]})),
+        }
+    }
+    let rest: Vec<_> = ["attachments", "error"].into_iter()
+        .filter(|key| !message[*key].is_null())
+        .collect();
+    // 从这条回复分叉时按它回答的那条消息定位。
+    for row in &mut rows {
+        row["replyTo"] = message["replyTo"].clone();
+    }
+    if rows.is_empty() || !rest.is_empty() {
+        message["id"] = json!(format!("{base}:end"));
+        if !rows.is_empty() {
+            message["content"] = json!("");
+        }
+        if let Some(fields) = message.as_object_mut() {
+            fields.remove("entryId");
+        }
+        rows.push(message);
+    }
+    rows
+}
+
 async fn state(
     control: &Control,
     ctx: &RequestContext,
@@ -76,6 +120,13 @@ async fn state(
             .collect();
         detail["cards"] = Value::Array(cards);
     }
+    if let Some(messages) = detail["messages"].as_array_mut() {
+        *messages = std::mem::take(messages).into_iter().flat_map(ordered).collect();
+    }
+    let usage = detail["contextUsage"].take();
+    detail["contextUsage"] = json!({"used":usage["tokens"],"size":usage["contextWindow"]});
+    let count = detail["messages"].as_array().map_or(0, Vec::len);
+    detail["error"] = json!(control.harnessRelay.failure(&key(Path::new(dir), file), detail["running"] == true, count));
     if let Some(fields) = detail.as_object_mut() {
         fields.retain(|key, _| {
             matches!(
@@ -89,6 +140,10 @@ async fn state(
                     | "messages"
                     | "running"
                     | "cards"
+                    | "error"
+                    | "contextUsage"
+                    | "thinkingLevel"
+                    | "subAgents"
             )
         });
     }
@@ -130,6 +185,38 @@ pub(in crate::routes) fn checkDesktopInput(
     Ok(())
 }
 
+/// Git 写操作（HD-D13）与桌面「变更」页走同一入口，路径、修订标记、钩子信任门与工程占用都由它核对。
+/// 设备授权与工程登记已在 `dispatch` 核实，这里以电脑主人的身份转交。
+async fn gitWrite(control: &Control, caller: &Caller, req: &Command) -> Result<Out, Fail> {
+    let (op, path) = match req.action.as_str() {
+        "gitStage" => (harnessGit::Op::Stage, "stage"),
+        "gitUnstage" => (harnessGit::Op::Unstage, "unstage"),
+        "gitDiscard" => (harnessGit::Op::Discard, "discard"),
+        "gitCommit" => (harnessGit::Op::Commit, "commit"),
+        "gitCheckout" => (harnessGit::Op::Checkout, "checkout"),
+        _ => return Err(bad()),
+    };
+    let mut body = req.input.as_object().cloned().ok_or_else(bad)?;
+    body.insert("directory".into(), json!(req.directory));
+    let owner = Caller {
+        source: RequestSource::Local,
+        localOwner: true,
+        localClient: true,
+        appPage: true,
+        workspacePage: true,
+        ..caller.clone()
+    };
+    let (parts, body) = Request::builder()
+        .method(Method::POST)
+        .uri(format!("/api/harness/git/{path}"))
+        .header("content-type", "application/json")
+        .header("x-coda-lease", control.desktopHost.internalClient())
+        .body(Body::from(Value::Object(body).to_string()))
+        .map_err(|_| bad())?
+        .into_parts();
+    harnessGit::handle(op, control, &owner, &parts, body).await
+}
+
 async fn git(control: &Control, caller: &Caller, req: &Command) -> Result<Out, Fail> {
     let (op, query) = {
         let mut fields = url::form_urlencoded::Serializer::new(String::new());
@@ -139,7 +226,14 @@ async fn git(control: &Control, caller: &Caller, req: &Command) -> Result<Out, F
             if let Some(old) = req.input["oldPath"].as_str() {
                 fields.append_pair("oldPath", old);
             }
+            if let Some(scope) = req.input["scope"].as_str() {
+                fields.append_pair("scope", scope);
+            }
             harnessGit::Op::Diff
+        } else if req.action == "files" {
+            harnessGit::Op::Files
+        } else if req.action == "gitBranches" {
+            harnessGit::Op::Branches
         } else {
             harnessGit::Op::Status
         };
@@ -175,7 +269,7 @@ pub(super) async fn sessions(
         .filter(|run| !run.isBot && run.workspace == Path::new(dir))
         .map(|run| run.file)
         .collect();
-    Ok(data
+    let mut rows: Vec<Value> = data
         .as_array()
         .into_iter()
         .flatten()
@@ -191,7 +285,15 @@ pub(super) async fn sessions(
                 "modified":item["modified"],"running":live,"attention":false,
                 "archived":item["archived"] == true}))
         })
-        .collect())
+        .collect();
+    // 只有运行中的对话才可能在等授权或回答。
+    for row in rows.iter_mut().filter(|row| row["running"] == true) {
+        let file = row["sessionId"].as_str().unwrap_or_default().to_owned();
+        if let Ok(detail) = state(control, &ctx, dir, &file).await {
+            row["attention"] = json!(detail["cards"].as_array().is_some_and(|cards| !cards.is_empty()));
+        }
+    }
+    Ok(rows)
 }
 
 /// 会话管理（HD-D10），与桌面左栏相同：重命名、归档 / 恢复，以及删除会话文件。进行中的对话不能归档或删除。
@@ -240,8 +342,20 @@ pub(super) async fn handle(
     let dir = &req.directory;
     let file = &req.sessionId;
     let action = req.action.as_str();
-    if matches!(action, "gitStatus" | "gitDiff") {
+    if matches!(action, "gitStatus" | "gitDiff" | "gitBranches" | "files") {
         return git(control, caller, req).await;
+    }
+    if action.starts_with("git") {
+        return gitWrite(control, caller, req).await;
+    }
+    if matches!(action, "permission" | "setPermission") {
+        let mode = if action == "permission" {
+            super::super::settings::permissionMode(control)?
+        } else {
+            let mode = req.input["mode"].as_str().ok_or_else(bad)?;
+            super::super::settings::savePermissionMode(control, mode).await?
+        };
+        return Ok(Out::Data(json!({"mode":mode})));
     }
     if matches!(action, "list" | "create") {
         let list = action == "list";
@@ -292,6 +406,22 @@ pub(super) async fn handle(
             Some(detail["historyId"].as_str().ok_or_else(bad)?.to_owned()),
         )?));
     }
+    // 回退与分叉沿用桌面同一实现；正在运行、子会话等情况由它拒绝。
+    if matches!(action, "rewind" | "fork") {
+        let mut body = json!({"directory":dir,"sessionFile":file});
+        for key in ["entryId", "replyTo"] {
+            if let Some(id) = req.input[key].as_str() {
+                body[key] = json!(id);
+            }
+        }
+        let op = if action == "rewind" { WorkAction::Rewind } else { WorkAction::Fork };
+        let made = management::handle(control.desktopHost.clone(), op, &ctx, body).await?;
+        if action == "fork" {
+            return Ok(Out::Data(json!({"sessionId":made["file"],"title":made["name"]})));
+        }
+        control.harnessRelay.setFailure(&resource, None);
+        return Ok(Out::Data(state(control, &ctx, dir, file).await?));
+    }
     if !matches!(action, "prompt" | "answer" | "cancel") {
         return Err(bad());
     }
@@ -299,6 +429,10 @@ pub(super) async fn handle(
     let attached = req.input["attachments"].as_array().is_some_and(|a| !a.is_empty());
     if action == "prompt" && detail["running"] == true && attached {
         return Err(TurnError::busy("回复进行中只能追加文字，附件请等这轮结束后再发").into());
+    }
+    // 追加只收文字，改写遇上电脑刚开始的回合时不能当成追加。
+    if detail["running"] == true && req.input["resendFrom"].is_string() {
+        return Err(TurnError::busy("对话正在进行中，请等待结束后再改写或重发").into());
     }
     if action != "prompt" || detail["running"] == true {
         turns
@@ -330,6 +464,10 @@ pub(super) async fn handle(
     if !attachments.is_empty() {
         body["attachments"] = attachments.iter().map(super::attach::Attached::work).collect();
     }
+    // 改写或重发：从这条用户消息起重来，之后的对话由回合入口移除。
+    if let Some(id) = req.input["resendFrom"].as_str().filter(|s| !s.is_empty()) {
+        body["resendFrom"] = json!(id);
+    }
     // 档位由回合入口统一校验。
     if let Some(level) = req.input["thinkingLevel"].as_str().filter(|s| !s.is_empty()) {
         body["thinkingLevel"] = json!(level);
@@ -341,12 +479,11 @@ pub(super) async fn handle(
     // 电脑持有响应流。HTTP 200 后仍可能被并发准入拒绝，只有写入回执才允许手机清空草稿。
     let mut body = response.into_body();
     let (tx, accepted) = tokio::sync::oneshot::channel();
+    let source = Arc::downgrade(control);
+    control.harnessRelay.setFailure(&resource, None);
     tokio::spawn(async move {
         let mut receipt = Some(tx);
         while let Some(Ok(frame)) = body.frame().await {
-            if receipt.is_none() {
-                continue;
-            }
             let Ok(bytes) = frame.into_data() else {
                 continue;
             };
@@ -354,6 +491,16 @@ pub(super) async fn handle(
             let Ok(event) = serde_json::from_slice::<Value>(&bytes) else {
                 continue;
             };
+            if receipt.is_none() {
+                // 已经接收的回合失败时，原因记下来随快照给手机。
+                if event["type"] == "error"
+                    && let Some(control) = source.upgrade()
+                {
+                    let reason = event["message"].as_str().unwrap_or("本轮未完成").to_owned();
+                    control.harnessRelay.setFailure(&resource, Some(reason));
+                }
+                continue;
+            }
             let result = match event["type"].as_str() {
                 Some("accepted" | "userMessage") => Ok(()),
                 Some("error") => Err(TurnError {

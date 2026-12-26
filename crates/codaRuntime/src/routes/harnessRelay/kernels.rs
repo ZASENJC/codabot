@@ -27,7 +27,8 @@ pub(super) async fn available(control: &Control) -> Result<Out, Fail> {
     let probe = |vendor: AcpVendorId| async move {
         let status = selected(control, vendor).status(false).await;
         json!({"vendor":vendor.asStr(),"available":status.available,"auth":status.authState,
-            "authMethods":status.authMethods,"fork":status.vendorFeatures.fork})
+            "authMethods":status.authMethods,"fork":status.vendorFeatures.fork,
+            "quota":status.vendorFeatures.usage})
     };
     let (agy, dsh, codex) = tokio::join!(
         probe(AcpVendorId::Agy),
@@ -66,7 +67,7 @@ async fn settings(hub: &KernelHub, vendor: AcpVendorId) -> Value {
     json!({"sandbox":status.sandbox,"fullAccess":status.fullAccess})
 }
 
-fn view(mut detail: AcpSessionDetail, limited: bool) -> Value {
+fn view(hub: &KernelHub, detail: AcpSessionDetail, limited: bool) -> Value {
     let models: Vec<_> = detail
         .configOptions
         .iter()
@@ -81,35 +82,15 @@ fn view(mut detail: AcpSessionDetail, limited: bool) -> Value {
         .collect();
     let permissions:Vec<_> = detail.pendingPermissions.iter().map(|p| json!({
         "requestId":p.requestId,"title":p.title,"toolName":p.toolName,"kind":p.kind,
-        "options":p.options,"tainted":p.tainted,"diffs":p.diffs,"args":crate::approval::redactSecrets(&p.args)
+        "options":p.options,"tainted":p.tainted,"diff":super::message::clip(&super::message::patch(&p.diffs), 20_000),"args":crate::approval::redactSecrets(&p.args)
     })).collect();
-    let mut messages:Vec<_> = std::mem::take(&mut detail.messages).into_iter().map(|message| {
-        let tools:Vec<_> = message.parts.iter().filter_map(|p| match p {
-            coda_harness::acp::api::AcpMessagePart::Tool {tool} =>
-                Some(json!({"type":"tool","tool":{"title":tool.title,"name":tool.name,"status":tool.status}})),
-            _=>None,
-        }).collect();
-        json!({"id":message.id,"role":message.role,"text":message.text,"parts":tools})
-    }).collect();
-    if let Some(live) = &detail.live {
-        for block in &live.blocks {
-            use coda_harness::acp::api::AcpLiveKind;
-            let key = format!("{}:{}", live.attempt, block.block);
-            match block.kind {
-                AcpLiveKind::Text if !block.text.is_empty() => messages.push(json!({
-                    "id":key,"role":"assistant","text":block.text
-                })),
-                AcpLiveKind::Tool => messages.push(json!({
-                    "id":key,"role":"tool","text":block.toolName.as_deref().unwrap_or("正在执行工具")
-                })),
-                _ => {}
-            }
-        }
-    }
+    let messages = super::message::acp(&detail);
     json!({"sessionId":detail.sessionId,"title":detail.title,"running":detail.running,
         "readOnly":limited,"messages":messages,"models":models,"permissions":permissions,
         "configOptions":detail.configOptions,"commands":detail.commands,
-        "questions":detail.pendingElicitations,"plan":detail.plan,"writerBusy":detail.codexWriterBusy})
+        "questions":detail.pendingElicitations,"plan":detail.plan,"writerBusy":detail.codexWriterBusy,
+        "background":detail.background,"usage":detail.usage,"contextUsage":detail.contextUsage,
+        "error":hub.turnError(&detail.sessionId)})
 }
 
 /// 工程会话一览（HD-D3）。规则同桌面左栏：已打开、未运行且没有消息的会话（含刚预建的草稿）不列出。
@@ -307,12 +288,16 @@ pub(super) async fn handle(
                 .harnessRelay
                 .rememberDraft(client, key(vendor, &detail.sessionId));
             let limited = readOnly(&detail);
-            let mut data = view(detail, limited);
+            let mut data = view(hub, detail, limited);
             data["settings"] = settings(hub, vendor).await;
             return Ok(Out::Data(data));
         }
         "archive" | "remove" | "rename" | "fork" | "login" => {
             return manage(control, hub, vendor, req).await;
+        }
+        "quota" => {
+            let force = req.input["force"].as_bool() == Some(true);
+            return Ok(Out::Data(json!(hub.usage(force).await.map_err(acpFail)?)));
         }
         "discard" => {
             let resource = req.resource()?;
@@ -346,12 +331,16 @@ pub(super) async fn handle(
     }
     let (detail, limited) = snapshot(hub, &directory, id)?;
     if matches!(req.action.as_str(), "open" | "snapshot") {
-        let mut data = view(detail, limited);
+        let mut data = view(hub, detail, limited);
         data["settings"] = settings(hub, vendor).await;
         return Ok(Out::Data(data));
     }
     if req.action == "events" {
         return subscribe(routes, client, hub.clone(), directory, id.to_owned());
+    }
+    if req.action == "detail" {
+        let call = req.input["id"].as_str().ok_or_else(bad)?;
+        return Ok(Out::Data(super::message::acpDetail(&detail, call).unwrap_or_else(|| json!({}))));
     }
     if limited {
         return Err(TurnError::busy("Codex 另一进程正在写入此会话，请稍后再试").into());
@@ -416,7 +405,7 @@ pub(super) async fn handle(
                 .await
                 .map_err(acpFail)?;
             let (detail, limited) = snapshot(hub, &directory, id)?;
-            view(detail, limited)
+            view(hub, detail, limited)
         }
         "cancel" => {
             hub.cancelSession(id).await.map_err(acpFail)?;
@@ -492,7 +481,7 @@ async fn configure(
         .map_err(acpFail)?;
     }
     let (detail, limited) = snapshot(hub, directory, id)?;
-    let mut data = view(detail, limited);
+    let mut data = view(hub, detail, limited);
     data["settings"] = settings(hub, vendor).await;
     Ok(Out::Data(data))
 }
@@ -530,7 +519,7 @@ fn subscribe(
                 }
                 _=tick.tick(),if dirty=>{
                     let Ok((detail,limited)) = snapshot(&hub,&directory,&id) else {break};
-                    feed.update(&writer,view(detail,limited)).await;
+                    feed.update(&writer,view(&hub,detail,limited)).await;
                     dirty=false;
                 }
                 line=opened.lines.recv()=>{

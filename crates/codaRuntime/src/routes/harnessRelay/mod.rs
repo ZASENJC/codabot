@@ -4,6 +4,7 @@ mod attach;
 mod bot;
 mod coda;
 mod kernels;
+mod message;
 mod terminal;
 mod tui;
 pub(super) use coda::checkDesktopInput;
@@ -386,6 +387,28 @@ async fn sessions(routes: &ControlRoutes, caller: &Caller, req: &Command) -> Res
     Ok(Out::Data(json!({"sessions":all,"revision":revision})))
 }
 
+/// 读取工程里的一个文件供手机预览：只读，解析软链接后仍须在工程目录内。
+async fn readFile(req: &Command) -> Result<Out, Fail> {
+    use base64::Engine;
+    const limit: u64 = 8 * 1024 * 1024;
+    let path = req.input["path"].as_str().filter(|p| !p.is_empty() && p.len() <= 4096).ok_or_else(bad)?;
+    let missing = || -> Fail { TurnError::bad("工程里没有这个文件").into() };
+    let root = coda_core::path::canonicalizePath(Path::new(&req.directory)).map_err(|_| bad())?;
+    let file = coda_core::path::canonicalizePath(&root.join(path)).map_err(|_| missing())?;
+    if !file.starts_with(&root) {
+        return Err(missing());
+    }
+    let info = tokio::fs::metadata(&file).await.map_err(|_| missing())?;
+    if !info.is_file() {
+        return Err(missing());
+    }
+    if info.len() > limit {
+        return Err(TurnError::bad("文件超过 8 MB，请在电脑上查看").into());
+    }
+    let bytes = tokio::fs::read(&file).await.map_err(|_| missing())?;
+    Ok(Out::Data(json!({"data":base64::engine::general_purpose::STANDARD.encode(bytes)})))
+}
+
 async fn dispatch(
     routes: &ControlRoutes,
     caller: &Caller,
@@ -417,6 +440,9 @@ async fn dispatch(
             return Err(TurnError::forbidden("请先在电脑上打开这个工程").into());
         }
         req.directory = dir.to_str().ok_or_else(bad)?.to_owned();
+        if req.action == "file" {
+            return readFile(&req).await;
+        }
         if req.action == "sessions" {
             return sessions(routes, caller, &req).await;
         }

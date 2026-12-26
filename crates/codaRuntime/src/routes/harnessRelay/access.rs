@@ -40,6 +40,8 @@ struct State {
     applications: Vec<Instant>,
     /// 手机新建窗口预建、尚未发消息的会话（资源 → 设备公钥），只有预建者能关掉。
     drafts: HashMap<String, String>,
+    /// 手机发起的 Coda 回合失败原因（资源 → 原因与失败时的消息数）。会话文件不记失败，消息有变化后不再显示。
+    failures: HashMap<String, (String, Option<usize>)>,
 }
 
 struct Pending {
@@ -401,6 +403,28 @@ impl Manager {
         }
         state.drafts.remove(resource);
         true
+    }
+
+    pub(super) fn setFailure(&self, resource: &str, reason: Option<String>) {
+        let mut state = self.state.lock();
+        match reason {
+            Some(reason) => state.failures.insert(resource.to_owned(), (reason, None)),
+            None => state.failures.remove(resource),
+        };
+    }
+
+    /// 回合收尾后第一次读取时记下消息数，之后数目变了说明又有新的一轮。
+    pub(super) fn failure(&self, resource: &str, running: bool, count: usize) -> Option<String> {
+        let mut state = self.state.lock();
+        let (reason, seen) = state.failures.get_mut(resource)?;
+        if running {
+            return None;
+        }
+        if *seen.get_or_insert(count) == count {
+            return Some(reason.clone());
+        }
+        state.failures.remove(resource);
+        None
     }
 
     pub(super) fn hasHistoryControl(&self, history: &str) -> bool {

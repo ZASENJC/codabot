@@ -8,13 +8,15 @@ use coda_harness::remote::{
     api::{
         Adapter, AgentState, CloseMode, ConnectRequest, ConnectResult, Subscribe, TerminalStatus,
     },
-    convApi::{CcCreate, CcSession, ComposeRequest, ConvBody, ConvEntry, ConvMeta, ModelSwitch},
+    convApi::{CcCreate, CcPatch, CcSession, ComposeRequest, ConvBody, ConvEntry, ConvMeta, ConvPage, ModelSwitch},
 };
 use std::sync::Arc;
 
 /// 一页会话记录的条数；事件流里最多保留的条数。
 const pageSize: usize = 150;
 const keepMax: usize = 300;
+/// 读一条较早内容的全文时最多往前找几页。
+const searchPages: usize = 12;
 
 /// 与桌面 `slashCommand` 相同：单行、`/` 后跟字母开头的名称。
 fn slashCommand(text: &str) -> Option<String> {
@@ -191,7 +193,8 @@ async fn connect(hub: &Arc<RemoteHub>, hostId: &str) -> Result<(), Fail> {
 }
 
 /// 会话记录条目 → 与外部内核相同的消息形状（用户、正文、工具行、提示）。工具状态按配对的结果判断。
-fn messages(entries: &[ConvEntry]) -> Vec<Value> {
+/// `older`：更早的一页，结果可能落在后一页，没配对上的调用按已完成显示。
+fn messages(entries: &[ConvEntry], older: bool) -> Vec<Value> {
     let results: std::collections::HashMap<&str, bool> = entries
         .iter()
         .filter_map(|e| match &e.body {
@@ -201,7 +204,16 @@ fn messages(entries: &[ConvEntry]) -> Vec<Value> {
             _ => None,
         })
         .collect();
-    let tool = |id: &str, title: &str, name: &str, status: &str| json!({"id":id,"role":"assistant","text":"","parts":[{"type":"tool","tool":{"title":title,"name":name,"status":status}}]});
+    let agents: std::collections::HashMap<&str, &str> = entries
+        .iter()
+        .filter_map(|e| match &e.body {
+            ConvBody::ToolResult { toolUseId, extra: Some(extra), .. } => {
+                Some((toolUseId.as_str(), extra["agentId"].as_str()?))
+            }
+            _ => None,
+        })
+        .collect();
+    let mark = |id: &str, title: &str| json!({"id":id,"role":"assistant","text":"","parts":[{"type":"tool","tool":{"title":title,"name":"divider","status":"success"}}]});
     entries
         .iter()
         .filter_map(|e| match &e.body {
@@ -218,43 +230,74 @@ fn messages(entries: &[ConvEntry]) -> Vec<Value> {
                 input,
                 ..
             } => {
-                let summary = [
-                    "command",
-                    "file_path",
-                    "path",
-                    "pattern",
-                    "url",
-                    "query",
-                    "description",
-                ]
-                .iter()
-                .find_map(|k| input.get(k).and_then(Value::as_str))
-                .map(|s| s.chars().take(160).collect::<String>());
-                let title = summary.map_or_else(|| name.clone(), |s| format!("{name} · {s}"));
                 let status = match results.get(toolUseId.as_str()) {
-                    Some(true) => "出错",
-                    Some(false) => "完成",
-                    None => "进行中",
+                    Some(true) => "error",
+                    Some(false) => "success",
+                    None if older => "success",
+                    None => "running",
                 };
-                Some(tool(&e.id, &title, name, status))
+                let mut row = super::message::step(e.id.clone(), toolUseId, name, name, status, input);
+                if let Some(agent) = agents.get(toolUseId.as_str()) {
+                    row["parts"][0]["tool"]["agentId"] = json!(agent);
+                }
+                Some(row)
             }
+            ConvBody::Thinking { text } if !text.trim().is_empty() => Some(super::message::step(
+                e.id.clone(), &format!("thinking:{}", e.id), "thinking", "思考", "success", &Value::Null,
+            )),
+            ConvBody::CommandOutput { text } if !text.trim().is_empty() => Some(super::message::step(
+                e.id.clone(), &format!("output:{}", e.id), "bash", "命令输出", "success", &Value::Null,
+            )),
             ConvBody::Notice { text, level } if level != "info" => {
                 Some(json!({"id":e.id,"role":"error","text":text}))
             }
-            ConvBody::Divider { reason } => Some(tool(
+            ConvBody::Divider { reason } => Some(mark(
                 &e.id,
                 if reason == "compact" {
                     "上下文已压缩"
                 } else {
                     "已清空上下文"
                 },
-                "divider",
-                "完成",
             )),
-            ConvBody::Interrupted {} => Some(tool(&e.id, "已打断", "interrupted", "完成")),
+            ConvBody::Interrupted {} => Some(mark(&e.id, "已打断")),
             _ => None,
         })
         .collect()
+}
+
+/// 工具、思考或命令输出的全文，编号同 `messages` 下发的。
+fn detail(entries: &[ConvEntry], id: &str) -> Value {
+    if let Some(entry) = id.strip_prefix("thinking:").or_else(|| id.strip_prefix("output:")) {
+        return match entries.iter().find(|e| e.id == entry).map(|e| &e.body) {
+            Some(ConvBody::Thinking { text }) => json!({"thinking":text}),
+            Some(ConvBody::CommandOutput { text }) => super::message::detail(&Value::Null, Some(text), None),
+            _ => json!({}),
+        };
+    }
+    let input = entries.iter().find_map(|e| match &e.body {
+        ConvBody::ToolUse { toolUseId, input, .. } if toolUseId == id => Some(input),
+        _ => None,
+    });
+    let output = entries.iter().find_map(|e| match &e.body {
+        ConvBody::ToolResult { toolUseId, text, .. } if toolUseId == id => Some(text.as_str()),
+        _ => None,
+    });
+    super::message::detail(input.unwrap_or(&Value::Null), output, None)
+}
+
+/// 这个编号的内容是否已经找全。`gap`：条目之间可能缺页，工具有调用还不够，要连结果一起找到。
+fn complete(entries: &[ConvEntry], id: &str, gap: bool) -> bool {
+    if let Some(entry) = id.strip_prefix("thinking:").or_else(|| id.strip_prefix("output:")) {
+        return entries.iter().any(|e| e.id == entry);
+    }
+    let has = |result: bool| {
+        entries.iter().any(|e| match &e.body {
+            ConvBody::ToolUse { toolUseId, .. } => !result && toolUseId == id,
+            ConvBody::ToolResult { toolUseId, .. } => result && toolUseId == id,
+            _ => false,
+        })
+    };
+    has(false) && (!gap || has(true))
 }
 
 /// 会话的当前内容：记录条目、元数据、实时层与终端状态。
@@ -264,9 +307,26 @@ struct Conv {
     entries: Vec<ConvEntry>,
     meta: ConvMeta,
     live: Value,
+    /// `entries` 之前还有更早的记录。
+    more: bool,
+}
+
+/// 从 `before` 往前的一页会话记录；没有终端时按会话索引读，主机未连接时取本机缓存。
+async fn page(hub: &Arc<RemoteHub>, conv: &Conv, before: u64) -> Result<ConvPage, Fail> {
+    match &conv.terminal {
+        Some((id, _)) => hub.conversationPage(id, Some(before), Some(pageSize)).await,
+        None => hub.ccConversationPage(&conv.session.sessionId, Some(before), Some(pageSize)).await,
+    }
+    .map_err(remoteFail)
 }
 
 impl Conv {
+    /// 只认会话与终端，不读记录：每读一页都要等远端，用不到最近一页的动作不先读它。
+    async fn bare(hub: &Arc<RemoteHub>, session: CcSession) -> Self {
+        let terminal = terminal(hub, &session).await;
+        Self { session, terminal, entries: vec![], meta: ConvMeta::default(), live: Value::Null, more: false }
+    }
+
     async fn load(hub: &Arc<RemoteHub>, session: CcSession) -> Self {
         let terminal = terminal(hub, &session).await;
         let page = match &terminal {
@@ -276,18 +336,33 @@ impl Conv {
                     .await
             }
         };
-        let (entries, meta) = page.map(|p| (p.entries, p.meta)).unwrap_or_default();
+        let (entries, meta, more) = page.map(|p| (p.entries, p.meta, p.hasMore)).unwrap_or_default();
         let live = terminal
             .as_ref()
             .and_then(|(id, _)| hub.liveNow(id))
             .and_then(|l| serde_json::to_value(l).ok())
             .unwrap_or(Value::Null);
-        Self {
+        let mut conv = Self {
             session,
             terminal,
             entries,
             meta,
             live,
+            more,
+        };
+        conv.markHistory(hub);
+        conv
+    }
+
+    /// 已读到对话就在索引里记下。这个标记平时由桌面中栏回写，只在手机上用过的会话没有它，终端结束后会从两端列表里消失。
+    fn markHistory(&mut self, hub: &RemoteHub) {
+        if self.session.hasHistory == Some(true) || messages(&self.entries, false).is_empty() {
+            return;
+        }
+        let patch = CcPatch { hasHistory: Some(true), ..Default::default() };
+        match hub.ccPatch(&self.session.sessionId, patch) {
+            Ok(_) => self.session.hasHistory = Some(true),
+            Err(error) => tracing::warn!(error = %error, "记录远程会话已有对话失败"),
         }
     }
 
@@ -301,10 +376,10 @@ impl Conv {
                 .filter(|v| !v.is_empty())
                 .map(str::to_owned)
         };
-        let mut messages = messages(&self.entries);
+        let mut messages = messages(&self.entries, false);
         if let Some(title) = live["tool"]["title"].as_str() {
             messages.push(json!({"id":"live:tool","role":"assistant","text":"",
-                "parts":[{"type":"tool","tool":{"title":title,"name":"live","status":"进行中"}}]}));
+                "parts":[{"type":"tool","tool":{"title":title,"name":"live","status":"running"}}]}));
         }
         if let Some(body) = text("text") {
             messages.push(json!({"id":"live:text","role":"assistant","text":body}));
@@ -328,6 +403,7 @@ impl Conv {
             "effort":text("effort").or_else(|| self.meta.effort.clone()).or_else(|| s.effort.clone()),
             "mode":text("mode").or_else(|| self.meta.permissionMode.clone()),
             "messages":messages,"readOnly":false,
+            "before":self.entries.first().filter(|_| self.more).map(|e| e.offset),
         })
     }
 
@@ -338,6 +414,7 @@ impl Conv {
         };
         if frame["reset"].as_bool() == Some(true) {
             self.entries.clear();
+            self.more = false;
         }
         for entry in entries {
             if !self.entries.iter().any(|e| e.id == entry.id) {
@@ -345,7 +422,14 @@ impl Conv {
             }
         }
         if self.entries.len() > keepMax {
-            self.entries.drain(..self.entries.len() - keepMax);
+            // 同一行记录的条目一起舍弃，剩下的开头才能当作往前翻页的位置。
+            let mut cut = self.entries.len() - keepMax;
+            let last = self.entries[cut - 1].offset;
+            while self.entries.get(cut).is_some_and(|e| e.offset == last) {
+                cut += 1;
+            }
+            self.entries.drain(..cut);
+            self.more = true;
         }
         if let Ok(newer) = serde_json::from_value::<ConvMeta>(frame["meta"].clone()) {
             let old = std::mem::take(&mut self.meta);
@@ -379,7 +463,21 @@ pub(super) async fn handle(
     if req.action == "open" && req.input["resume"].as_bool() == Some(true) {
         return resume(&hub, &req.directory, session).await;
     }
-    let conv = Conv::load(&hub, session).await;
+    let conv = match req.action.as_str() {
+        "history" | "quota" | "subagent" | "take" => Conv::bare(&hub, session).await,
+        "detail" if req.input["agentId"].is_string() => Conv::bare(&hub, session).await,
+        // 已知所在页就先只读那一页，调用与结果都在就不必再读最近一页。
+        "detail" if req.input["before"].is_u64() => {
+            let bare = Conv::bare(&hub, session.clone()).await;
+            let (id, before) = (req.input["id"].as_str().ok_or_else(bad)?, req.input["before"].as_u64().ok_or_else(bad)?);
+            let found = page(&hub, &bare, before).await?.entries;
+            if complete(&found, id, true) {
+                return Ok(Out::Data(detail(&found, id)));
+            }
+            Conv::load(&hub, session).await
+        }
+        _ => Conv::load(&hub, session).await,
+    };
     let write = || {
         conv.terminal
             .as_ref()
@@ -395,6 +493,55 @@ pub(super) async fn handle(
     };
     match req.action.as_str() {
         "open" | "snapshot" => return Ok(Out::Data(conv.view())),
+        "detail" => {
+            let id = req.input["id"].as_str().ok_or_else(bad)?;
+            // 更早一页里的工具：结果可能落在后一页，两边一起找。
+            if let Some(agent) = req.input["agentId"].as_str() {
+                let (terminal, _) = conv.terminal.as_ref().ok_or_else(bad)?;
+                let sub = hub.conversationSubagent(terminal, agent).await.map_err(remoteFail)?;
+                return Ok(Out::Data(detail(&sub.entries, id)));
+            }
+            // 手机上的条目可能早于最近一页：带了所在页就先读那一页，其余从最近一页逐页往前找，调用与结果都找到为止。
+            let hint = req.input["before"].as_u64();
+            let mut found = match hint {
+                Some(before) => page(&hub, &conv, before).await?.entries,
+                None => vec![],
+            };
+            let mut cursor = conv.entries.first().filter(|_| conv.more).map(|e| e.offset);
+            found.extend(conv.entries.iter().cloned());
+            for _ in 0..searchPages {
+                let Some(before) = cursor.filter(|at| hint.is_none_or(|h| *at > h) && !complete(&found, id, hint.is_some())) else {
+                    break;
+                };
+                let next = page(&hub, &conv, before).await?;
+                cursor = next.hasMore.then_some(next.startOffset);
+                found.extend(next.entries);
+            }
+            return Ok(Out::Data(detail(&found, id)));
+        }
+        "history" => {
+            let before = req.input["before"].as_u64().ok_or_else(bad)?;
+            let found = page(&hub, &conv, before).await?;
+            return Ok(Out::Data(json!({"messages":messages(&found.entries, true),
+                "before":found.hasMore.then_some(found.startOffset)})));
+        }
+        "subagent" => {
+            let agent = req.input["agentId"].as_str().ok_or_else(bad)?;
+            let (terminal, _) = conv.terminal.as_ref().ok_or_else(|| -> Fail {
+                TurnError::busy("会话已结束，继续会话后才能查看子代理").into()
+            })?;
+            let sub = hub.conversationSubagent(terminal, agent).await.map_err(remoteFail)?;
+            return Ok(Out::Data(json!({"messages":messages(&sub.entries, true),"truncated":sub.truncated})));
+        }
+        "quota" => {
+            let terminal = conv.terminal.as_ref().map(|(id, _)| id.as_str());
+            let force = req.input["force"].as_bool() == Some(true);
+            let quota = hub
+                .hostUsage(&conv.session.hostId, conv.session.adapter, terminal, force)
+                .await
+                .map_err(remoteFail)?;
+            return Ok(Out::Data(json!(quota)));
+        }
         "events" => return stream(routes, client, hub, conv),
         "take" => {
             write()?;
@@ -651,6 +798,7 @@ fn stream(
                     if !stillValid(&control,&client).await { break; }
                 }
                 _=tick.tick(),if dirty=>{
+                    if let Some(control) = source.upgrade() { conv.markHistory(&control.harnessHub()); }
                     sessionFeed.update(&writer,conv.view()).await;
                     dirty=false;
                 }

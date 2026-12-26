@@ -5636,6 +5636,9 @@
           "items": {
             "type": "string"
           }
+        },
+        "toolCalls": {
+          "type": "boolean"
         }
       },
       "required": [

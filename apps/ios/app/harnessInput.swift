@@ -26,6 +26,9 @@ final class HarnessInput: NSObject, PHPickerViewControllerDelegate, UIDocumentPi
     var commands: (() async throws -> [Command])?
     /// 「+」里额外的页面入口（Git 变更、终端等桌面面板对应的手机页面）。
     var panels: () -> [UIMenuElement] = { [] }
+    /// 可以用 `@` 引用工程文件（远程终端的文件在远端，不提供）。
+    var relay: HarnessRelay?
+    private var suggest: FileSuggest?
     /// 附件增减后通知页面刷新发送按钮。
     var changed: () -> Void = {}
 
@@ -42,6 +45,12 @@ final class HarnessInput: NSObject, PHPickerViewControllerDelegate, UIDocumentPi
         dock.isHidden = true
         page.composer.insertArrangedSubview(strip, at: 0)
         page.composer.insertArrangedSubview(dock, at: 0)
+        if let relay {
+            let suggest = FileSuggest(relay, directory: directory, page: page)
+            page.composer.insertArrangedSubview(suggest, at: 0)
+            page.draftMoved = { [weak suggest] in suggest?.update() }
+            self.suggest = suggest
+        }
         strip.preview = { [weak self] path in
             guard let self, let page = self.page, let file = files.first(where: { $0.path == path }) else { return }
             page.performTask { [weak self] in
@@ -115,6 +124,15 @@ final class HarnessInput: NSObject, PHPickerViewControllerDelegate, UIDocumentPi
         page.field.text = command + rest
         page.textViewDidChange(page.field)
         page.field.becomeFirstResponder()
+    }
+
+    /// 从文件页引用：写在光标处，前面留一个空格。
+    func quote(_ path: String) {
+        guard let page else { return }
+        let field = page.field
+        let before = (field.text as NSString).substring(to: min(field.selectedRange.location, (field.text as NSString).length))
+        let gap = before.isEmpty || before.last?.isWhitespace == true ? "" : " "
+        field.insertText(gap + ProjectFiles.mention(path) + " ")
     }
 
     private func pickPhotos(_ remaining: Int) {

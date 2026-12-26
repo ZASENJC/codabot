@@ -99,6 +99,19 @@ final class ProgressLine: UIStackView {
         text.numberOfLines = 2
         addArrangedSubview(pixel)
         addArrangedSubview(text)
+        // 这一行浮在消息上方，垫上页面底色，正文滑到下面时不叠字。
+        text.setContentHuggingPriority(.required, for: .horizontal)
+        addArrangedSubview(UIView())
+        let backing = UIView()
+        backing.backgroundColor = .systemBackground.withAlphaComponent(0.92)
+        backing.layer.cornerRadius = 10
+        backing.translatesAutoresizingMaskIntoConstraints = false
+        insertSubview(backing, at: 0)
+        NSLayoutConstraint.activate([
+            backing.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
+            backing.trailingAnchor.constraint(equalTo: text.trailingAnchor, constant: 8),
+            backing.topAnchor.constraint(equalTo: topAnchor), backing.bottomAnchor.constraint(equalTo: bottomAnchor)
+        ])
         isHidden = true
     }
     required init(coder: NSCoder) { super.init(coder: coder) }

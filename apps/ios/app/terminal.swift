@@ -173,6 +173,8 @@ final class TerminalPage: UIViewController, TerminalViewDelegate {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         tabContainer?.setTerminalVisible(true)
+        // 终端固定黑底，浅色模式下标题和状态也要用浅色字。
+        navigationController?.navigationBar.overrideUserInterfaceStyle = .dark
     }
     private var tabContainer: RootTabs? {
         var next = parent
@@ -185,6 +187,7 @@ final class TerminalPage: UIViewController, TerminalViewDelegate {
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         tabContainer?.setTerminalVisible(false)
+        navigationController?.navigationBar.overrideUserInterfaceStyle = .unspecified
     }
     override func viewDidAppear(_ animated: Bool) { super.viewDidAppear(animated); active = true; reconnect() }
     override func viewDidDisappear(_ animated: Bool) { super.viewDidDisappear(animated); active = false; stop() }
@@ -259,7 +262,7 @@ final class TerminalPage: UIViewController, TerminalViewDelegate {
             let entries = result.rows("entries").compactMap { item -> String? in
                 let text = item.text("text", item.text("name"))
                 if text.isEmpty { return nil }
-                let kind = ["user": "我", "assistant": "回复", "thinking": "思考", "toolUse": "工具", "toolResult": "结果"][item.text("kind")] ?? ""
+                let kind = ["user": "我", "text": "回复", "thinking": "思考", "toolUse": "工具", "toolResult": "结果"][item.text("kind")] ?? ""
                 return kind + "\n" + text
             }
             if !entries.isEmpty { sheet(TextPage("会话记录", text: entries.joined(separator: "\n\n"))); return }

@@ -48,6 +48,14 @@ impl KernelHub {
         }
     }
 
+    /// 最近一轮的失败原因；新回合开始后为空。
+    pub fn turnError(&self, sessionId: &str) -> Option<String> {
+        match self {
+            Self::Acp(h) => h.turnError(sessionId),
+            Self::Codex(h) => h.turnError(sessionId),
+        }
+    }
+
     pub fn openStream(&self) -> AcpEventStream {
         match self {
             Self::Acp(h) => h.openStream(),

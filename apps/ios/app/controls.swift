@@ -442,17 +442,35 @@ final class ChoicePage: ListPage {
     }
 }
 
+/// 差异按行着色：增加为绿、删除为红，位置标记为次要色。
+func diffText(_ text: String, font: UIFont) -> NSAttributedString {
+    let result = NSMutableAttributedString()
+    for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+        let header = line.hasPrefix("@@") || line.hasPrefix("+++") || line.hasPrefix("---") || line.hasPrefix("diff ") || line.hasPrefix("index ")
+        var style: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: header ? UIColor.secondaryLabel : .label]
+        if !header, let color: UIColor = line.hasPrefix("+") ? .systemGreen : line.hasPrefix("-") ? .systemRed : nil {
+            style[.backgroundColor] = color.withAlphaComponent(0.16)
+        }
+        result.append(NSAttributedString(string: line + "\n", attributes: style))
+    }
+    return result
+}
+
 class TextPage: UIViewController {
     let editor = UITextView()
     var save: ((String) async throws -> Void)?
     var close: (() -> Void)?
+    /// 保存按钮的文字，缺省用系统「保存」。
+    var saveTitle: String?
     var latest: (() async throws -> String)?
     private let content: String
     private let code: Bool
+    private let diff: Bool
 
-    init(_ title: String, text: String, code: Bool = false, save: ((String) async throws -> Void)? = nil) {
+    init(_ title: String, text: String, code: Bool = false, diff: Bool = false, save: ((String) async throws -> Void)? = nil) {
         content = text
         self.code = code
+        self.diff = diff
         self.save = save
         super.init(nibName: nil, bundle: nil)
         self.title = title
@@ -469,6 +487,8 @@ class TextPage: UIViewController {
         editor.textContainerInset = UIEdgeInsets(top: 18, left: 16, bottom: 24, right: 16)
         if save == nil && !code {
             editor.attributedText = content.renderedMarkdown(font: .preferredFont(forTextStyle: .body))
+        } else if diff, let font = editor.font {
+            editor.attributedText = diffText(content, font: font)
         } else { editor.text = content }
         editor.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(editor)
@@ -483,7 +503,7 @@ class TextPage: UIViewController {
                 if editor.text == content { dismiss(animated: true) }
                 else { confirm("放弃更改？", button: "放弃", destructive: true) { self.dismiss(animated: true) } }
             })
-            navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .save, primaryAction: touchAction { [weak self] _ in
+            let done = touchAction(title: saveTitle ?? "") { [weak self] _ in
                 guard let self else { return }
                 navigationItem.rightBarButtonItem?.isEnabled = false
                 editor.isEditable = false
@@ -512,7 +532,11 @@ class TextPage: UIViewController {
                         self.present(options, animated: true)
                     }
                 }
-            })
+            }
+            navigationItem.rightBarButtonItem = saveTitle == nil
+                ? UIBarButtonItem(systemItem: .save, primaryAction: done)
+                : UIBarButtonItem(primaryAction: done)
+            navigationItem.rightBarButtonItem?.style = .prominent
         }
     }
     deinit { close?() }

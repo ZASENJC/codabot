@@ -468,6 +468,8 @@ pub struct AcpHub {
     pendingPermissions: Mutex<HashMap<String, PendingPermission>>,
     pendingElicitations: Mutex<HashMap<String, PendingElicit>>,
     streams: Mutex<HashMap<String, mpsc::Sender<Bytes>>>,
+    /// 各会话最近一轮的失败原因，新回合开始时清除。失败只经事件流通知，后来才读取会话的一端从这里补看。
+    turnErrors: Mutex<HashMap<String, String>>,
     /// 远程工具包注入实现（由宿主装配；未装配时照常传空 `mcpServers`）。
     injector: Mutex<Option<Arc<dyn McpInjector>>>,
     /// 官方 `agy usage --json` 内存额度缓存（仅驻留内存，不落盘；只有提供额度的供应商用）。
@@ -542,6 +544,7 @@ impl AcpHub {
             probingSessions: Mutex::new(HashMap::new()),
             pendingPermissions: Mutex::new(HashMap::new()),
             pendingElicitations: Mutex::new(HashMap::new()),
+            turnErrors: Mutex::new(HashMap::new()),
             streams: Mutex::new(HashMap::new()),
             injector: Mutex::new(None),
             usageCache: Mutex::new(None),
@@ -749,6 +752,15 @@ impl AcpHub {
     }
 
     fn broadcast(&self, event: AcpStreamEvent) {
+        match &event {
+            AcpStreamEvent::TurnStart { sessionId, .. } => {
+                self.turnErrors.lock().remove(sessionId);
+            }
+            AcpStreamEvent::TurnError { sessionId, message, .. } => {
+                self.turnErrors.lock().insert(sessionId.clone(), message.clone());
+            }
+            _ => {}
+        }
         let Some(line) = encodeEvent(&event) else {
             return;
         };
@@ -3389,6 +3401,10 @@ impl AcpHub {
     }
 
     /// 仅在前端需要完整详情时复制一次可见消息，重连和配置同步无需构造详情。
+    pub(crate) fn turnError(&self, sessionId: &str) -> Option<String> {
+        self.turnErrors.lock().get(sessionId).cloned()
+    }
+
     pub(super) fn relayView(&self, sessionId: &str) -> Result<(AcpSessionDetail, bool), AcpError> {
         let fullAccess = self.settings.lock().fullAccess;
         Ok((self.buildSessionDetail(sessionId)?, fullAccess))

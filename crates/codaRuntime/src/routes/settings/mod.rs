@@ -297,6 +297,38 @@ pub(crate) async fn saveBotKernel(control: &Control, file: &str, kernel: &str) -
     .map_err(storeFail)
 }
 
+#[cfg(feature = "harness")]
+const permissionModes: [&str; 3] = ["auto", "ask", "full"];
+
+/// 所有 Coda 共用的权限模式，未知值按默认的「自动」。
+#[cfg(feature = "harness")]
+pub(crate) fn permissionMode(control: &Control) -> Result<String, Fail> {
+    let map = control.settings.read().map_err(|_| super::unavailable())?;
+    let mode = map.get("settings").and_then(|s| s["botPermissionMode"].as_str());
+    Ok(mode.filter(|m| permissionModes.contains(m)).unwrap_or("auto").to_owned())
+}
+
+/// 已批准的 Harness 设备切换权限模式（HD-D11），下一次工具调用生效。
+#[cfg(feature = "harness")]
+pub(crate) async fn savePermissionMode(control: &Control, mode: &str) -> Result<String, Fail> {
+    if !permissionModes.contains(&mode) {
+        return Err(TurnError::bad("权限模式无效").into());
+    }
+    let store = control.settings.clone();
+    let mode = mode.to_owned();
+    tokio::task::spawn_blocking(move || {
+        store.update(|map| {
+            let settings = map.entry("settings").or_insert_with(|| json!({}));
+            let fields = settings.as_object_mut().ok_or_else(|| StoreError::bad("设置格式无效"))?;
+            fields.insert("botPermissionMode".into(), json!(mode));
+            Ok(mode.clone())
+        })
+    })
+    .await
+    .map_err(|_| super::unavailable())?
+    .map_err(storeFail)
+}
+
 async fn saveSettings(
     control: &Control,
     caller: &Caller,
@@ -305,7 +337,7 @@ async fn saveSettings(
     input: &Map<String, Value>,
 ) -> Reply {
     guard::appRequest(caller)?;
-    let incoming = validate::validateSettingsSave(input, &caller.language, locale)?.clone();
+    let mut incoming = validate::validateSettingsSave(input, &caller.language, locale)?.clone();
     if incoming.contains_key("botLocalKernels")
         && (caller.agentOperation || !matches!(caller.source, RequestSource::Local))
     {
@@ -333,6 +365,12 @@ async fn saveSettings(
                 .and_then(Value::as_object)
                 .cloned()
                 .unwrap_or_default();
+            // 页面只在切换时带权限模式，没带就保留磁盘上的值，手机改过的不会被旧快照盖回去。
+            if !incoming.contains_key("botPermissionMode")
+                && let Some(mode) = currentStored.get("botPermissionMode")
+            {
+                incoming.insert("botPermissionMode".into(), mode.clone());
+            }
             let mut next = match &source {
                 RequestSource::Local => incoming,
                 RequestSource::Paired(_) => {

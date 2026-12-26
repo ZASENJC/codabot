@@ -253,6 +253,8 @@ pub struct CodexHub {
     pendingPermissions: Mutex<HashMap<String, PendingApproval>>,
     pendingElicitations: Mutex<HashMap<String, PendingElicit>>,
     streams: Mutex<HashMap<String, mpsc::Sender<Bytes>>>,
+    /// 各会话最近一轮的失败原因，新回合开始时清除。失败只经事件流通知，后来才读取会话的一端从这里补看。
+    turnErrors: Mutex<HashMap<String, String>>,
     usageCache: Mutex<Option<(Instant, AccountQuota)>>,
     injector: Mutex<Option<Arc<dyn McpInjector>>>,
     modelHost: Mutex<Option<Arc<dyn CodexModelHost>>>,
@@ -297,6 +299,7 @@ impl CodexHub {
             hiddenSessions: Mutex::new(hiddenSessions),
             pendingPermissions: Mutex::new(HashMap::new()),
             pendingElicitations: Mutex::new(HashMap::new()),
+            turnErrors: Mutex::new(HashMap::new()),
             streams: Mutex::new(HashMap::new()),
             usageCache: Mutex::new(None),
             injector: Mutex::new(None),
@@ -383,6 +386,15 @@ impl CodexHub {
     }
 
     fn broadcast(&self, event: AcpStreamEvent) {
+        match &event {
+            AcpStreamEvent::TurnStart { sessionId, .. } => {
+                self.turnErrors.lock().remove(sessionId);
+            }
+            AcpStreamEvent::TurnError { sessionId, message, .. } => {
+                self.turnErrors.lock().insert(sessionId.clone(), message.clone());
+            }
+            _ => {}
+        }
         let Some(frame) = encodeEvent(&event) else {
             return;
         };
@@ -2365,6 +2377,10 @@ impl CodexHub {
             .lock()
             .as_ref()
             .is_some_and(|inj| inj.tainted(&grant))
+    }
+
+    pub(crate) fn turnError(&self, sessionId: &str) -> Option<String> {
+        self.turnErrors.lock().get(sessionId).cloned()
     }
 
     pub(crate) fn relayView(&self, sessionId: &str) -> Result<(AcpSessionDetail, bool), AcpError> {
