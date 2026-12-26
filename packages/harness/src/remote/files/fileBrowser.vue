@@ -35,7 +35,7 @@
       <p v-if="error" class="panelNotice danger" role="alert">{{ error }}</p>
 
       <div class="listWrap" tabindex="0" @keydown="onKey" @click.self="selection = []">
-        <fileRows :entries="entries" :selected="selection" :path="path" :dropDir="hoverDir" @select="onSelect" @open="openEntry" @menu="openMenu" @dragout="onDragOut">
+        <fileRows :entries="entries" :selected="selection" :path="path" :loading="loading" :dropDir="hoverDir" @select="onSelect" @open="openEntry" @menu="openMenu" @dragout="onDragOut">
           <div v-if="creating !== null" class="newRow">
             <icon-folder :size="15" aria-hidden="true" />
             <input

@@ -23,7 +23,7 @@
       <span class="fileSize">{{ entry.kind === "dir" ? "" : formatSize(entry.size) }}</span>
       <span class="fileTime">{{ formatMtime(entry.mtime) }}</span>
     </div>
-    <p v-if="!entries.length" class="fileEmpty">此目录为空</p>
+    <p v-if="!entries.length && (path || loading)" class="fileEmpty">{{ path ? "此目录为空" : "正在读取…" }}</p>
   </div>
 </template>
 
@@ -33,7 +33,14 @@ import { IconFile, IconFileText, IconFileZip, IconFolder, IconLink, IconPhoto } 
 import type { HarnessRemoteFileEntry } from "@coda/contracts/harnessRemote";
 import { formatMtime, formatSize, iconKind, joinRemote, type FileIconKind } from "./filesFormat";
 
-const props = defineProps<{ entries: HarnessRemoteFileEntry[]; selected: string[]; path: string; dropDir: string }>();
+const props = defineProps<{
+  entries: HarnessRemoteFileEntry[];
+  selected: string[];
+  /** 已读到的目录；第一次读取完成前为空。 */
+  path: string;
+  loading: boolean;
+  dropDir: string;
+}>();
 const emit = defineEmits<{
   select: [entry: HarnessRemoteFileEntry, event: MouseEvent];
   open: [entry: HarnessRemoteFileEntry];
