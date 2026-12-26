@@ -449,8 +449,8 @@ export function createCcStore(remote: RemoteSession) {
   const inflightLimitByTarget = new Map<string, { limit: number; epoch: number }>();
   const hostConnectEpoch = new Map<string, number>();
   const prevHostStatus = new Map<string, string>();
-  // 远端扫描确认含可读历史的会话 ID 集合（用于核验旧索引条目是否仍存在可读历史）。
-  const remoteReadableIds = reactive<Record<string, { ids: Set<string>; truncated: boolean }>>({});
+  // 远端扫描确认含可读历史的会话 ID 与记录文件的修改时间（核验旧索引条目是否仍存在可读历史；在别处接着聊过的按它更新左栏时间）。
+  const remoteReadableIds = reactive<Record<string, { ids: Map<string, number>; truncated: boolean }>>({});
   // 本次运行中已确认无可读历史的会话 ID（含空记录或远端记录已不存在的已结束会话）。
   const emptyCheckedIds = reactive(new Set<string>());
   // 用户主动从左栏移除的远端历史会话（持久化键列表，避免下次刷新重新出现；显式续接时自动取消隐藏）。
@@ -813,7 +813,7 @@ export function createCcStore(remote: RemoteSession) {
       // 原会话确认有对话时记为远端可读：本次运行里新建的会话不在早先的远端扫描结果里，否则结束后会被左栏当成空会话隐藏
       const kept = sessions.value.find(item => item.sessionId === before.sessionId);
       if (kept?.hasHistory === true) {
-        remoteReadableIds[scanKey(kept.hostId, sessionAdapter(kept), kept.cwd)]?.ids.add(kept.lastSessionId ?? kept.sessionId);
+        remoteReadableIds[scanKey(kept.hostId, sessionAdapter(kept), kept.cwd)]?.ids.set(kept.lastSessionId ?? kept.sessionId, kept.updatedAt);
       }
       replaceSession(before.sessionId, successor.sessionId);
       if (activeSessionId.value === before.sessionId) {
@@ -1068,7 +1068,7 @@ export function createCcStore(remote: RemoteSession) {
           hasMore: Boolean(group.hasMore),
         });
         remoteReadableIds[sKey] = {
-          ids: new Set(group.items.map(item => item.sessionId)),
+          ids: new Map(group.items.map(item => [item.sessionId, item.modifiedAt])),
           truncated: Boolean(group.hasMore),
         };
         const tKey = targetKey(hostId, cwd);
@@ -1323,10 +1323,11 @@ export function createCcStore(remote: RemoteSession) {
     }
     return merged.map(item => {
       const adapter = sessionAdapter(item);
+      const written = remoteReadableIds[scanKey(item.hostId, adapter, item.cwd)]?.ids.get(item.lastSessionId ?? item.sessionId) ?? 0;
       return {
         file: tuiFileKey(adapter, item.sessionId),
         name: title(item),
-        modified: new Date(item.updatedAt).toISOString(),
+        modified: new Date(Math.max(item.updatedAt, written)).toISOString(),
         messageCount: 1,
         kernel: `tui:${adapter}` as const,
         remoteConnected: isConnected(item),

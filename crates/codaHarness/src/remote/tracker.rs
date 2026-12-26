@@ -192,6 +192,9 @@ async fn step(hub: &Arc<RemoteHub>, term: &Arc<Terminal>) -> Option<Duration> {
         bindCodex(hub, term, &id);
     }
     if before != now && adapter != Adapter::Generic {
+        if before == AgentState::Working || now == AgentState::Working {
+            hub.ccTouch(term);
+        }
         if matches!(now, AgentState::Idle | AgentState::AwaitingHuman) {
             // 一轮结束或停下等人（含刚接入时第一次认出）：刷新会话记录中的工作目录与会话标题
             let relocate = before == AgentState::Working && adapter == Adapter::ClaudeCode;

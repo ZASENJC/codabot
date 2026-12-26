@@ -15,7 +15,7 @@
 
 | 能力 | 桌面 Harness | 手机接力现状 |
 | --- | --- | --- |
-| 工程会话列表 | 左栏把 Coda、Antigravity、DeepSeek Harness、本机 Codex 和远程 TUI（Claude Code、Codex、Antigravity）合并到所属工程，按时间排序，带内核标志、进行中和未读标记 | 按内核分页。远程 TUI 会话不进工程，只能在主机页按终端或历史条目找到 |
+| 工程会话列表 | 左栏把 Coda、Antigravity、DeepSeek Harness、本机 Codex 和远程 TUI（Claude Code、Codex、Antigravity）合并到所属工程，进行中的在前、其余按最近活动排序，带内核标志、进行中和未读标记 | 按内核分页。远程 TUI 会话不进工程，只能在主机页按终端或历史条目找到 |
 | 新建 | 选内核、本机或远程主机、远端目录、模型和思考强度。按工程记住上次的选择 | 只能按内核新建。模型只能进对话页再改，没有思考强度。远程内核只能开裸终端 |
 | 模型与强度 | ACP 用会话配置项（`model`、`thought_level` / `reasoning_effort`）。Coda 每回合带 `thinkingLevel`。远程 TUI 在启动参数里带模型与强度，会话中用 `/model` 切换 | 只有 ACP 模型和 Coda 模型。Coda 不传强度 |
 | 远程 TUI 会话 | 结构化会话：分页、增量、子代理、compose 发送、排队、停止、对话框卡、切换模型 | 只有原始终端，外加一次性取 150 条记录的文本 |

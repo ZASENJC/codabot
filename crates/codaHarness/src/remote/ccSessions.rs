@@ -1088,6 +1088,29 @@ impl RemoteHub {
         }
     }
 
+    /// 终端里的 CLI 开始或结束一轮时记下时间：左栏与手机的会话列表按最近活动排序。
+    pub(crate) fn ccTouch(&self, term: &Terminal) {
+        let tmux = term.tmux().map(|b| b.sessionName.clone());
+        let adapter = term.agentView().adapter;
+        let owns = |s: &CcSession| {
+            s.adapter == adapter
+                && (s.terminalId.as_deref() == Some(term.terminalId())
+                    || (tmux.is_some() && s.hostId == term.hostId() && s.tmuxSession == tmux))
+        };
+        // 多数终端不在索引里，先查缓存，不为它们复制整份索引
+        if !self.ccIndex.cached().is_ok_and(|list| list.iter().any(owns)) {
+            return;
+        }
+        let saved = self.ccIndex.with(|list| {
+            if let Some(item) = list.iter_mut().find(|s| owns(s)) {
+                item.updatedAt = nowMs();
+            }
+        });
+        if let Err(error) = saved {
+            tracing::warn!(error = %error, "记录远程会话的活动时间失败");
+        }
+    }
+
     /// 会话记录里实际回复的模型与索引里记的不是同一个（中途切过）时改记新的：续接与 `/clear` 后的新会话才不会退回启动时的模型。
     /// 只认模型全名；同一模型的别名（`opus`、`opus[1m]`）保持原样，免得丢掉 1M 上下文。
     pub(crate) fn ccLearnModel(&self, sessionId: &str, model: &str) {
