@@ -87,7 +87,7 @@
             type="button"
             class="tbBtn"
             :disabled="!canUndo"
-            title="撤销 (Ctrl/Cmd+Z)"
+            :title="`撤销 (${undoShortcut})`"
             @click="runUndoRedo('undo')"
           >
             撤销
@@ -96,7 +96,7 @@
             type="button"
             class="tbBtn"
             :disabled="!canRedo"
-            title="重做 (Ctrl/Cmd+Shift+Z)"
+            :title="`重做 (${redoShortcut})`"
             @click="runUndoRedo('redo')"
           >
             重做
@@ -127,7 +127,7 @@
           type="button"
           class="tbBtn"
           :class="{ active: searchOpen }"
-          title="全文检索 (Ctrl/Cmd+F)"
+          :title="`全文检索 (${searchShortcut})`"
           @click="toggleSearchBar"
         >
           搜索
@@ -146,7 +146,7 @@
           type="button"
           class="tbBtn primary"
           :disabled="saving || !dirty"
-          title="增量保存 (Ctrl/Cmd+S)"
+          :title="`增量保存 (${saveShortcut})`"
           @click="saveInPlace(false)"
         >
           {{ saving ? "保存中…" : dirty ? "保存" : "已保存" }}
@@ -436,6 +436,12 @@ const emit = defineEmits<{
 }>();
 
 const host = useDocHost();
+const navUa = typeof navigator !== "undefined" ? `${navigator.platform ?? ""} ${navigator.userAgent ?? ""}` : "";
+const isLinux = !/mac|win|android|iphone|ipad|ipod/i.test(navUa) && /linux|x11/i.test(navUa);
+const undoShortcut = isLinux ? "Ctrl+Z" : "Ctrl/Cmd+Z";
+const redoShortcut = isLinux ? "Ctrl+Shift+Z" : "Ctrl/Cmd+Shift+Z";
+const searchShortcut = isLinux ? "Ctrl+F" : "Ctrl/Cmd+F";
+const saveShortcut = isLinux ? "Ctrl+S" : "Ctrl/Cmd+S";
 const tileCache = new TileCache();
 const canceller = new PageRequestCanceller();
 const imeGuard = createImeGuard();

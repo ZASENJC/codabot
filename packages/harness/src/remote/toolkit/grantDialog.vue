@@ -129,7 +129,7 @@ import { createToolkitGrant, listToolkitGrants, revokeToolkitGrant } from "./too
 const props = defineProps<{ modelValue: boolean }>();
 const emit = defineEmits<{ "update:modelValue": [value: boolean] }>();
 
-const { toast, components: { modalDialog, actionButton, checkBox } } = useHost();
+const { remote, toast, components: { modalDialog, actionButton, checkBox } } = useHost();
 const session = useRemoteSession();
 const syncStore = useSyncStore();
 
@@ -328,9 +328,15 @@ const snippets = computed(() => {
 });
 const activeSnippet = computed(() => snippets.value.find(item => item.key === snippetKey.value) ?? snippets.value[0]);
 
+const navUa = typeof navigator !== "undefined" ? `${navigator.platform ?? ""} ${navigator.userAgent ?? ""}` : "";
+const isLinux = !/mac|win|android|iphone|ipad|ipod/i.test(navUa) && /linux|x11/i.test(navUa);
+const searchParams = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : undefined;
+const isLinuxWindow = isLinux && searchParams?.get("desktop") === "1" && searchParams.get("remote") !== "1";
+
 async function copy(text: string, label: string) {
   try {
-    await navigator.clipboard.writeText(text);
+    if (isLinuxWindow && remote?.writeClipboard) await remote.writeClipboard(text);
+    else await navigator.clipboard.writeText(text);
     toast.success(`已复制${label}`);
   } catch {
     toast.error("复制失败，请手动选中复制");

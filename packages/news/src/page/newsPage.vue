@@ -753,9 +753,12 @@ function syncViewport() {
   viewportWidth.value = window.innerWidth;
 }
 
+const navUa = typeof navigator !== "undefined" ? `${navigator.platform ?? ""} ${navigator.userAgent ?? ""}` : "";
+const isLinux = !/mac|win|android|iphone|ipad|ipod/i.test(navUa) && /linux|x11/i.test(navUa);
+
 function onGlobalKeydown(event: KeyboardEvent) {
   if (host.appMode.value !== "news") return;
-  if (event.defaultPrevented || event.isComposing || event.altKey) return;
+  if (event.defaultPrevented || event.isComposing || (isLinux && event.keyCode === 229) || event.altKey) return;
   if (event.key === "Escape") {
     if (isNarrow.value && narrowNavOpen.value) {
       narrowNavOpen.value = false;

@@ -1,5 +1,5 @@
 <template>
-  <div class="acpConversation">
+  <div ref="rootRef" class="acpConversation">
     <!-- 主内容区域：引导卡 / 消息流 -->
     <div ref="scrollRef" class="acpScroll" @scroll.passive="onScroll">
       <sessionStart
@@ -927,7 +927,7 @@ import {
   IconSparkles,
   IconTerminal2,
 } from "@tabler/icons-vue";
-import { useHost, type HarnessQuoteItem } from "../host";
+import { useHost, type HarnessFileDropEvent, type HarnessQuoteItem } from "../host";
 import { acpVendorLabels, type AcpSessionStore } from "./acpSession";
 import { keepAcpDraft, keepAcpDraftIfEmpty, sameDraftSession, takeAcpDraft, type AcpDraftTarget } from "./acpDrafts";
 import acpModelMenu from "./acpModelMenu.vue";
@@ -970,11 +970,14 @@ const emit = defineEmits<{
 }>();
 
 const {
+  remote,
+  useWorkspaceFiles,
   toast,
   confirmDialog,
   components: { spinnerIcon, actionButton, dropdownMenu, dropdownItem, modalDialog, textInput, popoverPanel, thinkingSlider, modelIcon, glowField, imageEditor },
 } = useHost();
 
+const rootRef = ref<HTMLElement>();
 const scrollRef = ref<HTMLElement>();
 const messageListRef = ref<HTMLElement>();
 const composerRef = ref<HTMLElement>();
@@ -1775,6 +1778,94 @@ function onDropFiles(event: DragEvent) {
   expandComposer(true);
 }
 
+const imageMimeByExt: Record<string, string> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+  bmp: "image/bmp",
+  avif: "image/avif",
+  apng: "image/apng",
+  svg: "image/svg+xml",
+  ico: "image/x-icon",
+};
+
+function isShellDropTarget(event: HarnessFileDropEvent): boolean {
+  if (!isReady.value || !status.value?.promptCapabilities?.image || !rootRef.value) return false;
+  const ratio = window.devicePixelRatio || 1;
+  const element = document.elementFromPoint(event.x / ratio, event.y / ratio);
+  return Boolean(element && rootRef.value.contains(element));
+}
+
+async function attachDroppedPaths(paths: string[]) {
+  if (!status.value?.promptCapabilities?.image) return;
+  const workspaceDir = session.value?.directory || props.directory;
+  if (!workspaceDir) return;
+  const files = useWorkspaceFiles(workspaceDir);
+  if (!files.importLocal) return;
+  let added = 0;
+  for (const rawPath of paths) {
+    if (unmounted) return;
+    const name = rawPath.split(/[\\/]/).filter(Boolean).pop() ?? rawPath;
+    const ext = name.includes(".") ? name.split(".").pop()!.toLowerCase() : "";
+    const imgMime = imageMimeByExt[ext];
+    if (!imgMime) continue;
+    const tempDir = `codaDropTmp-${crypto.randomUUID()}`;
+    let created = false;
+    try {
+      await files.mkdir(tempDir);
+      created = true;
+      const copied = await files.importLocal(rawPath, `${tempDir}/${crypto.randomUUID()}.${ext}`);
+      if (!copied.size || copied.size > 12 * 1024 * 1024) {
+        toast.error(copied.size > 12 * 1024 * 1024 ? "图片超过 12 MiB 上限" : `无法读取图片：${name}`);
+        continue;
+      }
+      const buf = await files.read(copied.path);
+      if (unmounted) return;
+      readImageFile(new File([buf], name, { type: imgMime }));
+      added += 1;
+    } catch {
+      if (!unmounted) toast.error(`无法读取图片：${name}`);
+    } finally {
+      if (created) await files.remove(tempDir, true).catch(() => {});
+    }
+  }
+  if (added > 0) expandComposer(true);
+}
+
+let shellDropPaths: string[] = [];
+
+function handleShellFileDrop(event: HarnessFileDropEvent) {
+  if (event.phase === "enter") shellDropPaths = event.paths;
+  if (event.phase === "leave") {
+    shellDropPaths = [];
+    resetDrag();
+    return;
+  }
+  if (event.phase === "drop") {
+    const hit = isShellDropTarget(event);
+    const paths = event.paths.length ? event.paths : shellDropPaths;
+    shellDropPaths = [];
+    resetDrag();
+    if (hit && paths.length) void attachDroppedPaths(paths);
+    return;
+  }
+  draggingAttachments.value = isShellDropTarget(event);
+}
+
+let stopFileDrop: (() => void) | undefined;
+const navUa = typeof navigator !== "undefined" ? `${navigator.platform ?? ""} ${navigator.userAgent ?? ""}` : "";
+const isLinux = !/mac|win|android|iphone|ipad|ipod/i.test(navUa) && /linux|x11/i.test(navUa);
+const searchParams = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : undefined;
+const isLinuxWindow = isLinux && searchParams?.get("desktop") === "1" && searchParams.get("remote") !== "1";
+
+onMounted(() => {
+  if (isLinuxWindow) {
+    stopFileDrop = remote?.onFileDrop?.(handleShellFileDrop);
+  }
+});
+
 function onSendClusterClick() {
   if (busy.value && session.value && !hasSendableDraft.value) {
     void props.store.cancelTurn(session.value.sessionId);
@@ -1791,6 +1882,8 @@ let unmounted = false;
 
 onBeforeUnmount(() => {
   unmounted = true;
+  stopFileDrop?.();
+  stopFileDrop = undefined;
   keepInputDraft(draftTarget.value);
 });
 

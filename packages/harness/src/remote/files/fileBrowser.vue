@@ -150,7 +150,7 @@ import filePreview from "./filePreview.vue";
 
 const props = defineProps<{ active: boolean }>();
 
-const { toast, components: { modalDialog, actionButton, workspacePicker } } = useHost();
+const { remote, toast, components: { modalDialog, actionButton, workspacePicker } } = useHost();
 const session = useRemoteSession();
 
 const hiddenKey = "codaHarnessFilesShowHidden";
@@ -464,11 +464,18 @@ function reviewGit(remotePath: string) {
   if (!requestGitReview({ hostId: hostId.value, path: remotePath })) toast.info("Git 审阅界面尚未就绪");
 }
 
+const navUa = typeof navigator !== "undefined" ? `${navigator.platform ?? ""} ${navigator.userAgent ?? ""}` : "";
+const isLinux = !/mac|win|android|iphone|ipad|ipod/i.test(navUa) && /linux|x11/i.test(navUa);
+const searchParams = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : undefined;
+const isLinuxWindow = isLinux && searchParams?.get("desktop") === "1" && searchParams.get("remote") !== "1";
+
 async function copyPath() {
   const entry = menuSingle.value;
   if (!entry) return;
+  const text = joinRemote(path.value, entry.name);
   try {
-    await navigator.clipboard.writeText(joinRemote(path.value, entry.name));
+    if (isLinuxWindow && remote?.writeClipboard) await remote.writeClipboard(text);
+    else await navigator.clipboard.writeText(text);
     toast.success("已复制路径");
   } catch {
     toast.error("复制失败");

@@ -97,8 +97,11 @@ function submit(direction: "previous" | "next") {
   step(direction);
 }
 
+const navUa = typeof navigator !== "undefined" ? `${navigator.platform ?? ""} ${navigator.userAgent ?? ""}` : "";
+const isLinux = !/mac|win|android|iphone|ipad|ipod/i.test(navUa) && /linux|x11/i.test(navUa);
+
 function onKeydown(event: KeyboardEvent) {
-  if (event.isComposing) return;
+  if (event.isComposing || (isLinux && event.keyCode === 229)) return;
   if (isFindKey(event)) inputRef.value?.select();
   else if (event.key === "Escape") emit("close");
   else if (event.key === "Enter") submit(event.shiftKey ? "next" : "previous");

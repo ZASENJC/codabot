@@ -139,6 +139,8 @@ export type ScienceHost = {
   openInHarness?: (directory: string) => void;
   toast: ScienceToast;
   confirmDialog: ScienceConfirmDialog;
+  /** 写入本机剪贴板文本；桌面外壳走原生剪贴板，未提供时回退 `navigator.clipboard.writeText`。 */
+  writeClipboardText?: (text: string) => Promise<void>;
   registerLeaveGuard?: (guard: (() => Promise<boolean>) | null) => void;
   /** 本次导航后 Science 是否仍在屏上（分屏时切换活动分区）：为真时离开守卫不停流、不释放占用。 */
   staysOnScreen?: (to: { path: string }) => boolean;

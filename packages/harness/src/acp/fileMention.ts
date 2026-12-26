@@ -16,6 +16,9 @@ export function hasMention(text: string, mention: string): boolean {
  * 多行输入框里的 @ 文件引用：@ 与后面的文字照常留在输入框里，按光标前的内容得出筛选词；
  * 选中后把「@筛选词」就地换成引用文字，保留原生撤销。浮层见 `fileMentionMenu.vue`。
  */
+const navUa = typeof navigator !== "undefined" ? `${navigator.platform ?? ""} ${navigator.userAgent ?? ""}` : "";
+const isLinux = !/mac|win|android|iphone|ipad|ipod/i.test(navUa) && /linux|x11/i.test(navUa);
+
 export function useFileMention(textareaRef: Ref<HTMLTextAreaElement | undefined>, text: Ref<string>) {
   const query = ref<string>();
   let start = -1;
@@ -23,7 +26,7 @@ export function useFileMention(textareaRef: Ref<HTMLTextAreaElement | undefined>
   let dismissed = -1;
 
   function update(event?: KeyboardEvent) {
-    if (event?.isComposing) return;
+    if (event?.isComposing || (isLinux && event?.keyCode === 229)) return;
     const el = textareaRef.value;
     const caret = el && document.activeElement === el && el.selectionStart === el.selectionEnd ? el.selectionStart : -1;
     const typed = caret < 0 ? undefined : mentionPattern.exec(el!.value.slice(0, caret))?.[1];

@@ -591,6 +591,7 @@ onBeforeUnmount(() => {
     display: flex;
     flex-direction: column;
     background: rgba(20, 23, 30, 0.92);
+    -webkit-backdrop-filter: blur(16px);
     backdrop-filter: blur(16px);
     border: 1px solid rgba(255, 255, 255, 0.14);
     border-radius: 10px;
@@ -649,6 +650,7 @@ onBeforeUnmount(() => {
     padding: 6px 12px;
     border-radius: 999px;
     background: rgba(20, 23, 30, 0.88);
+    -webkit-backdrop-filter: blur(16px);
     backdrop-filter: blur(16px);
     border: 1px solid rgba(255, 255, 255, 0.14);
     box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);

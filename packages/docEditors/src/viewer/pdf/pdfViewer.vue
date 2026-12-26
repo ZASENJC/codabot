@@ -66,7 +66,7 @@
           type="button"
           class="pdfCtrlBtn"
           :class="{ active: searchOpen }"
-          title="全文检索 (Ctrl/Cmd+F)"
+          :title="`全文检索 (${searchShortcut})`"
           @click="toggleSearchBar"
         >
           搜索
@@ -244,6 +244,9 @@ const emit = defineEmits<{
 }>();
 
 const host = useDocHost();
+const navUa = typeof navigator !== "undefined" ? `${navigator.platform ?? ""} ${navigator.userAgent ?? ""}` : "";
+const isLinux = !/mac|win|android|iphone|ipad|ipod/i.test(navUa) && /linux|x11/i.test(navUa);
+const searchShortcut = isLinux ? "Ctrl+F" : "Ctrl/Cmd+F";
 const tileCache = new TileCache();
 const canceller = new PageRequestCanceller();
 

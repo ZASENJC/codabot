@@ -455,7 +455,7 @@ type OutlineHeading = {
   line?: number;
 };
 
-const { toast, appMode, pane } = useScienceHost();
+const { toast, appMode, pane, writeClipboardText } = useScienceHost();
 // 选区工具条是显示类状态：分屏时 Science 在屏上就保留（不论是否活动分区），单屏时等同于 Science 在前台。
 const pageVisible = () => pane?.isVisible() ?? (!appMode || appMode.value === "science");
 
@@ -1308,9 +1308,13 @@ function stepSuggestion(delta: number) {
   });
 }
 
+const navUa = typeof navigator !== "undefined" ? `${navigator.platform ?? ""} ${navigator.userAgent ?? ""}` : "";
+const isLinux = !/mac|win|android|iphone|ipad|ipod/i.test(navUa) && /linux|x11/i.test(navUa);
+
 async function copyReplacement(text: string) {
   try {
-    await navigator.clipboard.writeText(text);
+    if (isLinux && writeClipboardText) await writeClipboardText(text);
+    else await navigator.clipboard.writeText(text);
     toast.success("已复制建议文本");
   } catch {
     toast.error("复制失败");

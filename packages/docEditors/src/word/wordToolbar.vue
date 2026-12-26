@@ -1,8 +1,8 @@
 <template>
   <div class="wordToolbar" role="toolbar" aria-label="Word 编辑工具栏">
     <div class="tbGroup">
-      <button type="button" class="tbBtn" :disabled="!canUndo || readOnly" title="撤销 (Ctrl/Cmd+Z)" @click="emit('undo')">撤销</button>
-      <button type="button" class="tbBtn" :disabled="!canRedo || readOnly" title="重做 (Ctrl/Cmd+Shift+Z)" @click="emit('redo')">重做</button>
+      <button type="button" class="tbBtn" :disabled="!canUndo || readOnly" :title="`撤销 (${undoShortcut})`" @click="emit('undo')">撤销</button>
+      <button type="button" class="tbBtn" :disabled="!canRedo || readOnly" :title="`重做 (${redoShortcut})`" @click="emit('redo')">重做</button>
     </div>
 
     <div v-if="!readOnly" class="tbGroup">
@@ -100,6 +100,10 @@ const emit = defineEmits<{
 }>();
 
 const imgInputRef = ref<HTMLInputElement | null>(null);
+const navUa = typeof navigator !== "undefined" ? `${navigator.platform ?? ""} ${navigator.userAgent ?? ""}` : "";
+const isLinux = !/mac|win|android|iphone|ipad|ipod/i.test(navUa) && /linux|x11/i.test(navUa);
+const undoShortcut = isLinux ? "Ctrl+Z" : "Ctrl/Cmd+Z";
+const redoShortcut = isLinux ? "Ctrl+Shift+Z" : "Ctrl/Cmd+Shift+Z";
 
 function onHeadingSelect(event: Event) {
   const val = Number((event.target as HTMLSelectElement).value);

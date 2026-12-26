@@ -746,6 +746,7 @@ import {
 const {
   availableModels,
   toast,
+  writeClipboardText,
   components: { spinnerIcon, actionButton, messageMarkdown, modalDialog, thinkingOrb },
 } = useScienceHost();
 
@@ -990,10 +991,14 @@ function mentionFromModal(seat: RoundtableSeatState) {
   emit("mentionSeat", seat);
 }
 
+const navUa = typeof navigator !== "undefined" ? `${navigator.platform ?? ""} ${navigator.userAgent ?? ""}` : "";
+const isLinux = !/mac|win|android|iphone|ipad|ipod/i.test(navUa) && /linux|x11/i.test(navUa);
+
 async function copyModalContent() {
   if (!modalCopyText.value) return;
   try {
-    await navigator.clipboard.writeText(modalCopyText.value);
+    if (isLinux && writeClipboardText) await writeClipboardText(modalCopyText.value);
+    else await navigator.clipboard.writeText(modalCopyText.value);
     toast.success("已复制回复内容");
   } catch {
     toast.error("复制失败");

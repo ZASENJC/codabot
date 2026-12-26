@@ -1,4 +1,9 @@
-const isMac = /mac/i.test((globalThis as { navigator?: { platform?: string } }).navigator?.platform ?? "");
+const nav = (globalThis as { navigator?: { platform?: string; userAgent?: string } }).navigator;
+const platform = nav?.platform ?? "";
+const platformUa = `${platform} ${nav?.userAgent ?? ""}`;
+const isMac = /mac/i.test(platform);
+const isLinux = !isMac && !/mac|win|android|iphone|ipad|ipod/i.test(platformUa) && /linux|x11/i.test(platformUa);
+const metaKeyLabel = isMac ? "⌘" : isLinux ? "Super" : "Win";
 const primaryModifier = isMac ? "Meta" : "Ctrl";
 const modifiers = ["Ctrl", "Alt", "Shift", "Meta"];
 
@@ -72,7 +77,7 @@ export const canvasShortcutFields: {
 
 const keyLabels: Record<string, string> = {
   None: "无需按键",
-  Ctrl: "Ctrl", Alt: "Alt", Shift: "Shift", Meta: isMac ? "⌘" : "Win",
+  Ctrl: "Ctrl", Alt: "Alt", Shift: "Shift", Meta: metaKeyLabel,
   Space: "Space", Escape: "Esc", Enter: "Enter", Tab: "Tab", Backspace: "⌫", Delete: "Delete",
   ArrowLeft: "←", ArrowRight: "→", ArrowUp: "↑", ArrowDown: "↓",
   Home: "Home", End: "End", PageUp: "PageUp", PageDown: "PageDown", Insert: "Insert",

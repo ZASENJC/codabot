@@ -220,10 +220,16 @@ function scrollToHeading(id: string) {
   heading?.scrollIntoView({ block: "start" });
 }
 
+const navUa = typeof navigator !== "undefined" ? `${navigator.platform ?? ""} ${navigator.userAgent ?? ""}` : "";
+const isLinux = !/mac|win|android|iphone|ipad|ipod/i.test(navUa) && /linux|x11/i.test(navUa);
+const searchParams = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : undefined;
+const isLinuxWindow = isLinux && searchParams?.get("desktop") === "1" && searchParams.get("remote") !== "1";
+
 async function copyPath() {
   if (!props.target) return;
   try {
-    await navigator.clipboard.writeText(props.target.path);
+    if (isLinuxWindow && remote?.writeClipboard) await remote.writeClipboard(props.target.path);
+    else await navigator.clipboard.writeText(props.target.path);
     toast.success("已复制路径");
   } catch {
     toast.error("复制失败");

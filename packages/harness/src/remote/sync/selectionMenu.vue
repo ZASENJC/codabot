@@ -17,7 +17,7 @@ import { useSyncStore } from "./syncStore";
 const props = defineProps<{ x: number; y: number; text: string; title: string; hostAlias: string; canSendCtrlV: boolean }>();
 const emit = defineEmits<{ close: []; paste: []; sendCtrlV: [] }>();
 
-const { toast } = useHost();
+const { remote, toast } = useHost();
 const store = useSyncStore();
 const maxChars = 20_000;
 
@@ -36,9 +36,19 @@ function sendToHarness() {
   if (!store.hooks.send?.(`${header}\n${quote(body)}`)) toast.warning("Harness 对话正忙、输入框里有未发送的内容或尚未就绪，请稍后再试");
 }
 
+const navUa = typeof navigator !== "undefined" ? `${navigator.platform ?? ""} ${navigator.userAgent ?? ""}` : "";
+const isLinux = !/mac|win|android|iphone|ipad|ipod/i.test(navUa) && /linux|x11/i.test(navUa);
+const searchParams = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : undefined;
+const isLinuxWindow = isLinux && searchParams?.get("desktop") === "1" && searchParams.get("remote") !== "1";
+
 function copy() {
   emit("close");
-  void navigator.clipboard?.writeText(props.text).catch(() => toast.error("复制失败"));
+  if (!isLinuxWindow) {
+    void navigator.clipboard?.writeText(props.text).catch(() => toast.error("复制失败"));
+    return;
+  }
+  void (remote?.writeClipboard ? remote.writeClipboard(props.text) : navigator.clipboard?.writeText(props.text))
+    ?.catch(() => toast.error("复制失败"));
 }
 </script>
 

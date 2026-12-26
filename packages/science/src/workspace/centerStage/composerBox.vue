@@ -658,8 +658,11 @@ function insertSeatMention(roleName: string) {
   void nextTick(() => textareaRef.value?.focus());
 }
 
+const navUa = typeof navigator !== "undefined" ? `${navigator.platform ?? ""} ${navigator.userAgent ?? ""}` : "";
+const isLinux = !/mac|win|android|iphone|ipad|ipod/i.test(navUa) && /linux|x11/i.test(navUa);
+
 function onTextareaKeydown(event: KeyboardEvent) {
-  if (event.isComposing) return;
+  if (event.isComposing || (isLinux && event.keyCode === 229)) return;
   if (mentionMenuOpen.value && filteredMentionSeats.value.length) {
     if (event.key === "ArrowDown") {
       event.preventDefault();

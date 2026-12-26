@@ -65,7 +65,7 @@
           <template v-if="menuItem.type !== 'node'">
             <el-dropdown-item command="newFile" :disabled="busy">新建文件…</el-dropdown-item>
             <el-dropdown-item command="newFolder" :disabled="busy">新建文件夹…</el-dropdown-item>
-            <el-dropdown-item v-if="hostCapabilities.revealFile" command="reveal" :disabled="busy">以资源管理器打开</el-dropdown-item>
+            <el-dropdown-item v-if="hostCapabilities.revealFile" command="reveal" :disabled="busy">{{ revealLabel }}</el-dropdown-item>
             <el-dropdown-item command="copy" :disabled="busy || !menuItem.path" divided>复制</el-dropdown-item>
             <el-dropdown-item command="cut" :disabled="busy || !menuItem.path">剪切</el-dropdown-item>
             <el-dropdown-item command="paste" :disabled="busy || !clipboard?.items.length">粘贴</el-dropdown-item>
@@ -96,6 +96,9 @@ import type { DocumentNode, DocumentNodeOptions } from "../../canvas/canvasFiles
 import { useHost } from "../../../../host";
 
 const { useWorkspaceFiles, settingsStorage, writeClipboardText, hostCapabilities, narrowScreen, touchInput, components: { spinnerIcon } } = useHost();
+const navUa = typeof navigator !== "undefined" ? `${navigator.platform ?? ""} ${navigator.userAgent ?? ""}` : "";
+const isLinux = !/mac|win|android|iphone|ipad|ipod/i.test(navUa) && /linux|x11/i.test(navUa);
+const revealLabel = isLinux ? "在文件管理器中显示" : "以资源管理器打开";
 
 type CanvasNodeSelection = { canvasPath: string; nodeId: string; label: string };
 type FileSelection = { filePath: string; label: string };

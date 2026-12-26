@@ -435,6 +435,7 @@ const previewDiffText = `--- a/crates/codaRuntime/src/routes/fetchModels.rs
 `;
 
 const {
+  remote,
   useWorkspaceFiles,
   toast,
   confirmDialog,
@@ -954,11 +955,17 @@ function setScope(nextScope: GitDiffScope) {
   void loadDiffFor(selectedPath.value);
 }
 
+const navUa = typeof navigator !== "undefined" ? `${navigator.platform ?? ""} ${navigator.userAgent ?? ""}` : "";
+const isLinux = !/mac|win|android|iphone|ipad|ipod/i.test(navUa) && /linux|x11/i.test(navUa);
+const searchParams = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : undefined;
+const isLinuxWindow = isLinux && searchParams?.get("desktop") === "1" && searchParams.get("remote") !== "1";
+
 async function copyCurrentDiff() {
   const text = diffPayload.value?.diff;
   if (!text) return;
   try {
-    await navigator.clipboard.writeText(text);
+    if (isLinuxWindow && remote?.writeClipboard) await remote.writeClipboard(text);
+    else await navigator.clipboard.writeText(text);
     toast.success("已复制 Diff 内容");
   } catch {
     toast.error("复制失败，请手动选中复制");

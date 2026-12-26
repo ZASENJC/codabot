@@ -48,13 +48,45 @@ export function fontKeyStep(event: KeyboardEvent): "in" | "out" | "reset" | unde
   return undefined;
 }
 
+const navUa = typeof navigator !== "undefined" ? `${navigator.platform ?? ""} ${navigator.userAgent ?? ""}` : "";
+const isLinux = !/mac|win|android|iphone|ipad|ipod/i.test(navUa) && /linux|x11/i.test(navUa);
+
 /**
  * 终端字体栈：拉丁等宽字体之后接中文等宽 / 系统中文字体，保证中英 2:1 对齐（更纱黑体等宽版优先，未安装时用系统字体）。
+ * Linux 下先排齐西文等宽字体与等宽 CJK，随后通用 `monospace`，最后兜底比例 CJK，防止比例字体抢占西文字形导致终端对齐崩坏。
  */
 export function terminalFontFamily(base: string) {
-  const cjk = ['"Sarasa Mono SC"', '"Sarasa Term SC"', '"Noto Sans Mono CJK SC"', '"PingFang SC"', '"Microsoft YaHei UI"', '"Microsoft YaHei"', '"Noto Sans CJK SC"'];
+  if (!isLinux) {
+    const cjk = ['"Sarasa Mono SC"', '"Sarasa Term SC"', '"Noto Sans Mono CJK SC"', '"PingFang SC"', '"Microsoft YaHei UI"', '"Microsoft YaHei"', '"Noto Sans CJK SC"'];
+    const list = (base || "monospace").split(",").map(item => item.trim()).filter(Boolean);
+    const generic = list.filter(item => item === "monospace");
+    const named = list.filter(item => item !== "monospace");
+    return [...named, ...cjk.filter(item => !named.includes(item)), ...(generic.length ? generic : ["monospace"])].join(", ");
+  }
+  const linuxMono = ['"Noto Sans Mono"', '"DejaVu Sans Mono"', '"Liberation Mono"', '"Ubuntu Mono"'];
+  const cjkMono = ['"Sarasa Mono SC"', '"Sarasa Term SC"', '"Noto Sans Mono CJK SC"'];
+  const cjkFallback = ['"PingFang SC"', '"Microsoft YaHei UI"', '"Microsoft YaHei"', '"Noto Sans CJK SC"'];
+  const norm = (item: string) => item.replace(/^["']|["']$/g, "").trim().toLowerCase();
+  const cjkMonoSet = new Set(cjkMono.map(norm));
+  const cjkFallbackSet = new Set(cjkFallback.map(norm));
   const list = (base || "monospace").split(",").map(item => item.trim()).filter(Boolean);
-  const generic = list.filter(item => item === "monospace");
-  const named = list.filter(item => item !== "monospace");
-  return [...named, ...cjk.filter(item => !named.includes(item)), ...(generic.length ? generic : ["monospace"])].join(", ");
+  const latinNamed: string[] = [];
+  const seen = new Set<string>();
+  const pushUnique = (target: string[], item: string) => {
+    const key = norm(item);
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    target.push(item);
+  };
+  for (const item of list) {
+    const key = norm(item);
+    if (key === "monospace" || cjkMonoSet.has(key) || cjkFallbackSet.has(key)) continue;
+    pushUnique(latinNamed, item);
+  }
+  for (const item of linuxMono) pushUnique(latinNamed, item);
+  const tail: string[] = [];
+  for (const item of cjkMono) pushUnique(tail, item);
+  pushUnique(tail, "monospace");
+  for (const item of cjkFallback) pushUnique(tail, item);
+  return [...latinNamed, ...tail].join(", ");
 }

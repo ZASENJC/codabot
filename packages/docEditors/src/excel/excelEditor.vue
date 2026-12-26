@@ -12,8 +12,8 @@
   >
     <template #toolbarCenter>
       <div class="excelToolbar" role="toolbar" aria-label="表格编辑工具栏">
-        <button type="button" class="toolBtn" :disabled="readOnly || !canUndo" title="撤销 (Ctrl/Cmd+Z)" @click="runUndoRedo('undo')">撤销</button>
-        <button type="button" class="toolBtn" :disabled="readOnly || !canRedo" title="重做 (Ctrl/Cmd+Shift+Z)" @click="runUndoRedo('redo')">重做</button>
+        <button type="button" class="toolBtn" :disabled="readOnly || !canUndo" :title="`撤销 (${undoShortcut})`" @click="runUndoRedo('undo')">撤销</button>
+        <button type="button" class="toolBtn" :disabled="readOnly || !canRedo" :title="`重做 (${redoShortcut})`" @click="runUndoRedo('redo')">重做</button>
         <span class="toolSep" aria-hidden="true" />
         <button type="button" class="toolBtn" :disabled="readOnly" title="加粗" @click="toggleSelectionStyle('bold')"><strong>B</strong></button>
         <button type="button" class="toolBtn" :disabled="readOnly" title="斜体" @click="toggleSelectionStyle('italic')"><em>I</em></button>
@@ -62,7 +62,7 @@
       </div>
     </template>
 
-    <div class="excelWorkspace" @keydown="onWorkspaceKeydown">
+    <div ref="workspaceRef" class="excelWorkspace" @keydown="onWorkspaceKeydown" @paste="onWorkspacePaste">
       <!-- 状态提示条 -->
       <div v-if="externalChangeBanner" class="excelBanner warning" role="status">
         <span>磁盘文件已被外部程序修改，建议重新载入或导出副本。</span>
@@ -270,6 +270,11 @@ const emit = defineEmits<{
 }>();
 
 const host = useDocHost();
+const navUa = typeof navigator !== "undefined" ? `${navigator.platform ?? ""} ${navigator.userAgent ?? ""}` : "";
+const isLinux = !/mac|win|android|iphone|ipad|ipod/i.test(navUa) && /linux|x11/i.test(navUa);
+const undoShortcut = isLinux ? "Ctrl+Z" : "Ctrl/Cmd+Z";
+const redoShortcut = isLinux ? "Ctrl+Shift+Z" : "Ctrl/Cmd+Shift+Z";
+const workspaceRef = ref<HTMLElement | null>(null);
 const canvasRef = ref<HTMLCanvasElement | null>(null);
 const canvasWrapRef = ref<HTMLElement | null>(null);
 const inlineInputRef = ref<HTMLInputElement | null>(null);
@@ -303,6 +308,8 @@ const frozenCornerFrame = ref<ExcelViewportFrame | null>(null);
 
 const scrollRow = ref(0);
 const scrollCol = ref(0);
+let wheelAccY = 0;
+let wheelAccX = 0;
 const selection = reactive<GridSelection>({
   anchorRow: 0,
   anchorCol: 0,
@@ -740,6 +747,8 @@ async function openAndLoad() {
     activeSheetIndex.value = meta.value?.activeSheet ?? 0;
     scrollRow.value = 0;
     scrollCol.value = 0;
+    wheelAccY = 0;
+    wheelAccX = 0;
     selection.anchorRow = 0;
     selection.anchorCol = 0;
     selection.focusRow = 0;
@@ -987,10 +996,49 @@ function onWheel(event: WheelEvent) {
   const sh = activeSheetMeta.value;
   const minR = sh?.freezeRows ?? 0;
   const minC = sh?.freezeCols ?? 0;
-  const dRows = Math.round(event.deltaY / 28);
-  const dCols = Math.round(event.deltaX / 64);
+  if (!isLinux) {
+    const dRows = Math.round(event.deltaY / 28);
+    const dCols = Math.round(event.deltaX / 64);
+    const nextR = Math.max(minR, Math.min(1_048_500, scrollRow.value + dRows));
+    const nextC = Math.max(minC, Math.min(16_350, scrollCol.value + dCols));
+    if (nextR !== scrollRow.value || nextC !== scrollCol.value) {
+      scrollRow.value = nextR;
+      scrollCol.value = nextC;
+      void fetchViewport();
+    }
+    return;
+  }
+  const rowStepPx = Math.max(16, sh?.defaultRowHeightPx ?? defaultRowHeight);
+  const colStepPx = Math.max(32, sh?.defaultColWidthPx ?? defaultColWidth);
+  const pageH = Math.max(rowStepPx, canvasWrapRef.value?.clientHeight ?? 600);
+  const pageW = Math.max(colStepPx, canvasWrapRef.value?.clientWidth ?? 960);
+
+  let pxY = event.deltaY;
+  let pxX = event.deltaX;
+  if (event.deltaMode === WheelEvent.DOM_DELTA_LINE) {
+    pxY *= rowStepPx;
+    pxX *= colStepPx;
+  } else if (event.deltaMode === WheelEvent.DOM_DELTA_PAGE) {
+    pxY *= pageH;
+    pxX *= pageW;
+  }
+
+  if (pxY !== 0 && wheelAccY !== 0 && Math.sign(pxY) !== Math.sign(wheelAccY)) wheelAccY = 0;
+  if (pxX !== 0 && wheelAccX !== 0 && Math.sign(pxX) !== Math.sign(wheelAccX)) wheelAccX = 0;
+
+  wheelAccY += pxY;
+  wheelAccX += pxX;
+
+  const dRows = Math.trunc(wheelAccY / rowStepPx);
+  const dCols = Math.trunc(wheelAccX / colStepPx);
+  wheelAccY -= dRows * rowStepPx;
+  wheelAccX -= dCols * colStepPx;
+
   const nextR = Math.max(minR, Math.min(1_048_500, scrollRow.value + dRows));
   const nextC = Math.max(minC, Math.min(16_350, scrollCol.value + dCols));
+  if ((nextR === minR && wheelAccY < 0) || (nextR === 1_048_500 && wheelAccY > 0)) wheelAccY = 0;
+  if ((nextC === minC && wheelAccX < 0) || (nextC === 16_350 && wheelAccX > 0)) wheelAccX = 0;
+
   if (nextR !== scrollRow.value || nextC !== scrollCol.value) {
     scrollRow.value = nextR;
     scrollCol.value = nextC;
@@ -1230,9 +1278,12 @@ function onWorkspaceKeydown(event: KeyboardEvent) {
     void copySelectionToClipboard().then(() => clearSelectionCells());
     return;
   }
-  if (mod && key.toLowerCase() === "v" && !readOnly.value) {
-    event.preventDefault();
-    void pasteClipboardIntoSelection();
+  // Linux 下 Ctrl+V 不在 keydown 截断：交由浏览器触发原生 DOM paste 事件，在 WebKitGTK 下无需剪贴板读取授权即可读到系统剪贴板文本。
+  if (mod && key.toLowerCase() === "v" && (isLinux || !readOnly.value)) {
+    if (!isLinux) {
+      event.preventDefault();
+      void pasteClipboardIntoSelection();
+    }
     return;
   }
 
@@ -1333,26 +1384,57 @@ async function copySelectionToClipboard() {
   }
 }
 
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
+}
+
+function onBeforePaste(event: Event) {
+  if (readOnly.value || csvRawMode.value) return;
+  const root = workspaceRef.value;
+  const active = document.activeElement;
+  if (!root || !active || !root.contains(active) || isEditableElement(active)) return;
+  // WKWebView / WebKitGTK 依赖 beforepaste 放行非输入区域的原生粘贴事件。
+  event.preventDefault();
+}
+
+function onWorkspacePaste(event: ClipboardEvent) {
+  if (!isLinux || readOnly.value || csvRawMode.value) return;
+  if (isEditableElement(event.target)) return;
+  const raw = event.clipboardData?.getData("text/plain") ?? "";
+  if (!raw) return;
+  event.preventDefault();
+  event.stopPropagation();
+  void applyPastedTextToSelection(raw);
+}
+
+async function applyPastedTextToSelection(raw: string) {
+  const sh = activeSheetMeta.value;
+  if (!sh || readOnly.value || !raw) return;
+  const lines = raw.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
+  if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+  const baseR = Math.min(selection.anchorRow, selection.focusRow);
+  const baseC = Math.min(selection.anchorCol, selection.focusCol);
+  const edits: Array<{ row: number; col: number; input: string }> = [];
+  for (let dr = 0; dr < lines.length; dr += 1) {
+    const parts = lines[dr]!.split("\t");
+    for (let dc = 0; dc < parts.length; dc += 1) {
+      edits.push({ row: baseR + dr, col: baseC + dc, input: parts[dc] ?? "" });
+    }
+  }
+  if (edits.length > 0) {
+    await applyOps([{ op: "excel.setCells", sheetId: sh.id, edits }]);
+  }
+}
+
 async function pasteClipboardIntoSelection() {
   const sh = activeSheetMeta.value;
   if (!sh || readOnly.value || typeof navigator === "undefined" || !navigator.clipboard?.readText) return;
   try {
     const raw = await navigator.clipboard.readText();
     if (!raw) return;
-    const lines = raw.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
-    if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
-    const baseR = Math.min(selection.anchorRow, selection.focusRow);
-    const baseC = Math.min(selection.anchorCol, selection.focusCol);
-    const edits: Array<{ row: number; col: number; input: string }> = [];
-    for (let dr = 0; dr < lines.length; dr += 1) {
-      const parts = lines[dr]!.split("\t");
-      for (let dc = 0; dc < parts.length; dc += 1) {
-        edits.push({ row: baseR + dr, col: baseC + dc, input: parts[dc] ?? "" });
-      }
-    }
-    if (edits.length > 0) {
-      await applyOps([{ op: "excel.setCells", sheetId: sh.id, edits }]);
-    }
+    await applyPastedTextToSelection(raw);
   } catch {
     host.notify("无法读取剪贴板内容", "warning");
   }
@@ -1451,6 +1533,8 @@ async function switchSheet(index: number) {
   activeSheetIndex.value = index;
   scrollRow.value = 0;
   scrollCol.value = 0;
+  wheelAccY = 0;
+  wheelAccX = 0;
   rowHeightsMap.clear();
   colWidthsMap.clear();
   clearMergeAnchorCache();
@@ -1559,10 +1643,12 @@ watch(
 );
 
 onMounted(() => {
+  if (isLinux) document.addEventListener("beforepaste", onBeforePaste);
   void openAndLoad();
 });
 
 onBeforeUnmount(() => {
+  if (isLinux) document.removeEventListener("beforepaste", onBeforePaste);
   openSeq += 1;
   detailSeq += 1;
   activeAbort?.abort();

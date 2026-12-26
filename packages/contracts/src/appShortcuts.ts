@@ -5,7 +5,12 @@ import type { PrimaryEntryId } from "./productModules";
 // ⌘ = / - / 0 缩放，Harness 沿用其 Code 页的 ⌘⇧] / ⌘⇧[ 与 Ctrl+Tab 切换会话、⌘⇧D 变更面板、Ctrl+` 终端面板、⌘\ 收放右栏。
 // 按键代号沿用画布快捷键写法（Meta+KeyK、Ctrl+Shift+BracketRight，多个用 " / " 隔开），默认值按平台在载入时确定。
 // 宿主统一监听并按当前一级入口分发（apps/desktop/web/src/lib/appShortcuts.ts），模块只经宿主 useMenuCommand 接收命令，不自行监听这些按键。
-const isMac = /mac/i.test((globalThis as { navigator?: { platform?: string } }).navigator?.platform ?? "");
+const nav = (globalThis as { navigator?: { platform?: string; userAgent?: string } }).navigator;
+const platform = nav?.platform ?? "";
+const platformUa = `${platform} ${nav?.userAgent ?? ""}`;
+const isMac = /mac/i.test(platform);
+const isLinux = !isMac && !/mac|win|android|iphone|ipad|ipod/i.test(platformUa) && /linux|x11/i.test(platformUa);
+const metaKeyLabel = isMac ? "⌘" : isLinux ? "Super" : "Win";
 const mod = isMac ? "Meta" : "Ctrl";
 const shiftMod = isMac ? "Shift+Meta" : "Ctrl+Shift";
 
@@ -111,7 +116,7 @@ export function validateAppShortcut(value: string): { binding: string } | { erro
     if (item === "None" || modifierNames.includes(key)) return { error: "需要一个普通按键，不能只按修饰键。" };
     // 不带 Ctrl / ⌘ 的组合会在打字时误触（Shift、macOS 的 Option 与其他系统的 AltGr 都用来打字符）；F1–F24 例外。
     if (!parts.some(part => part === "Ctrl" || part === "Meta") && !/^F\d+$/.test(key)) {
-      return { error: `需要搭配 ${isMac ? "⌘ 或 Ctrl" : "Ctrl 或 Win"}，以免打字时误触（F1–F24 除外）。` };
+      return { error: `需要搭配 ${isMac ? "⌘ 或 Ctrl" : `Ctrl 或 ${metaKeyLabel}`}，以免打字时误触（F1–F24 除外）。` };
     }
     const reserved = reservedAppShortcuts.find(entry => entry.binding === item);
     if (reserved) return { error: `已被系统「${reserved.label}」占用。` };
@@ -188,5 +193,5 @@ export function appShortcutHint(binding: string) {
   const parts = first.split("+");
   const key = shortcutLabel(parts.pop()!);
   if (isMac) return [...modifierNames.filter(name => parts.includes(name)).map(name => macModifierSymbols[name]), key].join("");
-  return [...parts.map(name => name === "Meta" ? "Win" : name), key].join("+");
+  return [...parts.map(name => name === "Meta" ? metaKeyLabel : name), key].join("+");
 }

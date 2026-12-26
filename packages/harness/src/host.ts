@@ -46,6 +46,7 @@ export type HarnessWorkspaceFiles = {
   rename(path: string, target: string): Promise<void>;
   remove(path: string, recursive?: boolean): Promise<void>;
   mkdir(path: string, recursive?: boolean): Promise<void>;
+  importLocal?(source: string, target: string): Promise<{ path: string; size: number }>;
   reveal(path: string): Promise<void>;
   openFile(path: string): Promise<void>;
 };
@@ -193,8 +194,10 @@ export type HarnessRemoteBridge = {
   openExternal(url: string): Promise<void>;
   /** 写入本机剪贴板文本。桌面外壳走原生剪贴板，不受 WebView 只认按键、点击当下写入的限制；不提供时用 `navigator.clipboard`。 */
   writeClipboard?(text: string): Promise<void>;
-  /** 读取本机剪贴板文本（没有文字为空），供终端右键菜单「粘贴」。桌面外壳走原生剪贴板；不提供时用 `navigator.clipboard`。 */
+  /** 读取本机剪贴板文本（没有文字为空），供终端右键菜单与快捷键粘贴。桌面外壳走原生剪贴板，避免 WebKitGTK 等 WebView 拒绝对 `navigator.clipboard.readText()` 的授权；不提供时用 `navigator.clipboard`。 */
   readClipboard?(): Promise<string>;
+  /** 读取本机剪贴板文件（含剪贴板图片），供非 macOS 终端快捷键粘贴图片上传远端。 */
+  readClipboardFiles?(): Promise<File[]>;
   /** 订阅桌面外壳转发的系统文件拖放（仅桌面外壳提供）；返回取消订阅函数。 */
   onFileDrop?(handler: (event: HarnessFileDropEvent) => void): () => void;
   /** H2a：从远端拖出文件到本机。 */

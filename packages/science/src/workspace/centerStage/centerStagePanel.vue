@@ -558,6 +558,7 @@ const {
   isStandaloneApp,
   openInHarness,
   toast,
+  writeClipboardText,
   components: { spinnerIcon, actionButton, messageMarkdown, modalDialog, selectBox, selectOption, textInput, thinkingOrb, imageGenCard, trajectoryGraph },
 } = useScienceHost();
 
@@ -1831,9 +1832,13 @@ async function confirmSaveCard() {
   }
 }
 
+const navUa = typeof navigator !== "undefined" ? `${navigator.platform ?? ""} ${navigator.userAgent ?? ""}` : "";
+const isLinux = !/mac|win|android|iphone|ipad|ipod/i.test(navUa) && /linux|x11/i.test(navUa);
+
 async function copyContent(text: string) {
   try {
-    await navigator.clipboard.writeText(text);
+    if (isLinux && writeClipboardText) await writeClipboardText(text);
+    else await navigator.clipboard.writeText(text);
     toast.success("已复制");
   } catch {
     toast.error("复制失败");

@@ -288,6 +288,20 @@
   --uiEaseSpring: var(--uiSpringGentle);
 }
 
+:root[data-linux="1"] {
+  --uiFontSans: "Google Sans Flex", "Google Sans", "MiSans", -apple-system, BlinkMacSystemFont,
+    "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", system-ui,
+    "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI",
+    "Noto Sans CJK SC", "Source Han Sans CN", "Source Han Sans SC", "WenQuanYi Micro Hei", sans-serif;
+  --uiFontDisplayFamily: "Google Sans Flex", "Google Sans", "MiSans", -apple-system, BlinkMacSystemFont,
+    "SF Pro Display", "Segoe UI Variable Display", "Segoe UI", system-ui,
+    "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI",
+    "Noto Sans CJK SC", "Source Han Sans CN", "Source Han Sans SC", "WenQuanYi Micro Hei", sans-serif;
+  --uiFontMono: "Google Sans Code", "JetBrains Mono", ui-monospace, "SF Mono", "Cascadia Mono",
+    Menlo, Consolas, "Noto Sans Mono", "DejaVu Sans Mono", "Liberation Mono", "Ubuntu Mono",
+    "Noto Sans Mono CJK SC", monospace;
+}
+
 @supports (animation-timing-function: linear(0, 1)) {
   :root {
     --uiSpringSnappy: linear(0, 0.0592, 0.185, 0.3314, 0.4733, 0.5985, 0.7025, 0.7853, 0.8488, 0.8963, 0.9308, 0.9552, 0.9721, 0.9834, 0.9908, 0.9955, 0.9983, 0.9999, 1);

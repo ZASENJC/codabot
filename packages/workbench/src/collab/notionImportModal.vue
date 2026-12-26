@@ -5,7 +5,7 @@
     width="720px"
     :closeOnBackdrop="!importing && !connecting"
     @update:modelValue="onModalToggle">
-    <div class="notionWizard">
+    <div ref="wizardRef" class="notionWizard">
       <!-- 顶部步骤指示 -->
       <ol class="stepTrack" aria-label="导入步骤">
         <li class="stepItem" :class="{ active: step === 'source', done: step !== 'source' }">
@@ -115,7 +115,7 @@
 
           <div
             class="dropZone"
-            :class="{ dragOver: zipDragOver, hasFile: Boolean(selectedZipFile) }"
+            :class="{ dragOver: zipDragOver, hasFile: hasSelectedZip }"
             @dragover.prevent="zipDragOver = true"
             @dragleave.prevent="zipDragOver = false"
             @drop.prevent="onZipDrop">
@@ -126,17 +126,17 @@
               hidden
               @change="onZipFileChange" />
             <icon-file-zip :size="26" class="dropIcon" aria-hidden="true" />
-            <div v-if="selectedZipFile" class="dropTitle">{{ selectedZipFile.name }}</div>
+            <div v-if="selectedZipName" class="dropTitle">{{ selectedZipName }}</div>
             <div v-else class="dropTitle">拖入 Notion 导出的 .zip 文件，或点击选择</div>
             <div class="dropMeta">
-              {{ selectedZipFile ? formatFileSize(selectedZipFile.size) : "自动识别嵌套 Export-*.zip、_all.csv 数据库与图片附件" }}
+              {{ selectedZipFile ? formatFileSize(selectedZipFile.size) : selectedZipPath ? selectedZipPath : "自动识别嵌套 Export-*.zip、_all.csv 数据库与图片附件" }}
             </div>
             <actionButton
               variant="secondary"
               size="small"
               :disabled="connecting"
               @click="zipInputRef?.click()">
-              <span>{{ selectedZipFile ? "重新选择 .zip" : "选择本地 .zip 文件" }}</span>
+              <span>{{ hasSelectedZip ? "重新选择 .zip" : "选择本地 .zip 文件" }}</span>
             </actionButton>
           </div>
 
@@ -145,7 +145,7 @@
               variant="ink"
               size="medium"
               :loading="connecting"
-              :disabled="!selectedZipFile || readOnly"
+              :disabled="!hasSelectedZip || readOnly"
               @click="handleInspectZip">
               <icon-scan :size="15" aria-hidden="true" />
               <span>解析并预览内容</span>
@@ -349,7 +349,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import axios from "axios";
 import {
   IconAlertTriangle,
   IconCheck,
@@ -363,7 +364,7 @@ import {
   IconShieldLock,
   IconTable,
 } from "@tabler/icons-vue";
-import { useHost } from "../host";
+import { useHost, type WorkbenchFileDropEvent } from "../host";
 import collabModal from "./collabModal.vue";
 import {
   abortNotionImport,
@@ -398,16 +399,32 @@ const emit = defineEmits<{
 }>();
 
 const {
+  isDesktop,
+  isRemoteConnection,
   toast,
+  onFileDrop,
   components: { actionButton },
 } = useHost();
 
+const navUa = typeof navigator !== "undefined" ? `${navigator.platform ?? ""} ${navigator.userAgent ?? ""}` : "";
+const isLinux = !/mac|win|android|iphone|ipad|ipod/i.test(navUa) && /linux|x11/i.test(navUa);
+const isLinuxWindow = isDesktop && !isRemoteConnection && isLinux;
+
+const wizardRef = ref<HTMLElement>();
 const step = ref<"source" | "preview" | "result">("source");
 const sourceMode = ref<NotionImportSource>("api");
 const apiToken = ref("");
 const zipInputRef = ref<HTMLInputElement>();
 const selectedZipFile = ref<File | null>(null);
+const selectedZipPath = ref<string | null>(null);
 const zipDragOver = ref(false);
+
+const hasSelectedZip = computed(() => Boolean(selectedZipFile.value || selectedZipPath.value));
+const selectedZipName = computed(() => {
+  if (selectedZipFile.value) return selectedZipFile.value.name;
+  if (!selectedZipPath.value) return "";
+  return selectedZipPath.value.replace(/[\\/]+$/, "").split(/[\\/]/).filter(Boolean).at(-1) ?? selectedZipPath.value;
+});
 
 const connecting = ref(false);
 const importing = ref(false);
@@ -471,7 +488,52 @@ watch(
   },
 );
 
+let stopFileDrop: (() => void) | undefined;
+let shellDropPaths: string[] = [];
+
+function isDropHit(event: WorkbenchFileDropEvent): boolean {
+  if (!props.modelValue || step.value !== "source" || connecting.value || importing.value || !wizardRef.value) return false;
+  const ratio = window.devicePixelRatio || 1;
+  const element = document.elementFromPoint(event.x / ratio, event.y / ratio);
+  return Boolean(element && wizardRef.value.contains(element));
+}
+
+function handleShellFileDrop(event: WorkbenchFileDropEvent) {
+  if (event.phase === "enter") shellDropPaths = event.paths;
+  if (event.phase === "leave") {
+    shellDropPaths = [];
+    zipDragOver.value = false;
+    return;
+  }
+  if (event.phase === "drop") {
+    const hit = isDropHit(event);
+    const paths = event.paths.length ? event.paths : shellDropPaths;
+    shellDropPaths = [];
+    zipDragOver.value = false;
+    if (!hit || !paths.length) return;
+    const droppedPath = paths[0]!;
+    if (!droppedPath.toLowerCase().endsWith(".zip")) {
+      toast.error("请选择 Notion 导出的 .zip 压缩包");
+      return;
+    }
+    sourceMode.value = "zip";
+    selectedZipFile.value = null;
+    selectedZipPath.value = droppedPath;
+    if (!props.readOnly) void handleInspectZip();
+    return;
+  }
+  zipDragOver.value = isDropHit(event) && sourceMode.value === "zip";
+}
+
+onMounted(() => {
+  if (isLinuxWindow) {
+    stopFileDrop = onFileDrop?.(handleShellFileDrop);
+  }
+});
+
 onBeforeUnmount(() => {
+  stopFileDrop?.();
+  stopFileDrop = undefined;
   cleanupSessionInBackground();
 });
 
@@ -489,6 +551,8 @@ function resetLocalState() {
   preview.value = null;
   importResult.value = null;
   selectedZipFile.value = null;
+  selectedZipPath.value = null;
+  zipDragOver.value = false;
   apiToken.value = "";
   for (const key of Object.keys(targetMap)) delete targetMap[key];
 }
@@ -551,6 +615,7 @@ function acceptZipFile(file: File | null | undefined) {
     toast.error("ZIP 体积超过 64 MiB 上限，请按分区拆批导出后导入");
     return;
   }
+  selectedZipPath.value = null;
   selectedZipFile.value = file;
 }
 
@@ -567,11 +632,27 @@ function onZipDrop(ev: DragEvent) {
 
 async function handleInspectZip() {
   const file = selectedZipFile.value;
-  if (!file || connecting.value) return;
+  const zipPath = selectedZipPath.value;
+  if ((!file && !zipPath) || connecting.value) return;
   connecting.value = true;
   try {
-    const zipBase64 = await fileToBase64(file);
-    const res = await inspectNotionZip({ fileName: file.name, zipBase64 });
+    let res: NotionPreviewResponse;
+    if (file) {
+      const zipBase64 = await fileToBase64(file);
+      res = await inspectNotionZip({ fileName: file.name, zipBase64 });
+    } else {
+      const fileName = selectedZipName.value || "notionExport.zip";
+      const response = await axios.post<{ code?: number; data: NotionPreviewResponse; message?: string }>(
+        "/api/workspace/notion/zip/inspect",
+        { fileName, zipPath },
+        { headers: { "x-coda-workspace": "1" } },
+      );
+      const body = response.data;
+      if (body && typeof body === "object" && "code" in body && typeof body.code === "number" && body.code >= 400) {
+        throw new Error(body.message || `请求失败（${body.code}）`);
+      }
+      res = body.data;
+    }
     applyPreview(res);
   } catch (err) {
     toast.error(formatWorkspaceError(err, "解析 Notion ZIP 失败"));

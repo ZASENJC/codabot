@@ -189,7 +189,7 @@
           <p class="statusSub">可在系统默认应用或文件管理器中打开查看。</p>
           <div v-if="!isGuidePreview" class="statusBtns">
             <actionButton variant="secondary" size="compact" @click="openExternal(activeTab.path)">系统应用打开</actionButton>
-            <actionButton variant="ghost" size="compact" @click="revealEntry(activeTab.path)">访达 / 资源管理器定位</actionButton>
+            <actionButton variant="ghost" size="compact" @click="revealEntry(activeTab.path)">{{ revealLabel }}</actionButton>
           </div>
         </div>
 
@@ -250,7 +250,7 @@
       <div v-else class="editorEmpty">
         <icon-file-code :size="26" stroke="1.4" aria-hidden="true" />
         <p class="emptyTitle">{{ showSplitPane && !dirDock.dirCollapsed.value ? "从右侧目录选择文件预览或编辑" : "选择项目文件预览或编辑" }}</p>
-        <p class="emptyHint">支持文本/代码带版本校验保存（Cmd/Ctrl+S）与图片、音视频预览。</p>
+        <p class="emptyHint">支持文本/代码带版本校验保存（{{ saveShortcutLabel }}）与图片、音视频预览。</p>
         <actionButton
           v-if="!showSplitPane || dirDock.dirCollapsed.value"
           variant="secondary"
@@ -354,6 +354,10 @@ import { useDirDock } from "./useDirDock";
 
 const maxEditableBytes = 512 * 1024;
 const maxOpenTabs = 12;
+const navUa = typeof navigator !== "undefined" ? `${navigator.platform ?? ""} ${navigator.userAgent ?? ""}` : "";
+const isLinux = !/mac|win|android|iphone|ipad|ipod/i.test(navUa) && /linux|x11/i.test(navUa);
+const revealLabel = isLinux ? "在文件管理器中定位" : "访达 / 资源管理器定位";
+const saveShortcutLabel = isLinux ? "Ctrl+S" : "Cmd/Ctrl+S";
 
 type OpenFileTab = {
   path: string;

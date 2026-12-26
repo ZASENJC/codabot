@@ -28,7 +28,7 @@
           type="button"
           class="toolBtn"
           :disabled="!canUndo || readOnly"
-          title="撤销 (Ctrl/Cmd+Z)"
+          :title="`撤销 (${undoShortcut})`"
           @click="$emit('undo')"
         >
           <icon-arrow-back-up :size="16" />
@@ -38,7 +38,7 @@
           type="button"
           class="toolBtn"
           :disabled="!canRedo || readOnly"
-          title="重做 (Ctrl/Cmd+Shift+Z)"
+          :title="`重做 (${redoShortcut})`"
           @click="$emit('redo')"
         >
           <icon-arrow-forward-up :size="16" />
@@ -67,7 +67,7 @@
           type="button"
           class="toolBtn primaryBtn"
           :disabled="saving || !dirty"
-          title="保存 (Ctrl/Cmd+S)"
+          :title="`保存 (${saveShortcut})`"
           @click="$emit('save')"
         >
           <icon-device-floppy :size="15" />
@@ -170,6 +170,11 @@ const emit = defineEmits<{
   openExternal: [];
 }>();
 
+const navUa = typeof navigator !== "undefined" ? `${navigator.platform ?? ""} ${navigator.userAgent ?? ""}` : "";
+const isLinux = !/mac|win|android|iphone|ipad|ipod/i.test(navUa) && /linux|x11/i.test(navUa);
+const undoShortcut = isLinux ? "Ctrl+Z" : "Ctrl/Cmd+Z";
+const redoShortcut = isLinux ? "Ctrl+Shift+Z" : "Ctrl/Cmd+Shift+Z";
+const saveShortcut = isLinux ? "Ctrl+S" : "Ctrl/Cmd+S";
 const narrowScreen = computed(() => (hasDocHost() ? useDocHost().viewport.narrowScreen.value : false));
 const leftOpen = ref(props.defaultLeftOpen && !narrowScreen.value);
 const rightOpen = ref(props.defaultRightOpen && !narrowScreen.value);
