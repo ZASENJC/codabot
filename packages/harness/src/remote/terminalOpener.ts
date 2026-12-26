@@ -5,7 +5,7 @@ import { errorCode, errorMessage, killSession, openTerminal, patchHost, probeHos
 import type { RemoteSession } from "./remoteSession";
 import { useSyncStore } from "./sync/syncStore";
 
-export type PersistenceDialogState = { host: HarnessRemoteHost; launch: HarnessRemoteLaunch; probe: HarnessRemoteProbe };
+export type PersistenceDialogState = { host: HarnessRemoteHost; launch: HarnessRemoteLaunch; cwd?: string; probe: HarnessRemoteProbe };
 
 // 新建终端流程：按主机的持久化偏好决定直接打开，或先探针并弹出确认（设计 §4.4）；受管会话列表、接入与结束也在这里。
 export function useTerminalOpener(session: RemoteSession) {
@@ -24,10 +24,10 @@ export function useTerminalOpener(session: RemoteSession) {
     return (binding ? binding.remotePath : host.defaultRemoteDir) || undefined;
   }
 
-  async function spawn(host: HarnessRemoteHost, launch: HarnessRemoteLaunch, persistence: HarnessRemotePersistence, attachSession?: string) {
+  async function spawn(host: HarnessRemoteHost, launch: HarnessRemoteLaunch, persistence: HarnessRemotePersistence, cwd?: string, attachSession?: string) {
     const terminal = await openTerminal({
       hostId: host.hostId, launch, persistence, cols: 80, rows: 24,
-      cwd: attachSession ? undefined : startDirectory(host), attachSession,
+      cwd: attachSession ? undefined : cwd || startDirectory(host), attachSession,
     });
     session.upsertTerminal(terminal);
     session.selectTerminal(terminal.terminalId);
@@ -53,31 +53,32 @@ export function useTerminalOpener(session: RemoteSession) {
     }
   }
 
-  async function showDialog(host: HarnessRemoteHost, launch: HarnessRemoteLaunch) {
+  async function showDialog(host: HarnessRemoteHost, launch: HarnessRemoteLaunch, cwd?: string) {
     const result = await probeHost(host.hostId);
     probe.value = result;
-    dialog.value = { host, launch, probe: result };
+    dialog.value = { host, launch, cwd, probe: result };
   }
 
-  async function startNew(host: HarnessRemoteHost, launch: HarnessRemoteLaunch) {
+  async function startNew(host: HarnessRemoteHost, launch: HarnessRemoteLaunch, cwd?: string) {
     const preference = host.persistencePreference;
-    if (preference === "plain") { await spawn(host, launch, "plain"); return; }
+    if (preference === "plain") { await spawn(host, launch, "plain", cwd); return; }
     if (preference === "tmux") {
       try {
-        await spawn(host, launch, "tmux");
+        await spawn(host, launch, "tmux", cwd);
       } catch (error) {
         // 记住了 tmux 但远端已不可用：回到确认弹窗，让用户重新选择。
         if (errorCode(error) !== "TMUX_UNAVAILABLE") throw error;
-        await showDialog(host, launch);
+        await showDialog(host, launch, cwd);
       }
       return;
     }
-    await showDialog(host, launch);
+    await showDialog(host, launch, cwd);
   }
 
-  function openNew(launch: HarnessRemoteLaunch) {
+  /** 新建终端；`cwd` 是用户选的工作区，缺省按 `startDirectory`。 */
+  function openNew(launch: HarnessRemoteLaunch, cwd?: string) {
     const host = session.selectedHost.value;
-    if (host) void guarded(() => startNew(host, launch), "新建终端失败");
+    if (host) void guarded(() => startNew(host, launch, cwd), "新建终端失败");
   }
 
   async function remember(host: HarnessRemoteHost, preference: HarnessRemotePersistencePreference) {
@@ -96,7 +97,7 @@ export function useTerminalOpener(session: RemoteSession) {
     if (!state) return;
     void guarded(async () => {
       if (rememberChoice) await remember(state.host, persistence);
-      await spawn(state.host, state.launch, persistence);
+      await spawn(state.host, state.launch, persistence, state.cwd);
     }, "新建终端失败");
   }
 
@@ -106,7 +107,7 @@ export function useTerminalOpener(session: RemoteSession) {
     if (!state) return;
     void guarded(async () => {
       await remember(state.host, "plain");
-      await spawn(state.host, state.launch, "plain");
+      await spawn(state.host, state.launch, "plain", state.cwd);
     }, "新建终端失败");
   }
 
@@ -156,8 +157,8 @@ export function useTerminalOpener(session: RemoteSession) {
       return;
     }
     // 接入后重读一次：会话已不存在时列表随之更新。
-    if (host) void guarded(() => spawn(host, "shell", "tmux", name), "接入会话失败").then(() => loadSessions(true));
+    if (host) void guarded(() => spawn(host, "shell", "tmux", undefined, name), "接入会话失败").then(() => loadSessions(true));
   }
 
-  return { opening, dialog, probe, openNew, choose, neverAsk, runVisible, loadSessions, attach, kill };
+  return { opening, dialog, probe, startDirectory, openNew, choose, neverAsk, runVisible, loadSessions, attach, kill };
 }

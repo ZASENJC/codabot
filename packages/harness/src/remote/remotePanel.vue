@@ -213,24 +213,14 @@
             @click="attachChat(chatTerminal)">
             <icon-message :size="16" aria-hidden="true" />
           </button>
-          <div ref="menuRef" class="newMenu">
-            <button
-              type="button"
-              class="barButton"
-              aria-label="新建终端"
-              title="新建终端"
-              aria-haspopup="menu"
-              :aria-expanded="menuOpen"
-              :disabled="opening"
-              @click="menuOpen = !menuOpen">
-              <icon-plus :size="15" aria-hidden="true" />
-            </button>
-            <div v-if="menuOpen" class="menuList" role="menu">
-              <button v-for="item in launchOptions" :key="item.launch" type="button" role="menuitem" class="menuItem" @click="startNew(item.launch)">
-                {{ item.label }}
-              </button>
-            </div>
-          </div>
+          <newTerminalMenu
+            v-if="session.selectedHost.value"
+            :key="hostId"
+            v-model:visible="menuOpen"
+            :host="session.selectedHost.value"
+            :startDirectory="opener.startDirectory(session.selectedHost.value) ?? '~'"
+            :opening="opening"
+            @launch="startNew" />
         </div>
         <!-- 转发条：每条转发一枚小标签，点标签在本机浏览器打开、× 停止；本机地址与连接数放悬停提示 -->
         <div v-if="hostForwards.length && !portsOpen" class="forwardBar" role="group" aria-label="端口转发">
@@ -331,6 +321,7 @@ import importList from "./importList.vue";
 import { useFileDrop } from "./fileDrop";
 import fileBrowser from "./files/fileBrowser.vue";
 import { baseName } from "./files/filesFormat";
+import newTerminalMenu from "./newTerminalMenu.vue";
 import persistenceDialog from "./persistenceDialog.vue";
 import { isLoopback } from "./ports/portMemory";
 import portPanel from "./ports/portPanel.vue";
@@ -400,7 +391,6 @@ function onMore(command: string | number) {
 }
 const importer = useSshImport();
 const menuOpen = ref(false);
-const menuRef = ref<HTMLElement>();
 const portsOpen = ref(false);
 const opener = useTerminalOpener(session);
 const badgeOf = (item: HarnessRemoteTerminal) => agentBadge(item);
@@ -410,12 +400,6 @@ const hostSelectRef = ref<{ close: () => void }>();
 // 定位用 top + right：右缘贴所在标签的右缘，宽度随文字收缩、往左长，不用先量菜单宽度。
 const closeMenu = ref<{ hostId: string; terminalId?: string; sessionName?: string; top: number; right: number; confirming: boolean } | null>(null);
 
-const launchOptions: { launch: HarnessRemoteLaunch; label: string }[] = [
-  { launch: "shell", label: "Shell" },
-  { launch: "claudeCode", label: "Claude Code" },
-  { launch: "codex", label: "Codex" },
-  { launch: "agy", label: "Antigravity" },
-];
 // 当前主机的跳板路径，显示在连接状态的提示里。
 const selectedJumpPath = computed(() => jumpPathText(session.hosts.value, session.selectedHostId.value));
 
@@ -521,10 +505,9 @@ const autoAlignWindow = 20_000;
 let pickedByUser = false;
 let autoAlignUntil = performance.now() + autoAlignWindow;
 
-function startNew(launch: HarnessRemoteLaunch) {
-  menuOpen.value = false;
+function startNew(launch: HarnessRemoteLaunch, cwd?: string) {
   pickedByUser = true;
-  opener.openNew(launch);
+  opener.openNew(launch, cwd);
 }
 
 function attachSession(name: string) {
@@ -846,7 +829,7 @@ watch(
   ([request]) => {
     if (!request || request.hostId !== hostId.value || status.value !== "connected" || !samePath(syncStore.workspaceDirectory.value, request.directory)) return;
     syncStore.terminalRequest.value = null;
-    opener.openNew("shell");
+    opener.openNew(request.launch, request.cwd);
   },
   { immediate: true },
 );
@@ -976,7 +959,6 @@ async function disconnect() {
 // WebKit 点击按钮不会聚焦，故用文档级按下事件收起菜单。
 function closeMenuOutside(event: PointerEvent) {
   const target = event.target as Node;
-  if (menuOpen.value && !menuRef.value?.contains(target)) menuOpen.value = false;
   if (closeMenu.value && !(target as HTMLElement).closest?.(".closePopover, .tabClose")) closeMenu.value = null;
 }
 
@@ -1626,47 +1608,6 @@ onBeforeUnmount(() => {
       &:disabled {
         color: var(--uiTextDisabled);
         cursor: default;
-      }
-    }
-  }
-
-  .newMenu {
-    position: relative;
-    flex-shrink: 0;
-
-    .menuList {
-      position: absolute;
-      top: calc(100% + var(--uiSpace2));
-      right: 0;
-      z-index: var(--uiZPopover);
-      display: flex;
-      flex-direction: column;
-      gap: var(--uiSpace2);
-      width: max-content;
-      min-width: 120px;
-      padding: var(--uiSpace4);
-      border-radius: 12px;
-      background: var(--uiBgElevated);
-      box-shadow: var(--uiShadowFloat);
-    }
-
-    .menuItem {
-      height: 28px;
-      padding: 0 var(--uiSpace10);
-      white-space: nowrap;
-      border: 0;
-      border-radius: var(--uiRadiusSm);
-      background: transparent;
-      color: var(--uiTextPrimary);
-      font: inherit;
-      font-size: var(--uiFontBodySm);
-      text-align: left;
-      cursor: pointer;
-
-      &:hover,
-      &:focus-visible {
-        outline: none;
-        background: var(--uiFillSubtle);
       }
     }
   }

@@ -5,24 +5,23 @@
     width="640px"
     @update:modelValue="(value: boolean) => { if (!value) store.panelId.value = ''; }">
     <div v-if="binding" class="linkPanel">
-      <p class="pathLine" dir="ltr" :title="`${binding.binding.localDirectory} ↔ ${binding.hostAlias}:${binding.binding.remotePath}`">
-        {{ binding.binding.localDirectory }} ↔ {{ binding.hostAlias }}:{{ binding.binding.remotePath }}
-      </p>
+      <linkFlow :hostAlias="binding.hostAlias" :remotePath="binding.binding.remotePath" :localPath="binding.binding.localDirectory" :session="Boolean(link?.settings.sessionFile)" :live="Boolean(link?.active)" />
 
       <template v-if="link?.active">
-        <p class="summary">
-          <span class="dot" aria-hidden="true" />联调中 · {{ since }} 开启 · 会话 {{ link.settings.sessionTitle || (link.settings.sessionFile ? link.settings.sessionFile : "未指定") }}
-          · 本机命令：{{ commandModeText(link) }}
-          <template v-if="link.settings.takeover"> · 可接管终端</template>
-          <template v-if="link.allowedCommands"> · 本次联调已放行 {{ link.allowedCommands }} 条命令</template>
-        </p>
+        <div class="factRow">
+          <span class="fact" title="本机命令的授权方式"><component :is="commandModeIcons[link.settings.commandMode ?? 'ask']" :size="14" aria-hidden="true" />{{ commandModeText(link) }}</span>
+          <span class="fact" title="联调会话"><component :is="link.settings.sessionFile ? IconMessage : IconMessageOff" :size="14" aria-hidden="true" /><span class="factText">{{ link.settings.sessionTitle || link.settings.sessionFile || "未指定" }}</span></span>
+          <span class="fact" title="开启时间"><icon-clock :size="14" aria-hidden="true" />{{ since }}</span>
+          <span v-if="link.settings.takeover" class="fact" title="主会话可持续接管选中的终端"><icon-hand-grab :size="14" aria-hidden="true" />可接管</span>
+          <span v-if="link.allowedCommands" class="fact" title="本次联调已放行的命令"><icon-check :size="14" aria-hidden="true" />{{ link.allowedCommands }}</span>
+        </div>
 
-        <div v-if="link.paused" class="notice warning">
-          <span>连续 10 轮远端来信之间没有你的消息，已暂停自动来回；来信在此期间排队。</span>
+        <div v-if="link.paused" class="notice warning" title="连续 10 轮远端来信之间没有你的消息，来信在此期间排队">
+          <span class="noticeText"><icon-player-pause :size="15" aria-hidden="true" />来回 10 轮没有你的消息，已暂停</span>
           <button type="button" class="chip" :disabled="busy === 'resume'" @click="resume">继续联调</button>
         </div>
-        <div v-if="stuckHere" class="notice warning">
-          <span>有远端来信等着投到联调会话，但它不在当前工程或尚未打开。</span>
+        <div v-if="stuckHere" class="notice warning" title="联调会话不在当前工程或尚未打开">
+          <span class="noticeText"><icon-mail :size="15" aria-hidden="true" />有来信等着投递</span>
           <button type="button" class="chip" @click="openSession">打开联调会话</button>
         </div>
 
@@ -49,10 +48,10 @@
           </div>
         </section>
       </template>
-      <p v-else class="summary">{{ link?.reason ? `联调已停止：${link.reason}` : "联调未开启" }}</p>
+      <p v-else class="summary"><icon-plug-connected-x :size="15" aria-hidden="true" />{{ link?.reason ? `联调已停止：${link.reason}` : "联调未开启" }}</p>
 
       <section class="block">
-        <span class="blockTitle">审计（最近 {{ audit.length }} 条，只在内存）</span>
+        <span class="blockTitle" title="只在内存，最多 200 条">审计<span v-if="audit.length" class="count">{{ audit.length }}</span></span>
         <div v-if="!audit.length" class="hint">还没有远端请求。</div>
         <div v-else class="auditList">
           <div v-for="(entry, index) in audit" :key="`${entry.at}-${index}`" class="auditRow" :title="`${entry.source} · ${entry.op} ${entry.target}\n${entry.outcome}`">
@@ -75,14 +74,15 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { IconPlayerStopFilled, IconX } from "@tabler/icons-vue";
+import { IconCheck, IconClock, IconHandGrab, IconMail, IconMessage, IconMessageOff, IconPlayerPause, IconPlayerStopFilled, IconPlugConnectedX, IconX } from "@tabler/icons-vue";
 import type { HarnessLinkRunState } from "@coda/contracts/harnessRemote";
 import { useHost } from "../../host";
 import { errorMessage } from "../remoteApi";
 import { formatBytes } from "../sync/syncFormat";
 import { useSyncStore } from "../sync/syncStore";
 import { deleteLinkMessage, disableLink, resumeLink, stopLinkRun } from "./linkApi";
-import { commandModeText } from "./linkMode";
+import linkFlow from "./linkFlow.vue";
+import { commandModeIcons, commandModeText } from "./linkMode";
 import { useLinkStore } from "./linkStore";
 
 // 联调面板（设计 harnessRemoteLinkDesign §3）：运行中的本机命令（可逐条停止）、排队来信（可逐条删除）、审计与一键停止。
@@ -155,16 +155,6 @@ async function openSession() {
   overflow-y: auto;
 }
 
-.pathLine {
-  margin: 0;
-  overflow: hidden;
-  color: var(--uiTextSecondary);
-  font-family: var(--uiFontMono);
-  font-size: var(--uiFontCaption);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .summary {
   display: flex;
   flex-wrap: wrap;
@@ -175,13 +165,26 @@ async function openSession() {
   font-size: var(--uiFontBodySm);
 }
 
-.dot {
-  width: 7px;
-  height: 7px;
-  margin-right: var(--uiSpace4);
+.factRow { display: flex; flex-wrap: wrap; gap: var(--uiSpace6); }
+
+.fact {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--uiSpace6);
+  min-width: 0;
+  height: 26px;
+  padding: 0 var(--uiSpace10);
   border-radius: var(--uiRadiusFull);
-  background: var(--uiInfoIcon);
+  background: var(--uiFillSubtle);
+  color: var(--uiTextSecondary);
+  font-size: var(--uiFontCaption);
+
+  > svg { flex-shrink: 0; }
+  .factText { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
+
+.noticeText { display: inline-flex; align-items: center; gap: var(--uiSpace6); }
+.count { margin-left: var(--uiSpace6); color: var(--uiTextTertiary); font-variant-numeric: tabular-nums; }
 
 .notice {
   @include noticeBox("Warning");
