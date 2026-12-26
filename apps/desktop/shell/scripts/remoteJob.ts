@@ -277,7 +277,8 @@ foreach ($file in 'status', 'status.tmp', 'exitCode', 'exitCode.tmp', 'log.txt',
 Get-ChildItem -LiteralPath $root -Directory | Where-Object { $_.Name -ne $name -and $_.LastWriteTime -lt (Get-Date).AddDays(-7) } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 [IO.File]::WriteAllText("$root\\active", $name)
 # 只在用户已登录时运行（Interactive）即进入其桌面会话；计划任务默认是低优先级（7），构建要用正常优先级（4）。
-$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \`"$job\\launch.ps1\`"" -WorkingDirectory $job
+# 用不带窗口的控制台承载：默认终端是 Windows Terminal 时，-WindowStyle Hidden 仍会在桌面留下窗口，被关掉构建就中断。
+$action = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File \`"$job\\launch.ps1\`"" -WorkingDirectory $job
 $principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Highest
 $settings = New-ScheduledTaskSettingsSet -Priority 4 -ExecutionTimeLimit (New-TimeSpan -Hours 4) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
 Register-ScheduledTask -TaskPath '\\' -TaskName ${quotePs(taskName)} -Action $action -Principal $principal -Settings $settings -Force | Out-Null

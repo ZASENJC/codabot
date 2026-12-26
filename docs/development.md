@@ -332,7 +332,7 @@ CODA_UPDATE_SIGNING_KEY="$(cat ~/codaUpdateSigning.pem)" \
 - 作业按“产品-版本-提交”命名，重跑同一命令时接上同名作业：仍在跑就继续等，已成功就直接取回产物，不重新构建。远端构建脚本写着环境变量（更新源、公钥、签名指纹）与构建方式；它与这次生成的不一致时不接上：仍在跑就报错，已成功就重新构建。
 - 上传与取回都用 sftp 断点续传，逐个文件核对大小与 SHA-256。取回先放在 `build/desktop/selfBuildIncoming/`，全部核对后才出现在发布目录，中断后重跑接着取。
 - 远端前置检查（bun 版本、剩余空间、Windows 签名证书）写在构建脚本开头，失败即作业失败。每台构建机同一时间只跑一个作业。作业目录（`<CODA_SELF_BUILD_WINDOWS_HOME>\codaSelfBuild\`、`<CODA_SELF_BUILD_LINUX_REPO>.jobs/`）保留完整日志，一周后由新作业清理。
-- Windows 作业经计划任务 `CodaSelfBuild` 在构建账号的桌面会话里以正常优先级运行，因为启动检查要创建 WebView2 窗口。构建机须保持该账号登录（断开远程桌面即可，不要注销）。Linux 作业经 `setsid` 脱离 SSH 会话。
+- Windows 作业经计划任务 `CodaSelfBuild` 在构建账号的桌面会话里以正常优先级运行，因为启动检查要创建 WebView2 窗口；构建进程本身不显示窗口，避免被误关。构建机须保持该账号登录（断开远程桌面即可，不要注销）。Linux 作业经 `setsid` 脱离 SSH 会话。
 - Linux 构建容器以构建机账号的 UID 运行（可用非 root 的 docker 组账号；工作树、`target` 与产物都归该账号），并限制内存 14 GB（`coda-runtime` 单个 rustc 可超过 8 GB；构建机需至少 16 GB 内存），构建机没有 Swap 时也不会因编译把整机内存吃光、误杀其他服务。Rust 工具链、Cargo 缓存与 `node_modules` 在具名卷 `coda-linux-rustup`、`coda-linux-cargo`、`coda-linux-nm`，启动检查下载的 deb 与软件源索引在 `coda-linux-smoke-apt`、`coda-linux-smoke-lists`，跨发布保留。
 - 桌面外壳的编译与前端暂存同时进行（`packageTauri.ts`：`tauri.conf.json` 不读前端产物），Windows 的 `coda-forward` 与主程序同一次 cargo 调用编译；`coda_desktop_lib` 只声明 `rlib`，下游可流水线并行；Linux 的 deb、rpm、flatpak 同时打包（总时长约等于最慢的 flatpak）。
 
