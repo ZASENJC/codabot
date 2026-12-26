@@ -12,7 +12,16 @@ const nullDevice: &str = "/dev/null";
 
 pub(crate) fn git(root: &Path) -> Command {
     let mut cmd = Command::new("git");
-    cmd.current_dir(root).args(["-c", &format!("core.hooksPath={nullDevice}"), "-c", "core.fsmonitor=false"]).env("GIT_TERMINAL_PROMPT", "0").stdin(Stdio::null()).stderr(Stdio::null());
+    #[cfg(target_os = "linux")]
+    {
+        coda_core::linuxEnv::stripFlatpakLibraryPath(&mut cmd);
+        cmd.env("PATH", coda_core::linuxEnv::augmentedPath(None));
+    }
+    cmd.current_dir(root)
+        .args(["-c", &format!("core.hooksPath={nullDevice}"), "-c", "core.fsmonitor=false"])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

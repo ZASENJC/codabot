@@ -1,7 +1,8 @@
-//! `~/.ssh/config` 只读解析（`Host` / `HostName` / `User` / `Port` / `IdentityFile` / `ProxyJump`，`Include` 尽力而为），
+//! `~/.ssh/config` 只读解析（`Host` / `HostName` / `User` / `Port` / `IdentityFile` / `IdentityAgent` / `ProxyJump`，`Include` 尽力而为），
 //! 按 OpenSSH 规则求值：第一个 `Host` 之前的全局指令对所有主机生效；`Host` 块内的 `Include` 只在该块命中时生效，
 //! 其后的指令仍属该块；`Match all` 视同全局，其余 `Match` 块与不支持的指令列入 `unsupported`（指令按名字汇总，
-//! Harness 已有等效内置行为的指令不列）。绝不回写该文件。
+//! Harness 已有等效内置行为的指令不列）。Linux 下同一主机的多条 `IdentityFile` 按出现顺序保留为列表（主字段 `keyPath` 优先取磁盘实际存在的首项，均不存在时回退首项）。
+//! 绝不回写该文件。
 
 use super::api::{AuthKind, HostInput, ImportChange, ImportEntry, ImportField, ImportPreview};
 use super::hosts::{HostRecord, expandHome, jumpChainOf};
@@ -10,6 +11,9 @@ use std::path::{Path, PathBuf};
 
 const maxIncludeDepth: usize = 8;
 const maxConfigBytes: u64 = 1024 * 1024;
+#[cfg(target_os = "linux")]
+const supported: [&str; 6] = ["hostname", "user", "port", "identityfile", "identityagent", "proxyjump"];
+#[cfg(not(target_os = "linux"))]
 const supported: [&str; 5] = ["hostname", "user", "port", "identityfile", "proxyjump"];
 /// 不导入、也不必提示的指令：Harness 已有等效或更严格的内置行为，或只影响 OpenSSH 客户端自己的本地机制。
 const covered: [&str; 16] = [
@@ -101,14 +105,55 @@ impl Parsed {
     }
 }
 
-/// 读取并解析本机 SSH 配置；文件不存在时返回空预览。`records` 为已有主机，用于标记 `exists` 并比对差异。
-/// `ProxyJump` 里不是 `Host` 别名的跳板（`user@host:port`、未单独配置的主机名）按 OpenSSH 规则求值后放进 `hops`，导入目标时一并建档。
-pub(crate) fn previewFromDisk(records: &[HostRecord]) -> ImportPreview {
+/// 从磁盘只读解析 `~/.ssh/config`；文件不存在时返回空结构，绝不写入。
+fn loadParsedFromDisk() -> Parsed {
     let mut parsed = Parsed::default();
     if let Some(home) = std::env::home_dir() {
         let dir = home.join(".ssh");
         parseFile(&dir.join("config"), &dir, 0, Some(&[]), &mut parsed);
     }
+    parsed
+}
+
+/// 按 OpenSSH 规则从 `~/.ssh/config` 求值后的单主机只读配置。
+/// 保留同一主机的全部 `IdentityFile` 列表与 `IdentityAgent`（已展开 `~` 与环境变量）。
+#[cfg(target_os = "linux")]
+#[derive(Clone, Debug)]
+pub(crate) struct ResolvedHostConfig {
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub identityFiles: Vec<String>,
+    pub identityAgent: Option<String>,
+    pub proxyJump: Option<String>,
+}
+
+/// 只读读取 `~/.ssh/config`，返回指定主机别名/地址命中的 `IdentityAgent` 候选路径（按别名优先、地址其次去重）。
+#[cfg(target_os = "linux")]
+pub(crate) fn identityAgentsFromDisk(alias: &str, host: &str) -> Vec<String> {
+    let parsed = loadParsedFromDisk();
+    let mut agents = Vec::new();
+    let mut pushUnique = |candidate: Option<String>| {
+        if let Some(path) = candidate
+            && !path.is_empty()
+            && !agents.contains(&path)
+        {
+            agents.push(path);
+        }
+    };
+    if !alias.is_empty() {
+        pushUnique(resolveHost(alias, &parsed.blocks).identityAgent);
+    }
+    if !host.is_empty() && !host.eq_ignore_ascii_case(alias) {
+        pushUnique(resolveHost(host, &parsed.blocks).identityAgent);
+    }
+    agents
+}
+
+/// 读取并解析本机 SSH 配置；文件不存在时返回空预览。`records` 为已有主机，用于标记 `exists` 并比对差异。
+/// `ProxyJump` 里不是 `Host` 别名的跳板（`user@host:port`、未单独配置的主机名）按 OpenSSH 规则求值后放进 `hops`，导入目标时一并建档。
+pub(crate) fn previewFromDisk(records: &[HostRecord]) -> ImportPreview {
+    let parsed = loadParsedFromDisk();
     let entries: Vec<ImportEntry> = parsed.aliases.iter().map(|alias| entryFor(alias, &parsed.blocks, records)).collect();
     let mut hops: Vec<ImportEntry> = Vec::new();
     for spec in entries.iter().filter_map(|e| hopSpecs(e.proxyJump.as_deref())).flatten() {
@@ -292,6 +337,143 @@ fn resolveInclude(pattern: &str, baseDir: &Path) -> Vec<PathBuf> {
     files
 }
 
+/// 展开 `IdentityAgent` 路径中的环境变量（`$VAR` / `${VAR}`）与开头的 `~`。
+/// OpenSSH 特殊值 `none` 返回 `None`；`SSH_AUTH_SOCK` 展开为同名环境变量的值。
+#[cfg(target_os = "linux")]
+fn expandAgentPath(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
+        return None;
+    }
+    if trimmed == "SSH_AUTH_SOCK" {
+        return std::env::var("SSH_AUTH_SOCK").ok().filter(|v| !v.is_empty());
+    }
+    let envExpanded = expandEnvVars(trimmed)?;
+    expandHome(&envExpanded)
+}
+
+/// 展开路径中的 `$VAR` / `${VAR}` 环境变量；引用的环境变量缺失或为空时返回 `None`，
+/// 避免留下未展开的占位符去探测无效路径。
+#[cfg(target_os = "linux")]
+fn expandEnvVars(raw: &str) -> Option<String> {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '$' {
+            out.push(c);
+            continue;
+        }
+        if chars.peek() == Some(&'{') {
+            chars.next();
+            let mut name = String::new();
+            let mut closed = false;
+            for ch in chars.by_ref() {
+                if ch == '}' {
+                    closed = true;
+                    break;
+                }
+                name.push(ch);
+            }
+            if !closed || !isValidEnvName(&name) {
+                return None;
+            }
+            let val = std::env::var(&name).ok().filter(|v| !v.is_empty())?;
+            out.push_str(&val);
+        } else if chars.peek().is_some_and(|ch| ch.is_ascii_alphabetic() || *ch == '_') {
+            let mut name = String::new();
+            while let Some(&ch) = chars.peek() {
+                if ch.is_ascii_alphanumeric() || ch == '_' {
+                    name.push(ch);
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+            let val = std::env::var(&name).ok().filter(|v| !v.is_empty())?;
+            out.push_str(&val);
+        } else {
+            out.push('$');
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+#[cfg(target_os = "linux")]
+fn isValidEnvName(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+#[cfg(target_os = "linux")]
+fn resolveHost(alias: &str, blocks: &[Block]) -> ResolvedHostConfig {
+    let pick = |key: &str| {
+        blocks
+            .iter()
+            .filter(|b| matchesAll(&b.conds, alias))
+            .flat_map(|b| b.options.iter())
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.clone())
+    };
+    let mut identityFiles = Vec::new();
+    for (_, raw) in blocks
+        .iter()
+        .filter(|b| matchesAll(&b.conds, alias))
+        .flat_map(|b| b.options.iter())
+        .filter(|(k, _)| k == "identityfile")
+    {
+        if raw.eq_ignore_ascii_case("none") {
+            continue;
+        }
+        let expanded = if raw.contains('$') {
+            expandEnvVars(raw).and_then(|p| expandHome(&p))
+        } else {
+            expandHome(raw)
+        };
+        if let Some(path) = expanded
+            && !path.is_empty()
+            && !identityFiles.contains(&path)
+        {
+            identityFiles.push(path);
+        }
+    }
+    let host = pick("hostname").map(|h| h.replace("%h", alias)).unwrap_or_else(|| alias.to_owned());
+    let port = pick("port").and_then(|p| p.parse::<u16>().ok()).filter(|p| *p != 0).unwrap_or(22);
+    let username = pick("user").or_else(localUser).unwrap_or_default();
+    let identityAgent = pick("identityagent").and_then(|p| expandAgentPath(&p));
+    let proxyJump = pick("proxyjump").filter(|p| !p.eq_ignore_ascii_case("none"));
+    ResolvedHostConfig { host, port, username, identityFiles, identityAgent, proxyJump }
+}
+
+#[cfg(target_os = "linux")]
+fn entryFor(alias: &str, blocks: &[Block], records: &[HostRecord]) -> ImportEntry {
+    let resolved = resolveHost(alias, blocks);
+    // 多条 `IdentityFile` 按 OpenSSH 顺序优先选取磁盘上实际存在的首个私钥文件；
+    // 若均暂不存在则保留首项到既有主字段 `keyPath`，兼容现有导入与差异比对调用方。
+    let keyPath = resolved
+        .identityFiles
+        .iter()
+        .find(|p| Path::new(p.as_str()).is_file())
+        .or_else(|| resolved.identityFiles.first())
+        .cloned();
+    let mut entry = ImportEntry {
+        alias: alias.to_owned(),
+        host: resolved.host,
+        port: resolved.port,
+        username: resolved.username,
+        keyPath,
+        proxyJump: resolved.proxyJump,
+        exists: false,
+        changes: Vec::new(),
+    };
+    if let Some(record) = records.iter().find(|r| r.alias.eq_ignore_ascii_case(alias)) {
+        entry.exists = true;
+        entry.changes = changesFor(&entry, record, records);
+    }
+    entry
+}
+
+#[cfg(not(target_os = "linux"))]
 fn entryFor(alias: &str, blocks: &[Block], records: &[HostRecord]) -> ImportEntry {
     let pick = |key: &str| {
         blocks

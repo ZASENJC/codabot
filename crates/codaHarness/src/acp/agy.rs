@@ -46,6 +46,13 @@ pub fn buildWorkspaceArgs(settings: &AcpSettings, processPerSession: bool) -> Ve
 }
 
 /// 补齐桌面 GUI 启动时可能缺失的常见用户二进制目录，不覆写用户现有顺序。
+/// Linux 委托 `coda_core::linuxEnv::augmentedPath(None)` 覆盖用户工具目录；非 Linux 保持原行为。
+#[cfg(target_os = "linux")]
+pub fn augmentedPathEnv() -> OsString {
+    coda_core::linuxEnv::augmentedPath(None)
+}
+
+#[cfg(not(target_os = "linux"))]
 pub fn augmentedPathEnv() -> OsString {
     let existing = std::env::var_os("PATH").unwrap_or_default();
     let mut dirs: Vec<PathBuf> = std::env::split_paths(&existing).collect();
@@ -57,21 +64,13 @@ pub fn augmentedPathEnv() -> OsString {
     std::env::join_paths(dirs).unwrap_or(existing)
 }
 
+#[cfg(not(target_os = "linux"))]
 fn extraSearchDirs() -> Vec<PathBuf> {
     let mut list = Vec::new();
     #[cfg(target_os = "macos")]
     {
         list.push(PathBuf::from("/opt/homebrew/bin"));
         list.push(PathBuf::from("/usr/local/bin"));
-        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-            list.push(home.join(".local/bin"));
-            list.push(home.join(".antigravity/bin"));
-        }
-    }
-    #[cfg(target_os = "linux")]
-    {
-        list.push(PathBuf::from("/usr/local/bin"));
-        list.push(PathBuf::from("/usr/bin"));
         if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
             list.push(home.join(".local/bin"));
             list.push(home.join(".antigravity/bin"));

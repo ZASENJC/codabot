@@ -3,6 +3,8 @@
 
 use super::api::{AuthKind, Prompt};
 use super::hosts::{HostRecord, HostStore};
+#[cfg(target_os = "linux")]
+use super::sshConfig;
 use super::transport::ClientHandler;
 use super::RemoteError;
 use russh::client::{AuthResult, Handle, KeyboardInteractiveAuthResponse};
@@ -10,6 +12,10 @@ use russh::keys::agent::AgentIdentity;
 use russh::keys::agent::client::{AgentClient, AgentStream};
 use russh::keys::{PrivateKey, PrivateKeyWithHashAlg, decode_secret_key};
 use russh::{MethodKind, MethodSet};
+#[cfg(target_os = "linux")]
+use std::os::unix::fs::FileTypeExt;
+#[cfg(target_os = "linux")]
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use zeroize::Zeroizing;
 
@@ -139,14 +145,90 @@ async fn readKeyFile(path: Option<&str>) -> Result<Zeroizing<String>, RemoteErro
     }
 }
 
-async fn connectAgent() -> Result<AgentClient<Box<dyn AgentStream + Send + Unpin>>, RemoteError> {
-    #[cfg(unix)]
+#[cfg(target_os = "linux")]
+fn isUnixSocket(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|meta| meta.file_type().is_socket())
+}
+
+/// 收集 Linux 下的 ssh-agent 回退套接字（仅保留已存在且类型为 Unix domain socket 的路径）：
+/// 先取 `~/.ssh/config` 只读解析出的 `IdentityAgent`，再按顺序尝试 Linux 桌面常见代理套接字。
+#[cfg(target_os = "linux")]
+fn collectFallbackAgentSockets(alias: &str, host: &str, skip: Option<&Path>) -> Vec<PathBuf> {
+    let mut sockets = Vec::new();
+    let mut pushIfSocket = |path: PathBuf| {
+        if path.as_os_str().is_empty()
+            || skip.is_some_and(|s| s == path.as_path())
+            || sockets.contains(&path)
+        {
+            return;
+        }
+        if isUnixSocket(&path) {
+            sockets.push(path);
+        }
+    };
+
+    for configured in sshConfig::identityAgentsFromDisk(alias, host) {
+        pushIfSocket(PathBuf::from(configured));
+    }
+
+    if let Some(runtimeDir) = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
     {
+        pushIfSocket(runtimeDir.join("gcr").join("ssh"));
+        pushIfSocket(runtimeDir.join("keyring").join("ssh"));
+        pushIfSocket(runtimeDir.join("ssh-agent.socket"));
+        pushIfSocket(runtimeDir.join("gnupg").join("S.gpg-agent.ssh"));
+    }
+    if let Some(home) = std::env::home_dir() {
+        pushIfSocket(home.join(".1password").join("agent.sock"));
+    }
+
+    sockets
+}
+
+async fn connectAgent(record: &HostRecord) -> Result<AgentClient<Box<dyn AgentStream + Send + Unpin>>, RemoteError> {
+    #[cfg(target_os = "linux")]
+    {
+        let envSock = std::env::var_os("SSH_AUTH_SOCK").filter(|v| !v.is_empty());
+        if envSock.is_some() {
+            match AgentClient::connect_env().await {
+                Ok(client) => return Ok(client.dynamic()),
+                Err(err) => {
+                    tracing::debug!(error = %err, "SSH_AUTH_SOCK 连接失败，尝试回退 ssh-agent 套接字");
+                }
+            }
+        }
+        let alias = record.alias.clone();
+        let host = record.host.clone();
+        let failedEnvPath = envSock.map(PathBuf::from);
+        let candidates = tokio::task::spawn_blocking(move || {
+            collectFallbackAgentSockets(&alias, &host, failedEnvPath.as_deref())
+        })
+        .await
+        .unwrap_or_default();
+        for socketPath in candidates {
+            match AgentClient::connect_uds(socketPath.as_path()).await {
+                Ok(client) => {
+                    tracing::debug!(socket = %socketPath.display(), "已通过回退套接字连接 ssh-agent");
+                    return Ok(client.dynamic());
+                }
+                Err(err) => {
+                    tracing::debug!(socket = %socketPath.display(), error = %err, "回退 ssh-agent 套接字连接失败");
+                }
+            }
+        }
+        Err(authUnavailable("无法连接 ssh-agent：请确认已启动并设置 SSH_AUTH_SOCK，或桌面代理套接字可用"))
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        let _ = record;
         let client = AgentClient::connect_env().await.map_err(|_| authUnavailable("无法连接 ssh-agent：请确认已启动并设置 SSH_AUTH_SOCK"))?;
         Ok(client.dynamic())
     }
     #[cfg(windows)]
     {
+        let _ = record;
         // Windows：优先 OpenSSH 命名管道（`SSH_AUTH_SOCK` 指向管道时用之，否则用默认管道），其次 Pageant。
         let pipe = std::env::var("SSH_AUTH_SOCK").ok().filter(|p| p.starts_with(r"\\.\pipe\")).unwrap_or_else(|| r"\\.\pipe\openssh-ssh-agent".to_owned());
         if let Ok(client) = AgentClient::connect_named_pipe(&pipe).await {
@@ -158,7 +240,7 @@ async fn connectAgent() -> Result<AgentClient<Box<dyn AgentStream + Send + Unpin
 }
 
 async fn agentAuth(handle: &mut SshHandle, record: &HostRecord) -> Result<AuthStep, RemoteError> {
-    let mut agent = connectAgent().await?;
+    let mut agent = connectAgent(record).await?;
     if let Some(binding) = handle.agent_session_binding() {
         // 带目的地约束的身份需要会话绑定；agent 不支持该扩展时忽略，`forwarding=false`：绝不转发。
         let _ = agent.bind_session(binding, false).await;
@@ -178,12 +260,52 @@ async fn agentAuth(handle: &mut SshHandle, record: &HostRecord) -> Result<AuthSt
     let hash = handle.best_supported_rsa_hash().await.map_err(lostConnection)?.flatten();
     let user = record.username.as_str();
     let mut last = AuthResult::Failure { remaining_methods: MethodSet::empty(), partial_success: false };
-    for key in keys {
-        last = handle.authenticate_publickey_with(user, key, hash, &mut agent).await.map_err(|_| authUnavailable("ssh-agent 签名失败"))?;
-        match &last {
-            AuthResult::Success => break,
-            AuthResult::Failure { partial_success: true, .. } => break,
-            AuthResult::Failure { .. } => {}
+    #[cfg(target_os = "linux")]
+    {
+        let mut hadAuthResponse = false;
+        let mut hadSignError = false;
+        for (index, key) in keys.into_iter().enumerate() {
+            match handle.authenticate_publickey_with(user, key, hash, &mut agent).await {
+                Ok(result) => {
+                    hadAuthResponse = true;
+                    match &result {
+                        AuthResult::Success => {
+                            last = result;
+                            break;
+                        }
+                        AuthResult::Failure { partial_success: true, .. } => {
+                            last = result;
+                            break;
+                        }
+                        AuthResult::Failure { .. } => {
+                            tracing::debug!(index, "ssh-agent 公钥被服务器拒绝，继续尝试下一把");
+                            last = result;
+                        }
+                    }
+                }
+                Err(err) => {
+                    hadSignError = true;
+                    if matches!(err, russh::AgentAuthError::Send(_)) {
+                        tracing::warn!(index, error = %err, "ssh-agent 公钥认证期间连接中断");
+                        return Err(lostConnection(russh::Error::Disconnect));
+                    }
+                    tracing::warn!(index, error = %err, "ssh-agent 密钥签名或认证出错，跳过并继续尝试下一把");
+                }
+            }
+        }
+        if !hadAuthResponse && hadSignError {
+            return Err(authUnavailable("ssh-agent 签名失败"));
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        for key in keys {
+            last = handle.authenticate_publickey_with(user, key, hash, &mut agent).await.map_err(|_| authUnavailable("ssh-agent 签名失败"))?;
+            match &last {
+                AuthResult::Success => break,
+                AuthResult::Failure { partial_success: true, .. } => break,
+                AuthResult::Failure { .. } => {}
+            }
         }
     }
     conclude(handle, user, last, true).await

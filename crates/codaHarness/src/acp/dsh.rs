@@ -46,18 +46,23 @@ fn profileArgs() -> Vec<String> {
     vec!["--profile".to_owned(), "acp".to_owned()]
 }
 
-/// 补齐桌面 GUI 启动时可能缺失的 npm 全局目录。
+/// 补齐桌面 GUI 启动时可能缺失的 npm 全局目录（Linux 其余目录已由 `augmentedPathEnv` 委托 `coda_core::linuxEnv` 覆盖）。
 fn extraSearchDirs() -> Vec<PathBuf> {
     let mut list = Vec::new();
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(target_os = "macos")]
     {
         list.push(PathBuf::from("/usr/local/bin"));
-        #[cfg(target_os = "macos")]
         list.push(PathBuf::from("/opt/homebrew/bin"));
         if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
             list.push(home.join(".npm-global").join("bin"));
             list.push(home.join(".local").join("node").join("bin"));
             list.push(home.join(".local").join("bin"));
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+            list.push(home.join(".local").join("node").join("bin"));
         }
     }
     #[cfg(windows)]
@@ -71,6 +76,11 @@ fn extraSearchDirs() -> Vec<PathBuf> {
 
 /// 查找可执行文件的目录：`PATH`（含 `agy` 同款补齐）之后接 npm 全局目录，去重。
 fn searchDirs() -> Vec<PathBuf> {
+    #[cfg(target_os = "linux")]
+    let mut dirs: Vec<PathBuf> = std::env::split_paths(&augmentedPathEnv())
+        .filter(|d| !d.as_os_str().is_empty())
+        .collect();
+    #[cfg(not(target_os = "linux"))]
     let mut dirs: Vec<PathBuf> = std::env::split_paths(&augmentedPathEnv()).collect();
     for candidate in extraSearchDirs() {
         if !dirs.contains(&candidate) {
@@ -84,6 +94,11 @@ fn searchDirs() -> Vec<PathBuf> {
 /// 其后是查找目录。桌面应用从图形界面启动时继承不到用户 shell 的 `PATH`，不补这一步 `node` 会找不到。
 fn childPath(binaryDir: Option<&Path>) -> String {
     let mut dirs: Vec<PathBuf> = Vec::new();
+    #[cfg(target_os = "linux")]
+    if let Some(dir) = binaryDir.filter(|p| !p.as_os_str().is_empty()) {
+        dirs.push(dir.to_path_buf());
+    }
+    #[cfg(not(target_os = "linux"))]
     if let Some(dir) = binaryDir {
         dirs.push(dir.to_path_buf());
     }

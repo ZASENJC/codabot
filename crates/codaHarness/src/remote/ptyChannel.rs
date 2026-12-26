@@ -71,6 +71,20 @@ pub struct LinkEnv {
 /// Agent CLI 的启动包装：在登录 shell 的 rc 文件之后再把 `coda-local` 所在目录放到 `PATH` 前面（Debian 等发行版的
 /// `/etc/profile` 会重设 `PATH`），联调开启时给 Claude Code（`--mcp-config`，可变参数须在最后）与 Codex（`-c mcp_servers…`）
 /// 挂上 `coda-local mcp`。路径里有引号或反斜杠时不挂（拼不出安全的 JSON / TOML）。
+#[cfg(target_os = "linux")]
+const launchScriptLines: [&str; 9] = [
+    "#!/bin/sh",
+    "# Coda Harness 远程联调：Agent CLI 启动包装（harnessRemoteLinkDesign §4.3、§5），可随时删除，下次打开终端会重新生成。",
+    r#"PATH="$CODA_LINK_BIN:$PATH"; export PATH; tool=$1; shift"#,
+    r#"mcp=$CODA_LINK_MCP; unset CODA_LINK_MCP"#,
+    r#"bs=$(printf '\134'); case "$CODA_LOCAL$CODA_LINK_SOCKET$CODA_LINK_TERMINAL" in *\"*|*"$bs"*) mcp= ;; esac"#,
+    r#"args="[\"mcp\",\"--socket\",\"$CODA_LINK_SOCKET\",\"--terminal\",\"$CODA_LINK_TERMINAL\"]""#,
+    r#"if [ -n "$mcp" ] && [ "$tool" = claude ]; then set -- "$@" --mcp-config "{\"mcpServers\":{\"codaLocal\":{\"type\":\"stdio\",\"command\":\"$CODA_LOCAL\",\"args\":$args}}}"; fi"#,
+    r#"if [ -n "$mcp" ] && [ "$tool" = codex ]; then set -- -c "mcp_servers.codaLocal.command=\"$CODA_LOCAL\"" -c "mcp_servers.codaLocal.args=$args" "$@"; fi"#,
+    r#"exec "$tool" "$@""#,
+];
+
+#[cfg(not(target_os = "linux"))]
 const launchScriptLines: [&str; 9] = [
     "#!/bin/sh",
     "# Coda Harness 远程联调：Agent CLI 启动包装（harnessRemoteLinkDesign §4.3、§5），可随时删除，下次打开终端会重新生成。",
@@ -163,6 +177,67 @@ pub(crate) struct ClaudeStart<'a> {
     pub flags: &'a str,
 }
 
+#[cfg(target_os = "linux")]
+fn runInLoginShell(cliCmd: &str, replace: bool) -> String {
+    let exec = if replace { "exec " } else { "" };
+    format!(
+        "codaSh=\"${{SHELL:-/bin/sh}}\"; [ -x \"$codaSh\" ] || codaSh=/bin/sh; \
+         case \"${{codaSh##*/}}\" in \
+         bash|zsh|ksh|mksh) {exec}\"$codaSh\" -l -i -c \"{cliCmd}\" ;; \
+         sh|dash|ash) {exec}\"$codaSh\" -l -c \"{cliCmd}\" ;; \
+         fish) export CODA_HARNESS_CMD=\"unset CODA_HARNESS_CMD; exec {cliCmd}\"; {exec}\"$codaSh\" -l -i -c 'exec /bin/sh -c \"$CODA_HARNESS_CMD\"' ;; \
+         nu|nushell) export CODA_HARNESS_CMD=\"unset CODA_HARNESS_CMD; exec {cliCmd}\"; {exec}\"$codaSh\" -l -c 'exec /bin/sh -c $env.CODA_HARNESS_CMD' ;; \
+         *) {exec}/bin/sh -l -c \"{cliCmd}\" ;; \
+         esac"
+    )
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn launchScript(launch: Launch, cwd: Option<&str>, replace: bool, claude: ClaudeStart, link: Option<&LinkEnv>) -> Result<String, RemoteError> {
+    let ClaudeStart { sessionId, resume, flags } = claude;
+    let cwd = cwd.map(str::trim).filter(|c| !c.is_empty());
+    if cwd.is_some_and(|c| c.chars().any(|ch| ch == '\0' || ch == '\n' || ch == '\r')) {
+        return Err(RemoteError::bad("起始目录包含非法字符"));
+    }
+    let pre = format!("{}{}", cwd.map(cdPart).unwrap_or_default(), envPrelude(link));
+    let exec = if replace { "exec " } else { "" };
+    Ok(match launch {
+        Launch::Shell => format!(
+            "{pre}codaSh=\"${{SHELL:-/bin/sh}}\"; [ -x \"$codaSh\" ] || codaSh=/bin/sh; {exec}\"$codaSh\" -l"
+        ),
+        Launch::ClaudeCode => {
+            let cli = match sessionId {
+                Some(id) if validSessionId(id) && resume => format!("${{codaLaunch}}claude --resume {id}{flags}"),
+                Some(id) if validSessionId(id) => format!("${{codaLaunch}}claude --session-id {id}{flags}"),
+                Some(_) => return Err(RemoteError::bad("会话标识无效")),
+                None => format!("${{codaLaunch}}claude{flags}"),
+            };
+            format!("{pre}{}", runInLoginShell(&cli, replace))
+        }
+        Launch::Codex => {
+            // 仅本次启动显示真实线程号。共享 daemon 下，前台 CLI 不一定持有会话文件。
+            let status = r#"-c 'tui.status_line=[\"session-id\",\"model-with-reasoning\",\"current-dir\"]'"#;
+            let suffix = if let Some(id) = sessionId.filter(|_| resume) {
+                let id = uuid::Uuid::parse_str(id).map_err(|_| RemoteError::bad("Codex 会话标识无效"))?;
+                format!(" resume {id}")
+            } else {
+                String::new()
+            };
+            let cli = format!("${{codaLaunch}}codex {status}{suffix}");
+            format!("{pre}{}", runInLoginShell(&cli, replace))
+        }
+        Launch::Agy => {
+            let cli = match sessionId {
+                Some(id) if validSessionId(id) && resume => format!("${{codaLaunch}}agy --conversation {id}{flags}"),
+                Some(_) if resume => return Err(RemoteError::bad("会话标识无效")),
+                _ => format!("${{codaLaunch}}agy{flags}"),
+            };
+            format!("{pre}{}", runInLoginShell(&cli, replace))
+        }
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
 pub(super) fn launchScript(launch: Launch, cwd: Option<&str>, replace: bool, claude: ClaudeStart, link: Option<&LinkEnv>) -> Result<String, RemoteError> {
     let ClaudeStart { sessionId, resume, flags } = claude;
     let cwd = cwd.map(str::trim).filter(|c| !c.is_empty());

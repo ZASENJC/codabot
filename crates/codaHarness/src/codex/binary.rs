@@ -28,41 +28,53 @@ pub struct CodexProbe {
     pub version: String,
 }
 
+/// 补齐桌面 GUI 启动时可能缺失的平台目录（Linux 已由 `augmentedPathEnv` 委托 `coda_core::linuxEnv` 全量覆盖）。
 fn extraSearchDirs() -> Vec<PathBuf> {
-    let mut list = Vec::new();
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     {
-        list.push(PathBuf::from("/usr/local/bin"));
+        Vec::new()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let mut list = Vec::new();
         #[cfg(target_os = "macos")]
-        list.push(PathBuf::from("/opt/homebrew/bin"));
-        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-            list.push(home.join(".npm-global").join("bin"));
-            list.push(home.join(".local").join("bin"));
-            list.push(home.join(".cargo").join("bin"));
-            list.push(home.join(".bun").join("bin"));
+        {
+            list.push(PathBuf::from("/usr/local/bin"));
+            list.push(PathBuf::from("/opt/homebrew/bin"));
+            if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+                list.push(home.join(".npm-global").join("bin"));
+                list.push(home.join(".local").join("bin"));
+                list.push(home.join(".cargo").join("bin"));
+                list.push(home.join(".bun").join("bin"));
+            }
         }
+        #[cfg(windows)]
+        {
+            if let Some(appData) = std::env::var_os("APPDATA").map(PathBuf::from) {
+                list.push(appData.join("npm"));
+            }
+            if let Some(localAppData) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+                // 官方安装器的默认位置。
+                list.push(localAppData.join("Programs").join("OpenAI").join("Codex").join("bin"));
+                list.push(localAppData.join("Programs").join("codex"));
+                list.push(localAppData.join("Programs").join("Codex"));
+            }
+            if let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
+                list.push(home.join(".local").join("bin"));
+                list.push(home.join(".cargo").join("bin"));
+                list.push(home.join(".bun").join("bin"));
+            }
+        }
+        list
     }
-    #[cfg(windows)]
-    {
-        if let Some(appData) = std::env::var_os("APPDATA").map(PathBuf::from) {
-            list.push(appData.join("npm"));
-        }
-        if let Some(localAppData) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
-            // 官方安装器的默认位置。
-            list.push(localAppData.join("Programs").join("OpenAI").join("Codex").join("bin"));
-            list.push(localAppData.join("Programs").join("codex"));
-            list.push(localAppData.join("Programs").join("Codex"));
-        }
-        if let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
-            list.push(home.join(".local").join("bin"));
-            list.push(home.join(".cargo").join("bin"));
-            list.push(home.join(".bun").join("bin"));
-        }
-    }
-    list
 }
 
 fn searchDirs() -> Vec<PathBuf> {
+    #[cfg(target_os = "linux")]
+    let mut dirs: Vec<PathBuf> = std::env::split_paths(&augmentedPathEnv())
+        .filter(|d| !d.as_os_str().is_empty())
+        .collect();
+    #[cfg(not(target_os = "linux"))]
     let mut dirs: Vec<PathBuf> = std::env::split_paths(&augmentedPathEnv()).collect();
     for candidate in extraSearchDirs() {
         if !dirs.contains(&candidate) {
@@ -74,6 +86,11 @@ fn searchDirs() -> Vec<PathBuf> {
 
 fn childPath(binaryDir: Option<&Path>) -> String {
     let mut dirs = Vec::new();
+    #[cfg(target_os = "linux")]
+    if let Some(dir) = binaryDir.filter(|p| !p.as_os_str().is_empty()) {
+        dirs.push(dir.to_path_buf());
+    }
+    #[cfg(not(target_os = "linux"))]
     if let Some(dir) = binaryDir {
         dirs.push(dir.to_path_buf());
     }

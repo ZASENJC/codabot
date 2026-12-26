@@ -2,9 +2,13 @@
 
 use super::super::RemoteError;
 use parking_lot::Mutex;
+#[cfg(target_os = "linux")]
+use rusqlite::OpenFlags;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::collections::HashMap;
 use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::time::Duration;
 
 /// 一条已知路径的记录：上次两端一致时的基准与各端看到的状态。
 #[derive(Clone, Debug, Default)]
@@ -89,19 +93,43 @@ pub(crate) struct Db {
 
 impl Db {
     pub(crate) fn open(path: &Path) -> Result<Self, RemoteError> {
-        let conn = Connection::open(path).map_err(dbError)?;
-        conn.execute_batch(
-            "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
-             CREATE TABLE IF NOT EXISTS files(
-               relPath TEXT PRIMARY KEY, kind TEXT NOT NULL, baseSha TEXT, size INTEGER NOT NULL DEFAULT 0, mode INTEGER NOT NULL DEFAULT 420,
-               linkTarget TEXT, localMtime INTEGER, localSize INTEGER, remoteMtime INTEGER, remoteSize INTEGER,
-               origin TEXT NOT NULL DEFAULT 'remote', reviewState TEXT NOT NULL DEFAULT 'none', reviewCategory TEXT, reviewKind TEXT, reviewAt INTEGER,
-               conflictState TEXT NOT NULL DEFAULT 'none', conflictAt INTEGER, conflictLocalSize INTEGER, conflictRemoteSize INTEGER,
-               pushState TEXT NOT NULL DEFAULT 'none', pushAt INTEGER, hold INTEGER NOT NULL DEFAULT 0);
-             CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);",
-        )
-        .map_err(dbError)?;
-        Ok(Self { conn: Mutex::new(conn) })
+        #[cfg(target_os = "linux")]
+        {
+            let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_CREATE
+                | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+            let conn = Connection::open_with_flags(path, flags).map_err(dbError)?;
+            conn.busy_timeout(Duration::from_secs(5)).map_err(dbError)?;
+            let journal = if coda_core::linuxEnv::isNetworkOrFuseFs(path) { "DELETE" } else { "WAL" };
+            conn.execute_batch(&format!(
+                "PRAGMA journal_mode={journal}; PRAGMA synchronous=NORMAL;
+                 CREATE TABLE IF NOT EXISTS files(
+                   relPath TEXT PRIMARY KEY, kind TEXT NOT NULL, baseSha TEXT, size INTEGER NOT NULL DEFAULT 0, mode INTEGER NOT NULL DEFAULT 420,
+                   linkTarget TEXT, localMtime INTEGER, localSize INTEGER, remoteMtime INTEGER, remoteSize INTEGER,
+                   origin TEXT NOT NULL DEFAULT 'remote', reviewState TEXT NOT NULL DEFAULT 'none', reviewCategory TEXT, reviewKind TEXT, reviewAt INTEGER,
+                   conflictState TEXT NOT NULL DEFAULT 'none', conflictAt INTEGER, conflictLocalSize INTEGER, conflictRemoteSize INTEGER,
+                   pushState TEXT NOT NULL DEFAULT 'none', pushAt INTEGER, hold INTEGER NOT NULL DEFAULT 0);
+                 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);"
+            ))
+            .map_err(dbError)?;
+            Ok(Self { conn: Mutex::new(conn) })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let conn = Connection::open(path).map_err(dbError)?;
+            conn.execute_batch(
+                "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
+                 CREATE TABLE IF NOT EXISTS files(
+                   relPath TEXT PRIMARY KEY, kind TEXT NOT NULL, baseSha TEXT, size INTEGER NOT NULL DEFAULT 0, mode INTEGER NOT NULL DEFAULT 420,
+                   linkTarget TEXT, localMtime INTEGER, localSize INTEGER, remoteMtime INTEGER, remoteSize INTEGER,
+                   origin TEXT NOT NULL DEFAULT 'remote', reviewState TEXT NOT NULL DEFAULT 'none', reviewCategory TEXT, reviewKind TEXT, reviewAt INTEGER,
+                   conflictState TEXT NOT NULL DEFAULT 'none', conflictAt INTEGER, conflictLocalSize INTEGER, conflictRemoteSize INTEGER,
+                   pushState TEXT NOT NULL DEFAULT 'none', pushAt INTEGER, hold INTEGER NOT NULL DEFAULT 0);
+                 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+            )
+            .map_err(dbError)?;
+            Ok(Self { conn: Mutex::new(conn) })
+        }
     }
 
     pub(crate) fn get(&self, rel: &str) -> Result<Option<FileRow>, RemoteError> {
