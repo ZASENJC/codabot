@@ -102,21 +102,21 @@ pub(super) async fn sessions(control: &Control, directory: &str) -> Vec<Value> {
         .filter(|s| s.project.as_deref().is_some_and(|p| sameDir(p, directory)))
         .filter_map(|s| {
             let name = kernel(s.adapter)?;
-            let state = s.terminalId.as_ref().and_then(|id| {
+            let agent = s.terminalId.as_ref().and_then(|id| {
                 terminals
                     .iter()
                     .find(|t| &t.terminalId == id && t.status != TerminalStatus::Ended)
-                    .map(|t| t.agent.state)
+                    .map(|t| t.agent)
             });
-            if state.is_none() && s.hasHistory == Some(false) {
+            if agent.is_none() && s.hasHistory == Some(false) {
                 return None;
             }
             Some(json!({
                 "kernel":name,"sessionId":s.sessionId,"title":s.title,"modified":stamp(s.updatedAt),
-                "running":matches!(state, Some(AgentState::Working | AgentState::Starting)),
-                "attention":state == Some(AgentState::AwaitingHuman),
+                "running":agent.is_some_and(|a| a.inTurn() || a.state == AgentState::Starting),
+                "attention":agent.is_some_and(|a| a.state == AgentState::AwaitingHuman),
                 // 终端还开着：删除时会一并结束远端 CLI，手机据此给出与桌面相同的确认文案。
-                "open":state.is_some(),
+                "open":agent.is_some(),
             }))
         })
         .collect()

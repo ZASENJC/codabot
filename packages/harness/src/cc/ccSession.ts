@@ -766,6 +766,9 @@ export function createCcStore(remote: RemoteSession) {
     return terminalOf(session)?.status === "running";
   }
 
+  /** 终端里有一轮正在进行；CLI 空闲时自己压缩上下文不算。 */
+  const inTurn = (terminal: HarnessRemoteTerminal | undefined) => terminal?.agent.state === "working" && !terminal.agent.compacting;
+
   /** 左栏展示「进行中」转圈的远程 TUI 会话键（含启动/发送阶段与终端正在工作中的会话，跨工程有效）。 */
   const runningFileKeys = computed<string[]>(() =>
     sessions.value
@@ -774,7 +777,7 @@ export function createCcStore(remote: RemoteSession) {
         if (phase && phase !== "blocked") return true;
         if (sendingKeys.has(item.sessionId)) return true;
         if (pendingFirst.has(item.sessionId) && phase !== "blocked") return true;
-        return isOpen(item) && terminalOf(item)?.agent.state === "working";
+        return isOpen(item) && inTurn(terminalOf(item));
       })
       .map(item => tuiFileKey(sessionAdapter(item), item.sessionId)),
   );
@@ -2187,7 +2190,7 @@ export function createCcStore(remote: RemoteSession) {
 
   return {
     sessions, remoteHistoryByProject, remoteHasMoreByProject, loadingMoreByProject, loaded, activeSessionId, activeSession, activeTerminal, activeConversation, conversations,
-    startPhase, sendingKeys, drafts, unsent, replacements, draftTarget, validTarget, pendingFirst, runningFileKeys,
+    startPhase, sendingKeys, drafts, unsent, replacements, draftTarget, validTarget, pendingFirst, inTurn, runningFileKeys,
     load, syncBoundHistories, expandProjectHistory, hasMoreForProject, dispose,
     select, clearActive, cancelPendingSelect, remove, create, resume, openInTerminal, send, stop, answer, setMode, openModelPicker, pickModel, switchModel, switchingModel, markCheckingUsage, isCheckingUsage, loadOlder,
     typeInto, recallQueued, toBackground, agentIds, subagentOf, loadSubagent, loadConversationItem, attachableTerminals, attachTerminal, history, liveTerminalId, activeHostConnected, liveTps,

@@ -382,7 +382,7 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 
 ### 5.3 CLI 适配器
 
-状态机：`starting → awaitingHuman { kind } | idle ⇄ working → ended`，`kind` 取 `trust | signIn | onboarding | resume | permission | unknownDialog`。
+状态机：`starting → awaitingHuman { kind } | idle ⇄ working → ended`，`kind` 取 `trust | signIn | onboarding | resume | permission | unknownDialog`。Claude Code 空闲约一小时会自己压缩一次上下文，此时 `working` 另带 `compacting`：没有新的一轮，左栏与手机列表不显示进行中、不标未读，也不更新会话的活动时间；一轮中途的压缩仍算这一轮。
 
 | 适配器 | 启动 | 状态判定 | 会话记录 |
 | --- | --- | --- | --- |

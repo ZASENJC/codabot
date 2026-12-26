@@ -291,7 +291,7 @@ export function useSessionProjection(options: ProjectionOptions) {
     for (const item of ccStore.sessions.value) {
       if (!item.project) continue;
       const terminal = ccStore.terminalOf(item);
-      if (!terminal || terminal.hostId !== item.hostId || (terminal.status !== "running" && terminal.status !== "reconnecting") || terminal.agent.state !== "working") continue;
+      if (!terminal || terminal.hostId !== item.hostId || (terminal.status !== "running" && terminal.status !== "reconnecting") || !ccStore.inTurn(terminal)) continue;
       add({ directory: item.project, file: tuiFileKey(sessionAdapter(item), item.sessionId), hostId: item.hostId, cwd: item.cwd });
     }
     return entries;

@@ -110,7 +110,7 @@ pub(crate) struct Observation {
 
 impl Observation {
     fn unknown(adapter: Adapter) -> Self {
-        Self { view: AgentView { adapter, state: AgentState::Unknown, dialog: None }, dialog: None, prompt: None, sessionTitle: None, recognized: false }
+        Self { view: AgentView { adapter, state: AgentState::Unknown, dialog: None, compacting: false }, dialog: None, prompt: None, sessionTitle: None, recognized: false }
     }
 }
 
@@ -143,24 +143,25 @@ fn observeRows(adapter: Adapter, rows: &[&str], screen: Option<&vt100::Screen>) 
     let boxed = findBox(rows, p);
     let sessionTitle = (adapter == Adapter::ClaudeCode).then(|| boxed.and_then(|span| separatorTitle(rows[span.top]))).flatten();
     if let Some(dialog) = detectDialog(rows, p, boxed) {
-        let view = AgentView { adapter, state: AgentState::AwaitingHuman, dialog: Some(dialog.kind) };
+        let view = AgentView { adapter, state: AgentState::AwaitingHuman, dialog: Some(dialog.kind), compacting: false };
         return Observation { view, dialog: Some(dialog), prompt: None, sessionTitle, recognized: true };
     }
     let Some(boxed) = boxed else {
         if hasBusyFallback(rows, p) {
-            let view = AgentView { adapter, state: AgentState::Working, dialog: None };
+            let view = AgentView { adapter, state: AgentState::Working, dialog: None, compacting: false };
             return Observation { view, dialog: None, prompt: None, sessionTitle: None, recognized: true };
         }
         if let Some(dialog) = detectModalFooter(rows, p) {
-            let view = AgentView { adapter, state: AgentState::AwaitingHuman, dialog: Some(dialog.kind) };
+            let view = AgentView { adapter, state: AgentState::AwaitingHuman, dialog: Some(dialog.kind), compacting: false };
             return Observation { view, dialog: Some(dialog), prompt: None, sessionTitle: None, recognized: true };
         }
         return Observation::unknown(adapter);
     };
     let busy = isBusy(rows, boxed, p);
     let state = if busy { AgentState::Working } else { AgentState::Idle };
+    let compacting = busy && rows[boxed.top.saturating_sub(spinnerSpan)..boxed.top].iter().any(|row| isSpinnerLine(row, p) && row.contains("Compacting conversation"));
     Observation {
-        view: AgentView { adapter, state, dialog: None },
+        view: AgentView { adapter, state, dialog: None, compacting },
         dialog: None,
         prompt: Some(readPrompt(adapter, rows, boxed, p, screen)),
         sessionTitle,

@@ -224,6 +224,8 @@ export interface HarnessRemoteAgent {
   state: HarnessRemoteAgentState;
   /** `awaitingHuman` 时的对话框种类。 */
   dialog?: HarnessRemoteDialogKind;
+  /** `working` 时：没有新的一轮，只在压缩上下文（Claude Code 空闲约一小时会自己压缩一次）；不算会话活动。 */
+  compacting?: boolean;
 }
 
 /**
