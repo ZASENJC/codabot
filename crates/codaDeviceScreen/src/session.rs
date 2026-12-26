@@ -30,6 +30,8 @@ const fitTolerance: f64 = 2.0;
 const positionTolerance: f64 = 10.0;
 /// 一次会话内最多几次把被系统隐藏的电脑屏幕设回来，避免与系统来回争抢、反复闪黑。
 const revealLimit: u32 = 3;
+/// 建屏后等待 UU 切到虚拟屏的时间，过后不论是否切换都取消镜像。
+const pullTime: Duration = Duration::from_secs(4);
 
 struct Screen {
     display: VirtualDisplay,
@@ -48,6 +50,8 @@ struct Active {
     screens: Vec<Screen>,
     current: usize,
     revealed: u32,
+    /// 正以镜像让 UU 切到虚拟屏，值为开始时间
+    pulling: Option<Instant>,
 }
 
 struct Placed {
@@ -183,6 +187,7 @@ impl Session {
         self.decide();
         self.settle();
         self.follow();
+        self.finishPull();
         if now.saturating_duration_since(self.checkedAt) >= Duration::from_secs(1) {
             self.checkedAt = now;
             self.reveal();
@@ -324,12 +329,55 @@ impl Session {
                 }
             }
         }
-        self.active = Some(Active { device, assumed, manual, screens, current: 0, revealed: 0 });
+        self.active = Some(Active { device, assumed, manual, screens, current: 0, revealed: 0, pulling: None });
         self.listVisible = true;
         self.message = None;
         self.arrange();
+        self.pull();
         self.follow();
         Ok(())
+    }
+
+    /// UU 正在推送虚拟屏。
+    fn streamed(&self) -> bool {
+        self.active.as_ref().is_some_and(|active| {
+            active.screens.iter().any(|screen| Some(screen.display.id) == self.observed.streaming)
+        })
+    }
+
+    /// UU 连入时推的是主屏，建屏后不会自行切换。每次建屏只引导一次，之后用户可在 UU 里自由切屏。
+    fn pull(&mut self) {
+        if !self.link.connected || self.observed.streaming.is_none() || self.streamed() {
+            return;
+        }
+        let (Some(active), Some(surroundings)) = (&mut self.active, &self.surroundings) else { return };
+        match surroundings.mirror(active.screens[0].display.id) {
+            Ok(true) => active.pulling = Some(Instant::now()),
+            Ok(false) => return,
+            Err(message) => {
+                tracing::warn!("无法让 UU 切到虚拟屏：{message}");
+                // 超时的布局修改可能已生效一半。
+                return self.arrange();
+            }
+        }
+        self.quiet();
+    }
+
+    /// UU 已切到虚拟屏或等待超时后取消镜像。
+    fn finishPull(&mut self) {
+        let streamed = self.streamed();
+        let Some(active) = &mut self.active else { return };
+        let Some(since) = active.pulling else { return };
+        if !streamed && since.elapsed() < pullTime {
+            return;
+        }
+        active.pulling = None;
+        if streamed {
+            tracing::info!("UU 已切到虚拟屏");
+        } else {
+            tracing::warn!("UU 没有切到虚拟屏，须在 UU 中手动切换");
+        }
+        self.arrange();
     }
 
     /// 加屏时系统可能改动其他屏幕，先设回原样，再按设置决定主屏。

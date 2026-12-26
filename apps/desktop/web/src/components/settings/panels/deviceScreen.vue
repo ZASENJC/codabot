@@ -5,7 +5,7 @@
     <div class="settingRow">
       <div class="settingRowText">
         <div :id="enabledId" class="settingRowTitle">启用设备屏幕</div>
-        <div class="settingRowDesc">用 UU 远程连入本机时，自动按对方设备的屏幕建一块虚拟屏，并让窗口铺满。连入后请在 UU 中切换到这块屏幕，UU 的多屏功能可能需要会员。</div>
+        <div class="settingRowDesc">用 UU 远程连入本机时，自动按对方设备的屏幕建一块虚拟屏，并让窗口铺满。{{ view?.driver ? "连入后请在 UU 中切换到这块屏幕" : "UU 会自动切到这块屏幕，切换时电脑屏幕会闪一下" }}，UU 的多屏功能可能需要会员。</div>
       </div>
       <div class="settingRowControl">
         <toggleSwitch

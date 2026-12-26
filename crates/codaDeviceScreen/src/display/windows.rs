@@ -220,6 +220,11 @@ impl Surroundings {
         Self(others)
     }
 
+    /// 尚未在 Windows 上验证能否让 UU 换屏，不处理。
+    pub fn mirror(&self, _id: u32) -> Result<bool, String> {
+        Ok(false)
+    }
+
     /// 独立输出只有 macOS 才有。
     pub fn hidden(&self) -> bool {
         false
