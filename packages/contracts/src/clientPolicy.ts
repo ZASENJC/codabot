@@ -3,11 +3,12 @@ import { z } from "zod";
 // C4 的 client.channel 管理原生请求去向。会话内部权限还要按已验签的具体操作判定。
 export const relayActions = {
   projects: "observe", kernels: "observe", list: "observe", sessions: "observe", snapshot: "observe", events: "observe",
-  gitStatus: "observe", gitDiff: "observe", commands: "observe", hosts: "observe", terminals: "observe", history: "observe", conversation: "observe",
+  gitStatus: "observe", gitDiff: "observe", gitBranches: "observe", files: "observe", permission: "observe", subagent: "observe", commands: "observe", hosts: "observe", terminals: "observe", history: "observe", conversation: "observe", detail: "observe", file: "observe",
   create: "device", discard: "device", connect: "device", open: "device", take: "device",
   rename: "device", archive: "device", remove: "device", fork: "device", login: "device",
+  gitStage: "device", gitUnstage: "device", gitDiscard: "device", gitCommit: "device", gitCheckout: "device", setPermission: "device", quota: "device",
   heartbeat: "holder", release: "holder", prompt: "holder", cancel: "holder", model: "holder", config: "holder",
-  answer: "holder", elicit: "holder", input: "holder", resize: "holder", codex: "holder",
+  answer: "holder", elicit: "holder", rewind: "holder", input: "holder", resize: "holder", codex: "holder",
 } as const;
 export type HarnessRelayAction = keyof typeof relayActions;
 

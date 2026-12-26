@@ -1047,6 +1047,8 @@ struct Line {
     }
     var calls: [Record] = []
     var removal: Removal?
+    /// 这条回复所答的用户消息，分叉时按它定位。
+    var answers: String?
     var kernel: String?
     var id: String
     var role: String
@@ -1061,6 +1063,8 @@ struct Line {
     var mine = false
     /// 连续工具合成一张卡时的各步，只在显示时合并，`lines` 保持逐条。
     var steps: [Line] = []
+    /// 同一轮里已有回复显示过头像。
+    var continued = false
     /// 同一次出行的多个路线查询，合成一张可切换的卡。
     var isTrip = false
 
@@ -1153,6 +1157,7 @@ struct Line {
                                    reference: reply.text("id").nilIfEmpty,
                                    avatar: portraits[speaker.text("file")] ?? speaker.text("avatar").nilIfEmpty))
                 result[result.count - 1].kernel = message.text("kernel").nilIfEmpty
+                if message.flag("queued") { result[result.count - 1].note = "排队中" }
             }
             var consecutive = false
             for (index, part) in parts.enumerated() {
@@ -1190,6 +1195,9 @@ struct Line {
                 result.append(row)
             }
             if let error = message.text("error").nilIfEmpty { result.append(Line(error, role: "error", id: "\(id):error")) }
+            if role == "assistant", let reply = message.text("replyTo").nilIfEmpty {
+                for i in result.indices where result[i].role == "assistant" { result[i].answers = reply }
+            }
             if let entry = message.text("entryId").nilIfEmpty, ["user", "assistant"].contains(role),
                message["report"] == nil, !message.flag("statusReply") {
                 var target = Removal.entry(entry)
@@ -1237,13 +1245,16 @@ private func toolTitle(_ tool: Record) -> String {
         }
         return plain.replacingOccurrences(of: "_", with: " ")
     }
-    return ["currentLocation": "读取当前位置", "nearbyPlaces": "查找附近地点", "planRoute": "规划路线", "localWeather": "查询天气", "web_fetch": "读取网页", "web_search": "搜索网页", "read": "读取文件",
+    let names = ["currentLocation": "读取当前位置", "nearbyPlaces": "查找附近地点", "planRoute": "规划路线", "localWeather": "查询天气", "web_fetch": "读取网页", "web_search": "搜索网页", "read": "读取文件",
             "write": "写入文件", "edit": "编辑文件", "ls": "列出目录",
             "grep": "搜索内容", "memory": "记忆", "glob": "查找文件", "bash": "运行命令", "downloadImage": "下载图片",
             "askUser": "向你提问", "loadTools": "展开工具", "biliEyes": "查看 B 站内容", "docInspect": "查看文档结构", "docRead": "阅读文档", "docRender": "渲染文档页面",
             "docCreate": "创建文档", "docEdit": "编辑文档", "docProposeChanges": "提出修改建议", "generateImage": "生成图片",
             "generateVideo": "生成视频", "generateAudio": "生成语音", "generateMusic": "生成音乐", "listMediaModels": "查看可用模型",
-            "getMediaStatus": "查询生成进度", "getMusicStatus": "查询音乐进度"][name] ?? name
+            "getMediaStatus": "查询生成进度", "getMusicStatus": "查询音乐进度",
+            "webfetch": "读取网页", "websearch": "搜索网页", "multiedit": "编辑文件", "notebookedit": "编辑笔记本", "task": "子代理", "agent": "子代理",
+            "todowrite": "更新待办", "askuserquestion": "向你提问", "skill": "使用技能", "toolsearch": "查找工具", "subagenthandback": "交回结果"]
+    return names[name] ?? names[name.lowercased()] ?? name
 }
 
 final class Bubble: UITableViewCell, UITextViewDelegate {
@@ -1418,6 +1429,7 @@ final class Bubble: UITableViewCell, UITextViewDelegate {
             } ?? roleImage(name) ?? ClientProduct.bot.logo
         } else { badge.image = nil }
         leading.constant = badge.isHidden ? 16 : 52
+        badge.alpha = line.continued ? 0 : 1
         note.isUserInteractionEnabled = showReference != nil
         note.accessibilityTraits = showReference == nil ? .staticText : .button
         note.accessibilityHint = showReference == nil ? nil : "在对话中定位引用"
@@ -1475,6 +1487,12 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
     private var displayed: [Line] = []
     private var displayedAvatar = ""
     private var expandedTools = Set<String>()
+    private var heights: [String: CGFloat] = [:]
+    /// 思考和工具收起时只占一行小字。
+    var compactSteps: Bool { false }
+    private var toolDetails: [String: Record] = [:]
+    private var loadingDetails = Set<String>()
+    private var retryDetails = Set<String>()
     private var unfolded = Set<String>()
     private var renderCost: Duration = .zero
     private var displayedContext = ""
@@ -1662,7 +1680,37 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        if scrollView === table { updateLatest() }
+        guard scrollView === table else { return }
+        updateLatest()
+        if table.isDragging || table.isDecelerating, table.contentOffset.y + table.adjustedContentInset.top < 240 { loadEarlier() }
+    }
+
+    /// 快滚到开头时调用，由有更早记录的会话取上一页。
+    func loadEarlier() {}
+
+    /// 开头插入更早的消息后，正在看的内容留在原处。
+    func renderAbove() {
+        let anchors = (table.indexPathsForVisibleRows ?? []).filter { displayed.indices.contains($0.row) }.map {
+            (id: displayed[$0.row].id, gap: table.rectForRow(at: $0).minY - table.contentOffset.y)
+        }
+        // 先停住惯性，否则它会按插入前的位置继续滚。
+        table.setContentOffset(table.contentOffset, animated: false)
+        render()
+        for anchor in anchors {
+            guard let row = displayed.firstIndex(where: { $0.id == anchor.id }) else { continue }
+            let path = IndexPath(row: row, section: 0)
+            UIView.performWithoutAnimation {
+                table.scrollToRow(at: path, at: .top, animated: false)
+                table.layoutIfNeeded()
+                // 上方的行排版后高度会变，再对一次位置。
+                for _ in 0..<2 {
+                    table.contentOffset.y = max(-table.adjustedContentInset.top, table.rectForRow(at: path).minY - anchor.gap)
+                    table.layoutIfNeeded()
+                }
+            }
+            break
+        }
+        updateLatest()
     }
 
     /// 输入区、键盘和底栏盖住的高度留作列表的底部内边距。原本停在末尾时继续停在末尾。
@@ -1753,12 +1801,16 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         surface.light.set(active: busy || field.isFirstResponder || surface.listening, listening: surface.listening)
     }
 
+    /// 正文或光标变化（文件引用候选）。
+    var draftMoved: (() -> Void)?
     func textViewDidChange(_ textView: UITextView) {
         sizeDraft()
         updateActions()
+        draftMoved?()
     }
-    func textViewDidBeginEditing(_ textView: UITextView) { updateActions() }
-    func textViewDidEndEditing(_ textView: UITextView) { updateActions() }
+    func textViewDidChangeSelection(_ textView: UITextView) { draftMoved?() }
+    func textViewDidBeginEditing(_ textView: UITextView) { updateActions(); draftMoved?() }
+    func textViewDidEndEditing(_ textView: UITextView) { updateActions(); draftMoved?() }
     override var keyCommands: [UIKeyCommand]? {
         [UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(keySend))]
     }
@@ -1767,6 +1819,51 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
     func stopTurn() {}
     func answer(_ q: Record, _ input: Record) async throws {}
     func openFile(_ file: Record) {}
+    /// 不能在对话里作答的卡片点开后去哪里处理。
+    func restrictedAction(_ card: Record) -> (() -> Void)? { nil }
+    /// 接力会话的工具与思考只下发摘要，点开时按编号读取全文。
+    func toolDetail(_ id: String) async throws -> Record { ["result": "无法读取"] }
+
+    /// 展开的步骤补上已读取的全文；还没读过的开始读取，完成后刷新所在行。状态变化后重新读取。
+    private func detailed(_ line: Line) -> Line {
+        guard line.calls.contains(where: { $0.flag("detail") }) else { return line }
+        var line = line
+        if !line.steps.isEmpty {
+            line.steps = line.steps.map { expandedTools.contains($0.id) ? detailed($0) : $0 }
+            return line
+        }
+        guard expandedTools.contains(line.id) else { return line }
+        let row = line.id
+        line.calls = line.calls.map { call in
+            guard !call.flag("loaded") else { return call }
+            let id = call.text("id"), key = id + ":" + call.text("status")
+            if let full = toolDetails[key] { return call.filter { $0.key != "args" }.merging(full) { _, new in new } }
+            guard loadingDetails.insert(key).inserted else { return call }
+            Task { [weak self] in
+                var full: Record, failed = false
+                do { full = try await self?.toolDetail(id) ?? [:] }
+                catch { full = ["result": error.localizedDescription]; failed = true }
+                full["loaded"] = true
+                guard let self else { return }
+                loadingDetails.remove(key)
+                toolDetails[key] = full
+                // 没读到的不长期保留，收起再展开时重取。
+                if failed { retryDetails.insert(key) }
+                guard let index = displayed.firstIndex(where: { $0.id == row || $0.steps.contains { $0.id == row } }) else { return }
+                UIView.performWithoutAnimation {
+                    self.table.reconfigureRows(at: [IndexPath(row: index, section: 0)])
+                    self.table.layoutIfNeeded()
+                }
+                updateLatest()
+            }
+            return call
+        }
+        return line
+    }
+    private func forgetFailed() {
+        retryDetails.forEach { toolDetails[$0] = nil }
+        retryDetails.removeAll()
+    }
     /// `message` 是引用这个文件的消息全文，用来判断文件在哪一端。
     func fileData(_ path: String, message: String) async -> Data? { nil }
     func modelName(_ id: String) -> String {
@@ -1830,6 +1927,7 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
             displayedContext = conversationContext
             expandedTools.removeAll()
             unfolded.removeAll()
+            heights.removeAll()
         }
         let nearEnd = distanceToEnd <= 70
         let follow = toBottom || (nearEnd && !table.isDragging && !table.isDecelerating)
@@ -1838,7 +1936,14 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         displayedAvatar = avatar
         // 只插入和删除中间变动的行，其余行保留原来的单元格与阅读位置。
         func same(_ a: Line, _ b: Line) -> Bool { a.id == b.id && a.isCard == b.isCard }
-        let next = withSearchOffer(Line.grouped(lines))
+        var next = withSearchOffer(Line.grouped(lines))
+        if compactSteps {
+            var spoken = false
+            for i in next.indices {
+                if next[i].role == "user" { spoken = false }
+                else if !next[i].isCard { next[i].continued = spoken; spoken = true }
+            }
+        }
         if !expandedTools.isEmpty {
             expandedTools.formIntersection(next.flatMap { [$0] + $0.steps }.filter { !$0.calls.isEmpty }.map(\.id))
         }
@@ -1860,7 +1965,7 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
             let changed = displayed.indices.compactMap { i -> IndexPath? in
                 if i >= head && i < next.count - tail { return nil }
                 let a = previous[i < head ? i : i - next.count + previous.count], b = displayed[i]
-                if a.id == b.id && a.text == b.text && a.role == b.role && a.note == b.note &&
+                if a.id == b.id && a.text == b.text && a.role == b.role && a.note == b.note && a.continued == b.continued &&
                     a.calls.count == b.calls.count && (!expandedTools.contains(b.id) || (a.calls as NSArray).isEqual(to: b.calls)) &&
                     a.name == b.name && a.avatar == b.avatar && a.reference == b.reference && a.removal == b.removal &&
                     (a.question as NSDictionary?) == (b.question as NSDictionary?) &&
@@ -2019,19 +2124,31 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
     }
 
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { displayed.count }
+    // 显示过的行按实际高度估算：统一估高在长回复多时误差很大，开头插入内容后会跳位、叠行。
+    func tableView(_ tableView: UITableView, estimatedHeightForRowAt indexPath: IndexPath) -> CGFloat {
+        guard displayed.indices.contains(indexPath.row) else { return 76 }
+        let line = displayed[indexPath.row]
+        return heights[line.id] ?? (line.isCard ? 48 : 76)
+    }
+    func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
+        guard displayed.indices.contains(indexPath.row), cell.frame.height > 1 else { return }
+        heights[displayed[indexPath.row].id] = cell.frame.height
+    }
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         guard displayed.indices.contains(indexPath.row) else { return UITableViewCell() }
         let line = displayed[indexPath.row]
         if line.isCard, let cell = tableView.dequeueReusableCell(withIdentifier: "card", for: indexPath) as? MessageCardCell {
             let restriction = line.question.flatMap(questionRestriction)
             cell.respond = line.question.flatMap { card in
-                restriction != nil || card.flag("answered") ? nil : { [weak self] in self?.openQuestion(card) }
+                if card.flag("answered") { return nil }
+                return restriction == nil ? { [weak self] in self?.openQuestion(card) } : restrictedAction(card)
             }
             if line.role == "codaSearch", !["switched", "computer"].contains(line.note) {
                 cell.respond = { [weak self] in self?.acceptSearchOffer() }
             }
             cell.toggleStep = { [weak self, weak cell] id in
                 guard let self, let cell, let path = table.indexPath(for: cell) else { return }
+                forgetFailed()
                 if expandedTools.remove(id) == nil { expandedTools.insert(id) }
                 UIView.performWithoutAnimation {
                     self.table.reconfigureRows(at: [path])
@@ -2039,11 +2156,13 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
                 }
                 updateLatest()
             }
-            cell.apply(line, restriction: restriction, expanded: expandedTools)
+            cell.compact = compactSteps
+            cell.apply(detailed(line), restriction: restriction, expanded: expandedTools)
             cell.removeMessage = removalAction(for: line)
             cell.toggle = { [weak self, weak cell] in
                 guard let self, let cell, let path = table.indexPath(for: cell) else { return }
                 let id = displayed[path.row].id
+                forgetFailed()
                 let opening = expandedTools.insert(id).inserted
                 if !opening { expandedTools.remove(id) }
                 if UIAccessibility.isReduceMotionEnabled {
@@ -2104,6 +2223,8 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
     }
 
     func removalAction(for line: Line) -> (() -> Void)? { nil }
+    /// 长按消息的附加操作（改写、回退、分叉、子代理等）。
+    func messageActions(for line: Line) -> [UIMenuElement] { [] }
 
     func refreshMessageActions() {
         for index in table.indexPathsForVisibleRows ?? [] where displayed.indices.contains(index.row) {
@@ -2134,6 +2255,7 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         if line.role == "error" {
             extra.insert(touchAction(.success, title: "复制", image: icon("doc.on.doc")) { _ in UIPasteboard.general.string = line.text }, at: 0)
         }
+        extra += messageActions(for: line)
         guard !extra.isEmpty else { return nil }
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { actions in
             UIMenu(children: actions + extra)

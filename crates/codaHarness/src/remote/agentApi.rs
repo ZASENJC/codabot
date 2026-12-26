@@ -146,6 +146,20 @@ pub struct DialogInfo {
     /// 快捷键作答动作（无编号选项的横幅权限提示）。
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<DialogAction>,
+    /// 中栏卡片用的画面细节，不随工具结果下发。
+    #[serde(skip)]
+    pub layout: DialogLayout,
+}
+
+/// 对话框的画面细节。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DialogLayout {
+    /// 各选项在屏幕上的真实编号（列表滚动后不从 1 开始）；没有编号的列表为空，只能用方向键选。
+    pub numbers: Vec<u32>,
+    /// 各选项下方缩进的说明或折行。
+    pub details: Vec<String>,
+    /// 对话框上边线之下的整块画面。
+    pub rows: Vec<String>,
 }
 
 /// `vpsTerminalSend` 的单个动作：`message`、`files`、`command`、`text`、`key` 恰好一个有值；

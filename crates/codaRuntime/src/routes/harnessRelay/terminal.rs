@@ -192,12 +192,71 @@ pub(super) async fn handle(
         }
         "resize" => {
             let size: Resize = serde_json::from_value(req.input.clone()).map_err(|_| bad())?;
-            hub.resize(id, size).await.map_err(remoteFail)?;
+            let holder = control
+                .harnessRelay
+                .owner(client, &resource, req.epoch, false)?;
+            let before = hub
+                .listTerminals()
+                .await
+                .terminals
+                .into_iter()
+                .find(|term| &term.terminalId == id)
+                .map(|term| (term.cols, term.rows))
+                .ok_or_else(expired)?;
+            if control
+                .harnessRelay
+                .keepSize(&resource, holder.epoch, before)
+            {
+                restoreSize(routes, hub.clone(), id.clone(), resource, holder);
+            }
+            hub.reshape(id, size).await.map_err(remoteFail)?;
             json!({"ok":true})
         }
         _ => return Err(bad()),
     };
     Ok(Out::Data(result))
+}
+
+/// 等手机这一代控制结束（交还、断线超时或电脑收回），把终端恢复成电脑原来的行列。
+fn restoreSize(
+    routes: &ControlRoutes,
+    hub: Arc<RemoteHub>,
+    id: String,
+    resource: String,
+    holder: Holder,
+) {
+    let control = Arc::downgrade(&routes.control);
+    tokio::spawn(async move {
+        // 手机断线没有通知：隔几秒查一次，过期的控制在查询时清掉并取消。
+        let check = std::time::Duration::from_secs(5);
+        while tokio::time::timeout(check, holder.cancel.cancelled())
+            .await
+            .is_err()
+        {
+            let Some(control) = control.upgrade() else {
+                return;
+            };
+            control.harnessRelay.hasControl(&resource);
+        }
+        // 主机断开时改不了尺寸，记录留到终端接回；换了一代控制的由那一代恢复。
+        loop {
+            let Some(control) = control.upgrade() else {
+                return;
+            };
+            let Some((cols, rows)) = control.harnessRelay.keptSize(&resource, holder.epoch) else {
+                return;
+            };
+            match hub.reshape(&id, Resize { cols, rows }).await {
+                Err(error) if error.code == Some("NOT_CONNECTED") => {}
+                _ => {
+                    control.harnessRelay.dropSize(&resource, holder.epoch);
+                    return;
+                }
+            }
+            drop(control);
+            tokio::time::sleep(check).await;
+        }
+    });
 }
 
 fn stream(
@@ -224,6 +283,7 @@ fn stream(
             conversation: vec![],
             resync: vec![],
             seq: Some(1),
+            follow: true,
         },
     )
     .map_err(remoteFail)?;

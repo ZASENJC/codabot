@@ -1,10 +1,12 @@
 <template>
   <messageRow
-    v-for="msg in messages"
+    v-for="(msg, index) in messages"
     :key="msg.id"
     :msg="msg"
     :state="rowState"
     :streaming="busy && msg.id === lastId"
+    :turn="turns[index]"
+    :agentStates="agentStatesOf"
     :directory="directory"
     :remoteFiles="remoteFiles"
     :capabilities="capabilities"
@@ -18,7 +20,6 @@
     :browserLive="msg.id === browserLinks.latestId"
     :browserFallbackId="browserLinks.fallbackIds.get(msg.id)"
     :delegatedBrowser="msg.id === browserLinks.delegatedTo ? browserLinks.delegated : undefined"
-    @openFile="emit('openFile', $event)"
     @openImage="openImagePreview"
     @rewrite="emit('rewrite', $event)"
     @rewind="emit('rewind', $event)"
@@ -38,12 +39,12 @@
 <script setup lang="ts">
 // 会话消息列表（设计 harnessTermViewDesign §6.4）：用户气泡、正文、思考、工具与执行时间线同一种行，`agy` 与 CC 内核共用；
 // CC 会话记录另有分界、提示与打断（`note`）、排队送达（`queued`）、图片数（`images`）与斜杠命令（`command`）。
-// 每条消息由 `messageRow` 各自渲染，这里只算跨消息的信息（最后一条、可分支的一条、浏览器画面归属）并保管展开状态。
+// 每条消息由 `messageRow` 各自渲染，这里只算跨消息的信息（最后一条、可分支的一条、各回合与 `codex` 子代理的状态、浏览器画面归属）并保管展开状态。
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
 import { useHost } from "../host";
 import { browserToolsOf, readBrowserSessionHint, type BrowserPreviewTool } from "./browserTools";
 import messageRow, { type MessageRowCapabilities, type MessageRowState } from "./messageRow.vue";
-import type { RowMessage } from "./toolMeta";
+import { codexAgentStates, turnPhases, type RowMessage, type TurnMarks } from "./toolMeta";
 
 export type { MessageRowCapabilities } from "./messageRow.vue";
 
@@ -51,6 +52,8 @@ const props = defineProps<{
   messages: RowMessage[];
   /** 会话运行中：最后一条消息末尾的思考与正文按进行中显示。 */
   busy: boolean;
+  /** 回合中追加的输入与被停止的回合（本机外部内核才有）。 */
+  turnMarks?: TurnMarks;
   directory?: string;
   /** 远端主机上的会话：`directory` 与正文里的路径都在远端，不当成本机文件打开，也不解析成本机图片。 */
   remoteFiles?: boolean;
@@ -68,7 +71,6 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
-  openFile: [path: string];
   rewrite: [msg: RowMessage];
   rewind: [msg: RowMessage];
   fork: [msg: RowMessage];
@@ -87,6 +89,9 @@ function openImagePreview(payload: { src: string; title: string }) {
 }
 
 const lastId = computed(() => props.messages.at(-1)?.id);
+const turns = computed(() => turnPhases(props.messages, props.busy, props.turnMarks));
+const agentStates = computed(() => codexAgentStates(props.messages, turns.value));
+const agentStatesOf = () => agentStates.value;
 
 const latestNonNoteId = computed(() => {
   for (let i = props.messages.length - 1; i >= 0; i -= 1) {

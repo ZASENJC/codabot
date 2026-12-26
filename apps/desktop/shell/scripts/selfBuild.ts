@@ -372,6 +372,8 @@ const build = async (name: TargetName) => {
   }
   passed.add(name);
   console.log(`${productTargets[name].label} 构建并启动检查通过，用时 ${minutes(since)}`);
+  // 编排器据此先发布已完成的平台，不等其余平台。
+  console.log(`[selfBuild] ready=${name}`);
 };
 function formatBuildError(error: unknown) {
   const base = error instanceof Error ? error.message : String(error);

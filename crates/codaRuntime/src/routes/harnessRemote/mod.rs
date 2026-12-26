@@ -563,10 +563,11 @@ pub(super) async fn handle(
         Op::TerminalResize => {
             let size: Resize = required(op, parts, body).await?;
             let id = idAt(parts, 1)?;
-            if !control.harnessRelay.hasControl(&super::harnessRelay::terminalKey(&id)) {
+            let held = control.harnessRelay.holdSize(&super::harnessRelay::terminalKey(&id), (size.cols, size.rows));
+            if !held {
                 hub.resize(&id, size).await.map_err(remoteFail)?;
             }
-            ok()
+            data(&json!({"held":held}))
         }
         Op::TerminalHistory => data(&hub.history(&idAt(parts, 1)?).await.map_err(remoteFail)?),
         Op::TerminalReclaim => {

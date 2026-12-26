@@ -449,8 +449,8 @@ export function createCcStore(remote: RemoteSession) {
   const inflightLimitByTarget = new Map<string, { limit: number; epoch: number }>();
   const hostConnectEpoch = new Map<string, number>();
   const prevHostStatus = new Map<string, string>();
-  // 远端扫描确认含可读历史的会话 ID 集合（用于核验旧索引条目是否仍存在可读历史）。
-  const remoteReadableIds = reactive<Record<string, { ids: Set<string>; truncated: boolean }>>({});
+  // 远端扫描确认含可读历史的会话 ID 与记录文件的修改时间（核验旧索引条目是否仍存在可读历史；在别处接着聊过的按它更新左栏时间）。
+  const remoteReadableIds = reactive<Record<string, { ids: Map<string, number>; truncated: boolean }>>({});
   // 本次运行中已确认无可读历史的会话 ID（含空记录或远端记录已不存在的已结束会话）。
   const emptyCheckedIds = reactive(new Set<string>());
   // 用户主动从左栏移除的远端历史会话（持久化键列表，避免下次刷新重新出现；显式续接时自动取消隐藏）。
@@ -766,6 +766,9 @@ export function createCcStore(remote: RemoteSession) {
     return terminalOf(session)?.status === "running";
   }
 
+  /** 终端里有一轮正在进行；CLI 空闲时自己压缩上下文不算。 */
+  const inTurn = (terminal: HarnessRemoteTerminal | undefined) => terminal?.agent.state === "working" && !terminal.agent.compacting;
+
   /** 左栏展示「进行中」转圈的远程 TUI 会话键（含启动/发送阶段与终端正在工作中的会话，跨工程有效）。 */
   const runningFileKeys = computed<string[]>(() =>
     sessions.value
@@ -774,7 +777,7 @@ export function createCcStore(remote: RemoteSession) {
         if (phase && phase !== "blocked") return true;
         if (sendingKeys.has(item.sessionId)) return true;
         if (pendingFirst.has(item.sessionId) && phase !== "blocked") return true;
-        return isOpen(item) && terminalOf(item)?.agent.state === "working";
+        return isOpen(item) && inTurn(terminalOf(item));
       })
       .map(item => tuiFileKey(sessionAdapter(item), item.sessionId)),
   );
@@ -813,7 +816,7 @@ export function createCcStore(remote: RemoteSession) {
       // 原会话确认有对话时记为远端可读：本次运行里新建的会话不在早先的远端扫描结果里，否则结束后会被左栏当成空会话隐藏
       const kept = sessions.value.find(item => item.sessionId === before.sessionId);
       if (kept?.hasHistory === true) {
-        remoteReadableIds[scanKey(kept.hostId, sessionAdapter(kept), kept.cwd)]?.ids.add(kept.lastSessionId ?? kept.sessionId);
+        remoteReadableIds[scanKey(kept.hostId, sessionAdapter(kept), kept.cwd)]?.ids.set(kept.lastSessionId ?? kept.sessionId, kept.updatedAt);
       }
       replaceSession(before.sessionId, successor.sessionId);
       if (activeSessionId.value === before.sessionId) {
@@ -1068,7 +1071,7 @@ export function createCcStore(remote: RemoteSession) {
           hasMore: Boolean(group.hasMore),
         });
         remoteReadableIds[sKey] = {
-          ids: new Set(group.items.map(item => item.sessionId)),
+          ids: new Map(group.items.map(item => [item.sessionId, item.modifiedAt])),
           truncated: Boolean(group.hasMore),
         };
         const tKey = targetKey(hostId, cwd);
@@ -1323,10 +1326,11 @@ export function createCcStore(remote: RemoteSession) {
     }
     return merged.map(item => {
       const adapter = sessionAdapter(item);
+      const written = remoteReadableIds[scanKey(item.hostId, adapter, item.cwd)]?.ids.get(item.lastSessionId ?? item.sessionId) ?? 0;
       return {
         file: tuiFileKey(adapter, item.sessionId),
         name: title(item),
-        modified: new Date(item.updatedAt).toISOString(),
+        modified: new Date(Math.max(item.updatedAt, written)).toISOString(),
         messageCount: 1,
         kernel: `tui:${adapter}` as const,
         remoteConnected: isConnected(item),
@@ -1662,7 +1666,7 @@ export function createCcStore(remote: RemoteSession) {
   // —— 发送 ——
 
   function slashCommand(text: string): string | undefined {
-    const trimmed = text.trim();
+    const trimmed = text.trim().replace(/^／/, "/"); // 中文输入法会打出全角斜杠
     return /^\/[A-Za-z][\w:-]*(\s|$)/.test(trimmed) && !trimmed.includes("\n") ? trimmed : undefined;
   }
 
@@ -1733,6 +1737,21 @@ export function createCcStore(remote: RemoteSession) {
   /** 回答编号菜单（权限卡、提问卡，TV5）：带对话框指纹，画面变了后端返回 `DIALOG_CHANGED`。 */
   function answer(key: string, dialogFingerprint?: string): Promise<CcSendResult> {
     return composeActive({ key, dialogFingerprint });
+  }
+
+  /** 往终端面板当前的输入位置打字（搜索、自由回答、补充说明），不回车。 */
+  function typeInto(input: string, dialogFingerprint: string): Promise<CcSendResult> {
+    return composeActive({ input, dialogFingerprint });
+  }
+
+  /** 撤回全部排队中的消息：终端里按 `↑` 取回并清空输入框，文字由中栏放回自己的输入框。 */
+  function recallQueued(): Promise<CcSendResult> {
+    return composeActive({ recall: true });
+  }
+
+  /** 把运行中的命令转到后台（终端里的 `Ctrl+B`）。 */
+  function toBackground(): Promise<CcSendResult> {
+    return composeActive({ key: "Ctrl+B" });
   }
 
   /** 切权限模式（§6.6）：后端按 `Shift+Tab` 循环并核对终端页脚。 */
@@ -1846,7 +1865,9 @@ export function createCcStore(remote: RemoteSession) {
     }
     const existing = subagents[key];
     if (existing && (existing.loading || (!force && !existing.error && existing.entries.length))) return;
-    const state = existing ?? (subagents[key] = { loading: false, error: "", entries: [], truncated: false });
+    // 写完再从响应式表里取：赋值表达式的值是原始对象，改它不会刷新界面。
+    if (!existing) subagents[key] = { loading: false, error: "", entries: [], truncated: false };
+    const state = subagents[key]!;
     state.loading = true;
     state.error = "";
     try {
@@ -2058,7 +2079,7 @@ export function createCcStore(remote: RemoteSession) {
       try {
         uploaded = input.upload ? await input.upload(terminalId) : [];
       } catch (error) {
-        warnStartFailure(api.errorMessage(error, "上传附件失败"), api.errorCode(error));
+        if (!api.isTransferCancelled(error)) warnStartFailure(api.errorMessage(error, "上传附件失败"), api.errorCode(error));
         input.onUnsent?.(key);
         return key;
       }
@@ -2169,10 +2190,10 @@ export function createCcStore(remote: RemoteSession) {
 
   return {
     sessions, remoteHistoryByProject, remoteHasMoreByProject, loadingMoreByProject, loaded, activeSessionId, activeSession, activeTerminal, activeConversation, conversations,
-    startPhase, sendingKeys, drafts, unsent, replacements, draftTarget, validTarget, pendingFirst, runningFileKeys,
+    startPhase, sendingKeys, drafts, unsent, replacements, draftTarget, validTarget, pendingFirst, inTurn, runningFileKeys,
     load, syncBoundHistories, expandProjectHistory, hasMoreForProject, dispose,
     select, clearActive, cancelPendingSelect, remove, create, resume, openInTerminal, send, stop, answer, setMode, openModelPicker, pickModel, switchModel, switchingModel, markCheckingUsage, isCheckingUsage, loadOlder,
-    agentIds, subagentOf, loadSubagent, loadConversationItem, attachableTerminals, attachTerminal, history, liveTerminalId, activeHostConnected, liveTps,
+    typeInto, recallQueued, toBackground, agentIds, subagentOf, loadSubagent, loadConversationItem, attachableTerminals, attachTerminal, history, liveTerminalId, activeHostConnected, liveTps,
     terminalOf, sessionById, isIndexed, isOpen, isDetached, isConnected, title, sessionsForProject, historyItemsForProject,
   };
 }

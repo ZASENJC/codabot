@@ -24,7 +24,7 @@ private final class ToolValue: UITextView {
         return String(text[..<start]) + pretty
     }
 
-    init(_ value: Any?, resultTool: String?) {
+    init(_ value: Any?, resultTool: String?, diff: Bool = false) {
         super.init(frame: .zero, textContainer: nil)
         isEditable = false
         backgroundColor = .clear
@@ -32,7 +32,9 @@ private final class ToolValue: UITextView {
         textContainer.lineFragmentPadding = 0
         font = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: .monospacedSystemFont(ofSize: 13, weight: .regular))
         adjustsFontForContentSizeCategory = true
-        if let string = value as? String {
+        if diff, let string = value as? String, let font {
+            attributedText = diffText(string, font: font)
+        } else if let string = value as? String {
             let content = resultTool.map { Self.resultText(string, tool: $0) } ?? string
             text = content.isEmpty ? "\"\"" : content
         } else if let value, let pretty = Self.formatted(value) {
@@ -68,6 +70,14 @@ final class MessageCardCell: UITableViewCell {
             }
         }
     }
+
+    /// 编程会话里步骤很多：思考和工具只占一行小字，点开才出现内容框。
+    var compact = false
+    private var flat = false
+    private let words = UIStackView()
+    private var tileSize: [NSLayoutConstraint] = []
+    private var padding: [NSLayoutConstraint] = []
+    private var headerHeight: NSLayoutConstraint!
 
     private static let lead: CGFloat = 52, edge: CGFloat = 16, inset: CGFloat = 12, tileInset: CGFloat = 10
     private let card = UIStackView()
@@ -115,7 +125,7 @@ final class MessageCardCell: UITableViewCell {
             label.adjustsFontForContentSizeCategory = true
             label.textColor = color
         }
-        title.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .systemFont(ofSize: 15, weight: .medium))
+        title.font = Self.titleFont
         title.numberOfLines = 2
         detail.lineBreakMode = .byTruncatingMiddle
         message.numberOfLines = 0
@@ -124,7 +134,9 @@ final class MessageCardCell: UITableViewCell {
             item.preferredSymbolConfiguration = .init(textStyle: .caption1, scale: .medium)
         }
         spinner.transform = CGAffineTransform(scaleX: 0.8, y: 0.8)
-        let words = UIStackView(arrangedSubviews: [title, detail])
+        for item in [title, detail] { words.addArrangedSubview(item) }
+        title.setContentHuggingPriority(.defaultLow + 1, for: .horizontal)
+        detail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         words.axis = .vertical
         words.spacing = 1
         let summary = UIStackView(arrangedSubviews: [tile, words, state, spinner, mark, arrow])
@@ -157,23 +169,45 @@ final class MessageCardCell: UITableViewCell {
         received = [card.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: Self.lead), fill]
         sent = [card.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -Self.edge),
                 card.widthAnchor.constraint(lessThanOrEqualTo: contentView.widthAnchor, multiplier: 0.78)]
-        NSLayoutConstraint.activate([
-            card.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 4), bottom,
+        let top = card.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 4)
+        padding = [top, bottom]
+        tileSize = [tile.widthAnchor.constraint(equalToConstant: 30), tile.heightAnchor.constraint(equalToConstant: 30)]
+        headerHeight = header.heightAnchor.constraint(greaterThanOrEqualToConstant: 48)
+        NSLayoutConstraint.activate(tileSize + [
+            top, bottom, headerHeight,
             card.trailingAnchor.constraint(lessThanOrEqualTo: contentView.trailingAnchor, constant: -Self.edge),
             card.widthAnchor.constraint(lessThanOrEqualToConstant: 620),
-            tile.widthAnchor.constraint(equalToConstant: 30), tile.heightAnchor.constraint(equalToConstant: 30),
             symbol.centerXAnchor.constraint(equalTo: tile.centerXAnchor), symbol.centerYAnchor.constraint(equalTo: tile.centerYAnchor),
             summary.leadingAnchor.constraint(equalTo: header.leadingAnchor), summary.trailingAnchor.constraint(equalTo: header.trailingAnchor),
             summary.topAnchor.constraint(equalTo: header.topAnchor, constant: 8),
-            summary.bottomAnchor.constraint(equalTo: header.bottomAnchor, constant: -8),
-            header.heightAnchor.constraint(greaterThanOrEqualToConstant: 48)
+            summary.bottomAnchor.constraint(equalTo: header.bottomAnchor, constant: -8)
         ])
     }
     required init?(coder: NSCoder) { nil }
 
+    private static var titleFont: UIFont { UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .systemFont(ofSize: 15, weight: .medium)) }
+
+    private func restyle(_ value: Bool) {
+        guard flat != value else { return }
+        flat = value
+        words.axis = value ? .horizontal : .vertical
+        words.spacing = value ? 6 : 1
+        title.font = value ? .preferredFont(forTextStyle: .footnote) : Self.titleFont
+        title.numberOfLines = value ? 1 : 2
+        symbol.preferredSymbolConfiguration = .init(pointSize: value ? 12 : 14, weight: .medium)
+        tile.backgroundColor = value ? .clear : .tertiarySystemFill
+        for item in tileSize { item.constant = value ? 18 : 30 }
+        headerHeight.constant = value ? 40 : 48
+        padding[0].constant = value ? 0 : 4
+        padding[1].constant = value ? 0 : -4
+        card.backgroundColor = value ? .clear : .secondarySystemBackground
+        card.directionalLayoutMargins.leading = value ? 0 : Self.inset
+        card.directionalLayoutMargins.trailing = value ? 0 : Self.inset
+    }
+
     override func systemLayoutSizeFitting(_ targetSize: CGSize, withHorizontalFittingPriority horizontal: UILayoutPriority,
                                          verticalFittingPriority vertical: UILayoutPriority) -> CGSize {
-        let width = min(620, targetSize.width - Self.lead - Self.edge) - 2 * (Self.inset + Self.tileInset)
+        let width = min(620, targetSize.width - Self.lead - Self.edge) - 2 * ((flat ? 0 : Self.inset) + Self.tileInset)
         for value in values { value.measure(width) }
         return super.systemLayoutSizeFitting(targetSize, withHorizontalFittingPriority: horizontal, verticalFittingPriority: vertical)
     }
@@ -208,7 +242,7 @@ final class MessageCardCell: UITableViewCell {
             detail.text = [line.note.nilIfEmpty, restriction].compactMap { $0 }.joined(separator: " · ")
             message.text = line.text == line.name ? nil : line.text
             action.isHidden = respond == nil
-            action.configuration?.title = permission ? "允许…" : "回答…"
+            action.configuration?.title = question.flag("terminalOnly") ? "打开终端" : question.flag("panel") ? "打开面板" : permission ? "允许…" : "回答…"
             action.configuration?.showsActivityIndicator = false
             action.accessibilityHint = permission ? "打开授权选项，可选择允许或拒绝" : nil
         } else if line.role == "codaSearch" {
@@ -241,11 +275,15 @@ final class MessageCardCell: UITableViewCell {
                 accessibilityTraits = .button
             }
         }
+        // 地图、路线和天气有自己的画面，照旧用整张卡。
+        restyle(compact && tool && amap == nil)
+        if flat { mark.isHidden = true }
         detail.isHidden = detail.text?.nilIfEmpty == nil
         message.isHidden = message.text?.nilIfEmpty == nil
         arrow.isHidden = arrow.image == nil
         let bare = message.isHidden && action.isHidden && extras.isEmpty && amap == nil
-        card.directionalLayoutMargins.bottom = bare ? 0 : Self.inset
+        card.directionalLayoutMargins.bottom = bare ? 0 : flat ? 8 : Self.inset
+        if flat { for view in extras { view.backgroundColor = .secondarySystemBackground } }
     }
 
     private func dropMap() {
@@ -330,14 +368,32 @@ final class MessageCardCell: UITableViewCell {
     }
 
     private func details(_ line: Line, numbered: Bool) -> [UIView] {
-        line.calls.enumerated().flatMap { index, call in
-            [("args", "调用参数"), ("result", "返回结果")].map { key, caption in
+        line.calls.enumerated().flatMap { index, call -> [UIView] in
+            var parts = [("args", "调用参数"), ("result", "返回结果")]
+            if call.flag("detail") {
+                // 接力会话的全文点开时才读取，只列有内容的部分。
+                parts = [("thinking", "思考"), ("args", "调用参数"), ("diff", "改动"), ("result", "返回结果")].filter { call.keys.contains($0.0) }
+                if !call.flag("loaded") { parts = [("loading", "正在读取…")] }
+                else if parts.isEmpty { parts = [("loading", "没有更多内容")] }
+            }
+            return parts.map { key, caption in
+                // 思考是给人读的文字：卡片标题已写明，直接显示正文。
+                if key == "thinking", let text = call["thinking"] as? String, text.count <= 8000 {
+                    let body = UILabel()
+                    body.font = .preferredFont(forTextStyle: .footnote)
+                    body.adjustsFontForContentSizeCategory = true
+                    body.textColor = .secondaryLabel
+                    body.numberOfLines = 0
+                    body.text = text.trimmed
+                    return body
+                }
                 let label = UILabel()
                 label.font = .preferredFont(forTextStyle: .caption1)
                 label.adjustsFontForContentSizeCategory = true
                 label.textColor = .secondaryLabel
                 label.text = numbered ? "第 \(index + 1) 次 · \(caption)" : caption
-                let value = ToolValue(call[key], resultTool: key == "result" ? line.name : nil)
+                if key == "loading" { return label }
+                let value = ToolValue(call[key], resultTool: key == "result" ? line.name : nil, diff: key == "diff")
                 values.append(value)
                 let block = UIStackView(arrangedSubviews: [label, value])
                 block.axis = .vertical
@@ -375,7 +431,7 @@ final class MessageCardCell: UITableViewCell {
 
     private static func toolSymbol(_ name: String) -> String {
         let name = name.lowercased()
-        for (words, symbol) in [(["maps_"], "map"), (["askuser"], "questionmark.bubble"), (["bilieyes", "generatevideo"], "play.rectangle"),
+        for (words, symbol) in [(["thinking"], "brain"), (["maps_"], "map"), (["askuser"], "questionmark.bubble"), (["bilieyes", "generatevideo"], "play.rectangle"),
                                 (["generateaudio"], "waveform"), (["music"], "music.note"), (["web", "browse", "url"], "globe"), (["bash", "shell", "terminal", "command"], "terminal"),
                                 (["write", "edit", "patch"], "square.and.pencil"), (["search", "grep", "glob", "find"], "magnifyingglass"),
                                 (["image", "photo"], "photo"), (["memory"], "brain"), (["read", "doc"], "doc.text"), (["ls", "list"], "folder")]

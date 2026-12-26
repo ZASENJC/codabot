@@ -174,6 +174,8 @@ const props = defineProps<{
   reserveRight?: boolean;
   isGuidePreview?: boolean;
   closable?: boolean;
+  drawerMaximized?: boolean;
+  maximizeTitle?: string;
   panelOpen?: boolean;
   beforeCheckout?: () => Promise<boolean>;
   beforeDiscard?: () => boolean;
@@ -187,6 +189,7 @@ const emit = defineEmits<{
   closeBrowserTab: [];
   collapse: [];
   toggleSwap: [];
+  toggleMaximize: [];
   toggleChatDrawer: [];
   gitSummary: [summary: GitSummary];
   quote: [item: HarnessQuoteItem, done?: (accepted: boolean) => void];
@@ -200,10 +203,13 @@ const dockProps = computed(() => ({
   chatDrawerOpen: props.chatDrawerOpen,
   streaming: props.streaming,
   closable: props.closable,
+  drawerMaximized: props.drawerMaximized,
+  maximizeTitle: props.maximizeTitle,
 }));
 const dockEvents = {
   toggleChatDrawer: () => emit("toggleChatDrawer"),
   toggleSwap: () => emit("toggleSwap"),
+  toggleMaximize: () => emit("toggleMaximize"),
   close: () => emit("collapse"),
 };
 
@@ -275,9 +281,9 @@ onBeforeUnmount(() => {
 });
 
 defineExpose({
-  openFile: (path: string) => {
+  openFile: (path: string, line?: number) => {
     emit("update:activeTab", "files");
-    return fileRef.value?.openFile(path);
+    return fileRef.value?.openFile(path, line);
   },
   refreshGit: () => gitRef.value?.refresh(),
   refreshAfterTurn,

@@ -83,7 +83,9 @@ fn decide(term: &Terminal, obs: &Observation) -> (AgentView, Option<Duration>) {
     let current = term.agentView();
     if obs.recognized || current.adapter == Adapter::Generic {
         term.ctx().noteRecognized();
-        return (obs.view, None);
+        // 一轮中途的压缩仍算这一轮
+        let compacting = obs.view.compacting && !current.inTurn();
+        return (AgentView { compacting, ..obs.view }, None);
     }
     if current.state == AgentState::Starting {
         let age = term.ctx().age();
@@ -97,7 +99,7 @@ fn decide(term: &Terminal, obs: &Observation) -> (AgentView, Option<Duration>) {
             return (current, Some(unrecognizedGrace.saturating_sub(elapsed)));
         }
     }
-    (AgentView { adapter: current.adapter, state: AgentState::Unknown, dialog: None }, None)
+    (AgentView { adapter: current.adapter, state: AgentState::Unknown, dialog: None, compacting: false }, None)
 }
 
 /// 观察当前屏并发布；返回（是否识别、帧序号、重绘宽限剩余复核时长、是否观察到输入框顶分隔线、顶分隔线会话名）。
@@ -176,7 +178,8 @@ fn minWait(a: Option<Duration>, b: Option<Duration>) -> Option<Duration> {
 
 /// 一次判定；返回宽限复核或被节流的进程探测应再试的时间。
 async fn step(hub: &Arc<RemoteHub>, term: &Arc<Terminal>) -> Option<Duration> {
-    let before = term.agentView().state;
+    let last = term.agentView();
+    let before = last.state;
     let (recognized, frameSeq, mut nextWait, hasBox, screenTitle) = observeNow(term);
     if before == AgentState::Working && term.agentView().state == AgentState::Idle {
         // 适配器 `working → idle`：远端可能刚写完文件，立即检查一次远端改动（设计 §6.5 第 3 步）
@@ -192,6 +195,9 @@ async fn step(hub: &Arc<RemoteHub>, term: &Arc<Terminal>) -> Option<Duration> {
         bindCodex(hub, term, &id);
     }
     if before != now && adapter != Adapter::Generic {
+        if last.inTurn() || term.agentView().inTurn() {
+            hub.ccTouch(term);
+        }
         if matches!(now, AgentState::Idle | AgentState::AwaitingHuman) {
             // 一轮结束或停下等人（含刚接入时第一次认出）：刷新会话记录中的工作目录与会话标题
             let relocate = before == AgentState::Working && adapter == Adapter::ClaudeCode;
@@ -282,6 +288,7 @@ async fn readWorkDirOnce(hub: &RemoteHub, term: &Arc<Terminal>, relocate: bool) 
             )
         };
         if let Some(work) = work {
+            hub.ccLearnCwd(term, transcript::launchDir(&tr, &work.path));
             term.setWorkDir(Some((work.path, work.branch)));
         }
         if let Some(title) = title {

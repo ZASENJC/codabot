@@ -85,7 +85,7 @@ impl VirtualDisplay {
         let (wide, high) = (width as usize, ladder.height(width) as usize);
         let mode = Mode { id: None, width: wide, height: high, pixelWidth: wide * 2, pixelHeight: high * 2, refreshRate: 60.0 };
         if Mode::current(self.id).is_none_or(|current| !current.same(&mode)) {
-            applyLayouts(&[Layout { id: self.id, mode: Some(mode.clone()), origin: None, reveal: false }])?;
+            applyLayouts(&[Layout { id: self.id, mode: Some(mode.clone()), origin: None, reveal: false, mirror: None }])?;
         }
         // 界面层认到新尺寸后，可用区域才是对的；没等到时由会话稍后重新铺放。
         waitUntil(Duration::from_secs(2), || {
@@ -185,6 +185,8 @@ struct Layout {
     origin: Option<(i32, i32)>,
     /// 取消独立输出，见 `Surroundings::hidden`
     reveal: bool,
+    /// 镜像到哪块屏，0 为取消镜像
+    mirror: Option<u32>,
 }
 
 /// 其他屏幕的模式与排列。
@@ -196,10 +198,24 @@ impl Surroundings {
         let layouts = online().unwrap_or_default().into_iter().filter(|id| !own.contains(id));
         let layouts: Vec<_> = layouts
             .filter(|&id| CGDisplayMirrorsDisplay(id) == 0)
-            .map(|id| Layout { id, mode: Mode::current(id), origin: Some(originOf(id)), reveal: false })
+            .map(|id| Layout { id, mode: Mode::current(id), origin: Some(originOf(id)), reveal: false, mirror: None })
             .collect();
         tracing::info!(?layouts, "记录其他屏幕的原样");
         Self(layouts)
+    }
+
+    /// 让其他屏幕暂时镜像 `id`，由 `restore` 取消。返回当前平台是否支持。
+    ///
+    /// 镜像中的屏幕不能单独抓取，UU 会改推仍可抓取的 `id`，取消镜像后也不切回。
+    /// 只改主屏时 UU 不会切换；同时指定模式会被系统拒绝。
+    pub fn mirror(&self, id: u32) -> Result<bool, String> {
+        let layouts: Vec<_> = self
+            .0
+            .iter()
+            .filter(|layout| isOnline(layout.id))
+            .map(|layout| Layout { id: layout.id, mode: None, origin: None, reveal: false, mirror: Some(id) })
+            .collect();
+        if layouts.is_empty() { Ok(false) } else { applyLayouts(&layouts).map(|()| true) }
     }
 
     /// 有物理屏被系统改成了独立输出。加虚拟屏或 UU 抓屏时，系统会对电视这样做：换掉它的显示模式，
@@ -228,7 +244,7 @@ impl Surroundings {
         let mut left = self.0.iter().filter_map(|layout| layout.origin).map(|(x, _)| x).min().unwrap_or(0);
         for id in online.into_iter().filter(|id| self.0.iter().all(|layout| layout.id != *id)) {
             left -= bounds(id).width as i32;
-            layouts.push(Layout { id, mode: None, origin: Some((left, 0)), reveal: false });
+            layouts.push(Layout { id, mode: None, origin: Some((left, 0)), reveal: false, mirror: None });
         }
         applyLayouts(&layouts)?;
         let back = || layouts.iter().all(|layout| isOnline(layout.id));
@@ -243,13 +259,16 @@ impl Surroundings {
             .iter()
             .filter(|layout| isOnline(layout.id))
             .filter_map(|layout| {
+                if CGDisplayMirrorsDisplay(layout.id) != 0 {
+                    return Some(Layout { mirror: Some(0), ..layout.clone() });
+                }
                 let now = Mode::current(layout.id);
                 let mode = layout.mode.clone().filter(|old| now.as_ref().is_some_and(|now| !old.same(now)));
                 let origin = layout.origin.filter(|&origin| origin != originOf(layout.id));
                 if mode.is_some() || origin.is_some() {
                     tracing::info!(id = layout.id, ?now, ?mode, ?origin, "屏幕被改动，设回原样");
                 }
-                (mode.is_some() || origin.is_some()).then_some(Layout { id: layout.id, mode, origin, reveal: false })
+                (mode.is_some() || origin.is_some()).then_some(Layout { id: layout.id, mode, origin, reveal: false, mirror: None })
             })
             .collect();
         if changed.is_empty() { Ok(()) } else { applyLayouts(&changed) }
@@ -264,7 +283,7 @@ pub fn setMain(id: u32) -> Result<(), String> {
         .filter(|&id| CGDisplayMirrorsDisplay(id) == 0)
         .map(|id| {
             let origin = originOf(id);
-            Layout { id, mode: None, origin: Some((origin.0 - x, origin.1 - y)), reveal: false }
+            Layout { id, mode: None, origin: Some((origin.0 - x, origin.1 - y)), reveal: false, mirror: None }
         })
         .collect();
     if (x, y) == (0, 0) { Ok(()) } else { applyLayouts(&layouts) }
@@ -337,6 +356,9 @@ fn configure(layouts: &[Layout]) -> Result<(), String> {
             if layout.reveal {
                 let set = independentOutput().ok_or("系统未提供独立输出接口")?;
                 check(set(config, layout.id, false))?;
+            }
+            if let Some(master) = layout.mirror {
+                check(CGConfigureDisplayMirrorOfDisplay(config, layout.id, master))?;
             }
             if let Some(mode) = mode {
                 check(CGConfigureDisplayWithDisplayMode(config, layout.id, Some(mode), None))?;

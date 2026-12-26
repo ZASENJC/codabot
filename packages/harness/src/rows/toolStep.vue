@@ -7,11 +7,11 @@
       :status="imageGenLabel"
       :aspectRatio="imageGenRatio" />
     <template v-else>
-      <button v-if="!bodyOnly" type="button" class="stepRow" data-quote-skip="1" :aria-expanded="open" @click="emit('toggle')">
+      <button v-if="!bodyOnly" type="button" class="stepRow" data-quote-skip="1" :data-step-path="target.path" :aria-expanded="open" @click="emit('toggle')">
         <span v-if="state === 'running'" class="rowPulse" role="img" aria-label="执行中" />
         <component :is="icon" v-else class="rowIcon" :class="{ error: state === 'failed' }" :size="14" aria-hidden="true" />
         <span class="rowName">{{ label }}</span>
-        <span v-if="target" class="rowTarget" :title="target">{{ target }}</span>
+        <span v-if="target.text" class="rowTarget" :title="target.text">{{ target.text }}</span>
         <span class="rowMeta">
           <span v-if="totals" class="rowDiff" :aria-label="`新增 ${totals.added} 行，删除 ${totals.removed} 行`">
             <span v-if="totals.added || !totals.removed" class="added">+{{ totals.added }}</span>
@@ -24,15 +24,16 @@
       </button>
 
       <div v-if="open || bodyOnly" class="stepBody" :class="{ railed: !inTimeline && !bodyOnly, bare: bodyOnly }">
-        <!-- 涉及文件位置（可点击打开右栏文件检视） -->
+        <!-- 涉及文件位置（点击由 `conversationLinks` 打开，下面的改动标题与资源链接同此） -->
         <div v-if="locations.length" class="locationChips" data-quote-skip="1">
           <button
             v-for="(loc, idx) in locations"
             :key="`${loc.path}:${loc.line ?? ''}:${idx}`"
             type="button"
             class="locationChip"
-            :title="loc.line ? `${loc.path}:${loc.line}` : loc.path"
-            @click="emit('openFile', loc.path)">
+            :data-link-path="loc.path"
+            :data-link-line="loc.line"
+            :title="loc.line ? `${loc.path}:${loc.line}` : loc.path">
             <icon-file-text :size="12" aria-hidden="true" />
             <span>{{ shortPath(loc.path, directory) }}<template v-if="loc.line">:{{ loc.line }}</template></span>
           </button>
@@ -42,14 +43,17 @@
         <div v-if="terminal" class="terminalBlock">
           <div v-if="command" class="terminalCommand"><span class="terminalPrompt" data-quote-skip="1" aria-hidden="true">$</span>{{ command }}</div>
           <button v-if="hiddenChars" type="button" class="outputMore" data-quote-skip="1" @click="showAll = true">显示前面 {{ hiddenChars.toLocaleString() }} 个字符</button>
-          <pre class="terminalOutput" tabindex="0" @vue:mounted="showTail" aria-label="终端输出">{{ shownOutput || (state === 'running' ? '正在执行…' : '(无输出)') }}</pre>
+          <pre class="terminalOutput" tabindex="0" @vue:mounted="showTail" aria-label="终端输出">{{ shownOutput || (running ? '正在执行…' : '(无输出)') }}</pre>
+        </div>
+        <div v-if="canLoadFull" class="outputFull" data-quote-skip="1">
+          <button type="button" class="outputMore" :disabled="loadingFull" @click="loadFull">{{ loadingFull ? "正在读取…" : "显示完整输出" }}</button>
         </div>
 
         <!-- 文件改动：按行对比，只留改动附近的上下文（§11.11 代码 Diff 块） -->
         <div v-for="(view, index) in diffs" :key="index" class="diffBlock">
           <div class="diffHead" data-quote-skip="1">
             <icon-file-diff class="diffHeadIcon" :size="14" aria-hidden="true" />
-            <span class="diffPath" :title="view.path">{{ shortPath(view.path, directory) }}</span>
+            <button type="button" class="diffPath" :data-link-path="view.path" :title="view.path">{{ shortPath(view.path, directory) }}</button>
             <span class="rowDiff">
               <span v-if="view.added || !view.removed" class="added">+{{ view.added }}</span>
               <span v-if="view.removed" class="removed">-{{ view.removed }}</span>
@@ -78,19 +82,19 @@
           </li>
         </ul>
 
-        <!-- 子代理委派（agy invoke_subagent / Task / Agent） -->
-        <div v-if="subagentInfo" class="subagentSummary">
-          <div class="subagentMetaChips" data-quote-skip="1">
-            <span class="subagentChip">{{ subagentInfo.role }}</span>
-            <span v-if="subagentInfo.typeName && subagentInfo.typeName !== subagentInfo.role" class="subagentChip muted">{{ subagentInfo.typeName }}</span>
-            <span v-if="subagentInfo.model && subagentInfo.model !== 'inherit'" class="subagentChip muted">{{ subagentInfo.model }}</span>
-            <span v-if="subagentInfo.workspace && subagentInfo.workspace !== 'inherit'" class="subagentChip muted">{{ subagentInfo.workspace }}</span>
-          </div>
-          <div v-if="subagentInfo.prompt" class="dataBlock">
-            <span class="dataLabel" data-quote-skip="1">委派指令</span>
-            <pre class="dataPre" tabindex="0">{{ subagentInfo.prompt }}</pre>
-          </div>
-        </div>
+        <!-- 子代理：结果、过程（自己的会话记录）与指令 -->
+        <taskPanel
+          v-if="subagentInfo"
+          kind="subagent"
+          :running="subagentRunning"
+          :result="subagentResult"
+          :prompt="subagentInfo.prompt"
+          :agentId="agentId"
+          :meta="subagentMeta"
+          :directory="directory"
+          :remoteFiles="Boolean(subagentSlot)"
+          :truncated="subagentTask?.truncated"
+          :loadFull="subagentSlot?.loadResult ? () => subagentSlot!.loadResult!(tool.toolCallId) : undefined" />
 
         <!-- 提问（agy 的 ask_question）：问题与选项，回答在输出里 -->
         <ol v-if="questions.length" class="questionList">
@@ -121,8 +125,8 @@
             :key="`${link.uri}:${idx}`"
             type="button"
             class="resourceChip"
-            :title="link.description || link.uri"
-            @click="openResourceLink(link)">
+            :data-link-href="link.uri"
+            :title="link.description || link.uri">
             <icon-external-link :size="12" aria-hidden="true" />
             <span>{{ link.title || link.name }}</span>
           </button>
@@ -133,23 +137,21 @@
         </div>
 
         <!-- 其余工具：参数与输出 -->
-        <template v-if="!terminal">
-          <div v-if="!diffs.length && !questions.length && !planSteps.length && !subagentInfo && hasArgs(tool.args)" class="dataBlock">
+        <template v-if="!terminal && !subagentInfo">
+          <div v-if="!diffs.length && !questions.length && !planSteps.length && hasArgs(tool.args)" class="dataBlock">
             <span class="dataLabel" data-quote-skip="1">参数</span>
             <pre class="dataPre" tabindex="0" aria-label="工具参数">{{ formatJson(tool.args) }}</pre>
           </div>
-          <div v-if="tool.output && !planSteps.length" class="dataBlock">
-            <span class="dataLabel" data-quote-skip="1">{{ questions.length ? "回答" : subagentInfo ? "返回结果" : "输出" }}</span>
+          <!-- 改动已经显示在上面，成功时的回执不再重复 -->
+          <div v-if="tool.output && !planSteps.length && (!diffs.length || state === 'failed')" class="dataBlock">
+            <span class="dataLabel" data-quote-skip="1">{{ questions.length ? "回答" : "输出" }}</span>
             <button v-if="hiddenChars" type="button" class="outputMore" data-quote-skip="1" @click="showAll = true">显示前面 {{ hiddenChars.toLocaleString() }} 个字符</button>
             <pre class="dataPre" :class="{ error: state === 'failed' }" tabindex="0" aria-label="工具输出" @vue:mounted="showTail">{{ shownOutput }}</pre>
           </div>
         </template>
         <div v-if="!terminal && !diffs.length && !planSteps.length && !subagentInfo && !tool.media?.length && !tool.resourceLinks?.length && !hasArgs(tool.args) && !tool.output" class="dataEmpty" data-quote-skip="1">
-          {{ state === 'running' ? '正在执行…' : '没有可显示的参数或输出' }}
+          {{ running ? '正在执行…' : '没有可显示的参数或输出' }}
         </div>
-
-        <!-- 子代理自己的会话记录（远程 CC 内核提供） -->
-        <component :is="subagentSlot.view" v-if="subagentSlot && agentId" :agentId="agentId" />
       </div>
     </template>
   </div>
@@ -168,7 +170,7 @@ import {
   IconFileDiff,
   IconFileText,
 } from "@tabler/icons-vue";
-import type { AcpLocation, AcpResourceLink, AcpToolCall } from "@coda/contracts/harnessAcp";
+import type { AcpLocation, AcpToolCall } from "@coda/contracts/harnessAcp";
 import { useHost } from "../host";
 import {
   diffTotals,
@@ -183,13 +185,18 @@ import {
   questionItems,
   shortPath,
   subagentInfoFromTool,
+  subagentOutput,
+  taskResult,
   terminalCommand,
   toolIcon,
   toolLabel,
   toolState,
-  toolTarget,
+  toolTargetInfo,
+  type AcpTrajectoryStep,
 } from "./toolMeta";
+import { toolOutputSlotKey } from "./toolOutputSlot";
 import { subagentSlotKey } from "./subagentSlot";
+import taskPanel from "./taskPanel.vue";
 
 // 一次工具调用：一行摘要（图标、名称、目标、增删行数、状态），点开后显示终端输出、文件改动或参数与输出。
 // 单独出现时展开内容挂在竖轨上；在执行时间线里时间线本身已有竖轨，不再重复。
@@ -198,23 +205,25 @@ const props = defineProps<{
   open: boolean;
   directory?: string;
   inTimeline?: boolean;
-  /** 仅渲染展开详情体（嵌在多轨轨迹图步骤内时，行头已由轨迹图渲染）。 */
+  /** 仅渲染展开详情体（嵌在步骤列表里时行头已由列表渲染）。 */
   bodyOnly?: boolean;
+  /** 步骤列表里已算好的这一步：停在半路的状态、`codex` 由后续调用带回的子代理结果，这次调用自身都没有。 */
+  step?: AcpTrajectoryStep;
 }>();
 const emit = defineEmits<{
   toggle: [];
-  openFile: [path: string];
   openImage: [payload: { src: string; title: string }];
 }>();
-const { remote, components: { imageGenCard } } = useHost();
+const { components: { imageGenCard } } = useHost();
 
 const state = computed(() => toolState(props.tool.status));
+const running = computed(() => (props.step?.status ?? state.value) === "running");
 const activeImageGen = computed(() => isActiveImageGenTool(props.tool));
 const imageGenRatio = computed(() => imageGenAspectRatio(props.tool));
 const imageGenLabel = computed(() => imageGenStatus(props.tool));
 const icon = computed(() => toolIcon(props.tool));
 const label = computed(() => toolLabel(props.tool));
-const target = computed(() => toolTarget(props.tool, props.directory));
+const target = computed(() => toolTargetInfo(props.tool, props.directory));
 const terminal = computed(() => isTerminalTool(props.tool) && !props.tool.diffs?.length);
 const command = computed(() => terminalCommand(props.tool) || (props.tool.title !== props.tool.name ? props.tool.title : ""));
 const diffs = computed(() => (props.tool.diffs ?? []).map(diffView));
@@ -229,31 +238,50 @@ const locations = computed<AcpLocation[]>(() => {
 // 超长输出先只显示末尾一到两段，点按钮再显示全部：整段塞进页面会拖慢展开与流式刷新。
 // 起点按段前移，输出还在增长时正在看的文字不会每次都跟着挪。
 const outputChunkChars = 20_000;
+const outputSlot = inject(toolOutputSlotKey, null);
+const fullOutput = ref("");
+const loadingFull = ref(false);
+const outputText = computed(() => fullOutput.value || (props.tool.output ?? ""));
+const canLoadFull = computed(() => !fullOutput.value && Boolean(outputSlot?.truncated(props.tool.toolCallId)));
+async function loadFull() {
+  if (!outputSlot || loadingFull.value) return;
+  loadingFull.value = true;
+  try {
+    fullOutput.value = await outputSlot.load(props.tool.toolCallId);
+  } finally {
+    loadingFull.value = false;
+  }
+}
 const showAll = ref(false);
 const hiddenChars = computed(() => {
-  const output = props.tool.output ?? "";
+  const output = outputText.value;
   const cut = showAll.value ? 0 : (Math.floor(output.length / outputChunkChars) - 1) * outputChunkChars;
   if (cut <= 0) return 0;
   // 尽量从整行开始；附近没有换行就照字数切。
   const line = output.indexOf("\n", cut);
   return line >= 0 && line - cut < 1000 ? line + 1 : cut;
 });
-const shownOutput = computed(() => props.tool.output?.slice(hiddenChars.value) ?? "");
+const shownOutput = computed(() => outputText.value.slice(hiddenChars.value));
 function showTail({ el }: VNode) {
   if (hiddenChars.value) (el as HTMLElement).scrollTop = (el as HTMLElement).scrollHeight;
 }
 const subagentSlot = inject(subagentSlotKey, null);
 const agentId = computed(() => subagentSlot?.agentOf(props.tool.toolCallId));
-
-function openResourceLink(link: AcpResourceLink) {
-  if (link.uri.startsWith("file://")) {
-    emit("openFile", decodeURIComponent(link.uri.slice("file://".length)));
-    return;
-  }
-  if (/^https?:\/\//i.test(link.uri)) {
-    void remote.openExternal(link.uri);
-  }
-}
+const subagentTask = computed(() => subagentSlot?.taskOf(props.tool.toolCallId));
+const subagentRunning = computed(() => {
+  const status = props.step?.agent?.status ?? subagentTask.value?.status ?? state.value;
+  return status === "running" || status === "waiting";
+});
+const subagentResult = computed(() => {
+  if (props.step?.agent) return props.step.agent.output;
+  return subagentTask.value ? taskResult(subagentTask.value) : subagentOutput(props.tool);
+});
+const subagentMeta = computed(() => {
+  const meta = subagentSlot?.metaOf(props.tool.toolCallId);
+  if (meta?.length) return meta;
+  const info = subagentInfo.value;
+  return [info?.typeName, info?.model, info?.workspace].filter((item): item is string => Boolean(item));
+});
 </script>
 
 <style lang="scss" scoped>
@@ -380,14 +408,29 @@ function openResourceLink(link: AcpResourceLink) {
     }
 
     .diffPath {
-      flex: 1;
       min-width: 0;
+      margin-right: auto;
+      padding: 0;
       overflow: hidden;
+      border: 0;
+      border-radius: var(--uiRadiusXs);
+      background: transparent;
       color: var(--uiTextPrimary);
+      cursor: pointer;
       font-family: var(--uiFontMono);
       font-size: var(--uiFontLabel);
       text-overflow: ellipsis;
       white-space: nowrap;
+
+      &:hover {
+        text-decoration: underline 1px color-mix(in srgb, currentColor 35%, transparent);
+        text-underline-offset: 3px;
+      }
+
+      &:focus-visible {
+        outline: none;
+        background: var(--uiFocusPlate);
+      }
     }
 
     .rowDiff {
@@ -548,8 +591,7 @@ function openResourceLink(link: AcpResourceLink) {
 
 .locationChips,
 .resourceLinks,
-.terminalRefs,
-.subagentMetaChips {
+.terminalRefs {
   display: flex;
   flex-wrap: wrap;
   gap: var(--uiSpace4);
@@ -588,8 +630,7 @@ function openResourceLink(link: AcpResourceLink) {
   }
 }
 
-.terminalRefChip,
-.subagentChip {
+.terminalRefChip {
   display: inline-flex;
   align-items: center;
   height: 22px;
@@ -599,17 +640,6 @@ function openResourceLink(link: AcpResourceLink) {
   color: var(--uiTextPrimary);
   font-size: var(--uiFontCaption);
   font-weight: 500;
-
-  &.muted {
-    color: var(--uiTextSecondary);
-    font-weight: 400;
-  }
-}
-
-.subagentSummary {
-  display: flex;
-  flex-direction: column;
-  gap: var(--uiSpace6);
 }
 
 .stepPlanList {

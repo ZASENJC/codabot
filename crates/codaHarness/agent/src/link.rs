@@ -9,14 +9,14 @@
 //! - 本机 → 助手：`linkSend { reqId, frame, payload, close }`，助手把 `frame`（一行 JSON）与载荷原样转给客户端，`close` 时随后断开。
 //!
 //! 连入的进程必须与助手同一 UID（`SO_PEERCRED`），否则立即断开。助手不解释请求内容，能做什么全部由本机决定。
-//! 不打开网络套接字；`linkClose`、标准输入 EOF 或协议错误时关闭监听并删除套接字文件。
+//! 不打开网络套接字；`linkClose`、标准输入 EOF 或协议错误时关闭监听并删除自己建的套接字文件。
 
 use crate::paths::cacheRoot;
 use crate::{Fail, Reply, Request, Session, wire};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::io::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -48,6 +48,9 @@ struct Shared {
 /// 一个打开中的监听。
 pub struct LinkServer {
     path: PathBuf,
+    /// 自己建的套接字文件（设备号与 inode）：重连后新助手会在同一路径重建，旧助手退出时不能删掉它。
+    /// 监听未释放时内核仍引用该 inode，不会被新文件复用。
+    file: (u64, u64),
     listenerFd: i32,
     shared: Arc<Shared>,
     _listener: Arc<UnixListener>,
@@ -61,18 +64,19 @@ impl LinkServer {
         for (_, client) in self.shared.clients.lock().map(|mut c| std::mem::take(&mut *c)).unwrap_or_default() {
             let _ = client.tx.send(None);
         }
-        removeSocket(&self.path);
+        removeSocket(&self.path, self.file);
     }
 }
 
 impl Drop for LinkServer {
     fn drop(&mut self) {
-        removeSocket(&self.path);
+        removeSocket(&self.path, self.file);
     }
 }
 
-fn removeSocket(path: &Path) {
-    if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_socket()) {
+/// 只删自己建的套接字文件。
+fn removeSocket(path: &Path, file: (u64, u64)) {
+    if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_socket() && (m.dev(), m.ino()) == file) {
         let _ = std::fs::remove_file(path);
     }
 }
@@ -121,6 +125,7 @@ pub fn open(session: &mut Session, request: &Request) -> Result<Reply, Fail> {
     }
     let listener = UnixListener::bind(&path).map_err(Fail::io)?;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).map_err(Fail::io)?;
+    let meta = std::fs::symlink_metadata(&path).map_err(Fail::io)?;
     let listener = Arc::new(listener);
     let shared = Arc::new(Shared { clients: Mutex::new(HashMap::new()), next: AtomicU64::new(1), stop: AtomicBool::new(false) });
     let fd = listener.as_raw_fd();
@@ -129,7 +134,7 @@ pub fn open(session: &mut Session, request: &Request) -> Result<Reply, Fail> {
         let shared = shared.clone();
         std::thread::spawn(move || acceptLoop(&listener, &shared));
     }
-    session.link = Some(LinkServer { path: path.clone(), listenerFd: fd, shared, _listener: listener });
+    session.link = Some(LinkServer { path: path.clone(), file: (meta.dev(), meta.ino()), listenerFd: fd, shared, _listener: listener });
     Ok(Reply::json(json!({ "path": path.to_string_lossy() })))
 }
 

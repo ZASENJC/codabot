@@ -40,7 +40,7 @@ const maxBatchWorkspaces: usize = 32;
 /// - Claude Code：跳过 `agent-*` 与 `isSidechain`/`agentId` 子代理、筛掉空文件与仅含元数据/隐藏设置命令的记录，字节预过滤减少 JSON 解析；
 /// - Antigravity：只读非凭据 `conversation_summaries.db`（一次打开、按时间倒序流式过滤子代理与 `conversation_parents`），
 ///   对命中工作区的 `brain/<uuid>/.../transcript.jsonl` 校验存在真实 `USER_INPUT`，每个 `(工作区, 适配器)` 找到 `limit + 1` 条后立刻停止。
-const batchHistoryPy: &str = r#"import json, os, re, sqlite3, sys
+const batchHistoryPy: &str = r#"import calendar, heapq, json, os, re, sqlite3, sys, time
 from urllib.parse import quote, unquote
 
 limit = max(1, min(100, int(sys.argv[1])))
@@ -136,6 +136,10 @@ if "claudeCode" in adapters:
         cleaned = unwrap_pasted(s)
         return (bool(cleaned), first_line(cleaned))
 
+    def synthetic(rec):
+        # 用户记录里由 CLI 自己写入的：提示、压缩后的摘要等
+        return rec.get("isMeta") is True or rec.get("isCompactSummary") is True or rec.get("isVisibleInTranscriptOnly") is True
+
     def inspect_cc_record(rec, state):
         t = rec.get("type")
         if t == "ai-title":
@@ -168,7 +172,7 @@ if "claudeCode" in adapters:
                         state["readable"] = True
                         break
         elif t == "user":
-            if rec.get("isMeta") is True or rec.get("isCompactSummary") is True or rec.get("isVisibleInTranscriptOnly") is True:
+            if synthetic(rec):
                 return
             msg = rec.get("message")
             content = msg.get("content") if isinstance(msg, dict) else None
@@ -198,6 +202,40 @@ if "claudeCode" in adapters:
                         if not state["first"] and cand:
                             state["first"] = cand
 
+    def last_turn(path, size, mtime):
+        # 最后一条对话的时间。关掉、重开会话或空闲压缩时 CLI 会补写内容，文件修改时间跟着变新，不等于聊过
+        span = 262144
+        try:
+            with open(path, "rb") as fh:
+                while True:
+                    fh.seek(max(0, size - span))
+                    for raw in reversed(fh.read(span).splitlines()):
+                        if b'"timestamp"' not in raw or not (b'"user"' in raw or b'"assistant"' in raw):
+                            continue
+                        try:
+                            rec = json.loads(raw)
+                        except ValueError:
+                            continue
+                        if rec.get("type") in ("user", "assistant") and not synthetic(rec):
+                            return min(mtime, calendar.timegm(time.strptime(rec["timestamp"][:19], "%Y-%m-%dT%H:%M:%S")))
+                    if span >= size or span >= 4194304:
+                        return mtime
+                    span *= 4
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return mtime
+
+    def by_last_turn(ranked):
+        # 由近到远逐个给出。最后一条对话不会晚于文件修改时间，所以只在修改时间比手上最近的还新时才去读
+        queue = []
+        for sid, (mtime, size, path) in ranked:
+            while queue and -queue[0][0] >= mtime:
+                at, *rest = heapq.heappop(queue)
+                yield (-at, *rest)
+            heapq.heappush(queue, (-last_turn(path, size, mtime), sid, size, path))
+        while queue:
+            at, *rest = heapq.heappop(queue)
+            yield (-at, *rest)
+
     for idx, cwd in enumerate(ws_norm):
         dirs = []
         for p in (cwd, ws_real[idx]):
@@ -225,7 +263,7 @@ if "claudeCode" in adapters:
         ranked = sorted(cands.items(), key=lambda kv: kv[1][0], reverse=True)
         found = 0
         has_more = False
-        for sid, (mtime, size, path) in ranked[:scan_max]:
+        for at, sid, size, path in by_last_turn(ranked[:scan_max]):
             state = {"readable": False, "custom_title": "", "ai_title": "", "first": "", "seen_turn": False, "subagent": False}
             try:
                 with open(path, "rb") as fh:
@@ -299,7 +337,7 @@ if "claudeCode" in adapters:
                 has_more = True
                 break
             title = (state["custom_title"] or state["ai_title"] or state["first"]).replace("\t", " ").replace("\r", " ").replace("\n", " ").strip()
-            print("I\t{}\tclaudeCode\t{}\t{}\t{}\t{}\t{}".format(idx, sid, size, int(mtime), cwd, title))
+            print("I\t{}\tclaudeCode\t{}\t{}\t{}\t{}\t{}".format(idx, sid, size, int(at), cwd, title))
             found += 1
         if not has_more and len(ranked) > scan_max and found >= limit:
             has_more = True
@@ -328,7 +366,6 @@ if "codex" in adapters and ws_norm:
     for idx, path in enumerate(ws_norm):
         for key in (path,ws_real[idx]):
             by_dir.setdefault(key, set()).add(idx)
-    import heapq
     skip = ("<environment_context", "<user_instructions", "<permissions", "<collaboration_mode", "<skills_instructions", '# AGENTS.md', "<INSTRUCTIONS", "<user_shell_command", "<turn_aborted", "<skill>", "<app_context>", "<developer_instructions>")
     for mtime, size, sid, filename in heapq.nlargest(max(512, limit * 12), codex_files(root, 0)):
         if all(n > limit for n in counts):
@@ -1088,6 +1125,60 @@ impl RemoteHub {
         }
     }
 
+    /// 终端里的 CLI 开始或结束一轮时记下时间：左栏与手机的会话列表按最近活动排序。
+    pub(crate) fn ccTouch(&self, term: &Terminal) {
+        self.ccEdit(term, |_| true, |item| item.updatedAt = nowMs());
+    }
+
+    /// 接入时还没读到目录的会话补上目录：历史扫描与续接都按目录找会话，留空就续接不上。
+    pub(crate) fn ccLearnCwd(&self, term: &Terminal, cwd: &str) {
+        self.ccEdit(term, |s| s.cwd.is_empty(), |item| item.cwd = cwd.to_owned());
+    }
+
+    /// 改这个终端所属会话的索引条目，不满足 `wanted` 时不动。
+    fn ccEdit(&self, term: &Terminal, wanted: impl Fn(&CcSession) -> bool, edit: impl FnOnce(&mut CcSession)) {
+        let tmux = term.tmux().map(|b| b.sessionName.clone());
+        let adapter = term.agentView().adapter;
+        let owns = |s: &CcSession| {
+            s.adapter == adapter
+                && (s.terminalId.as_deref() == Some(term.terminalId())
+                    || (tmux.is_some() && s.hostId == term.hostId() && s.tmuxSession == tmux))
+                && wanted(s)
+        };
+        // 多数终端不在索引里，先查缓存，不为它们复制整份索引
+        if !self.ccIndex.cached().is_ok_and(|list| list.iter().any(owns)) {
+            return;
+        }
+        let saved = self.ccIndex.with(|list| {
+            if let Some(item) = list.iter_mut().find(|s| owns(s)) {
+                edit(item);
+            }
+        });
+        if let Err(error) = saved {
+            tracing::warn!(error = %error, "更新远程会话索引失败");
+        }
+    }
+
+    /// 会话记录里实际回复的模型与索引里记的不是同一个（中途切过）时改记新的：续接与 `/clear` 后的新会话才不会退回启动时的模型。
+    /// 只认模型全名；同一模型的别名（`opus`、`opus[1m]`）保持原样，免得丢掉 1M 上下文。
+    pub(crate) fn ccLearnModel(&self, sessionId: &str, model: &str) {
+        let differs = |s: &CcSession| {
+            let saved = s.model.as_deref().unwrap_or_default().split('[').next().unwrap_or_default().to_owned();
+            s.sessionId == sessionId && s.adapter == Adapter::ClaudeCode && !saved.is_empty() && !model.contains(&saved)
+        };
+        if !model.starts_with("claude-") || !self.ccIndex.cached().is_ok_and(|list| list.iter().any(differs)) {
+            return;
+        }
+        let saved = self.ccIndex.with(|list| {
+            if let Some(item) = list.iter_mut().find(|s| differs(s)) {
+                item.model = Some(model.to_owned());
+            }
+        });
+        if let Err(error) = saved {
+            tracing::warn!(error = %error, "记录远程会话当前模型失败");
+        }
+    }
+
     /// `PATCH /cc/sessions/:sessionId`：改标题（前端跟随会话记录的 `ai-title` 回写，或用户重命名）。
     pub fn ccPatch(&self, sessionId: &str, patch: CcPatch) -> Result<CcSession, RemoteError> {
         let updated = self
@@ -1165,17 +1256,22 @@ impl RemoteHub {
         let tr = conversationRef(self, &term).await;
         let view = term.view();
         let mut cwd = view.workDir.or(view.cwd).unwrap_or_default();
-        if adapter == Adapter::Codex {
+        // Codex 以会话记录为准；其余在终端的目录还没读到时才去查
+        if adapter == Adapter::Codex || cwd.is_empty() {
             if let Some(tr) = &tr
                 && let Some(work) = super::transcript::readWorkDir(self, term.hostId(), tr).await
             {
                 cwd = work.path;
-            } else if let Ok(snap) = super::procTree::snapshot(self, &term).await
+            } else if adapter == Adapter::Codex
+                && let Ok(snap) = super::procTree::snapshot(self, &term).await
                 && let Some((Adapter::Codex, proc)) = snap.findAgent()
                 && let Some(path) = super::procTree::processCwd(self,term.hostId(),proc.pid).await
             {
                 cwd = path;
             }
+        }
+        if let Some(tr) = &tr {
+            cwd = super::transcript::launchDir(tr, &cwd).to_owned();
         }
         let mut seedTitle = if super::terminal::isDefaultTitle(&view.title) {
             String::new()
@@ -1590,7 +1686,9 @@ ls -t 2>/dev/null | awk '/\\.jsonl$/ && !/^agent-/{{print}}' | while IFS= read -
     break\n\
   fi\n\
   t=$(awk 'BEGIN{{ct=\"\";at=\"\"}} /\"customTitle\"[[:space:]]*:/{{s=$0;sub(/.*\"customTitle\"[[:space:]]*:[[:space:]]*\"/,\"\",s);sub(/\".*/,\"\",s);if(s!=\"\") ct=s}} /\"aiTitle\"[[:space:]]*:/{{s=$0;sub(/.*\"aiTitle\"[[:space:]]*:[[:space:]]*\"/,\"\",s);sub(/\".*/,\"\",s);if(s!=\"\") at=s}} END{{if(ct!=\"\") printf \"%s\", ct; else if(at!=\"\") printf \"%s\", at}}' \"$f\" 2>/dev/null)\n\
-  printf '%s\\t%s\\t%s\\t%s\\n' \"${{f%.jsonl}}\" \"$1\" \"$2\" \"$t\"\n\
+  at=$(tail -c 1048576 \"$f\" 2>/dev/null | grep -E '\"type\"[[:space:]]*:[[:space:]]*\"(assistant|user)\"' | grep -Ev '\"(isMeta|isCompactSummary|isVisibleInTranscriptOnly)\"[[:space:]]*:[[:space:]]*true' | tail -n 1 | sed -n 's/.*\"timestamp\"[[:space:]]*:[[:space:]]*\"\\([0-9-]*\\)T\\([0-9:]*\\).*/\\1 \\2/p')\n\
+  [ -z \"$at\" ] || at=$(date -u -d \"$at\" +%s 2>/dev/null || date -j -u -f '%Y-%m-%d %H:%M:%S' \"$at\" +%s 2>/dev/null)\n\
+  printf '%s\\t%s\\t%s\\t%s\\n' \"${{f%.jsonl}}\" \"$1\" \"${{at:-$2}}\" \"$t\"\n\
   [ \"$n\" -ge {probeLimit} ] && break\n\
 done\n\
 exit 0\n",

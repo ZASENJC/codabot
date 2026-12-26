@@ -1,5 +1,5 @@
 <template>
-  <div class="ccConversation">
+  <div ref="rootRef" class="ccConversation" @dragenter.capture="onDragEnter" @dragover.capture="onDragOver" @dragleave.capture="onDragLeave" @drop.capture="onDrop">
     <div ref="scrollRef" class="ccScroll" :class="{ draftMode: !session }" @scroll.passive="onListScroll">
       <!-- 草稿态：选执行位置（远程主机 + 远端目录），发出第一条时在那里新开终端运行原版 CLI（§6.2） -->
       <sessionStart
@@ -89,6 +89,10 @@
         <div v-for="(text, index) in pendingQueue" :key="`q${index}`" class="ccQueued" data-quote-skip="1">
           <span class="ccQueuedTag">排队中</span>
           <span class="ccQueuedText">{{ text }}</span>
+          <button v-if="canRecall && index === pendingQueue.length - 1" type="button" class="ccLinkBtn muted" :disabled="answering" title="取回到输入框修改" @click="recallQueue">撤回</button>
+        </div>
+        <div v-if="working && conv?.live?.canBackground" class="ccQueued" data-quote-skip="1">
+          <button type="button" class="ccLinkBtn muted" :disabled="answering" title="命令继续在后台跑，先回到对话" @click="moveToBackground">转到后台运行</button>
         </div>
 
         <!-- 启动时遇终端交互对话框（信任目录、登录等）：留在消息流给出完整说明与跳转按钮 -->
@@ -106,7 +110,7 @@
             <span class="ccSpacer" />
             <button type="button" class="ccLinkBtn muted" @click="openTerminal">去终端</button>
           </div>
-          <pre v-if="dialogBodyText" class="ccDialogTitle">{{ dialogBodyText }}</pre>
+          <pre v-if="dialogBodyText" class="ccDialogTitle" :class="{ ccDialogScreen: dialogCard.screen?.length }">{{ dialogBodyText }}</pre>
           <div v-if="isShortcutDialog" class="ccDialogActions" role="group" aria-label="权限操作">
             <actionButton
               v-for="(action, index) in dialogCard.actions"
@@ -119,7 +123,7 @@
               <kbd class="ccActionKey">{{ action.key }}</kbd>
             </actionButton>
           </div>
-          <div v-else class="ccDialogOptions" role="list">
+          <div v-else-if="dialogCard.options.length" class="ccDialogOptions" role="list">
             <button
               v-for="(option, index) in dialogCard.options"
               :key="index"
@@ -129,15 +133,41 @@
               :class="{ current: dialogCard.picker === 'model' && optionParts(option).current }"
               :disabled="answering"
               @click="chooseOption(index)">
-              <span class="ccOptionNum">{{ index + 1 }}</span>
-              <span class="ccOptionText">{{ optionParts(option).label }}</span>
+              <span class="ccOptionNum">{{ optionNumber(index) }}</span>
+              <span class="ccOptionText">{{ optionParts(option).label }}<small v-if="dialogCard.details?.[index]" class="ccOptionDetail">{{ dialogCard.details[index] }}</small></span>
               <span v-if="optionParts(option).desc" class="ccOptionDesc">{{ optionParts(option).desc }}</span>
             </button>
+          </div>
+          <div v-if="dialogCard.keypad" class="ccDialogKeys" role="group" aria-label="终端按键">
+            <actionButton
+              v-for="item in panelKeys"
+              :key="item.key"
+              variant="secondary"
+              size="small"
+              iconOnly
+              :title="item.label"
+              :aria-label="item.label"
+              :disabled="answering"
+              @click="pressPanelKey(item.key)">
+              <component :is="item.icon" :size="15" aria-hidden="true" />
+            </actionButton>
+            <actionButton v-for="hint in panelHints" :key="hint.key" variant="secondary" size="small" :disabled="answering" @click="pressPanelKey(hint.key)">
+              <span>{{ hint.key === "Right" ? "下一题" : hint.label }}</span>
+              <kbd v-if="hint.key !== 'Right'" class="ccActionKey">{{ hint.key }}</kbd>
+            </actionButton>
+            <input
+              v-model="panelText"
+              class="ccPanelInput"
+              type="text"
+              spellcheck="false"
+              placeholder="输入文字，或直接按方向键、回车"
+              aria-label="写到终端面板的文字"
+              @keydown="onPanelKeydown" />
           </div>
           <div class="ccDialogFoot">
             <span>{{ dialogFootHint }}</span>
             <span class="ccSpacer" />
-            <button v-if="!isShortcutDialog" type="button" class="ccLinkBtn muted" :disabled="answering" @click="cancelDialog">取消（Esc）</button>
+            <button v-if="!isShortcutDialog" type="button" class="ccLinkBtn muted" :disabled="answering" @click="cancelDialog">{{ dialogCard.screen?.length ? "关闭" : "取消" }}（Esc）</button>
           </div>
         </div>
         <div v-else-if="awaiting && !store.switchingModel.value && !checkingUsage" class="ccAwait" data-quote-skip="1" role="alert">
@@ -163,16 +193,17 @@
     </div>
     <backToLatest :visible="Boolean(session) && !stickToBottom" :pending="pendingBelow" @go="pinToBottom" />
 
-    <!-- 固定在输入框上方的子代理与后台任务状态槽：实时同步运行中的子代理动作与耗时，不把通知正文塞进中栏消息流 -->
+    <!-- 输入框上方一行：进行中的子代理与后台任务，完成通知的正文收在这里，不塞进消息流 -->
     <ccTaskBar
-      v-if="session && (view.tasks.length || (!ended && (liveTasks.length || liveBackground.length)))"
-      :tasks="view.tasks"
-      :liveTasks="liveTasks"
+      v-if="session && (tasks.length || (!ended && liveBackground.length))"
+      :tasks="tasks"
       :liveBackground="liveBackground"
       :ended="ended"
-      :store="store"
+      :sessionId="session.sessionId"
       :directory="session.cwd"
       :composerExpanded="composerExpanded"
+      :metaOf="taskMeta"
+      :loadFull="loadFullText"
       @openTerminal="openTerminal" />
 
     <div v-if="nextDraft" class="ccConflict" :class="{ isWide: composerExpanded }" role="status">
@@ -195,6 +226,20 @@
       <button type="button" class="ccLinkBtn muted" @click="resolveConflict('cancel')">取消</button>
     </div>
 
+    <transferList
+      class="ccTransfers"
+      :class="{ isWide: composerExpanded }"
+      :items="attachmentUploads.items.value"
+      @cancel="attachmentUploads.cancel"
+      @dismiss="attachmentUploads.dismiss" />
+    <transferList
+      class="ccTransfers"
+      :class="{ isWide: composerExpanded }"
+      :items="transfers.items.value"
+      @retry="transfers.retry"
+      @cancel="transfers.cancel"
+      @dismiss="transfers.dismiss" />
+
     <!-- 对话框上方像素风格状态进度行（自适应跟随输入浮岛宽度与高度） -->
     <harnessProgress
       :status="progressStatus"
@@ -213,24 +258,13 @@
         harnessExpanded: composerExpanded,
         harnessCollapsed: !composerExpanded,
         harnessOverflowVisible: composerOverflowVisible,
-        draggingAttachments,
       }"
       @pointerdown="onComposerPointerDown"
       @focusin="onComposerFocusIn"
-      @focusout="onComposerFocusOut"
-      @dragenter.capture="onDragEnter"
-      @dragover.capture="onDragOver"
-      @dragleave.capture="onDragLeave"
-      @drop.capture="onDropFiles">
+      @focusout="onComposerFocusOut">
       <component :is="glowField" v-if="glowField" class="inputGlowField" :on="true" :live="working" />
 
       <div class="harnessCardShell">
-        <div v-if="draggingAttachments" class="attachmentDropHint" role="status">
-          <icon-paperclip :size="20" aria-hidden="true" />
-          <span>松开添加文件</span>
-          <small>发送时上传到服务器</small>
-        </div>
-
         <quoteTray
           v-if="draftQuotes.length"
           :quotes="draftQuotes"
@@ -246,6 +280,13 @@
             <span>{{ file.name || "图片" }}</span>
             <button type="button" class="ccChipRemove" aria-label="移除附件" @click="attachments.splice(index, 1)">×</button>
           </span>
+        </div>
+
+        <div v-if="commandChoices.length" class="ccCommands" role="listbox" aria-label="命令">
+          <button v-for="(item, index) in commandChoices" :id="`${commandListId}-${index}`" :key="item.name" type="button" role="option" class="ccOption" :class="{ active: index === commandIndex }" :aria-selected="index === commandIndex" @mousemove="hoverCommand($event, item.name)" @mousedown.prevent @click="acceptCommand(item.name)">
+            <span class="ccOptionText">{{ item.name }}</span>
+            <span class="ccOptionDesc">{{ item.hint }}</span>
+          </button>
         </div>
 
         <div class="senderBody">
@@ -288,6 +329,9 @@
                     <template #dropdown>
                       <dropdownItem command="file" :icon="IconPaperclip">
                         <span class="harnessPlusItemLabel">添加文件</span>
+                      </dropdownItem>
+                      <dropdownItem v-if="session" command="files" :icon="IconFolder" :disabled="!hostConnected(session.hostId)">
+                        <span class="harnessPlusItemLabel">远端文件</span>
                       </dropdownItem>
                       <dropdownItem v-if="session && !ended" command="terminal" :icon="IconTerminal2">
                         <span class="harnessPlusItemLabel">去终端</span>
@@ -444,6 +488,15 @@
       </div>
     </div>
 
+    <!-- 拖入文件时盖住会话区：上方放进会话目录，下方（输入框所在处）附到消息 -->
+    <div v-if="dropping" class="ccDrop" role="status">
+      <div v-for="zone in dropping.zones" :key="zone" class="ccDropZone" :class="[zone, { over: zone === dropping.over }]">
+        <component :is="zone === 'directory' ? IconFolder : IconPaperclip" :size="22" aria-hidden="true" />
+        <span>{{ zone === "directory" ? "放进会话目录" : "附到消息" }}</span>
+        <small dir="ltr">{{ zone === "directory" ? sessionDir : "发送时上传" }}</small>
+      </div>
+    </div>
+
     <connectDialog
       :flow="connector.flow.value"
       :busy="connector.busy.value"
@@ -468,12 +521,17 @@
 // 中栏 Claude Code 内核视图（设计 harnessTermViewDesign §6）：会话来自远端终端里原版 CC 的会话记录（结构层）与屏幕（实时层），
 // 输入按真人输入经 `compose` 写进终端；工作中回车即走 CC 原生排队，停止发 `Escape`，对话框到终端作答。
 // 输入浮岛与 agy 同一套结构与样式：新建与续接时选模型与思考强度作启动参数，会话中直接切换（只改本会话）。
-import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, watch } from "vue";
+import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, shallowReactive, useId, watch } from "vue";
 import {
   IconAlertTriangle,
+  IconArrowBarToRight,
+  IconArrowDown,
+  IconArrowLeft,
+  IconArrowRight,
   IconArrowUp,
   IconCheck,
   IconChevronDown,
+  IconCornerDownLeft,
   IconCpu,
   IconFolder,
   IconServer,
@@ -489,6 +547,7 @@ import {
   IconShieldCheck,
   IconShieldOff,
   IconShieldQuestion,
+  IconSpace,
   IconTerminal2,
 } from "@tabler/icons-vue";
 import {
@@ -500,7 +559,7 @@ import {
   type HarnessConvLiveDialogAction,
   type HarnessConvLiveTask,
 } from "@coda/contracts/harnessRemote";
-import { useHost, type HarnessFileDropEvent, type HarnessQuoteItem } from "../host";
+import { useHost, type HarnessQuoteItem } from "../host";
 import backToLatest from "../backToLatest.vue";
 import sessionStart from "../sessionStart.vue";
 import antigravityLogo from "../acp/antigravityLogo.svg";
@@ -508,11 +567,16 @@ import connectDialog from "../remote/connectDialog.vue";
 import { useConnectFlow } from "../remote/connectFlow";
 import dirTreePicker from "../remote/files/dirTreePicker.vue";
 import { remoteDirSource } from "../remote/files/dirSources";
-import { uploadFiles } from "../remote/remoteApi";
+import { requestFileReveal } from "../remote/files/fileReveal";
+import { baseName, isUnder } from "../remote/files/filesFormat";
+import { useFileTransfers } from "../remote/files/fileTransfers";
+import transferList from "../remote/files/transferList.vue";
+import { errorMessage, isTransferCancelled, uploadFiles } from "../remote/remoteApi";
 import { useRemoteSession } from "../remote/remoteSession";
 import { normalizePath, pathWithin } from "../remote/sync/syncFormat";
 import { useSyncStore } from "../remote/sync/syncStore";
-import { blobUploadLimitBytes } from "../remote/terminalUpload";
+import { dirsOf } from "../remote/terminalTree";
+import { blobUploadLimitBytes, useTerminalUploads } from "../remote/terminalUpload";
 import { insertTextareaText, replaceTextareaText, useAutoGrowTextarea, useComposerExpand } from "../rows/composerExpand";
 import { useBottomFollow } from "../rows/useBottomFollow";
 import harnessProgress from "../rows/harnessProgress.vue";
@@ -521,12 +585,15 @@ import messageRows from "../rows/messageRows.vue";
 import quoteTray from "../rows/quoteTray.vue";
 import { formatQuotedPrompt, maxAttachedQuotes, quoteDedupKey } from "../rows/quoteReply";
 import { subagentSlotKey } from "../rows/subagentSlot";
+import { toolOutputSlotKey } from "../rows/toolOutputSlot";
+import { isSlashDraft, matchCcCommands } from "./ccCommands";
+import { useChatDrop } from "./chatDrop";
 import ccSubagent from "./ccSubagent.vue";
 import { useReadingAnchor } from "./readingAnchor";
 import ccTaskBar from "./ccTaskBar.vue";
 import type { AcpMessagePart, AcpToolCall } from "@coda/contracts/harnessAcp";
 import type { RowMessage } from "../rows/toolMeta";
-import { buildCcMessages, isLiveTextCommitted, isLiveToolSettled, normalizeText, type CcConversationView } from "./ccMessages";
+import { buildCcMessages, isLiveTextCommitted, isLiveToolSettled, mergeLiveTasks, normalizeText, share, type CcConversationView, type CcTaskItem } from "./ccMessages";
 import {
   modelChoices,
   modelEffortLevels,
@@ -562,6 +629,8 @@ const emit = defineEmits<{
   openTerminal: [hostId: string, terminalId: string];
   /** 打开右栏远程面（添加主机）。 */
   openRemote: [];
+  /** 打开右栏的「远端文件」（看哪里由 `requestFileReveal` 决定）。 */
+  showRemoteFiles: [];
   /** 从远程 Antigravity 草稿态切换到本机 Antigravity (ACP)。 */
   switchToLocalAgy: [];
   switchToLocalCodex: [];
@@ -572,13 +641,13 @@ const emit = defineEmits<{
 
 const {
   toast,
-  remote: remoteBridge,
   components: { spinnerIcon, glowField, dropdownMenu, dropdownItem, actionButton, popoverPanel, thinkingSlider, modelIcon },
 } = useHost();
 const remote = useRemoteSession();
 const syncStore = useSyncStore();
 const connector = useConnectFlow(remote);
 
+const rootRef = ref<HTMLElement>();
 const scrollRef = ref<HTMLElement>();
 const messageListRef = ref<HTMLElement>();
 const composerRef = ref<HTMLElement>();
@@ -589,8 +658,6 @@ const composing = ref(false);
 const dismissedSuggestion = ref("");
 const attachments = ref<CcAttachment[]>([]);
 const draftQuotes = ref<HarnessQuoteItem[]>([]);
-const draggingAttachments = ref(false);
-let attachmentDragDepth = 0;
 const modelPopOpen = ref(false);
 const modePopOpen = ref(false);
 // 发送中按会话记（上传附件、等新会话启动最长约 90 秒）：切到别的会话照常可发
@@ -787,7 +854,7 @@ const dialogCard = computed(() => {
   const dialog = conv.value?.live?.dialog;
   // 自己在直接切换模型时，选择器是后端开的、马上会关，不弹卡片
   if (dialog?.picker === "model" && props.store.switchingModel.value) return null;
-  const hasInteractive = Boolean(dialog?.options.length || dialog?.actions?.length);
+  const hasInteractive = Boolean(dialog?.options.length || dialog?.actions?.length || dialog?.screen?.length);
   return dialog && !terminalOnlyDialogs.has(dialog.kind) && hasInteractive ? dialog : null;
 });
 // 上翻时「回到最新消息」按钮的提示：下方有没有等主人处理的授权或提问。
@@ -833,6 +900,7 @@ const dialogCardLabel = computed(() => {
     if (subject && tool) return `权限确认 · ${subject} 请求 ${tool}`;
     if (subject) return `权限确认 · ${subject}`;
   }
+  if (dialog.screen?.length) return "终端面板";
   if (dialog.kind === "permission") return "权限确认";
   if (/^Ask\b/.test(dialog.title)) return `${brandName.value} 的提问`;
   return dialogLabels[dialog.kind] ?? "需要你选择";
@@ -841,6 +909,7 @@ const dialogCardLabel = computed(() => {
 const dialogBodyText = computed(() => {
   const dialog = dialogCard.value;
   if (!dialog) return "";
+  if (dialog.screen?.length) return dialog.screen.join("\n");
   if (parsedApproval.value?.body) return parsedApproval.value.body;
   return dialog.title;
 });
@@ -850,6 +919,7 @@ const dialogFootHint = computed(() => {
   if (!dialog) return "";
   if (isShortcutDialog.value) return "与在终端里按对应快捷键等效；拒绝或查看更多可点「在终端管理」";
   if (dialog.picker === "model") return isAgy.value ? "在远端 agy 终端中按回车切换模型" : "只改本会话，不改新会话的默认模型";
+  if (dialog.keypad) return "按键与文字直接写到终端，画面同步刷新";
   return "与在终端里按对应数字等效；画面变了会提示重选";
 });
 
@@ -902,16 +972,104 @@ async function chooseOption(index: number) {
   const dialog = dialogCard.value;
   if (!dialog || answering.value) return;
   const label = optionParts(dialog.options[index] ?? "").label;
-  // 需要打字的选项（「Type something else」等）与第 10 项之后没有数字键：去终端作答
-  if (dialog.picker !== "model" && (/^(type something|chat about this)/i.test(label) || index >= 9)) {
-    toast.info("这一项需要在终端里输入");
+  // 第 10 项之后没有数字键；需要打字的选项选中后在下方输入框里写
+  if (dialog.picker !== "model" && optionNumber(index) > 9) {
+    toast.info("这一项没有数字键，请在终端里选择");
     openTerminal();
     return;
   }
+  const typed = /^(?:\[.\]\s*)?(type something|chat about this)/i.test(label);
   answering.value = true;
   try {
-    const result = dialog.picker === "model" ? await props.store.pickModel(index, dialog.fingerprint) : await props.store.answer(String(index + 1), dialog.fingerprint);
+    const result = dialog.picker === "model" ? await props.store.pickModel(index, dialog.fingerprint) : await props.store.answer(String(optionNumber(index)), dialog.fingerprint);
     if (!result.ok) dialogFailed(result);
+    else if (typed) void nextTick(() => document.querySelector<HTMLInputElement>(".ccPanelInput")?.focus());
+  } finally {
+    answering.value = false;
+  }
+}
+
+// —— 终端面板：没有编号的列表、多选与多页提问用按键操作，画面随实时层刷新 ——
+
+const optionNumber = (index: number) => dialogCard.value?.numbers?.[index] ?? index + 1;
+const panelText = ref("");
+const panelKeys = [
+  { key: "Up", label: "上", icon: IconArrowUp },
+  { key: "Down", label: "下", icon: IconArrowDown },
+  { key: "Left", label: "左", icon: IconArrowLeft },
+  { key: "Right", label: "右", icon: IconArrowRight },
+  { key: "Tab", label: "Tab", icon: IconArrowBarToRight },
+  { key: "Space", label: "空格", icon: IconSpace },
+  { key: "Enter", label: "回车", icon: IconCornerDownLeft },
+];
+const panelHints = computed(() => (dialogCard.value?.hints ?? []).filter(item => !["Enter", "Tab", "Space", "Escape"].includes(item.key)));
+
+async function panelAction(run: (fingerprint: string) => ReturnType<typeof props.store.answer>) {
+  const dialog = dialogCard.value;
+  if (!dialog || answering.value) return false;
+  answering.value = true;
+  try {
+    const result = await run(dialog.fingerprint);
+    if (!result.ok) dialogFailed(result);
+    return result.ok;
+  } finally {
+    answering.value = false;
+  }
+}
+
+function pressPanelKey(key: string) {
+  return panelAction(fingerprint => props.store.answer(key, fingerprint));
+}
+
+const panelKeyNames: Record<string, string> = {
+  ArrowUp: "Up", ArrowDown: "Down", ArrowLeft: "Left", ArrowRight: "Right", Enter: "Enter", Backspace: "Backspace", Escape: "Escape", " ": "Space",
+};
+
+/** 输入框空着时方向键、回车等直接按到终端；写了文字则回车把文字写过去。 */
+function onPanelKeydown(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return;
+  if (panelText.value) {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    const value = panelText.value;
+    void panelAction(fingerprint => props.store.typeInto(value, fingerprint)).then(ok => {
+      if (ok && panelText.value === value) panelText.value = "";
+    });
+    return;
+  }
+  const key = panelKeyNames[event.key];
+  if (!key || event.ctrlKey || event.metaKey || event.altKey) return;
+  event.preventDefault();
+  event.stopPropagation();
+  void pressPanelKey(key);
+}
+
+const canRecall = computed(() => !isAgy.value && !isCodex.value);
+
+async function recallQueue() {
+  const texts = [...pendingQueue.value];
+  if (!texts.length || answering.value) return;
+  answering.value = true;
+  try {
+    const result = await props.store.recallQueued();
+    if (!result.ok) {
+      toast.warning(result.message);
+      return;
+    }
+    text.value = [...texts, text.value].filter(Boolean).join("\n");
+    expandComposer(true);
+    void nextTick(autoGrow);
+  } finally {
+    answering.value = false;
+  }
+}
+
+async function moveToBackground() {
+  if (answering.value) return;
+  answering.value = true;
+  try {
+    const result = await props.store.toBackground();
+    if (!result.ok) toast.warning(result.message);
   } finally {
     answering.value = false;
   }
@@ -1128,14 +1286,77 @@ function modeIcon(mode: string) {
 // —— 子代理（TV5）：工具行展开时显示子代理自己的会话记录 ——
 
 const subagentView = defineComponent({
-  props: { agentId: { type: String, required: true } },
+  props: { agentId: { type: String, required: true }, running: Boolean, hidePrompt: Boolean },
   setup(slotProps) {
-    return () => h(ccSubagent, { agentId: slotProps.agentId, store: props.store, directory: session.value?.cwd });
+    return () => h(ccSubagent, { ...slotProps, store: props.store, directory: session.value?.cwd });
   },
 });
 
+const tasks = computed(() => mergeLiveTasks(view.value.tasks, liveTasks.value, ended.value));
+// 按工具调用取任务：只更新有变化的键，屏幕上的用时逐秒跳动时不牵动其他消息。
+const taskByTool = shallowReactive(new Map<string, CcTaskItem>());
+watch(tasks, list => {
+  const stale = new Set(taskByTool.keys());
+  for (const item of list) {
+    if (!item.toolUseId) continue;
+    stale.delete(item.toolUseId);
+    taskByTool.set(item.toolUseId, share(taskByTool.get(item.toolUseId), item));
+  }
+  for (const id of stale) taskByTool.delete(id);
+}, { immediate: true });
+
+/** 任务详情右上角的一行：类型、模型与强度、工作区、步数、用量；子代理的记录读到后补上实际模型。 */
+function taskMeta(item: CcTaskItem): string[] {
+  const own = item.agentId ? props.store.subagentOf(item.agentId) : undefined;
+  const model = own?.meta?.model || item.model;
+  const steps = item.usage?.toolUses ?? own?.entries.filter(entry => entry.kind === "toolUse").length;
+  const tokens = item.usage?.tokens ?? own?.meta?.contextTokens;
+  return [
+    item.subagentType,
+    model && [modelLabel(model, effectiveAdapter.value) || model, own?.meta?.effort].filter(Boolean).join(" "),
+    item.workspace,
+    steps ? `${steps} 步` : "",
+    tokens ? `${tokens >= 1000 ? `${(tokens / 1000).toFixed(tokens >= 100_000 ? 0 : 1)}k` : tokens} tokens` : "",
+    item.kind === "background" ? item.outputFile : "",
+  ].filter((part): part is string => Boolean(part));
+}
+
+// 会话记录里长输出只带开头：展开工具后按条目位置取回全文
+const truncatedResults = computed(() => {
+  const found = new Map<string, { offset: number; index: number }>();
+  for (const entry of conv.value?.entries ?? []) {
+    if (entry.kind === "toolResult" && entry.truncated) found.set(entry.toolUseId, { offset: entry.offset, index: Number(entry.id.split(":").at(-1)) || 0 });
+  }
+  return found;
+});
+
+async function loadFullText(at?: { offset: number; index: number }): Promise<string> {
+  if (!at) return "";
+  try {
+    const entry = await props.store.loadConversationItem(at.offset, at.index);
+    if (entry?.kind === "toolResult") return entry.text;
+    return entry?.kind === "taskNotification" ? entry.result ?? "" : "";
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : "读取完整输出失败");
+    return "";
+  }
+}
+
+provide(toolOutputSlotKey, {
+  truncated: id => !ended.value && truncatedResults.value.has(id),
+  load: id => loadFullText(truncatedResults.value.get(id)),
+});
+
 provide(subagentSlotKey, {
-  agentOf: toolCallId => props.store.agentIds.value.get(toolCallId),
+  agentOf: toolCallId => props.store.agentIds.value.get(toolCallId) ?? taskByTool.get(toolCallId)?.agentId,
+  taskOf: toolCallId => taskByTool.get(toolCallId),
+  metaOf: toolCallId => {
+    const item = taskByTool.get(toolCallId);
+    return item ? taskMeta(item) : [];
+  },
+  get loadResult() {
+    return ended.value ? undefined : (toolCallId: string) => loadFullText(taskByTool.get(toolCallId)?.fullEntry);
+  },
   view: subagentView,
 });
 
@@ -1451,7 +1672,8 @@ async function submit(clearPrompt = false, pending?: CcOutgoing) {
       try {
         uploaded = await uploadAll(terminalId, files);
       } catch (error) {
-        toast.error(error instanceof Error ? error.message : "上传附件失败");
+        // 自己取消的不算出错，内容照样放回输入框
+        if (!isTransferCancelled(error)) toast.error(errorMessage(error, "上传附件失败"));
         restoreDraft(sessionKey, { text: rawText, files, quotes });
         return;
       }
@@ -1630,8 +1852,51 @@ function acceptSuggestion() {
   });
 }
 
+const commandListId = useId();
+const activeCommand = ref("");
+const commandsDismissed = ref(false);
+const commandChoices = computed(() => (inputDisabled.value || draftQuotes.value.length || commandsDismissed.value ? [] : matchCcCommands(session.value?.adapter ?? effectiveAdapter.value, text.value)));
+const commandIndex = computed(() => Math.max(0, commandChoices.value.findIndex(item => item.name === activeCommand.value)));
+watch(text, () => {
+  activeCommand.value = "";
+  commandsDismissed.value = false;
+}, { flush: "sync" });
+
+// 候选弹出在静止的鼠标下面时不算选中。
+function hoverCommand(event: MouseEvent, name: string) {
+  if (event.movementX || event.movementY) activeCommand.value = name;
+}
+
+// 方向键选、回车或 Tab 填入、Esc 收起。没打斜杠时只是顺带认出来的，只有 Tab 填入，回车照常发送。
+// 自定义命令不在候选里：打的不是候选名的开头、也没选过时，回车照原样发送。
+function onCommandKey(event: KeyboardEvent): boolean {
+  const choices = commandChoices.value;
+  if (!choices.length || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return false;
+  const slash = isSlashDraft(text.value);
+  const { name } = choices[commandIndex.value]!;
+  const chosen = slash && (activeCommand.value || name.startsWith(`/${text.value.slice(1).toLowerCase()}`));
+  if (event.key === "Tab" || (chosen && event.key === "Enter")) acceptCommand(name);
+  else if (slash && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+    const next = (commandIndex.value + (event.key === "ArrowDown" ? 1 : -1) + choices.length) % choices.length;
+    activeCommand.value = choices[next]!.name;
+    document.getElementById(`${commandListId}-${next}`)?.scrollIntoView({ block: "nearest" });
+  } else if (slash && event.key === "Escape") commandsDismissed.value = true;
+  else return false;
+  event.preventDefault();
+  return true;
+}
+
+function acceptCommand(name: string) {
+  if (!replaceTextareaText(textareaRef.value, name)) text.value = name;
+  void nextTick(() => {
+    autoGrow();
+    textareaRef.value?.focus();
+  });
+}
+
 function onKeydown(event: KeyboardEvent) {
   if (event.isComposing || event.keyCode === 229) return;
+  if (onCommandKey(event)) return;
   if (event.key === "Tab" && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && ghostDisplay.value) {
     event.preventDefault();
     acceptSuggestion();
@@ -1679,56 +1944,62 @@ function onPaste(event: ClipboardEvent) {
   addFiles(files);
 }
 
-function resetDrag() {
-  attachmentDragDepth = 0;
-  draggingAttachments.value = false;
-}
+// —— 传到会话目录 ——
 
-function onDragEnter(event: DragEvent) {
-  if (!event.dataTransfer?.types.includes("Files")) return;
-  attachmentDragDepth += 1;
-  onDragOver(event);
-}
+const transfers = useFileTransfers(remote, "chat");
+const attachmentUploads = useTerminalUploads(remote, () => terminal.value);
+/** 会话现在所在的目录：终端里换过目录就用新的。 */
+const sessionDir = computed(() => (terminal.value && dirsOf(terminal.value)[0]) || session.value?.cwd || "");
 
-function onDragOver(event: DragEvent) {
-  if (!event.dataTransfer?.types.includes("Files")) return;
-  event.preventDefault();
-  event.stopPropagation();
-  draggingAttachments.value = true;
-  event.dataTransfer.dropEffect = "copy";
-}
+const { dropping, onDragEnter, onDragOver, onDragLeave, onDrop } = useChatDrop(rootRef, {
+  zones: () => [
+    ...(session.value && hostConnected(session.value.hostId) ? ["directory" as const] : []),
+    ...(inputDisabled.value ? [] : ["message" as const]),
+  ],
+  onPaths(zone, paths) {
+    if (zone === "directory") uploadToDirectory(paths);
+    else attach(paths.map(path => ({ name: baseName(path), path })));
+  },
+  onFiles: attach,
+});
 
-function onDragLeave(event: DragEvent) {
-  if (!attachmentDragDepth) return;
-  event.stopPropagation();
-  if (--attachmentDragDepth === 0) resetDrag();
-}
-
-function onDropFiles(event: DragEvent) {
-  resetDrag();
-  const files = [...(event.dataTransfer?.files ?? [])];
-  if (!files.length) return;
-  event.preventDefault();
-  event.stopPropagation();
+function attach(files: CcAttachment[]) {
   addFiles(files);
   expandComposer(true);
 }
 
-// 桌面外壳接管系统拖放，页面收不到 HTML5 drop：按转发的物理像素坐标判断是否落在输入框上
-function onShellFileDrop(event: HarnessFileDropEvent) {
-  const ratio = window.devicePixelRatio || 1;
-  const target = event.phase === "leave" ? null : document.elementFromPoint(event.x / ratio, event.y / ratio);
-  const inside = Boolean(target && composerRef.value?.contains(target)) && !inputDisabled.value;
-  draggingAttachments.value = inside && event.phase !== "drop";
-  if (!inside || event.phase !== "drop" || !event.paths.length) return;
-  addFiles(event.paths.map(path => ({ name: path.split(/[\\/]/).pop() || path, path })));
-  expandComposer(true);
+/** 作为正式文件传到会话目录，传完把路径填进输入框，接着就能说要拿它们做什么。 */
+function uploadToDirectory(paths: string[]) {
+  const key = draftSlotKey.value;
+  const dir = sessionDir.value;
+  void transfers.upload(session.value!.hostId, dir, paths, ({ done }) => {
+    if (unmounted || draftSlotKey.value !== key || inputDisabled.value) return;
+    // 以后端返回的路径为准：会话目录可能是 `~` 开头或带结尾斜杠；文件夹取它自己那一层
+    const added = paths.flatMap(path => {
+      const file = done.find(item => isUnder(item.localPath, path));
+      return file ? [file.remotePath.slice(0, file.remotePath.length + path.length - file.localPath.length)] : [];
+    });
+    if (added.length) appendInput(added.map(path => (/\s/.test(path) ? `"${path}"` : path)).join(" "));
+  });
+}
+
+/** 正在输入就写在光标处（可撤销），否则接在末尾，不抢走别处的焦点。 */
+function appendInput(value: string) {
+  const el = textareaRef.value;
+  const typing = el && document.activeElement === el;
+  const before = typing ? text.value.slice(0, el.selectionStart) : text.value;
+  const spaced = `${before && !/\s$/.test(before) ? " " : ""}${value} `;
+  if (!typing || !insertTextareaText(el, spaced)) text.value += spaced;
+  expandComposer(false);
 }
 
 function onPlusCommand(command: string | number) {
   expandComposer(false);
   if (command === "file") fileInputRef.value?.click();
-  else if (command === "terminal") openTerminal();
+  else if (command === "files") {
+    requestFileReveal({ hostId: session.value!.hostId, path: sessionDir.value, kind: "dir" });
+    emit("showRemoteFiles");
+  } else if (command === "terminal") openTerminal();
   else if (command === "resumeTerminal") void resumeInTerminal();
   else if (command === "resume") void resumeNow();
 }
@@ -1760,7 +2031,7 @@ const {
 } = useComposerExpand({
   composerRef,
   textareaRef,
-  keepOpen: () => hasDraftContent.value || modelPopOpen.value || modePopOpen.value || draggingAttachments.value,
+  keepOpen: () => hasDraftContent.value || modelPopOpen.value || modePopOpen.value || Boolean(dropping.value),
   popoverOpen: () => modelPopOpen.value || modePopOpen.value,
   disabled: () => inputDisabled.value,
 });
@@ -1959,14 +2230,10 @@ onMounted(() => {
     loadDraft(saved);
   }
   autoGrow();
-  stopShellFileDrop = remoteBridge.onFileDrop?.(onShellFileDrop);
 });
-
-let stopShellFileDrop: (() => void) | undefined;
 
 onBeforeUnmount(() => {
   unmounted = true;
-  stopShellFileDrop?.();
   props.store.cancelPendingSelect();
   leaveDraft(draftSlotKey.value);
 });
@@ -2005,9 +2272,11 @@ defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom, ha
 }
 
 .ccMessageList {
+  --rowGap: var(--uiSpace20);
+
   display: flex;
   flex-direction: column;
-  gap: var(--uiSpace20);
+  gap: var(--rowGap);
   max-width: 880px;
   width: 100%;
   margin: 0 auto;
@@ -2151,7 +2420,49 @@ defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom, ha
   font-size: var(--uiFontBodySm);
 }
 
-.ccConflict {
+.ccDrop {
+  position: absolute;
+  inset: var(--uiSpace8);
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace8);
+  pointer-events: none;
+}
+
+.ccDropZone {
+  display: flex;
+  flex: 3 1 0;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--uiSpace4);
+  min-height: 0;
+  padding: var(--uiSpace12);
+  border-radius: var(--uiRadiusLg);
+  background: linear-gradient(var(--uiFillSubtle), var(--uiFillSubtle)), color-mix(in srgb, var(--uiBgElevated) 94%, transparent);
+  color: var(--uiTextSecondary);
+  font-size: var(--uiFontBody);
+
+  &.directory { flex-grow: 2; }
+
+  &.over {
+    background: color-mix(in srgb, var(--uiBrandTint) 95%, transparent);
+    color: var(--uiTextPrimary);
+  }
+
+  small {
+    max-width: 100%;
+    overflow: hidden;
+    color: var(--uiTextTertiary);
+    font-size: var(--uiFontLabel);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+.ccConflict,
+.ccTransfers {
   box-sizing: border-box;
   flex-shrink: 0;
   width: calc(100% - 48px);
@@ -2227,6 +2538,47 @@ defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom, ha
   overflow-wrap: anywhere;
 }
 
+.ccDialogScreen {
+  max-height: min(46vh, 420px);
+  overflow: auto;
+  white-space: pre;
+  overflow-wrap: normal;
+}
+
+.ccDialogKeys {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--uiSpace6);
+}
+
+.ccPanelInput {
+  flex: 1 1 200px;
+  min-width: 0;
+  padding: var(--uiSpace4) var(--uiSpace8);
+  border: 1px solid var(--uiBorderSubtle, transparent);
+  border-radius: var(--uiRadiusSm);
+  background: var(--uiFillDefault, transparent);
+  color: var(--uiTextPrimary);
+  font: inherit;
+
+  &:focus-visible { outline: 2px solid var(--uiFocusRing, var(--uiBrand)); outline-offset: -1px; }
+}
+
+.ccOptionDetail {
+  display: block;
+  color: var(--uiTextTertiary);
+  font-size: var(--uiFontLabel);
+}
+
+.ccCommands {
+  display: flex;
+  flex-direction: column;
+  max-height: 220px;
+  overflow: auto;
+  padding: var(--uiSpace6);
+}
+
 .ccDialogOptions {
   display: flex;
   flex-direction: column;
@@ -2247,7 +2599,8 @@ defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom, ha
   text-align: left;
   cursor: pointer;
 
-  &:hover:not(:disabled) { background: var(--uiFillDefault, var(--uiFillSubtle)); }
+  &:hover:not(:disabled, [role="option"]),
+  &.active { background: var(--uiFillDefault, var(--uiFillSubtle)); }
   &:focus-visible { outline: 2px solid var(--uiFocusRing, var(--uiBrand)); outline-offset: -2px; }
   &:disabled { color: var(--uiTextTertiary); cursor: default; }
   &.current .ccOptionText { color: var(--uiBrandText, var(--uiBrand)); }
@@ -2476,7 +2829,8 @@ defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom, ha
 @include composer.optionMenu("cc");
 
 @media (prefers-reduced-motion: reduce) {
-  .ccConflict {
+  .ccConflict,
+  .ccTransfers {
     transition: none;
   }
 

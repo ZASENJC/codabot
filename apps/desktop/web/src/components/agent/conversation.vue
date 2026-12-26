@@ -16,6 +16,7 @@
       :rewindingId="rewindingId"
       :forkingId="forkingId"
       :isSubAgent="Boolean(initialSession?.parentFile)"
+      :subAgents="subAgents"
       :voiceActive="voiceActive"
       :intro="intro"
       :bottomInset="scope.kind === 'bot' ? dockHeight : 0"
@@ -29,7 +30,8 @@
       @rewind="rewindMessage"
       @fork="forkMessage"
       @delete="deleteMessage"
-      @cancelEdit="input?.cancelEdit()" />
+      @cancelEdit="input?.cancelEdit()"
+      @openSubAgent="emit('openSubAgent', $event)" />
     <!-- Coda 里消息流延伸到这块下面，由它的顶边（进度行）直接盖住内容，不另加遮罩。 -->
     <div ref="dock" class="composerDock" :class="{ covering: scope.kind === 'bot' }">
       <botProgress v-if="scope.kind === 'bot'" :messages="messages" :retryAttempt="retryAttempt" :running="busy || remoteRunning" :compacting="compacting" />
@@ -178,7 +180,7 @@ import anonymousData from "@/lib/anonymousData";
 import useConversationModel from "./conversation/useConversationModel";
 import useSessionGoal, { type GoalTurnRequest } from "./conversation/useSessionGoal";
 import { useWorkspaceStore } from "@/stores/workspace";
-import type { AgentAttachment, AgentConversation, AgentIntro, AgentMessage, AgentMessagePart } from "./types";
+import type { AgentAttachment, AgentConversation, AgentIntro, AgentMessage, AgentMessagePart, LiveSubAgent } from "./types";
 import type { AgentEvent, GoalStatus } from "@coda/contracts/agent/types";
 import { pendingBotMessages } from "./pendingBotMessages";
 import { createConversationStream, isStreamDetached, readAgentEvents } from "./replyStream";
@@ -199,8 +201,8 @@ import { toolLabel } from "@/components/bot/botToolLabels";
 import { notifyAttention } from "@/lib/notifications";
 import { useAgentScope } from "./scope";
 
-const props = defineProps<{ active: boolean; initialSession: AgentConversation | null; sessionFile?: string; disabled: boolean; placeholder?: string; intro?: AgentIntro }>();
-const emit = defineEmits<{ session: [file: string]; sent: [prompt: string]; modelSaved: [modelId: string]; settled: []; reconnect: []; event: [event: AgentEvent]; retryIntro: []; busy: [active: boolean]; forked: [session: AgentConversation] }>();
+const props = defineProps<{ active: boolean; initialSession: AgentConversation | null; sessionFile?: string; subAgents?: readonly LiveSubAgent[]; disabled: boolean; placeholder?: string; intro?: AgentIntro }>();
+const emit = defineEmits<{ session: [file: string]; sent: [prompt: string]; modelSaved: [modelId: string]; settled: []; reconnect: []; event: [event: AgentEvent]; retryIntro: []; busy: [active: boolean]; forked: [session: AgentConversation]; openSubAgent: [file: string] }>();
 const workspaceStore = useWorkspaceStore();
 const scope = useAgentScope();
 const directory = scope.directory();

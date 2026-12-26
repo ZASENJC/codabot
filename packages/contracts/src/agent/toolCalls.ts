@@ -60,7 +60,7 @@ export function toolMediaMarkdown(media: readonly ToolMedia[]) {
   }).join("\n\n");
 }
 
-/** 轨迹图中的真实活动轨道类别（由后端按工具真实语义分类并透传，供 Harness 与 Science 轨迹分流复用）。 */
+/** 步骤的动作类别（由后端按工具真实语义分类并透传），决定 Harness 与 Science 步骤列表里的图标与计数。 */
 export type TrajectoryLane = "thinking" | "explore" | "search" | "edit" | "execute" | "delegate";
 
 export type ToolCall = {

@@ -693,8 +693,10 @@ export function saveSettings(update?: (current: Record<string, unknown>) => Reco
     }
     const requestedNodeMenu = JSON.stringify(((patch?.general ?? settings.value.general) as { nodeMenu?: unknown } | undefined)?.nodeMenu);
     // 内核选择按会话单独写入（kernelPicker、已批准的手机），整份保存不带它，宿主保留磁盘上的选择。
+    // 权限模式也能在手机上切换，只在本页切换时带上。
     const body: Record<string, unknown> = { ...settings.value, ...patch };
     delete body.botLocalKernels;
+    if (!patch || !Object.hasOwn(patch, "botPermissionMode")) delete body.botPermissionMode;
     const { data } = await axios.put<{ code: number; data: { nodeMenu?: StoredNodeMenuItem[] | null } | null }>(
       clientApi.settingsSave.path, { settings: body }, { headers: { "x-coda-workspace": "1" } },
     );
@@ -723,7 +725,7 @@ export function saveSettings(update?: (current: Record<string, unknown>) => Reco
   return saving;
 }
 
-// 已批准的手机可按会话写回内核。回到前台时只刷新这张表，不打断正在编辑的其他设置。
+// 已批准的手机可写回会话内核与权限模式。回到前台时只刷新这两项，不打断正在编辑的其他设置。
 let kernelsCheckedAt = 0;
 function refreshKernelChoices() {
   if (!settingsReady || isGuest() || Date.now() - kernelsCheckedAt < 5000) return;
@@ -734,6 +736,8 @@ function refreshKernelChoices() {
     const next = data.data.botLocalKernels ?? {};
     if (typeof next !== "object" || Array.isArray(next)) return;
     if (JSON.stringify(next) !== JSON.stringify(settings.value.botLocalKernels ?? {})) patchLocalSettings({ botLocalKernels: next });
+    const mode = data.data.botPermissionMode;
+    if (mode !== settings.value.botPermissionMode) patchLocalSettings({ botPermissionMode: mode });
   });
   saveQueue = refreshing.then(() => {}, () => {});
 }

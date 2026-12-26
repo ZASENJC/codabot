@@ -174,12 +174,18 @@ export function useSessionProjection(options: ProjectionOptions) {
     const ccList = ccStore.historyItemsForProject(directory).map(item =>
       archivedExternal.has(item.file) ? { ...item, archived: true } : item,
     );
-    if (!acpList.length && !ccList.length) return filteredCodacli;
-    return [...filteredCodacli, ...acpList, ...ccList].sort((a, b) => {
-      const ta = a.modified ? Date.parse(a.modified) : 0;
-      const tb = b.modified ? Date.parse(b.modified) : 0;
-      return tb - ta;
+    const rows = [...filteredCodacli, ...acpList, ...ccList].map(item => {
+      const key = sessionKey(directory, item.file);
+      const listed = Date.parse(item.modified) || 0;
+      const settled = settledAt.get(key) ?? 0;
+      return {
+        item: settled > listed ? { ...item, modified: new Date(settled).toISOString() } : item,
+        at: Math.max(settled, listed),
+        running: runningKeys.value.has(key),
+      };
     });
+    // 进行中的排在最前，其余按最近活动；置顶的由左栏再提到最上面。
+    return rows.sort((a, b) => Number(b.running) - Number(a.running) || b.at - a.at).map(row => row.item);
   }
 
   const displaySessionsByDirectory = computed<Readonly<Record<string, readonly HarnessAgentHistory[]>>>(() => {
@@ -285,7 +291,7 @@ export function useSessionProjection(options: ProjectionOptions) {
     for (const item of ccStore.sessions.value) {
       if (!item.project) continue;
       const terminal = ccStore.terminalOf(item);
-      if (!terminal || terminal.hostId !== item.hostId || (terminal.status !== "running" && terminal.status !== "reconnecting") || terminal.agent.state !== "working") continue;
+      if (!terminal || terminal.hostId !== item.hostId || (terminal.status !== "running" && terminal.status !== "reconnecting") || !ccStore.inTurn(terminal)) continue;
       add({ directory: item.project, file: tuiFileKey(sessionAdapter(item), item.sessionId), hostId: item.hostId, cwd: item.cwd });
     }
     return entries;
@@ -308,6 +314,8 @@ export function useSessionProjection(options: ProjectionOptions) {
     return sessionKey(currentDirectory.value, displaySessionFile.value);
   });
   const unread = reactive(new Map<string, SessionEntry>());
+  // 各会话最近一轮结束的时间：会话列表要等下次读取才带上新时间，先按它排序和显示，刚结束的不会掉回旧位置。
+  const settledAt = reactive(new Map<string, number>());
 
   function clearUnreadSession(directory: string, file: string) {
     unread.delete(sessionKey(directory, file));
@@ -359,7 +367,9 @@ export function useSessionProjection(options: ProjectionOptions) {
   });
   watch(working, (next, previous) => {
     for (const [key, entry] of previous) {
-      if (!next.has(key) && shouldMarkUnread(key, entry)) unread.set(key, entry);
+      if (next.has(key)) continue;
+      settledAt.set(key, Date.now());
+      if (shouldMarkUnread(key, entry)) unread.set(key, entry);
     }
   });
   watch(viewedSessionKey, key => {

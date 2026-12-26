@@ -43,9 +43,9 @@
     </div>
   </template>
   <aside v-else-if="state.controls.length" class="relayControl" aria-label="接力控制中的会话" aria-live="polite">
-    <div v-for="item in state.controls" :key="item.epoch" class="relaySession">
+    <div v-for="item in state.controls" :key="item.epoch" class="relaySession" :title="controlText(item)">
       <icon-device-mobile :size="16" aria-hidden="true" />
-      <span>{{ state.devices.find(d => d.key === item.key)?.name || "手机" }} 正在控制 {{ item.title }}</span>
+      <span class="relayTitle" :aria-label="controlText(item)">{{ item.title }}</span>
       <actionButton variant="secondary" size="small" :disabled="busy" @click="decide({ action: 'reclaim', epoch: item.epoch })">收回</actionButton>
     </div>
   </aside>
@@ -75,6 +75,8 @@ const empty: HarnessRelayState = { controls: [], devices: [], pending: [] };
 const state = shallowRef(empty);
 const pendingCount = computed(() => state.value.pending.length);
 defineExpose({ pendingCount });
+// 胶囊上只有手机图标与会话名，完整说明在悬停提示与读屏文字里
+const controlText = (item: HarnessRelayState["controls"][number]) => `${state.value.devices.find(d => d.key === item.key)?.name || "手机"} 正在控制 ${item.title}`;
 const error = ref("");
 const busy = ref(false);
 let request: AbortController | undefined;
@@ -182,29 +184,42 @@ onBeforeUnmount(() => {
 
 .relayControl {
   position: fixed;
-  inset-block-start: calc(var(--windowInsetTop, 0px) + var(--uiSpace8));
-  inset-inline-end: var(--uiSpace12);
+  // 让开窗口顶边、栏顶栏与会话横条，不挡按钮；Windows 的内容区整体在标题栏之下，要再低一截
+  inset-block-start: calc(var(--windowInsetTop, 0px) + 44px);
+  inset-inline-end: var(--uiSpace16);
+  // 滚动容器会裁掉阴影，四周留出位置；空白处不拦点击
+  padding: var(--uiSpace8);
+  pointer-events: none;
   z-index: var(--uiZModeOverlay);
-  display: grid;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
   gap: var(--uiSpace6);
-  max-width: min(420px, 90vw);
+  max-width: min(296px, 90vw);
   max-height: 38vh;
   overflow: auto;
 
+  html.winWindowInset & { inset-block-start: calc(var(--windowInsetTop, 0px) + 76px); }
+
   .relaySession {
+    pointer-events: auto;
     display: flex;
+    flex-shrink: 0;
+    box-sizing: border-box;
+    max-width: 100%;
     align-items: center;
     gap: var(--uiSpace8);
-    padding: var(--uiSpace6) var(--uiSpace8) var(--uiSpace6) var(--uiSpace12);
+    padding: var(--uiSpace4) var(--uiSpace4) var(--uiSpace4) var(--uiSpace12);
     background: var(--uiBgElevated);
     border-radius: var(--uiRadiusFull);
     box-shadow: var(--uiShadowFloat);
     color: var(--uiTextPrimary);
     font-size: var(--uiFontBodySm);
 
-    span {
+    > :not(.relayTitle) { flex-shrink: 0; }
+
+    .relayTitle {
       min-width: 0;
-      flex: 1;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;

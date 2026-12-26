@@ -1,4 +1,5 @@
 import { ref } from "vue";
+import { IconBolt, IconShieldCheck, IconSparkles } from "@tabler/icons-vue";
 import type { HarnessLinkCommandMode, HarnessLinkStatus } from "@coda/contracts/harnessRemote";
 
 // 本机命令的授权模式（设计 harnessRemoteLinkDesign §16）：状态签与面板的文案、完全访问剩余时间的时钟，
@@ -9,6 +10,8 @@ export const commandModeLabels: Record<HarnessLinkCommandMode, string> = {
   smart: "智能允许",
   full: "完全访问",
 };
+
+export const commandModeIcons = { ask: IconShieldCheck, smart: IconSparkles, full: IconBolt } satisfies Record<HarnessLinkCommandMode, unknown>;
 
 // 剩余时间按分钟显示，半分钟刷新一次就够；只在有人读的时候才开时钟。
 const now = ref(Date.now());

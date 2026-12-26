@@ -372,12 +372,20 @@ pub struct AgentView {
     /// `awaitingHuman` 时的对话框种类。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dialog: Option<DialogKind>,
+    /// `working` 时：没有新的一轮，只在压缩上下文（Claude Code 空闲约一小时会自己压缩一次）；不算会话活动。
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub compacting: bool,
 }
 
 impl AgentView {
+    /// 有一轮对话正在进行。
+    pub fn inTurn(&self) -> bool {
+        self.state == AgentState::Working && !self.compacting
+    }
+
     pub fn initial(adapter: Adapter) -> Self {
         let state = if adapter == Adapter::Generic { AgentState::Unknown } else { AgentState::Starting };
-        Self { adapter, state, dialog: None }
+        Self { adapter, state, dialog: None, compacting: false }
     }
 }
 
@@ -512,6 +520,9 @@ pub struct Subscribe {
     /// 前端单调递增的订阅请求序号；用于丢弃乱序到达的旧请求。
     #[serde(default)]
     pub seq: Option<u64>,
+    /// 只跟看、不参与定尺寸的流（手机接力）：终端行列一变就补发快照。
+    #[serde(skip)]
+    pub follow: bool,
 }
 
 /// 受管 tmux 会话。

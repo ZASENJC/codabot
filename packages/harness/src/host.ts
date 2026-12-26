@@ -46,6 +46,7 @@ export type HarnessWorkspaceFiles = {
   rename(path: string, target: string): Promise<void>;
   remove(path: string, recursive?: boolean): Promise<void>;
   mkdir(path: string, recursive?: boolean): Promise<void>;
+  /** 在系统文件管理器里选中；空串打开工程目录本身。 */
   reveal(path: string): Promise<void>;
   openFile(path: string): Promise<void>;
 };
@@ -188,6 +189,7 @@ export type HarnessRemoteBridge = {
   request<T>(method: "GET" | "POST" | "PATCH" | "DELETE", path: string, body?: unknown, signal?: AbortSignal): Promise<T>;
   /** 读取 NDJSON 事件流，逐行回调（忽略空心跳行）；流结束或中断时 resolve / reject，由调用方决定重连。 */
   stream(path: string, onEvent: (event: unknown) => void, signal: AbortSignal): Promise<void>;
+  /** 在系统文件管理器里选中本机的文件或目录，不打开；`path` 为完整路径，可以在工程以外，不收网络位置。 */
   revealInFileManager(path: string): Promise<void>;
   /** 仅 http / https。 */
   openExternal(url: string): Promise<void>;
@@ -351,13 +353,15 @@ export type HarnessHost = {
     // 换成可显示的地址；链接点击由 Harness 在外层接管。宿主不提供时只显示源码。
     markdownView?: Component;
     // 对话正文与思考的 Markdown 渲染，与内置内核同一实现（表格、有序列表、代码高亮、工作区文件链接）：props `content`、
-    // `streaming`（流式时未闭合的语法先不展开）与 `directory`（解析工作区文件链接）。宿主不提供时 ACP 会话只显示原文。
+    // `streaming`（流式时未闭合的语法先不展开）、`directory`（解析工作区文件链接）与 `localFiles`（`false` 时文件链接只显示文字，
+    // 原地址写在 `data-link-href` 上，由 `rows/conversationLinks` 到会话所在的主机上打开）。宿主不提供时 ACP 会话只显示原文。
     messageMarkdown?: Component;
     // 右侧边栏「浏览器」栏承载的受控浏览器交互视图（props `active`、`sessionId`、`directory`）。
     browserPane?: Component;
     // 会话内嵌的受控浏览器实时小窗（供外部 ACP 会话调用 Coda `browser` 工具时复用）。
     browserPreview?: Component;
-    // 多轨分流执行轨迹图（Harness 与 Science 共用，运行中自动展开限高窗、结束后自动折叠）。
+    // 会话里的步骤与子代理（Harness 与 Science 共用）：步骤排成单列，运行中只露最近几行，结束后收成一行图标计数；子代理在原位显示成小块。
+    // 读写文件的步骤把路径写在 `data-step-path` 上，按住 ⌘ / Ctrl 点击由 `rows/conversationLinks` 打开。
     trajectoryGraph?: Component;
   };
 };

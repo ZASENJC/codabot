@@ -14,6 +14,9 @@ pub struct ConvEntry {
     pub offset: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub at: Option<String>,
+    /// 用户消息与命令的上一条记录（Claude Code）：两条同一上级，说明前一条已被 `/rewind` 回退，它到后一条之间不再显示。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
     #[serde(flatten)]
     pub body: ConvBody,
 }
@@ -190,6 +193,9 @@ pub struct LiveView {
     /// 终端空输入框里由 CLI 生成的幽灵自动补全建议（仅 Claude Code，已去掉 `↵ send` 等尾注与静态占位符）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub suggestion: Option<String>,
+    /// 运行中的命令可以转到后台（屏幕上有 `ctrl+b … to run in background` 提示）。
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub canBackground: bool,
 }
 
 /// 终端屏幕状态槽里实时显示的一条子代理或后台任务。
@@ -234,6 +240,21 @@ pub struct LiveDialog {
     /// 快捷键作答动作（如 `agy` 的 `ctrl+k approve · alt+j manage`）；非空时中栏按快捷键按钮展示。
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<super::agentApi::DialogAction>,
+    /// 各选项在屏幕上的真实编号；缺省即从 1 起。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub numbers: Vec<u32>,
+    /// 各选项下方的说明或折行，与 `options` 等长；都没有时缺省。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub details: Vec<String>,
+    /// 没有编号可点的面板（`/config`、`/mcp`、`/usage` 等）：整块画面，中栏原样显示并给出按键。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub screen: Vec<String>,
+    /// 光点选项不够用（无编号面板、多选、多页提问、需要打字的选项）：中栏同时给出方向键等按键与输入框。
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub keypad: bool,
+    /// 页脚上写明的按键与作用（如 `x to stop`）。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hints: Vec<super::agentApi::DialogAction>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
@@ -291,6 +312,12 @@ pub struct ComposeRequest {
     /// 直接切换模型与（或）思考强度：后端自己打开 `/model`、移到目标、用 `←` / `→` 调强度、按 `s` 只改本会话（§6.6）。
     #[serde(default)]
     pub switchModel: Option<ModelSwitch>,
+    /// 往终端面板当前的输入位置打字（搜索、自由回答、补充说明），不回车；须带 `dialogFingerprint`。
+    #[serde(default)]
+    pub input: Option<String>,
+    /// 撤回屏幕上全部排队中的消息（终端里按 `↑`），并清空输入框；文字由前端放回自己的输入框。
+    #[serde(default)]
+    pub recall: bool,
 }
 
 /// `compose` 的 `switchModel`：至少给一项；`model` 为选择器里的名称或别名（`opus`、`Sonnet 5.5`、`default`），
@@ -470,6 +497,7 @@ pub struct CcHistoryRequest {
 pub struct CcHistoryItem {
     pub sessionId: String,
     pub title: String,
+    /// 最后活动时间（毫秒）。Claude Code 取最后一条对话的时间：关掉、重开会话或空闲压缩时 CLI 会补写内容，文件修改时间不能当作聊过；读不到时才用它。
     pub modifiedAt: u64,
     pub size: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]

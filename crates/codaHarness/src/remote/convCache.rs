@@ -472,6 +472,9 @@ impl RemoteHub {
                 continue;
             }
             let to = end + consumed as u64;
+            if let Some(model) = meta.model.as_deref() {
+                self.ccLearnModel(&session.sessionId, model);
+            }
             let piece = Chunk { path: tr.path.clone(), from: end, to, entries, meta, at: nowMs() };
             if !self.writeChunk(&file, piece).await {
                 return;
@@ -495,7 +498,7 @@ impl RemoteHub {
     }
 
     /// 终端接着的中栏会话（终端不属于任何中栏会话时为 `None`）。
-    pub(crate) fn ccSessionOfTerminal(&self, terminalId: &str) -> Option<CcSession> {
+    pub fn ccSessionOfTerminal(&self, terminalId: &str) -> Option<CcSession> {
         self.ccSessions().ok()?.sessions.into_iter().find(|s| s.terminalId.as_deref() == Some(terminalId))
     }
 

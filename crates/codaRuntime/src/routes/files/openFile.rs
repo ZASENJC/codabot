@@ -95,6 +95,12 @@ pub(super) fn handle(op: Op, scope: &Scope, input: &Map<String, Value>) -> Resul
     }
     let (_, path) = scope.file(directory, requested, false)?;
     let info = fs::metadata(&path).map_err(ioFail)?;
+    // 定位工作目录本身：直接打开它，而不是在上一级里选中。macOS 上带扩展名的目录可能是应用，打开等于启动，仍只选中
+    let package = cfg!(target_os = "macos") && path.extension().is_some();
+    if op == Op::FileReveal && requested.is_empty() && !package {
+        openDirectory(&path).map_err(ioFail)?;
+        return Ok(Out::Data(Value::Null));
+    }
     if op == Op::FileOpen {
         let extension = path
             .extension()

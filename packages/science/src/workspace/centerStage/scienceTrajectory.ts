@@ -367,8 +367,8 @@ function buildProcessSummary(items: readonly ScienceProcessItem[], trailingLive:
 
 /**
  * 将 Science 单模型研讨消息拆分为有序展示块：
- * - 连续的思考分段与普通工具调用合并为多轨轨迹块（`process`）；
- * - 正文（`text`）、等待授权卡（`approval`）与活跃生图占位卡（`imageGen`）独立呈现、不进轨串联。
+ * - 连续的思考分段与普通工具调用合并为一个步骤块（`process`）；
+ * - 正文（`text`）、等待授权卡（`approval`）与活跃生图占位卡（`imageGen`）原位独立呈现。
  */
 export function buildScienceVisibleBlocks(msg: ScienceChatMessage): ScienceVisibleBlock[] {
   const parts = normalizedParts(msg);
@@ -417,7 +417,8 @@ export function buildScienceVisibleBlocks(msg: ScienceChatMessage): ScienceVisib
         status: stepStatus,
         label: item.label,
         target: item.target || undefined,
-        targetMono: true,
+        // 路径、DOI 与网址用等宽，检索词和标题用正文字体。
+        targetMono: /^\S*[\\/.]\S*$/.test(item.target),
         duration: formatDurationMs(item.tool.durationMs) || undefined,
         durationMs: item.tool.durationMs,
         startedAt: item.tool.startedAt,
@@ -458,7 +459,7 @@ export function buildScienceVisibleBlocks(msg: ScienceChatMessage): ScienceVisib
 
     if (part.type === "tool") {
       const tool = part.tool;
-      // 等待授权卡与生图占位卡不能被折叠进轨迹，原位独立呈现。
+      // 等待授权卡与生图占位卡不能被折叠进步骤里，原位独立呈现。
       if (tool.status === "awaitingApproval" && tool.approval) {
         flushProcess(false);
         blocks.push({ kind: "approval", key: `${msg.id}:approval:${tool.id}`, tool });

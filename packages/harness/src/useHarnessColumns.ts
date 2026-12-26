@@ -89,6 +89,8 @@ export function useHarnessColumns(isInspectorDirty: () => boolean) {
   const leftDrawerOpen = ref(false);
   const rightDrawerOpen = ref(false);
   const inspectorMaximized = ref(false);
+  // 窄屏右侧抽屉铺满工作区；与桌面放大态分开记，抽屉收起再打开时保持上次的大小。
+  const rightDrawerMaximized = ref(false);
   const maximizedChatOpen = ref(false);
   const centerRightSwapped = ref(loadSavedSwap());
   const initialColumnWidths = loadSavedColumnWidths();
@@ -328,6 +330,12 @@ export function useHarnessColumns(isInspectorDirty: () => boolean) {
   }
 
   function toggleInspectorMaximize() {
+    if (effectiveNarrow.value) {
+      // 抽屉没开时直接以放大态打开。
+      rightDrawerMaximized.value = !rightDrawerOpen.value || !rightDrawerMaximized.value;
+      expandRight();
+      return;
+    }
     inspectorMaximized.value = !inspectorMaximized.value;
     if (inspectorMaximized.value) {
       rightCollapsed.value = false;
@@ -415,8 +423,14 @@ export function useHarnessColumns(isInspectorDirty: () => boolean) {
   }
 
   watch(effectiveNarrow, narrow => {
-    if (!narrow) {
-      if (rightDrawerOpen.value) rightCollapsed.value = false;
+    if (narrow) {
+      rightDrawerMaximized.value = inspectorMaximized.value;
+    } else {
+      if (rightDrawerOpen.value) {
+        rightCollapsed.value = false;
+        inspectorMaximized.value = rightDrawerMaximized.value;
+        if (!inspectorMaximized.value) maximizedChatOpen.value = false;
+      }
       rightDrawerOpen.value = false;
       leftDrawerOpen.value = false;
     }
@@ -455,7 +469,7 @@ export function useHarnessColumns(isInspectorDirty: () => boolean) {
 
   return {
     workspaceRef, leftDockRef, centerDockRef, rightDockRef, resizingSide, effectiveNarrow,
-    leftDrawerOpen, rightDrawerOpen, inspectorMaximized, maximizedChatOpen, centerRightSwapped,
+    leftDrawerOpen, rightDrawerOpen, rightDrawerMaximized, inspectorMaximized, maximizedChatOpen, centerRightSwapped,
     leftDockHidden, rightResizerHidden, rightDockHidden, centerDockHidden, rightCollapsed,
     leftSidebarOpen, rightSidebarOpen, stageReserveLeft, stageReserveRight, inspectorReserveLeft, inspectorReserveRight,
     minLeftWidth, maxLeftWidth, minRightSlotWidth, maxRightWidth, effectiveColumnWidths,

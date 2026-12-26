@@ -27,11 +27,17 @@ enum RelayAction: String {
     case events
     case gitStatus
     case gitDiff
+    case gitBranches
+    case files
+    case permission
+    case subagent
     case commands
     case hosts
     case terminals
     case history
     case conversation
+    case detail
+    case file
     case create
     case discard
     case connect
@@ -42,6 +48,13 @@ enum RelayAction: String {
     case remove
     case fork
     case login
+    case gitStage
+    case gitUnstage
+    case gitDiscard
+    case gitCommit
+    case gitCheckout
+    case setPermission
+    case quota
     case heartbeat
     case release
     case prompt
@@ -50,6 +63,7 @@ enum RelayAction: String {
     case config
     case answer
     case elicit
+    case rewind
     case input
     case resize
     case codex

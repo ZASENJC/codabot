@@ -975,8 +975,9 @@ impl Terminal {
         })
     }
 
-    /// 同步调整远端 PTY 与本地网格尺寸，并广播 `term.state`。
-    pub async fn resize(&self, cols: u16, rows: u16) -> Result<(), RemoteError> {
+    /// 同步调整远端 PTY 与本地网格尺寸，并广播 `term.state`。`redraw` 用于换另一端来定尺寸（手机接管 / 交还）：
+    /// 尺寸不是电脑自己改的，正在看的各处都要按新行列重画。
+    pub async fn resize(&self, cols: u16, rows: u16, redraw: bool) -> Result<(), RemoteError> {
         validateSize(cols, rows)?;
         if self.state.lock().status == TerminalStatus::Ended {
             return Err(endedError());
@@ -985,6 +986,7 @@ impl Terminal {
         let view = {
             let mut st = self.state.lock();
             st.screen.resize(cols, rows);
+            self.streams.refresh(&self.terminalId, redraw, &|| Self::snapshotOf(&st));
             st.lastActivity = Instant::now();
             self.publishFrame(&st);
             self.viewOf(&st)

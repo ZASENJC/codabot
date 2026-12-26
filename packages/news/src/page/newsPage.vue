@@ -1,6 +1,6 @@
 <template>
   <main class="newsPage" :class="{ standalone: host.isStandaloneApp, narrow: isNarrow }">
-    <div v-if="host.hasInsetTitlebar" class="windowDragRegion newsDragRegion electrobun-webkit-app-region-drag" aria-hidden="true" />
+    <div v-if="host.hasInsetTitlebar" class="windowDragRegion newsDragRegion electrobun-webkit-app-region-drag" :class="{ aboveDrawer: isNarrow && narrowNavOpen }" aria-hidden="true" />
 
     <div class="newsShell">
       <!-- 桌面端左栏（频道与自选订阅，默认收起） -->
@@ -805,13 +805,17 @@ onBeforeUnmount(() => {
   box-sizing: border-box;
   width: 100%;
   height: var(--appHeight, 100vh);
-  padding: max(var(--uiSpace12), var(--windowInsetTop, 0px), var(--windowControlsTop, 0px)) var(--uiSpace12) var(--uiSpace12) max(var(--uiSpace12), var(--modeSwitchRailOffset, 0px));
+  // 页面与窄屏抽屉共用的外边距：避开窗口按钮与一级入口导航轨。
+  --newsPadding: max(var(--uiSpace12), var(--windowInsetTop, 0px), var(--windowControlsTop, 0px)) var(--uiSpace12) var(--uiSpace12) var(--newsPadLeft);
+  --newsPadLeft: max(var(--uiSpace12), var(--modeSwitchRailOffset, 0px));
+
+  padding: var(--newsPadding);
   background: var(--uiBgApp);
   color: var(--uiTextPrimary);
   overflow: hidden;
 
   &.standalone {
-    padding-left: var(--uiSpace12);
+    --newsPadLeft: var(--uiSpace12);
   }
 
   .newsDragRegion {
@@ -821,6 +825,9 @@ onBeforeUnmount(() => {
     right: 0;
     height: max(var(--windowInsetTop, 0px), var(--windowControlsTop, 0px));
     z-index: 2;
+
+    // 抽屉打开时遮罩铺满整页，拖动带提到遮罩之上，顶边仍可拖动窗口。
+    &.aboveDrawer { z-index: calc(var(--uiZModeOverlay) + 1); }
   }
 
   .newsShell {
@@ -1430,23 +1437,26 @@ onBeforeUnmount(() => {
   }
 
   .drawerBackdrop {
-    position: fixed;
-    inset: max(var(--windowInsetTop, 0px), var(--windowControlsTop, 0px)) 0 0;
+    position: absolute;
+    inset: 0;
     z-index: var(--uiZModeOverlay);
     display: flex;
+    box-sizing: border-box;
+    padding: var(--newsPadding);
     background: var(--uiScrim);
   }
 
   .drawerSheet {
     height: 100%;
-    max-width: calc(100cqw - var(--uiSpace32));
-    background: var(--uiBgSurface);
+    border-radius: var(--uiRadiusMd);
+    // 抽屉压在列表之上，用实色底：macGlass 下 --uiBgSurface 半透明，会透出后面的内容。
+    background: var(--uiBgElevated);
     box-shadow: var(--uiShadowModal);
     overflow: hidden;
   }
 
   .leftDrawerSheet {
-    width: min(280px, calc(100cqw - var(--uiSpace32)));
+    width: min(280px, 100%);
   }
 }
 

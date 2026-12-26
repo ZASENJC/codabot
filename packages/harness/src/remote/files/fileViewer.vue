@@ -24,6 +24,9 @@
           @click="imageEditorOpen = true">
           <icon-edit :size="14" aria-hidden="true" />
         </button>
+        <button type="button" class="metaButton" aria-label="下载到本机" title="下载到…" @click="target && emit('download', target.path)">
+          <icon-download :size="14" aria-hidden="true" />
+        </button>
         <button type="button" class="metaButton" aria-label="复制路径" title="复制路径" @click="copyPath">
           <icon-copy :size="14" aria-hidden="true" />
         </button>
@@ -56,7 +59,13 @@
             @keydown.enter.prevent="imageEditor && (imageEditorOpen = true)"
             @keydown.space.prevent="imageEditor && (imageEditorOpen = true)" />
         </div>
-        <p v-else class="viewerNote">{{ data.kind === "tooLarge" ? "图片超过 8 MiB，无法预览，可在远端文件中右键下载" : "二进制文件，无法预览" }}</p>
+        <div v-else class="viewerNote blocked">
+          <span>{{ data.kind === "tooLarge" ? "图片超过 8 MiB，无法预览" : "二进制文件，无法预览" }}</span>
+          <actionButton variant="secondary" size="small" @click="target && emit('download', target.path)">
+            <icon-download :size="14" aria-hidden="true" />
+            <span>下载到…</span>
+          </actionButton>
+        </div>
         <p v-if="lineBeyond" class="viewerNote">第 {{ target?.line }} 行不在预览范围内</p>
         <p v-else-if="data.truncated" class="viewerNote">仅显示前 1 MiB</p>
       </template>
@@ -73,11 +82,11 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
-import { IconCopy, IconEdit, IconFolderSearch, IconMarkdown } from "@tabler/icons-vue";
+import { IconCopy, IconDownload, IconEdit, IconFolderSearch, IconMarkdown } from "@tabler/icons-vue";
 import type { HarnessRemoteFilePreview } from "@coda/contracts/harnessRemote";
 import { useHost } from "../../host";
 import { errorMessage } from "../remoteApi";
-import type { PathTarget } from "../terminalLinks";
+import type { PathTarget } from "../linkResolver";
 import { previewRemoteFile } from "./filesApi";
 import { baseName, formatSize } from "./filesFormat";
 import { requestFileReveal } from "./fileReveal";
@@ -85,13 +94,13 @@ import { createImageResolver, docLinkOf, isMarkdownDoc, markdownRendered, statDo
 import { useRemoteSession } from "../remoteSession";
 import { openRemoteUrl } from "../openRemoteUrl";
 
-// 远程终端里点开的文件：只读查看，带行号，按终端里的 `:行号` 定位并高亮该行；Markdown 文档可切换渲染预览与源码。
+// 远程终端与中栏远程会话里点开的文件：只读查看，带行号，按 `:行号` 定位并高亮该行；Markdown 文档可切换渲染预览与源码。
 const props = defineProps<{ hostId: string; target: PathTarget | null }>();
 // `revealed`：因「在远端文件中显示」而关闭，焦点交给文件栏。
-// `navigate`：文档里点了另一个远端文件，换到它。
-const emit = defineEmits<{ close: [revealed: boolean]; navigate: [target: PathTarget] }>();
+// `navigate`：文档里点了另一个远端文件，换到它。`download`：下载到本机，目录与进度由打开它的一方处理。
+const emit = defineEmits<{ close: [revealed: boolean]; navigate: [target: PathTarget]; download: [path: string] }>();
 
-const { toast, remote, components: { modalDialog, markdownView, imageEditor } } = useHost();
+const { toast, remote, components: { modalDialog, actionButton, markdownView, imageEditor } } = useHost();
 const session = useRemoteSession();
 
 const data = ref<HarnessRemoteFilePreview>();
@@ -386,6 +395,14 @@ function reveal() {
 
   &.danger {
     color: var(--uiDangerText);
+  }
+
+  &.blocked {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--uiSpace12);
+    padding: var(--uiSpace32) 0;
   }
 }
 </style>

@@ -37,6 +37,7 @@ import type {
   HarnessRemoteOpenTerminal,
   HarnessRemoteProbe,
   HarnessRemoteResize,
+  HarnessRemoteResized,
   HarnessRemoteSubscribe,
   HarnessRemoteTerminal,
   HarnessRemoteTerminalList,
@@ -90,7 +91,7 @@ export const terminalHistory = (terminalId: string) => bridge().request<HarnessR
 export const uploadFiles = (terminalId: string, body: HarnessRemoteUploadRequest) => bridge().request<HarnessRemoteUploadResult>("POST", `/terminals/${terminalId}/files`, body);
 export const sendInput = (terminalId: string, body: HarnessRemoteInput) => bridge().request<HarnessRemoteInputAck>("POST", `/terminals/${terminalId}/input`, body);
 export const reclaimTerminal = (terminalId: string) => bridge().request<HarnessRemoteTerminal>("POST", `/terminals/${terminalId}/reclaim`, {});
-export const resizeTerminal = (terminalId: string, body: HarnessRemoteResize) => bridge().request<unknown>("POST", `/terminals/${terminalId}/resize`, body);
+export const resizeTerminal = (terminalId: string, body: HarnessRemoteResize) => bridge().request<HarnessRemoteResized>("POST", `/terminals/${terminalId}/resize`, body);
 export const subscribeEvents = (streamId: string, body: HarnessRemoteSubscribe) => bridge().request<unknown>("POST", `/events/${streamId}/subscribe`, body);
 // 中栏 CC 会话（设计 harnessTermViewDesign §4.4）：末尾一页 / `before` 之前一页 / `after` 之后增量追平、按偏移取单条全文。
 export const conversationPage = (terminalId: string, before?: number, limit?: number, after?: number) => {

@@ -320,7 +320,12 @@ impl RemoteHub {
     }
 
     pub async fn resize(&self, terminalId: &str, size: Resize) -> Result<(), RemoteError> {
-        self.terminals.get(terminalId)?.resize(size.cols, size.rows).await
+        self.terminals.get(terminalId)?.resize(size.cols, size.rows, false).await
+    }
+
+    /// 换另一端来定尺寸（手机接管 / 交还）：正在看的各处改按新行列重画。
+    pub async fn reshape(&self, terminalId: &str, size: Resize) -> Result<(), RemoteError> {
+        self.terminals.get(terminalId)?.resize(size.cols, size.rows, true).await
     }
 
     pub fn openStream(&self) -> EventStream {

@@ -114,3 +114,22 @@ export function parseFileUri(uri: string): { path: string; line?: number; column
   }
   return path === "/" || !path ? null : { path, line: line || undefined, column: column || undefined };
 }
+
+/** 正文里链接指向的文件：编辑器 / 文件链接同上，相对或绝对路径可带 `#L12`、`:12:3`；其他协议返回 `null`。 */
+export function parseFileHref(href: string): { path: string; line?: number; column?: number } | null {
+  const uri = parseFileUri(href);
+  if (uri) return uri;
+  // 单个字母加冒号是 Windows 盘符，不是协议
+  if (!href || href.startsWith("#") || href.startsWith("//") || /^[a-z][a-z0-9+.-]+:(?!\d)/iu.test(href)) return null;
+  const [, bare = "", fragment = ""] = /^([^?#]*)(?:\?[^#]*)?(?:#(.*))?$/su.exec(href) ?? [];
+  let path = bare;
+  try {
+    path = decodeURIComponent(bare);
+  } catch {
+    // 不是合法的转义就按原文
+  }
+  const suffix = /:(\d+)(?::(\d+))?$/u.exec(path);
+  if (suffix) path = path.slice(0, suffix.index);
+  const line = Number(suffix?.[1] ?? /^L?(\d+)/iu.exec(fragment)?.[1]) || undefined;
+  return path ? { path, line, column: Number(suffix?.[2]) || undefined } : null;
+}

@@ -854,6 +854,11 @@ pub struct ClientModel {
         skip_serializing_if = "::std::vec::Vec::is_empty"
     )]
     pub reasoning_levels: ::std::vec::Vec<::std::string::String>,
+    #[serde(
+        rename = "toolCalls",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub tool_calls: ::std::option::Option<bool>,
 }
 #[doc = "`ClientModule`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]

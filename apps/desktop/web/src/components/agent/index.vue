@@ -32,12 +32,14 @@
       :active="visible && item.key === conversationKey"
       :initialSession="item.session"
       :sessionFile="item.file"
+      :subAgents="item.subAgents"
       :disabled="loading || !initialized"
       @session="setSessionFile(item, $event)"
       @event="receiveAgentEvent"
       @sent="updateConversationName(item, $event)"
       @busy="setConversationBusy(item, $event)"
       @forked="openForkedConversation"
+      @openSubAgent="selectConversation"
       @settled="emit('turnSettled')" />
   </section>
 </template>
@@ -51,11 +53,12 @@ import { toast } from "@/components/ui/toast";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { clientId } from "@/lib/projectLease";
 import { harnessSession } from "@/lib/appMode";
-import type { AgentConversation, AgentHistory } from "./types";
+import type { AgentConversation, AgentHistory, LiveSubAgent } from "./types";
 import type { AgentEvent, AgentSubAgent } from "@coda/contracts/agent/types";
 import agentMenu from "./menu.vue";
 import conversation from "./conversation.vue";
 import type { QuoteReplyItem } from "./conversation/quoteReply";
+import { toolActivity } from "./harnessToolMeta";
 import { useAgentScope } from "./scope";
 
 const props = defineProps<{ hideMenu?: boolean }>();
@@ -72,7 +75,7 @@ export type AgentSessionState = {
 };
 const emit = defineEmits<{ stateChange: [state: AgentSessionState]; turnSettled: [] }>();
 const visible = defineModel<boolean>({ default: false });
-type OpenConversation = { key: number; name: string; file?: string; parentFile?: string; subAgents: AgentSubAgent[]; archived?: boolean; session: AgentConversation | null };
+type OpenConversation = { key: number; name: string; file?: string; parentFile?: string; subAgents: LiveSubAgent[]; archived?: boolean; session: AgentConversation | null };
 // ACT: 会话实例保留到工作区关闭，让切换后的回复继续接收流式内容。
 const conversations = ref<OpenConversation[]>([]);
 const conversationKey = ref(0);
@@ -215,9 +218,10 @@ function receiveAgentEvent(event: AgentEvent) {
   }
   if (event.type === "subAgentEvent") {
     const child = conversations.value.find(item => item.file === event.file);
-    if (event.event.type === "error") {
-      const agent = conversations.value.find(item => item.file === child?.parentFile)?.subAgents.find(agent => agent.file === event.file);
-      if (agent?.status === "running") Object.assign(agent, { status: "cancelled", result: event.event.message });
+    const agent = child && conversations.value.find(item => item.file === child.parentFile)?.subAgents.find(agent => agent.file === event.file);
+    if (agent?.status === "running") {
+      if (event.event.type === "error") Object.assign(agent, { status: "cancelled", result: event.event.message });
+      else if (event.event.type === "tool" && event.event.tool.status === "running") agent.activity = toolActivity(event.event.tool);
     }
     if (child) deliverEvent(child, event.event);
     return;

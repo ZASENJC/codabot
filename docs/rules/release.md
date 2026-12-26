@@ -32,7 +32,7 @@
   发布可只选部分平台，未选平台的更新文件保持不动、直接跳过该版本；部分平台发布或独立 App 发布均不设为 GitHub latest，部分平台发布不同步 GitHub 备源。
 - **更新信任根**：Rust 桌面端沿用 `apps/desktop/shell/updateKeys.json` 的官方默认公钥，构建期以 `CODA_DESKTOP_UPDATE_PUBLIC_KEYS` 配置；不得用运行时参数改写，也不另建 Tauri 或工作台用的信任根。`crates/codaCore` 的验证器沿用现行 Ed25519 信封与未压缩 tar 的 SHA-256。
 - **自部署发布链路**（步骤见 `docs/development.md`「发布与更新链路」）：
-  - 正式发布在 `dev` → `main` PR 经审查、由代码所有者手动合入后，由维护者在自有受控机器经 `apps/desktop/shell/scripts/selfBuild.ts` 与 `publishRelease.ts` 执行；不依赖 GitHub Actions 托管构建，也不在 GitHub 存放签名与发布密钥。
+  - 正式发布在 `dev` → `main` PR 经审查、由代码所有者手动合入后，由维护者在自有受控机器经 `apps/desktop/shell/scripts/selfBuild.ts` 与 `publishRelease.ts` 执行；构建可由仓库管理员对指定提交提前触发（推送到 `dev` 不触发），但合入前不得公开，且不得向构建进程传入更新签名私钥与上传凭据，放行前须看过他人提交与推送的改动；合入后仅当 `main` 与该提交内容一致才可使用这批产物；不依赖 GitHub Actions 托管构建，也不在 GitHub 存放签名与发布密钥。
   - 每个平台先完成实机启动检查（`smokeLaunch.ts` / `linuxSmoke.sh`）；线上清单已是更高版本时停止。草稿 Release 带安装包与 `SHA256SUMS`，R2 传完才公开；latest 只给最高的全平台（桌面三端，Android 不计入）正式版。发布说明自动生成中英文并记录链入的 `codacli` 提交，生成失败时照常发布并标记待补。
   - GitHub Release 只带桌面与移动端安装包、Coda Harness CLI 压缩归档（`coda-cli-<CLI版本>-<平台>-<架构>.(tar.gz|zip)`，同时是 `@codabot/cli` 及其平台 npm 包的同一份已验签二进制来源）与 `SHA256SUMS`；npm 发布须经用户同意。
     `stable-*` 更新文件、`cli-<CLI版本>.sig.json`（`kind: "cli"`）与平台无关的 `workbench-<版本>.*`、`harness-<版本>.*`、`science-<版本>.*` 模块签名包只进 R2（每个版本只上传一次，先于平台清单）。

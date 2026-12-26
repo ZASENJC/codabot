@@ -35,7 +35,7 @@
       <p v-if="error" class="panelNotice danger" role="alert">{{ error }}</p>
 
       <div class="listWrap" tabindex="0" @keydown="onKey" @click.self="selection = []">
-        <fileRows :entries="entries" :selected="selection" :path="path" :dropDir="hoverDir" @select="onSelect" @open="openEntry" @menu="openMenu" @dragout="onDragOut">
+        <fileRows :entries="entries" :selected="selection" :path="path" :loading="loading" :dropDir="hoverDir" @select="onSelect" @open="openEntry" @menu="openMenu" @dragout="onDragOut">
           <div v-if="creating !== null" class="newRow">
             <icon-folder :size="15" aria-hidden="true" />
             <input
@@ -63,28 +63,7 @@
         @close="previewHidden = true"
         @open="(path, kind) => hostId && requestFileReveal({ hostId, path, kind })" />
 
-      <ul v-if="transfers.items.value.length" class="transferList" aria-label="传输进度">
-        <li v-for="item in transfers.items.value" :key="item.opId" class="transferItem" :data-status="item.status">
-          <span class="transferLabel" :title="item.note || item.label">{{ item.label }}</span>
-          <span class="transferState">{{ transferState(item) }}</span>
-          <button v-if="item.status === 'failed' && item.canRetry" type="button" class="transferButton" title="重试" aria-label="重试" @click="transfers.retry(item.opId)">
-            <icon-refresh :size="12" aria-hidden="true" />
-          </button>
-          <button
-            v-if="item.status === 'queued' || item.status === 'running'"
-            type="button"
-            class="transferButton"
-            title="取消"
-            aria-label="取消传输"
-            @click="transfers.cancel(item.opId)">
-            <icon-x :size="12" aria-hidden="true" />
-          </button>
-          <button v-else-if="item.status !== 'cancelling'" type="button" class="transferButton" title="关闭" aria-label="关闭" @click="transfers.dismiss(item.opId)">
-            <icon-x :size="12" aria-hidden="true" />
-          </button>
-          <span v-if="item.status === 'running'" class="transferBar" aria-hidden="true"><span :style="{ width: `${item.percent}%` }" /></span>
-        </li>
-      </ul>
+      <transferList :items="transfers.items.value" @retry="transfers.retry" @cancel="transfers.cancel" @dismiss="transfers.dismiss" />
       <p class="hintLine">从本机拖入文件即可上传；右键可下载到本机或同步目录。</p>
     </template>
 
@@ -117,36 +96,28 @@
       </template>
     </modalDialog>
 
-    <modalDialog :modelValue="Boolean(overwriteAsk)" title="同名项已存在" width="400px" :closeOnClickModal="false" @update:modelValue="answerOverwrite(false)">
-      <p class="dialogText">目标位置已有 {{ overwriteAsk?.count }} 个同名项，覆盖后原内容无法恢复。</p>
-      <ul class="dialogList"><li v-for="name in overwriteAsk?.names.slice(0, 6)" :key="name" dir="ltr">{{ name }}</li><li v-if="(overwriteAsk?.names.length ?? 0) > 6">等共 {{ overwriteAsk?.count }} 项</li></ul>
-      <template #footer>
-        <actionButton variant="ghost" size="small" @click="answerOverwrite(false)">跳过这些</actionButton>
-        <actionButton variant="danger" size="small" @click="answerOverwrite(true)">覆盖</actionButton>
-      </template>
-    </modalDialog>
-
     <workspacePicker ref="pickerRef" hideTrigger />
   </section>
 </template>
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
-import { IconArrowUp, IconEye, IconEyeOff, IconFolder, IconFolderPlus, IconRefresh, IconX } from "@tabler/icons-vue";
+import { IconArrowUp, IconEye, IconEyeOff, IconFolder, IconFolderPlus, IconRefresh } from "@tabler/icons-vue";
 import { harnessRemoteFileListMax, type HarnessRemoteFileEntry, type HarnessRemoteFilePreview } from "@coda/contracts/harnessRemote";
-import { useHost, type WorkspacePickerHandle } from "../../host";
+import { useHost } from "../../host";
 import { errorCode, errorMessage } from "../remoteApi";
 import { useRemoteSession } from "../remoteSession";
 import { requestGitReview } from "../git/gitEntry";
 import { requestSyncDialog } from "../syncEntry";
 import { dragOut, canDragOut } from "./fileDragOut";
 import { useRemoteFileDrop } from "./fileDropTarget";
-import { useFileTransfers, type TransferItem } from "./fileTransfers";
+import { useDirectoryPicker, useFileTransfers } from "./fileTransfers";
 import { deleteRemoteFiles, listRemoteFiles, makeRemoteDir, previewRemoteFile } from "./filesApi";
 import { fileRevealRequest, requestFileReveal, takeFileReveal, type FileRevealRequest } from "./fileReveal";
 import { joinRemote, pathCrumbs } from "./filesFormat";
 import fileRows from "./fileRows.vue";
 import filePreview from "./filePreview.vue";
+import transferList from "./transferList.vue";
 
 const props = defineProps<{ active: boolean }>();
 
@@ -157,7 +128,6 @@ const hiddenKey = "codaHarnessFilesShowHidden";
 const previewDelayMs = 150;
 
 const rootRef = ref<HTMLElement>();
-const pickerRef = ref<WorkspacePickerHandle>();
 const hostId = computed(() => session.selectedHostId.value);
 const connected = computed(() => session.selectedState.value?.status === "connected");
 // 选择器只列已连接的主机，当前选中的主机始终保留以显示其名称。
@@ -305,31 +275,9 @@ async function loadPreview(target: string) {
 }
 
 // ---- 传输：上传 / 下载 / 拖出 ----
-const overwriteAsk = ref<{ count: number; names: string[]; resolve: (value: boolean) => void } | null>(null);
-
-function askOverwrite(count: number, names: string[]) {
-  return new Promise<boolean>(resolve => { overwriteAsk.value = { count, names, resolve }; });
-}
-
-function answerOverwrite(value: boolean) {
-  overwriteAsk.value?.resolve(value);
-  overwriteAsk.value = null;
-}
-
-async function pickDirectory() {
-  try {
-    return (await pickerRef.value?.chooseDirectory()) ?? null;
-  } catch (failure) {
-    toast.error(errorMessage(failure, "无法打开本机文件夹选择器"));
-    return null;
-  }
-}
-
-const transfers = useFileTransfers(session, { hostId: () => hostId.value, refresh: () => void load(path.value), askOverwrite, pickDirectory });
-
-const transferStates = { queued: "等待中", cancelling: "正在取消…", done: "完成", cancelled: "已取消", failed: "失败" };
-const transferState = (item: TransferItem) => item.status === "running" ? `${item.percent}%` : item.note ?? transferStates[item.status];
-const drop = useRemoteFileDrop(rootRef, () => path.value, (dir, paths) => void transfers.upload(dir, paths));
+const { pickerRef, pickDirectory } = useDirectoryPicker();
+const transfers = useFileTransfers(session, "files", { refresh: () => void load(path.value), pickDirectory });
+const drop = useRemoteFileDrop(rootRef, () => path.value, (dir, paths) => void transfers.upload(hostId.value, dir, paths));
 const hoverDir = drop.hoverDir;
 let stopDrop: (() => void) | undefined;
 onMounted(() => { stopDrop = drop.start(); });
@@ -338,7 +286,7 @@ onBeforeUnmount(() => { stopDrop?.(); clearTimeout(previewTimer); });
 const remotePathsOf = (names: string[]) => names.map(name => joinRemote(path.value, name));
 
 function downloadSelected() {
-  void transfers.downloadTo(remotePathsOf(selection.value));
+  void transfers.downloadTo(hostId.value, remotePathsOf(selection.value));
 }
 
 // 拖出：宿主支持系统拖拽时先暂存再交给宿主；否则退回为拖出路径文本，并提示使用“下载到…”。
@@ -481,7 +429,6 @@ function reset() {
   menu.value = null;
   creating.value = null;
   editingPath.value = false;
-  if (overwriteAsk.value) answerOverwrite(false);
   path.value = "";
   parent.value = undefined;
   entries.value = [];
@@ -714,74 +661,6 @@ watch(fileRevealRequest, () => {
     padding: 0 var(--uiSpace8);
     color: var(--uiTextTertiary);
     font-size: var(--uiFontCaption);
-  }
-
-  .transferList {
-    display: flex;
-    flex-shrink: 0;
-    flex-direction: column;
-    gap: var(--uiSpace2);
-    margin: 0;
-    padding: 0;
-    list-style: none;
-  }
-
-  .transferItem {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--uiSpace8);
-    padding: var(--uiSpace4) var(--uiSpace8);
-    border-radius: var(--uiRadiusSm);
-    background: var(--uiFillSubtle);
-    font-size: var(--uiFontCaption);
-
-    &[data-status="failed"] {
-      background: var(--uiDangerTint);
-      color: var(--uiDangerText);
-    }
-  }
-
-  .transferLabel {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .transferState {
-    color: var(--uiTextSecondary);
-  }
-
-  .transferBar {
-    flex-basis: 100%;
-    height: 3px;
-    border-radius: var(--uiRadiusFull);
-    background: var(--uiFillDefault);
-    overflow: hidden;
-
-    span {
-      display: block;
-      height: 100%;
-      background: var(--uiBrand);
-    }
-  }
-
-  .transferButton {
-    display: grid;
-    place-items: center;
-    width: 18px;
-    height: 18px;
-    border: 0;
-    border-radius: var(--uiRadiusSm);
-    background: transparent;
-    color: inherit;
-    cursor: pointer;
-
-    &:hover {
-      background: var(--uiFillDefault);
-    }
   }
 
   .dialogText {

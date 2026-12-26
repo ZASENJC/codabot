@@ -148,21 +148,33 @@ enum TuiModels {
 /// 远程 TUI 会话（HD2）：会话记录与实时层由电脑整理成消息，发送、作答与切换都按真人输入写进远端终端。
 /// 控制权与这个终端的原始终端页共用，电脑在中栏发送或敲键时随时收回。
 final class TuiPage: ConversationPage {
+    override var compactSteps: Bool { true }
     let relay: HarnessRelay
     let kernel: HarnessKernel
     private(set) var control: SessionControl
     private var connected = false
     private var waiting = false
+    /// 切换模型、强度或权限时，电脑会短暂打开终端里的选择面板：不当成要回答的对话框，最后一份状态留到切完再显示。
     private var configuring = false
+    private var held: Record?
     private var resuming = false
     private var ended = false
     private var dialogOpen = false
+    private var panelDialog: Record = [:]
+    private weak var panelPage: TuiPanelPage?
+    private var suggestion = ""
+    private var canBackground = false
+    private var contextTokens = 0
+    /// 屏幕上排队中的消息，撤回后放回输入框。
+    private var queued: [String] = []
     private var agentState = ""
     private var terminalId = ""
     private var hostId = ""
     private var model = ""
     private var effort = ""
     private var mode = ""
+    /// 会话已结束时另选的模型与思考强度，继续会话时按它启动。
+    private var nextLaunch: (model: String, effort: String, from: String)?
     /// 续接已结束的会话后、CLI 空闲时再发的消息。
     private var pendingSend: (id: UUID, text: String, files: [Attachment])?
     private var tasks: [Record] = []
@@ -171,11 +183,20 @@ final class TuiPage: ConversationPage {
     private var connection = 0
     private var notice = ""
     private var pendingView: Record?
-    private let heading = UIButton(type: .system)
+    private let heading = HeadingButton(type: .system)
     private var handBack: UIBarButtonItem!
+    private var moreItem: UIBarButtonItem!
+    /// 快照之前已翻出的消息，`cursor` 是继续往前翻的位置（空为到头）。
+    private var older: [Record] = []
+    private var recent: [Record] = []
+    private var cursor: NSNumber?
+    private var paging = false { didSet { paging ? pageSpinner.startAnimating() : pageSpinner.stopAnimating() } }
+    private let pageSpinner = UIActivityIndicatorView(style: .medium)
+    /// 更早的工具与思考按所在那一页读取全文。
+    private var pages: [String: NSNumber] = [:]
     private var terminalItem: UIBarButtonItem!
     override var allowAppend: Bool { !waiting && !ended && !dialogOpen }
-    override var hasInput: Bool { (super.hasInput || !(input?.isEmpty ?? true)) && !waiting && pendingSend == nil }
+    override var hasInput: Bool { (super.hasInput || !(input?.isEmpty ?? true)) && !waiting && !configuring && pendingSend == nil }
 
     init(_ relay: HarnessRelay, _ scope: RelayScope, title: String, kernel: HarnessKernel, snapshot: Record? = nil) {
         self.relay = relay
@@ -183,17 +204,30 @@ final class TuiPage: ConversationPage {
         control = SessionControl(relay, scope)
         pendingView = snapshot
         super.init(relay.api)
+        avatar = kernel.logoName
         self.title = title
     }
     required init?(coder: NSCoder) { nil }
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        pageSpinner.translatesAutoresizingMaskIntoConstraints = false
+        pageSpinner.backgroundColor = .secondarySystemBackground
+        pageSpinner.layer.cornerRadius = 16
+        view.addSubview(pageSpinner)
+        NSLayoutConstraint.activate([
+            pageSpinner.widthAnchor.constraint(equalToConstant: 32), pageSpinner.heightAnchor.constraint(equalToConstant: 32),
+            pageSpinner.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            pageSpinner.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8)
+        ])
         prepareHeading(heading, in: self) { [weak self] in
-            guard let self, canWrite, !busy, !ended else { return [] }
+            guard let self, canWrite, !busy, !resuming else { return [] }
             return try await modelActions()
         }
         handBack = UIBarButtonItem(title: "交还", primaryAction: touchAction(.stop) { [weak self] _ in self?.control.release() })
+        moreItem = UIBarButtonItem(image: icon("ellipsis.circle"),
+                                   menu: UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] done in done(self?.moreActions() ?? []) }]))
+        moreItem.accessibilityLabel = "更多"
         terminalItem = buttonItem("terminal", "打开终端") { [weak self] in self?.openTerminal() }
         input = HarnessInput(page: self, directory: control.scope.directory)
         input.changed = { [weak self] in self?.updateActions() }
@@ -208,6 +242,9 @@ final class TuiPage: ConversationPage {
             }
             return items
         }
+        let kernel = kernel
+        input.commands = { TuiCommands.list(kernel) }
+        input.plainCommands = true
         input.install()
         canWrite = false
         bind()
@@ -300,7 +337,9 @@ final class TuiPage: ConversationPage {
     private func showControl() {
         guard isViewLoaded else { return }
         var items: [UIBarButtonItem] = []
-        if !terminalId.isEmpty { items.append(terminalItem) }
+        if kernel != .tuiCodex || !agents.isEmpty { items.append(moreItem) }
+        if !terminalId.isEmpty || ended { items.append(terminalItem) }
+        heading.limit = headingLimit(in: self, icons: items.count, handBack: control.active)
         if control.active { items.append(handBack) }
         navigationItem.rightBarButtonItems = items
         if navigationItem.prompt != notice.nilIfEmpty { navigationItem.prompt = notice.nilIfEmpty }
@@ -317,6 +356,7 @@ final class TuiPage: ConversationPage {
         let kind = dialog.text("kind")
         var q: Record = [
             "callId": dialog.text("fingerprint"),
+            "fingerprint": dialog.text("fingerprint"),
             "title": kind == "permission" ? "需要授权" : "需要选择",
             "question": dialog.text("title"),
             "options": (dialog["options"] as? [String]) ?? [],
@@ -324,12 +364,23 @@ final class TuiPage: ConversationPage {
         ]
         q["actions"] = dialog["actions"]
         q["picker"] = dialog["picker"]
-        if ["trust", "signIn", "onboarding"].contains(kind) { q["terminalOnly"] = true }
+        if ["trust", "signIn", "onboarding"].contains(kind) {
+            q["terminalOnly"] = true
+        } else if dialog.flag("keypad") || dialog["details"] != nil {
+            // 每按一次键画面都会变：卡片编号固定，面板持续刷新
+            q["callId"] = "live:panel"
+            q["panel"] = true
+            if !(dialog.rows("screen").isEmpty && (dialog["screen"] as? [String])?.isEmpty ?? true) {
+                q["title"] = "终端面板"
+                q["question"] = TuiPanelPage.text(dialog, limit: 8)
+            }
+        }
         return q
     }
 
     private func apply(_ view: Record) {
         guard view.text("sessionId") == control.scope.sessionId else { return }
+        if let id = view.text("movedTo").nilIfEmpty, id != control.scope.sessionId { follow(id); return }
         pendingView = nil
         let initial = !connected
         connected = true
@@ -341,15 +392,28 @@ final class TuiPage: ConversationPage {
         agentState = view.text("state")
         model = view.text("model")
         effort = view.text("effort").lowercased()
+        // 刚续接时会话记录里还是旧模型，回复后才更新，此前先显示所选的。
+        if let next = nextLaunch {
+            if ended || model == next.from { (model, effort) = (next.model, next.effort) } else { nextLaunch = nil }
+        }
         mode = view.text("mode")
         if ended { control.release() }
         title = view.text("title", title ?? "远程会话")
-        let dialog = view.object("dialog")
+        held = view
+        let dialog = configuring ? [:] : view.object("dialog")
         dialogOpen = !dialog.isEmpty
+        panelDialog = dialog
+        if let panelPage {
+            if dialogOpen, card(dialog).flag("panel") { panelPage.update(dialog) }
+            else if !panelPage.isBeingDismissed { panelPage.dismiss(animated: true) }
+        }
         busy = view.flag("running") || dialogOpen
         canWrite = true
-        lines = Line.history(view.rows("messages"))
-        if dialogOpen {
+        splice(view)
+        lines = Line.history(older + recent)
+        if configuring {
+            setStatus("正在切换…", .running)
+        } else if dialogOpen {
             let q = card(dialog)
             lines.append(.prompt(q))
             setStatus(q.flag("terminalOnly") ? "请在终端里处理" : "等你处理…", .asking)
@@ -366,16 +430,126 @@ final class TuiPage: ConversationPage {
         showModel(model, title: TuiModels.label(model, kernel: kernel).nilIfEmpty ?? "默认模型")
         tasks = view.rows("tasks")
         background = (view["background"] as? [String]) ?? []
+        suggestion = view.text("suggestion")
+        canBackground = view.flag("canBackground")
+        contextTokens = view.number("contextTokens")
+        queued = view.rows("messages").filter { $0.flag("queued") }.map { $0.text("text") }
         let terminal: (() -> Void)? = terminalId.isEmpty ? nil : { [weak self] in self?.openTerminal() }
-        input.showDock([HarnessInput.taskRow(tasks, background: background, openTerminal: terminal)].compactMap { $0 })
+        var dock = [HarnessInput.taskRow(tasks, background: background, openTerminal: terminal) { [weak self] in self?.run("/tasks") }].compactMap { $0 }
+        if let hint = suggestion.nilIfEmpty, !busy, field.text.isEmpty {
+            dock.append(.init(symbol: "sparkles", title: hint, menu: [
+                touchAction(title: "填入输入框", image: icon("text.insert")) { [weak self] _ in
+                    guard let self else { return }
+                    field.text = hint
+                    textViewDidChange(field)
+                    field.becomeFirstResponder()
+                },
+                touchAction(title: "直接发送", image: icon("arrow.up")) { [weak self] _ in self?.run(hint) }
+            ]))
+        }
+        input.showDock(dock)
         input.attachable = !ended
         showControl()
         refreshHeading()
         render(initial)
         // 工作中发送也会进 CLI 原生队列；只等启动和对话框。
-        if let next = pendingSend, !ended, !resuming, !dialogOpen, agentState == "idle" || agentState == "working" {
+        if let next = pendingSend, !ended, !resuming, !configuring, !dialogOpen, agentState == "idle" || agentState == "working" {
             pendingSend = nil
             deliver(next.text, next.files)
+        }
+    }
+
+    /// 电脑只下发最近一段，长会话会从开头舍弃：已翻出更早消息时把舍弃的部分接到后面，不留空档。
+    private func splice(_ view: Record) {
+        let next = view.rows("messages")
+        let start = view["before"] as? NSNumber
+        defer { recent = next }
+        guard !older.isEmpty else { cursor = start; return }
+        let known = older + recent
+        if let first = next.first?.text("id"), let index = known.firstIndex(where: { $0.text("id") == first }) {
+            older = Array(known[..<index])
+        } else {
+            older = []
+            pages = [:]
+            cursor = start
+        }
+    }
+
+    override func loadEarlier() {
+        guard !paging, connected, let before = cursor else { return }
+        paging = true
+        let scope = control.scope
+        performTask(feedbackOnError: false) { [weak self] in
+            guard let self else { return }
+            defer { paging = false }
+            let page = try await relay.call(scope, .history, ["before": before])
+            // 手指还按着时插入会让列表跳走，等松手再接上。
+            while table.isTracking { try await Task.sleep(for: .milliseconds(50)) }
+            guard scope.sessionId == control.scope.sessionId, cursor == before else { return }
+            let rows = page.rows("messages")
+            for row in rows {
+                for part in row.rows("parts") { pages[part.object("tool").text("id")] = before }
+            }
+            older = rows + older
+            cursor = page["before"] as? NSNumber
+            let history = Line.history(older + recent), tail = lines.filter { $0.question != nil }
+            lines = history + tail
+            renderAbove()
+        }
+    }
+
+    /// 会话记录里出现过的子代理。
+    private var agents: [(id: String, title: String)] {
+        var seen = Set<String>()
+        return lines.flatMap(\.calls).compactMap { call in
+            guard let id = call.text("agentId").nilIfEmpty, seen.insert(id).inserted else { return nil }
+            return (id, call.object("args").text("description", call.text("title", "子代理")))
+        }
+    }
+
+    private func moreActions() -> [UIMenuElement] {
+        var items: [UIMenuElement] = []
+        if canBackground {
+            items.append(touchAction(title: "转到后台运行", image: icon("arrow.down.right.square")) { [weak self] _ in
+                self?.performTask { [weak self] in
+                    guard let self else { return }
+                    apply(try await control.send(.cancel, ["background": true]))
+                }
+            })
+        }
+        if !queued.isEmpty, kernel == .claudeCode {
+            items.append(touchAction(title: "撤回排队的消息", image: icon("arrow.uturn.backward")) { [weak self] _ in self?.recallQueued() })
+        }
+        if kernel != .tuiCodex {
+            items.append(touchAction(title: "账号额度", image: icon("chart.bar")) { [weak self] _ in
+                guard let self else { return }
+                push(QuotaPage(relay, control.scope, name: kernel.name))
+            })
+            if contextTokens > 0, let last = items.last as? UIAction {
+                last.subtitle = "上下文已用 \(contextTokens.formatted(.number.notation(.compactName)))"
+            }
+        }
+        let agents = agents
+        if !agents.isEmpty {
+            items.append(UIMenu(title: "子代理", image: icon("person.2"), children: agents.reversed().map { agent in
+                touchAction(title: agent.title) { [weak self] _ in self?.openAgent(agent.id, agent.title) }
+            }))
+        }
+        return items
+    }
+
+    private func openAgent(_ id: String, _ title: String) {
+        push(SubagentPage(relay, control.scope, agent: id, title: title, avatar: avatar))
+    }
+
+    override func messageActions(for line: Line) -> [UIMenuElement] {
+        if line.note == "排队中", kernel == .claudeCode {
+            return [touchAction(title: "撤回排队的消息", image: icon("arrow.uturn.backward")) { [weak self] _ in self?.recallQueued() }]
+        }
+        return line.calls.compactMap { call in
+            guard let id = call.text("agentId").nilIfEmpty else { return nil }
+            let title = call.object("args").text("description", "子代理")
+            return touchAction(title: "查看「\(title)」", image: icon("person.2")) { [weak self] _ in self?.openAgent(id, title) }
         }
     }
 
@@ -383,17 +557,23 @@ final class TuiPage: ConversationPage {
 
     override func updateActions() {
         super.updateActions()
-        if configuring || ended { modelButton.isEnabled = false }
+        if configuring || resuming { modelButton.isEnabled = false }
+        terminalItem?.isEnabled = canWrite && !resuming
         input?.setEnabled(canWrite && !waiting && !resuming)
     }
 
+    override func restrictedAction(_ card: Record) -> (() -> Void)? {
+        if card.flag("panel") { return { [weak self] in self?.openPanel() } }
+        return card.flag("terminalOnly") ? { [weak self] in self?.openTerminal() } : nil
+    }
+
     override func questionRestriction(_ card: Record) -> String? {
-        card.flag("terminalOnly") ? "请在终端里处理" : super.questionRestriction(card)
+        card.flag("terminalOnly") ? "请在终端里处理" : card.flag("panel") ? "选项、按键与输入" : super.questionRestriction(card)
     }
 
     /// 模型按钮与标题菜单：思考强度、权限模式（Claude Code）与模型，都只改本会话。
     override func modelActions() async throws -> [UIMenuElement] {
-        guard canWrite, !busy, !ended else { return [] }
+        guard canWrite, !busy, !resuming, kernel != .tuiCodex else { return [] }
         let context = conversationContext
         var settings: [UIMenuElement] = []
         let levels = TuiModels.efforts(model, kernel: kernel)
@@ -407,7 +587,7 @@ final class TuiPage: ConversationPage {
                                        }
                                    }))
         }
-        if kernel == .claudeCode, !mode.isEmpty {
+        if kernel != .tuiCodex, !mode.isEmpty, !ended {
             var modes = ["default", "acceptEdits", "plan", "auto"]
             if !modes.contains(mode) { modes.append(mode) }
             let current = mode
@@ -438,19 +618,42 @@ final class TuiPage: ConversationPage {
         return menu
     }
 
+    /// 结束的会话没有终端可切：先记下选择并显示出来。
+    private func chooseNext(_ input: Record) {
+        let was = model
+        if let value = input["model"] as? String { model = value }
+        if let value = input["effort"] as? String { effort = value }
+        if !TuiModels.efforts(model, kernel: kernel).contains(effort) { effort = "" }
+        nextLaunch = (model, effort, nextLaunch?.from ?? was)
+        showModel(model, title: TuiModels.label(model, kernel: kernel).nilIfEmpty ?? "默认模型")
+        refreshHeading()
+    }
+
     private func configure(_ input: Record) {
+        if ended {
+            if canWrite, !busy, !resuming { chooseNext(input) }
+            return
+        }
+        nextLaunch = nil
         let context = conversationContext
         guard canWrite, !busy, !ended, !configuring else { return }
         configuring = true
+        setStatus("正在切换…", .running)
         updateActions()
         performTask { [weak self] in
             guard let self else { return }
-            defer { configuring = false; updateActions() }
+            var outcome: Record?
+            defer {
+                configuring = false
+                // 途中重连过的以重连后收到的为准。
+                if connected, let view = (context == conversationContext ? outcome : nil) ?? held { apply(view) }
+                updateActions()
+            }
             let view = try await control.send(.config, input)
+            outcome = view
             if let lines = view.object("outcome")["models"] as? [String] {
                 TuiModels.remember(lines, api: api, hostId: hostId, kernel: kernel)
             }
-            if context == conversationContext { apply(view) }
         }
     }
 
@@ -459,36 +662,68 @@ final class TuiPage: ConversationPage {
         TouchFeedback.play(.press)
         let text = field.text ?? ""
         let files = input.files
-        if ended { resume(with: text, files) } else { deliver(text, files) }
+        if ended { reopen(sending: (text, files)) } else { deliver(text, files) }
     }
 
     /// 工作中发送按 CLI 原生排队处理。附件先写进电脑工程，再由电脑传到远端并把路径写进输入框。
     /// 草稿留在输入框里，送达后才清空。
-    private func deliver(_ text: String, _ files: [Attachment]) {
+    private func deliver(_ text: String, _ files: [Attachment], clear: Bool = false) {
         waiting = true
         updateActions()
         let queue = busy
         performTask { [self] in
             defer { waiting = false; updateActions() }
-            var body: Record = ["text": text, "queue": queue]
+            var body: Record = ["text": text, "queue": queue, "clearPrompt": clear]
             let attachments = try await input.upload(files)
             if !attachments.isEmpty { body["attachments"] = attachments }
-            let view = try await control.send(.prompt, body)
+            let view: Record
+            do { view = try await control.send(.prompt, body) } catch let error as ServiceError
+                where !clear && error.details.object("data").text("code") == "PROMPT_NOT_EMPTY" {
+                confirmClear(text, files)
+                return
+            }
             if field.text == text { field.text = ""; textViewDidChange(field) }
             input.clear(files)
             apply(view)
         }
     }
 
-    /// 已结束的会话先在远端续接，等 CLI 空闲后再发这条消息。续接可能换了会话编号，随之换成新的控制与订阅。
-    private func resume(with text: String, _ files: [Attachment]) {
+    /// 终端输入框里留着半句话（可能是在电脑上打的）：由用户决定清掉还是去终端看。
+    private func confirmClear(_ text: String, _ files: [Attachment]) {
+        let alert = UIAlertController(title: "终端输入框里有未发送的文字", message: nil, preferredStyle: .alert)
+        alert.addAction(dialogAction(title: "清空后发送", style: .destructive) { [weak self] _ in self?.deliver(text, files, clear: true) })
+        alert.addAction(dialogAction(title: "去终端", style: .default) { [weak self] _ in self?.openTerminal() })
+        alert.addAction(dialogAction(title: "取消", style: .cancel))
+        present(alert, animated: true)
+    }
+
+    /// 不经输入框直接发送一条（命令或建议），不动已写的草稿。
+    private func run(_ text: String) {
+        guard canWrite, !waiting, !resuming, !ended else { return }
+        deliver(text, [])
+    }
+
+    /// 已结束的会话先在远端续接：有草稿就等 CLI 空闲后发出，没有则直接打开终端。
+    /// 续接可能换了会话编号，随之换成新的控制与订阅。
+    private func reopen(sending draft: (text: String, files: [Attachment])? = nil) {
         resuming = true
         waiting = true
         updateActions()
         setStatus("正在继续会话…", .running)
         performTask { [self] in
-            defer { resuming = false; waiting = false; updateActions() }
-            let view = try await relay.call(control.scope, .open, ["resume": true])
+            var done = false
+            defer {
+                resuming = false
+                waiting = false
+                if !done, connected, let held { apply(held) }
+                updateActions()
+            }
+            var options: Record = ["resume": true]
+            if let nextLaunch {
+                options["model"] = TuiModels.launchModel(nextLaunch.model, kernel: kernel) ?? ""
+                options["effort"] = nextLaunch.effort
+            }
+            let view = try await relay.call(control.scope, .open, options)
             let id = view.text("sessionId")
             if !id.isEmpty, id != control.scope.sessionId {
                 stopWatching()
@@ -498,10 +733,11 @@ final class TuiPage: ConversationPage {
                 bind()
             }
             let token = UUID()
-            pendingSend = (token, text, files)
+            if let draft { pendingSend = (token, draft.text, draft.files) }
+            done = true
             apply(view)
             beginWatch()
-            expirePending(token)
+            if draft != nil { expirePending(token) } else if !ended { openTerminal() }
         }
     }
 
@@ -520,9 +756,53 @@ final class TuiPage: ConversationPage {
         performTask { [control] in try await control.send(.cancel) }
     }
 
-    private func openTerminal() {
-        guard !terminalId.isEmpty else { return }
+    private func openPanel() {
+        guard dialogOpen, presentedViewController == nil else { return }
         TouchFeedback.play(.tap)
+        let page = TuiPanelPage(panelDialog, send: { [weak self] input in
+            guard let self else { return }
+            apply(try await control.send(.answer, input))
+        }, openTerminal: { [weak self] in self?.openTerminal() })
+        panelPage = page
+        let nav = UINavigationController(rootViewController: page)
+        nav.sheetPresentationController?.detents = [.large()]
+        present(nav, animated: true)
+    }
+
+    /// `/clear`、`/new`、`/resume` 让终端换了会话：控制与订阅跟过去，旧会话留在列表里。
+    private func follow(_ id: String) {
+        stopWatching()
+        var scope = control.scope
+        scope.sessionId = id
+        control = SessionControl(relay, scope)
+        bind()
+        older = []
+        recent = []
+        pages = [:]
+        cursor = nil
+        title = "新对话"
+        SessionCache.expire(relay, scope.directory)
+        beginWatch()
+    }
+
+    private func recallQueued() {
+        let texts = queued
+        guard !texts.isEmpty else { return }
+        performTask { [weak self] in
+            guard let self else { return }
+            let view = try await control.send(.cancel, ["recall": true])
+            field.text = (texts + [field.text ?? ""]).filter { !$0.isEmpty }.joined(separator: "\n")
+            textViewDidChange(field)
+            apply(view)
+        }
+    }
+
+    private func openTerminal() {
+        if ended {
+            if canWrite, !waiting, !resuming { reopen() }
+            return
+        }
+        guard !terminalId.isEmpty else { return }
         push(TerminalPage(relay, RelayScope(vendor: "terminal", directory: "", sessionId: terminalId), title: title ?? kernel.name))
     }
 
@@ -530,7 +810,11 @@ final class TuiPage: ConversationPage {
         let alert = UIAlertController(title: q.text("title"), message: q.text("question"), preferredStyle: .alert)
         for (index, name) in ((q["options"] as? [String]) ?? []).enumerated() {
             let reject = q.flag("permission") && (name.lowercased().hasPrefix("no") || name.hasPrefix("拒绝"))
-            alert.addAction(dialogAction(title: name, style: reject ? .destructive : .default) { _ in reply(["option": index]) })
+            alert.addAction(dialogAction(title: name, style: reject ? .destructive : .default) { [weak self] _ in
+                // 需要打字的选项没有数字键，到终端里作答。
+                let typed = q.text("picker") != "model" && (index >= 9 || ["type something", "chat about this"].contains { name.lowercased().hasPrefix($0) })
+                typed ? self?.openTerminal() : reply(["option": index])
+            })
         }
         for action in q.rows("actions") {
             let key = action.text("key")
@@ -540,9 +824,17 @@ final class TuiPage: ConversationPage {
         present(alert, animated: true)
     }
 
+    override func toolDetail(_ id: String) async throws -> Record {
+        var body: Record = ["id": id]
+        body["before"] = pages[id]
+        return try await control.relay.call(control.scope, .detail, body)
+    }
+
+    override func openFile(_ file: Record) { showError(ServiceError("远程主机上的文件请在终端里查看")) }
+
     override func answer(_ q: Record, _ input: Record) async throws {
         var response = input
-        response["fingerprint"] = q.text("callId")
+        response["fingerprint"] = q.text("fingerprint")
         apply(try await control.send(.answer, response))
     }
 }

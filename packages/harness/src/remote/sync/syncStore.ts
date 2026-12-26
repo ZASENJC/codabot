@@ -1,5 +1,5 @@
 import { computed, reactive, ref, watch } from "vue";
-import type { HarnessRemoteEvent, HarnessSyncHandoffResult, HarnessSyncStatus } from "@coda/contracts/harnessRemote";
+import type { HarnessRemoteEvent, HarnessRemoteLaunch, HarnessSyncHandoffResult, HarnessSyncStatus } from "@coda/contracts/harnessRemote";
 import * as api from "./syncApi";
 import { normalizePath, pathWithin, samePath } from "./syncFormat";
 
@@ -30,8 +30,8 @@ const pendingConnectHostId = ref("");
 // 新工作树提示请求打开工作树菜单（`path` 非空时直接进入该工作树的「改为同步它」或「开成新工程」确认；`create` 进入新建表单）：状态条上的菜单消费。
 export type WorktreePickAction = "switch" | "project" | "create";
 const worktreePick = ref<{ bindingId: string; path: string; action: WorktreePickAction } | null>(null);
-// 新建工作树工程后请求在该主机新开终端（起始目录随当前工程的绑定）：远程面板消费。
-const terminalRequest = ref<{ hostId: string; directory: string } | null>(null);
+// 新建工作树工程后请求在该主机新开终端（程序与起始目录由请求给出）：远程面板消费。
+const terminalRequest = ref<{ hostId: string; directory: string; launch: HarnessRemoteLaunch; cwd: string } | null>(null);
 // 左侧对话经工具新建的工作树工程：Harness 页面消费（加入工程列表并提示切换）。
 const toolProject = ref<Extract<HarnessRemoteEvent, { type: "sync.worktreeProject" }> | null>(null);
 // 左侧对话经工具归档的工作树工程：Harness 页面消费（移出工程列表，当前在它上面时切回主工程）。

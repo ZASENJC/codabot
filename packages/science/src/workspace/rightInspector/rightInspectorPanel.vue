@@ -36,12 +36,12 @@
           v-if="canMaximize"
           type="button"
           class="inspectorIconBtn"
-          :class="{ active: maximized }"
-          :aria-pressed="Boolean(maximized)"
-          :aria-label="maximized ? '还原三栏视图' : '一键放大文稿/检视区'"
-          :title="`${maximized ? '还原三栏视图' : '一键放大'}${maximizeHint ? ` (${maximizeHint})` : ''}`"
+          :class="{ active: enlarged }"
+          :aria-pressed="enlarged"
+          :aria-label="enlarged ? restoreLabel : '一键放大文稿/检视区'"
+          :title="`${enlarged ? restoreLabel : '一键放大'}${maximizeHint ? ` (${maximizeHint})` : ''}`"
           @click="emit('toggleMaximize')">
-          <icon-arrows-minimize v-if="maximized" :size="16" aria-hidden="true" />
+          <icon-arrows-minimize v-if="enlarged" :size="16" aria-hidden="true" />
           <icon-arrows-maximize v-else :size="16" aria-hidden="true" />
         </button>
         <button
@@ -160,6 +160,8 @@ const props = defineProps<{
   swapped?: boolean;
   canMaximize?: boolean;
   maximized?: boolean;
+  /** 窄屏抽屉的放大态：只改抽屉宽度，没有唤出对话。 */
+  drawerMaximized?: boolean;
   chatDrawerOpen?: boolean;
   streaming?: boolean;
   reserveLeft?: boolean;
@@ -185,6 +187,8 @@ const emit = defineEmits<{
 }>();
 
 const { appShortcutHint, components: { memoryPanel } } = useScienceHost();
+const enlarged = computed(() => Boolean(props.maximized || props.drawerMaximized));
+const restoreLabel = computed(() => (props.drawerMaximized ? "还原右栏" : "还原三栏视图"));
 const maximizeHint = computed(() => appShortcutHint?.("science.toggleMaximize") ?? "");
 const paperRef = ref<InstanceType<typeof paperInspector>>();
 const markdownRef = ref<InstanceType<typeof markdownInspector>>();

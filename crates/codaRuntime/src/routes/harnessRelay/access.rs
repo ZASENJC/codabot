@@ -40,6 +40,10 @@ struct State {
     applications: Vec<Instant>,
     /// 手机新建窗口预建、尚未发消息的会话（资源 → 设备公钥），只有预建者能关掉。
     drafts: HashMap<String, String>,
+    /// 手机发起的 Coda 回合失败原因（资源 → 原因与失败时的消息数）。会话文件不记失败，消息有变化后不再显示。
+    failures: HashMap<String, (String, Option<usize>)>,
+    /// 手机把终端改成自己的行列前，电脑原来的尺寸（终端资源 → 改尺寸的控制代次与行列），那一代控制结束后恢复。
+    sizes: HashMap<String, (Uuid, (u16, u16))>,
 }
 
 struct Pending {
@@ -63,7 +67,7 @@ pub(super) struct Holder {
     ticket: String,
     title: String,
     history: Option<String>,
-    epoch: Uuid,
+    pub(super) epoch: Uuid,
     pub cancel: CancellationToken,
     until: Instant,
 }
@@ -89,6 +93,13 @@ fn code(id: Uuid) -> String {
 }
 
 impl State {
+    /// 清空授权与控制。手机改过的终端尺寸留着，恢复任务随控制取消醒来后还要用它改回去。
+    fn clear(&mut self) {
+        let sizes = std::mem::take(&mut self.sizes);
+        *self = State::default();
+        self.sizes = sizes;
+    }
+
     fn purge(&mut self) {
         let now = Instant::now();
         self.pending.retain(|item| item.until > now);
@@ -172,7 +183,7 @@ pub(super) enum Decision {
 
 impl Manager {
     pub(in crate::routes) fn reset(&self) {
-        *self.state.lock() = State::default();
+        self.state.lock().clear();
     }
 
     pub(super) fn valid(&self, snapshot: &DesktopAccountSnapshot, client: &Client) -> bool {
@@ -201,10 +212,36 @@ impl Manager {
         false
     }
 
+    /// 手机改终端尺寸前记下电脑的尺寸；上一代还没恢复时沿用它记下的。返回这一代是否第一次改。
+    pub(super) fn keepSize(&self, resource: &str, epoch: Uuid, size: (u16, u16)) -> bool {
+        let mut state = self.state.lock();
+        if let Some(kept) = state.sizes.get_mut(resource) {
+            return std::mem::replace(&mut kept.0, epoch) != epoch;
+        }
+        state.sizes.insert(resource.to_owned(), (epoch, size));
+        true
+    }
+
+    /// 终端正按手机的行列显示时，电脑想要的尺寸只记下，手机离开后生效。返回是否记下。
+    pub(in crate::routes) fn holdSize(&self, resource: &str, size: (u16, u16)) -> bool {
+        self.state.lock().sizes.get_mut(resource).map(|kept| kept.1 = size).is_some()
+    }
+
+    pub(super) fn keptSize(&self, resource: &str, epoch: Uuid) -> Option<(u16, u16)> {
+        self.state.lock().sizes.get(resource).filter(|kept| kept.0 == epoch).map(|kept| kept.1)
+    }
+
+    pub(super) fn dropSize(&self, resource: &str, epoch: Uuid) {
+        let mut state = self.state.lock();
+        if state.sizes.get(resource).is_some_and(|kept| kept.0 == epoch) {
+            state.sizes.remove(resource);
+        }
+    }
+
     fn align(&self, snapshot: &DesktopAccountSnapshot) {
         let mut state = self.state.lock();
         if state.account.as_ref() != Some(snapshot) {
-            *state = State::default();
+            state.clear();
             state.account = Some(snapshot.clone());
         }
         state.purge();
@@ -401,6 +438,28 @@ impl Manager {
         }
         state.drafts.remove(resource);
         true
+    }
+
+    pub(super) fn setFailure(&self, resource: &str, reason: Option<String>) {
+        let mut state = self.state.lock();
+        match reason {
+            Some(reason) => state.failures.insert(resource.to_owned(), (reason, None)),
+            None => state.failures.remove(resource),
+        };
+    }
+
+    /// 回合收尾后第一次读取时记下消息数，之后数目变了说明又有新的一轮。
+    pub(super) fn failure(&self, resource: &str, running: bool, count: usize) -> Option<String> {
+        let mut state = self.state.lock();
+        let (reason, seen) = state.failures.get_mut(resource)?;
+        if running {
+            return None;
+        }
+        if *seen.get_or_insert(count) == count {
+            return Some(reason.clone());
+        }
+        state.failures.remove(resource);
+        None
     }
 
     pub(super) fn hasHistoryControl(&self, history: &str) -> bool {

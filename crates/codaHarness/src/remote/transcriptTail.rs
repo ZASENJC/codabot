@@ -552,6 +552,10 @@ impl Follow<'_> {
                         self.refreshClaudeTitle(liveStream).await;
                     }
                 }
+                // 面板刚关掉（如在 `/resume` 里选了别的会话）：从会话视图按键不算终端输入，这里补一次核对
+                if matches!(lastAgentState, AgentState::AwaitingHuman | AgentState::Unknown) && currentState == AgentState::Idle {
+                    self.needRelocate = true;
+                }
                 lastAgentState = currentState;
                 let latestInput = self.term.lastHumanInput();
                 if latestInput != lastInputSeen {
@@ -624,6 +628,12 @@ impl Follow<'_> {
         if consumed > 0 {
             if entries.iter().any(|entry| matches!(&entry.body, ConvBody::Command { name, .. } if isSwitchCommand(name))) {
                 self.needRelocate = true;
+            }
+            if let Some(model) = meta.model.as_deref()
+                && self.tr.format == Format::Claude
+                && let Some(session) = self.hub.ccSessionOfTerminal(self.term.terminalId())
+            {
+                self.hub.ccLearnModel(&session.sessionId, model);
             }
             if let Some(title) = meta.title.as_deref() {
                 if self.tr.format == Format::Claude {

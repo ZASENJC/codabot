@@ -255,15 +255,17 @@ fn forwardFileDrop(window: &tauri::WebviewWindow, drop: &DragDropEvent) {
             .map(|path| path.to_string_lossy().into_owned())
             .collect::<Vec<_>>()
     };
+    // 只有 Windows 给的是物理像素；macOS 与 Linux 给的是逻辑坐标，Tauri 却同样标成物理像素。
+    let scale = if cfg!(windows) { 1.0 } else { window.scale_factor().unwrap_or(1.0) };
     let detail = match drop {
         DragDropEvent::Enter { paths, position } => {
-            serde_json::json!({ "phase": "enter", "paths": names(paths), "x": position.x, "y": position.y })
+            serde_json::json!({ "phase": "enter", "paths": names(paths), "x": position.x * scale, "y": position.y * scale })
         }
         DragDropEvent::Over { position } => {
-            serde_json::json!({ "phase": "over", "paths": [], "x": position.x, "y": position.y })
+            serde_json::json!({ "phase": "over", "paths": [], "x": position.x * scale, "y": position.y * scale })
         }
         DragDropEvent::Drop { paths, position } => {
-            serde_json::json!({ "phase": "drop", "paths": names(paths), "x": position.x, "y": position.y })
+            serde_json::json!({ "phase": "drop", "paths": names(paths), "x": position.x * scale, "y": position.y * scale })
         }
         DragDropEvent::Leave => {
             serde_json::json!({ "phase": "leave", "paths": [], "x": 0, "y": 0 })

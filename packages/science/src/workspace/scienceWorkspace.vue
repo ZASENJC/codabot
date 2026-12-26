@@ -86,6 +86,7 @@
           class="drawerBackdrop left"
           role="presentation"
           @click.self="leftDrawerOpen = false">
+          <div class="windowDragRegion electrobun-webkit-app-region-drag" aria-hidden="true" />
           <div class="drawerSheet left" role="dialog" aria-label="文献与知识脉络抽屉">
             <leftRailPanel
               :directory="directory"
@@ -213,7 +214,8 @@
           class="drawerBackdrop right"
           role="presentation"
           @click.self="rightDrawerOpen = false">
-          <div class="drawerSheet right" role="dialog" aria-label="上下文检视与图表留痕抽屉">
+          <div class="windowDragRegion electrobun-webkit-app-region-drag" aria-hidden="true" />
+          <div class="drawerSheet right" :class="{ maximized: rightDrawerMaximized }" role="dialog" aria-label="上下文检视与图表留痕抽屉">
             <rightInspectorPanel
               ref="rightInspectorRef"
               v-model:activeTab="inspectorTab"
@@ -224,6 +226,9 @@
               :selectedFigureId="selectedFigureId"
               :pinnedRefs="pinnedRefs"
               closable
+              canMaximize
+              :drawerMaximized="rightDrawerMaximized"
+              @toggleMaximize="toggleInspectorMaximize"
               @collapse="rightDrawerOpen = false"
               @togglePin="togglePin"
               @openPaper="onSelectPaper"
@@ -346,6 +351,8 @@ const rightCollapsed = ref(false);
 const leftDrawerOpen = ref(false);
 const rightDrawerOpen = ref(false);
 const inspectorMaximized = ref(false);
+// 窄屏右侧抽屉铺满工作区；与桌面放大态分开记，抽屉收起再打开时保持上次的大小。
+const rightDrawerMaximized = ref(false);
 const maximizedChatOpen = ref(false);
 const mediaNarrow = ref(false);
 
@@ -366,6 +373,13 @@ const manuscriptPicker = reactive<{
 });
 
 function toggleInspectorMaximize() {
+  if (effectiveNarrow.value) {
+    // 抽屉没开时直接以放大态打开。
+    rightDrawerMaximized.value = !rightDrawerOpen.value || !rightDrawerMaximized.value;
+    leftDrawerOpen.value = false;
+    rightDrawerOpen.value = true;
+    return;
+  }
   inspectorMaximized.value = !inspectorMaximized.value;
   if (inspectorMaximized.value) {
     rightCollapsed.value = false;
@@ -705,6 +719,17 @@ function onResizerKeydown(side: ResizeSide, event: KeyboardEvent) {
   }
 }
 
+// 跨断点时带上放大状态。
+watch(effectiveNarrow, narrow => {
+  if (narrow) {
+    rightDrawerMaximized.value = inspectorMaximized.value;
+  } else if (rightDrawerOpen.value) {
+    rightCollapsed.value = false;
+    inspectorMaximized.value = rightDrawerMaximized.value;
+    if (!inspectorMaximized.value) maximizedChatOpen.value = false;
+  }
+});
+
 watch([effectiveNarrow, leftCollapsed, rightCollapsed, centerRightSwapped], () => {
   if (activeResize) finishResize();
 });
@@ -732,7 +757,7 @@ function onWindowKeydown(event: KeyboardEvent) {
   // 分屏时只有活动分区响应 Esc，另一个分区里的 Esc 不收起这里的对话与抽屉。
   if (pane && !pane.isActive()) return;
   if (event.key !== "Escape") return;
-  if (inspectorMaximized.value && maximizedChatOpen.value) {
+  if (!effectiveNarrow.value && inspectorMaximized.value && maximizedChatOpen.value) {
     maximizedChatOpen.value = false;
     return;
   }
@@ -1034,9 +1059,9 @@ host.useMenuCommand?.("toggleSidebar", () => {
   toggleLeftSidebar();
 });
 
-// 默认 ⇧⌘M：放大右栏 / 还原三栏（键位可在「设置 → 通用 → 快捷键」改）；窄屏无三栏，不响应。
+// 默认 ⇧⌘M：放大右栏 / 还原三栏（键位可在「设置 → 通用 → 快捷键」改）；窄屏放大 / 还原右侧抽屉。
 host.useMenuCommand?.("science.toggleMaximize", () => {
-  if (isFrontmost() && !effectiveNarrow.value) toggleInspectorMaximize();
+  if (isFrontmost()) toggleInspectorMaximize();
 });
 
 async function ensureMarkdownFlushed(): Promise<boolean> {
@@ -1865,31 +1890,42 @@ defineExpose({
     }
   }
 
-  // 抽屉未传送到 body：分屏时相对所在分区铺开，宽度按分区算（cqw，不分屏时回落到视口）。
+  // 遮罩铺满整页（分屏时铺满所在分区）；抽屉与工作区同一套外边距起排，避开窗口按钮与一级入口导航轨。
+  // 遮罩盖住了全局拖动带，里面另放一条，顶边仍可拖动窗口。
   .drawerBackdrop {
-    position: fixed;
-    inset: max(var(--windowInsetTop, 0px), var(--windowControlsTop, 0px)) 0 0;
+    position: absolute;
+    inset: 0;
     z-index: var(--uiZModeOverlay);
     display: flex;
+    box-sizing: border-box;
+    padding:
+      var(--workspacePadTop)
+      var(--workspacePadRight)
+      var(--workspacePadBottom)
+      var(--workspacePadLeft);
     background: var(--uiScrim);
 
     &.right { justify-content: flex-end; }
 
+    // 只在放大 / 还原时过渡宽度；进出场期间不写，免得盖掉滑入滑出的 transform 过渡。
+    &:not([class*="-active"]) .drawerSheet.right {
+      transition: width var(--uiDurationFold) var(--uiEaseOutExpo);
+    }
+
     .drawerSheet {
       height: 100%;
-      max-width: calc(100cqw - var(--uiSpace32));
-      background: var(--uiBgSurface);
+      border-radius: var(--uiRadiusMd);
+      // 抽屉压在对话之上，用实色底：macGlass 下 --uiBgSurface 半透明，会透出后面的内容。
+      background: var(--uiBgElevated);
       box-shadow: var(--uiShadowModal);
       overflow: hidden;
 
-      :deep(.leftRail) {
-        width: min(280px, calc(100cqw - var(--uiSpace32)));
-        max-width: 100%;
-      }
+      &.left { width: min(280px, 100%); }
 
-      :deep(.rightInspector) {
-        width: min(480px, calc(100cqw - var(--uiSpace32)));
-        max-width: 100%;
+      &.right {
+        width: min(480px, calc(100% - var(--uiSpace32)));
+
+        &.maximized { width: 100%; }
       }
     }
   }
@@ -1918,6 +1954,7 @@ html.macLiveResizing .scienceWorkspace {
     .columnResizer,
     .dockInner,
     .centerDockInner,
+    .drawerBackdrop:not([class*="-active"]) .drawerSheet.right,
     :deep(.stageTopBar),
     :deep(.inspectorTabs),
     .pickerModalBody .pickerDocList .pickerDocBtn {

@@ -1,4 +1,4 @@
-// 工程文件索引：快速搜索（harnessSearchModal.vue）与 @ 文件引用（fileMentionMenu.vue）共用的取数与匹配。
+// 工程文件索引：快速搜索（harnessSearchModal.vue）、@ 文件引用（fileMentionMenu.vue）与会话里点开文件（conversationLinks.vue）共用的取数与匹配。
 import { computed, shallowRef } from "vue";
 import { fetchProjectFiles, isAbortError } from "./gitApi";
 
@@ -8,9 +8,15 @@ const emptyIndex: FileIndex = { directory: "", files: [], truncated: false, load
 // 只留当前工程的一份，切换工程时重新读取。
 const current = shallowRef<FileIndex>(emptyIndex);
 let request: AbortController | undefined;
+let reading = Promise.resolve();
 
-async function refresh(directory: string) {
-  if (!directory || (current.value.directory === directory && current.value.loading)) return;
+/** 同一工程正在读取时一起等那一次。 */
+function refresh(directory: string) {
+  if (directory && !(current.value.directory === directory && current.value.loading)) reading = read(directory);
+  return reading;
+}
+
+async function read(directory: string) {
   request?.abort();
   const controller = new AbortController();
   request = controller;
@@ -32,6 +38,52 @@ export function useFileIndex(directory: () => string) {
   return {
     index: computed(() => (current.value.directory === directory() ? current.value : emptyIndex)),
     refresh: () => refresh(directory()),
+  };
+}
+
+const known = new WeakMap<readonly string[], Set<string>>();
+function hasFile(files: readonly string[], path: string) {
+  let paths = known.get(files);
+  if (!paths) known.set(files, paths = new Set(files));
+  return paths.has(path);
+}
+
+/** 工程内的相对路径（统一用 `/`，折叠 `.` 与 `..`）；不在工程里返回空串。正文里认出的路径不带盘符，两边都有盘符时才比较。 */
+export function relativePath(directory: string, path: string) {
+  const split = (text: string) => /^(?:\/?([a-z]):(?=\/))?(.*)$/is.exec(text.replaceAll("\\", "/"))!;
+  const [, rootDrive, rootPath = ""] = split(directory);
+  const [, drive, fullPath = ""] = split(path);
+  if (rootDrive && drive && rootDrive.toLowerCase() !== drive.toLowerCase()) return "";
+  const root = `${rootPath.replace(/\/+$/, "")}/`;
+  let rest = fullPath;
+  if (rest.startsWith(root)) rest = rest.slice(root.length);
+  else if (/^[/~]/.test(rest)) return "";
+  const parts: string[] = [];
+  for (const part of rest.split("/")) {
+    if (part === "..") {
+      if (!parts.pop()) return "";
+    } else if (part && part !== ".") parts.push(part);
+  }
+  return parts.join("/");
+}
+
+const rereadMs = 8000;
+
+/** 核实一批路径是不是工程里的文件，返回相对工程的路径：按索引比对，不逐个访问磁盘；索引里没有的可能刚写出，隔几秒重读一次。索引没读到时抛错。 */
+export function useFileStat(directory: () => string) {
+  const { index, refresh } = useFileIndex(directory);
+  let last = { directory: "", at: 0 };
+  return async (paths: string[]) => {
+    const root = directory();
+    const relative = paths.map(path => relativePath(root, path));
+    if (relative.some(path => path && !hasFile(index.value.files, path))) {
+      const due = last.directory !== root || Date.now() - last.at > rereadMs;
+      if (due) last = { directory: root, at: Date.now() };
+      if (due || index.value.loading) await refresh();
+      const { directory: loaded, files, error } = index.value;
+      if (loaded !== root || (error && !files.length)) throw new Error(error || "读取工程文件失败");
+    }
+    return relative.map(path => (path && hasFile(index.value.files, path) ? { path, kind: "file" as const } : { path }));
   };
 }
 

@@ -297,6 +297,8 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
   const unknownListDedupMs = 5_000;
   const openSessions = reactive<Record<string, AcpSessionDetail>>({});
   const runningIds = ref<Set<string>>(new Set());
+  // 回合进行中追加的输入与被停止（或出错）的回合，按用户消息 id 记：换上后端快照后仍对得上，界面据此判断没有结果的步骤与子代理是在跑还是停了。
+  const turnMarks = reactive(new Map<string, "steered" | "stopped">());
   // 回合已结束，但 agy 还有后台命令在跑或自己在接着输出的会话。
   const backgroundIds = ref<Set<string>>(new Set());
   const draftIds = ref<Set<string>>(new Set());
@@ -372,6 +374,12 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
 
   function isDraft(sessionId: string): boolean {
     return draftIds.value.has(sessionId);
+  }
+
+  /** 记下最近一个回合被停止或出错。 */
+  function markStopped(detail: AcpSessionDetail) {
+    const head = detail.messages.findLast(item => item.role === "user" && turnMarks.get(item.id) !== "steered");
+    if (head) turnMarks.set(head.id, "stopped");
   }
 
   function noteListChange(sessionId: string, change: Partial<AcpSessionSummary> | null) {
@@ -616,12 +624,13 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
         clearMeter(event.sessionId);
         meterFor(event.sessionId).noteStepStart();
         const detail = openSessions[event.sessionId];
+        const exists = detail?.messages.some(m => m.id === event.userMessage?.id);
+        if (event.userMessage && !exists && runningIds.value.has(event.sessionId)) turnMarks.set(event.userMessage.id, "steered");
         if (detail) {
           detail.stopReason = undefined;
           detail.focus = undefined;
         }
         if (detail && event.userMessage) {
-          const exists = detail.messages.some(m => m.id === event.userMessage!.id);
           if (!exists) {
             detail.messages.push({
               ...event.userMessage,
@@ -734,6 +743,7 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
         if (detail) {
           detail.stopReason = event.stopReason;
           detail.focus = undefined;
+          if (event.stopReason === "cancelled") markStopped(detail);
           const lastMsg = detail.messages.at(-1);
           endThinking(lastMsg);
           if (lastMsg?.role === "assistant") lastMsg.createdAt = Date.now();
@@ -762,6 +772,7 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
         clearMeter(event.sessionId);
         const detail = openSessions[event.sessionId];
         if (detail) {
+          markStopped(detail);
           endThinking(detail.messages.at(-1));
           detail.messages.push({
             id: crypto.randomUUID(),
@@ -1166,6 +1177,7 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
     } else if ((watch.content || !intact) && running) {
       resyncAfterTurn.add(sessionId);
     }
+    if (!running && (detail.stopReason === "cancelled" || detail.stopReason === "error")) markStopped(detail);
     markRunning(sessionId, running);
     markBackground(sessionId, Boolean(detail.background));
     // 已载入完毕且无任何可读消息的非运行态非草稿会话，立即从左栏列表剔除。
@@ -1412,8 +1424,11 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
   async function cancelTurn(sessionId: string) {
     // 主人点了停止：排队里的消息先不自动发出，由主人决定撤回、删除或继续发送。
     if (queues[sessionId]?.length) queuePauses[sessionId] = "stopped";
+    const detail = runningIds.value.has(sessionId) ? undefined : openSessions[sessionId];
     try {
       await api.cancelAcpTurn(sessionId);
+      // 停的是回合结束后的后台运行：不会再有回合结束事件，在这里记下。
+      if (detail) markStopped(detail);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "中止对话失败");
     }
@@ -1594,6 +1609,7 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
     hasMoreByDirectory,
     loadingMoreByDirectory,
     openSessions,
+    turnMarks,
     runningIds,
     busyIds,
     runningFileKeys,

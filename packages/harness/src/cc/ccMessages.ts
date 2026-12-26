@@ -103,6 +103,7 @@ function ccToolLane(name: string, kind: string, hasDiffs: boolean): TrajectoryLa
   if (
     name === "Task" || name === "Agent" || name === "invoke_subagent"
     || name === "define_subagent" || name === "manage_subagents" || name === "send_message"
+    || name.startsWith("mcp_")
   ) {
     return "delegate";
   }
@@ -163,7 +164,7 @@ export interface CcTaskUsage {
   durationMs?: number;
 }
 
-/** 固定显示在输入框上方的子代理或后台任务项（点击后展开查看输出与子代理会话记录）。 */
+/** 子代理或后台任务：消息流里的子代理小块与输入框上方的胶囊都用它。 */
 export interface CcTaskItem {
   key: string;
   kind: CcTaskKind;
@@ -284,6 +285,26 @@ function taskIdFromToolArgs(tool: AcpToolCall): string {
   return text(args.task_id) || text(args.bash_id) || text(args.shell_id);
 }
 
+/** 去掉被 `/rewind` 回退的一段：后一条消息与它同一上级，从它到后一条之间都已不在对话里。 */
+function keptEntries(entries: readonly HarnessConvEntry[]): HarnessConvEntry[] {
+  const seen = new Map<string, number>();
+  const out: HarnessConvEntry[] = [];
+  for (const item of entries) {
+    const entry = toRaw(item);
+    if (entry.parent) {
+      const at = seen.get(entry.parent);
+      if (at === undefined) {
+        seen.set(entry.parent, out.length);
+      } else if (out[at]!.offset < entry.offset) {
+        out.length = at;
+        for (const [key, index] of seen) if (index > at) seen.delete(key);
+      }
+    }
+    out.push(entry);
+  }
+  return out;
+}
+
 /**
  * 去掉不进会话的条目：只改设置的命令与它的输出、空正文、空思考。
  * 条目到达后不再改动、列表总是整体替换，所以直接读原始对象，省去逐个属性的依赖收集。
@@ -291,8 +312,7 @@ function taskIdFromToolArgs(tool: AcpToolCall): string {
 function* shownEntries(entries: readonly HarnessConvEntry[]): Generator<HarnessConvEntry> {
   // 上一条是被隐藏的设置命令：紧跟的命令输出一并隐藏
   let hidingOutput = false;
-  for (const item of toRaw(entries)) {
-    const entry = toRaw(item);
+  for (const entry of keptEntries(toRaw(entries))) {
     const hideThis = hidingOutput;
     hidingOutput = entry.kind === "command" && settingCommands.has(entry.name);
     if (hidingOutput) continue;
@@ -313,7 +333,7 @@ export function hasCcMessages(entries: readonly HarnessConvEntry[]): boolean {
 }
 
 /** 逐层比对两次结果：内容相同的部分沿用上一次的对象，不同的部分用新的；不改动入参。 */
-function share<T>(previous: unknown, next: T): T {
+export function share<T>(previous: unknown, next: T): T {
   if (Object.is(previous, next)) return next;
   if (!previous || !next || typeof previous !== "object" || typeof next !== "object" || Array.isArray(previous) !== Array.isArray(next)) return next;
   const before = previous as Record<string, unknown>;

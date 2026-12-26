@@ -1,6 +1,6 @@
 <template>
   <main ref="pageRef" class="harnessPage" :class="{ standalone: isStandaloneApp }" data-density="dense">
-    <div v-if="hasInsetTitlebar && pageVisible" class="windowDragRegion harnessDragRegion electrobun-webkit-app-region-drag" aria-hidden="true" />
+    <div v-if="hasInsetTitlebar && pageVisible" class="windowDragRegion harnessDragRegion electrobun-webkit-app-region-drag" :class="{ aboveDrawer: effectiveNarrow && (leftDrawerOpen || rightDrawerOpen) }" aria-hidden="true" />
 
     <!-- 三栏工作区（已打开工程或新手引导预览） -->
     <div
@@ -202,7 +202,7 @@
           <header
             class="stageTopBar electrobun-webkit-app-region-drag"
             :class="{ reserveLeft: stageReserveLeft, reserveRight: stageReserveRight }">
-            <div class="barLeft">
+            <div class="barLeft" :class="{ titled: Boolean(displaySessionName) }">
               <button
                 v-if="agentState.parentFile"
                 type="button"
@@ -311,29 +311,27 @@
                     <span class="tabularNums">{{ agentState.subAgents.length }}</span>
                   </button>
                 </template>
-                <div class="subAgentPopover">
-                  <div class="subAgentHead">子 Agent <span class="tabularNums">{{ agentState.subAgents.length }}</span></div>
-                  <ul class="subAgentPopList">
-                    <li v-for="sub in agentState.subAgents" :key="sub.file">
-                      <button
-                        type="button"
-                        class="subAgentPopItem"
-                        :class="{ selected: sub.file === agentState.sessionFile }"
-                        @click="selectSubAgentFromPopover(sub.file)">
-                        <span class="subPopDot" :data-status="sub.status" aria-hidden="true" />
-                        <span class="subPopInfo">
-                          <span class="subPopNameRow">
-                            <span class="subPopName" :title="sub.name">{{ sub.name }}</span>
-                            <span v-if="sub.context === 'fork'" class="subPopForkTag" :title="forkSourceTitle(sub)">分叉</span>
-                          </span>
-                          <span v-if="sub.context === 'fork' && sub.forkedFrom" class="subPopForkSource" :title="forkSourceTitle(sub)">分叉自 {{ formatForkSource(sub.forkedFrom) }}</span>
-                          <span v-if="sub.result || sub.task" class="subPopSummary">{{ sub.result || sub.task }}</span>
-                        </span>
-                        <icon-check v-if="sub.file === agentState.sessionFile" :size="14" class="subPopCheck" aria-hidden="true" />
-                      </button>
-                    </li>
-                  </ul>
-                </div>
+                <ul class="subAgentPopList">
+                  <li v-for="sub in agentState.subAgents" :key="sub.file">
+                    <button
+                      type="button"
+                      class="subAgentPopItem"
+                      :class="{ selected: sub.file === agentState.sessionFile }"
+                      :data-status="sub.status"
+                      :aria-current="sub.file === agentState.sessionFile || undefined"
+                      :aria-label="`${sub.name}，${subAgentMarks[sub.status].label}`"
+                      :title="`${sub.name} · ${subAgentMarks[sub.status].label}`"
+                      @click="selectSubAgentFromPopover(sub.file)">
+                      <span class="subPopMark" aria-hidden="true">
+                        <component :is="subAgentMarks[sub.status].icon" v-if="subAgentMarks[sub.status].icon" :size="13" />
+                        <span v-else class="subPopPulse" />
+                      </span>
+                      <span class="subPopName">{{ sub.name }}</span>
+                      <icon-git-fork v-if="sub.context === 'fork'" class="subPopFork" :size="13" :title="forkSourceTitle(sub)" />
+                      <span v-if="sub.result || sub.task" class="subPopSummary">{{ sub.result || sub.task }}</span>
+                    </button>
+                  </li>
+                </ul>
               </popoverPanel>
 
               <button
@@ -345,12 +343,14 @@
                 @click="reconnectMirror(reconnectTarget.binding.hostId)">
                 <icon-plug-connected :size="13" aria-hidden="true" />
                 <!-- 主机名已在左侧镜像标签里，这里不再重复，免得顶栏变窄时挤到左侧上面 -->
-                <span>连接主机</span>
+                <span class="reconnectLabel">连接主机</span>
               </button>
+              <!-- 与「连接主机」同一处：主机连上后才出现，文字变长只占标题的位置，不推动右边的按钮 -->
+              <linkButton v-if="linkMirror" stage :status="linkMirror" :terminal="stageTerminal" />
 
-              <!-- 内核切换条与分支选择器保持同等胶囊尺度（harnessTermViewDesign §6.1） -->
+              <!-- 内核切换条与分支选择器保持同等胶囊尺度（harnessTermViewDesign §6.1）；顶栏不足 480px 时换成下面的 kernelFold -->
               <div
-                v-if="!isGuidePreview && currentDirectory && !agentState.parentFile"
+                v-if="currentKernel"
                 ref="kernelSwitchRef"
                 class="kernelSwitcher"
                 :class="{ ready: kernelThumbReady }"
@@ -362,81 +362,19 @@
                   :style="kernelThumbStyle"
                   aria-hidden="true" />
                 <button
-                  v-if="kernelShown('coda')"
-                  ref="codaSwitchBtnRef"
+                  v-for="kernel in kernelChoices"
+                  :key="kernel.family"
                   type="button"
                   class="kernelSwitchBtn"
-                  :class="{ active: activeKernel === 'codacli' }"
-                  :aria-pressed="activeKernel === 'codacli'"
-                  aria-label="Coda"
-                  :title="kernelSwitchTitle('codacli')"
-                  @click="selectKernel('codacli')">
-                  <img :src="codaLogo" class="kernelLogo" alt="" aria-hidden="true" />
-                </button>
-                <button
-                  v-if="kernelShown('agy')"
-                  ref="agySwitchBtnRef"
-                  type="button"
-                  class="kernelSwitchBtn"
-                  :class="{ active: activeKernel === 'acp:agy' || activeKernel === 'tui:agy' }"
-                  :aria-pressed="activeKernel === 'acp:agy' || activeKernel === 'tui:agy'"
-                  aria-label="Antigravity"
-                  :title="kernelSwitchTitle(activeKernel === 'acp:agy' || activeKernel === 'tui:agy' ? activeKernel : agySwitchTarget)"
-                  @click="selectAgyKernel()">
-                  <img :src="antigravityLogo" class="kernelLogo" alt="" aria-hidden="true" />
-                  <span
-                    v-if="acpAuthRequired && (activeKernel === 'acp:agy' || agySwitchTarget === 'acp:agy')"
-                    class="kernelWarnDot"
-                    title="尚未登录官方 Antigravity 账号"
-                    aria-hidden="true" />
-                </button>
-                <button
-                  v-if="kernelShown('claudeCode')"
-                  ref="ccSwitchBtnRef"
-                  type="button"
-                  class="kernelSwitchBtn"
-                  :class="{ active: activeKernel === 'tui:claudeCode' }"
-                  :aria-pressed="activeKernel === 'tui:claudeCode'"
-                  aria-label="Claude Code"
-                  :title="kernelSwitchTitle('tui:claudeCode')"
-                  @click="selectKernel('tui:claudeCode')">
-                  <img :src="claudeCodeLogo" class="kernelLogo" alt="" aria-hidden="true" />
-                </button>
-                <!-- 本机与远程 Codex 共享一个图标；远程主机不依赖本机安装。 -->
-                <button
-                  v-if="codexKernelVisible"
-                  ref="codexSwitchBtnRef"
-                  type="button"
-                  class="kernelSwitchBtn"
-                  :class="{ active: codexActive }"
-                  :aria-pressed="codexActive"
-                  aria-label="Codex"
-                  :title="kernelSwitchTitle(codexActive ? activeKernel : codexSwitchTarget)"
-                  @click="!codexActive && selectKernel(codexSwitchTarget)">
-                  <img :src="codexLogo" class="kernelLogo monochrome" alt="" aria-hidden="true" />
-                  <span
-                    v-if="codexAuthRequired && (codexActive ? activeKernel : codexSwitchTarget) === 'acp:codex'"
-                    class="kernelWarnDot"
-                    title="尚未登录本机 Codex 账号（也可使用 Coda 模型）"
-                    aria-hidden="true" />
-                </button>
-                <!-- DeepSeek Harness 段：本机探测到 dsh 才出现（探测只读状态，不拉起进程） -->
-                <button
-                  v-if="dshKernelVisible"
-                  ref="dshSwitchBtnRef"
-                  type="button"
-                  class="kernelSwitchBtn"
-                  :class="{ active: activeKernel === 'acp:dsh' }"
-                  :aria-pressed="activeKernel === 'acp:dsh'"
-                  aria-label="DeepSeek Harness"
-                  :title="kernelSwitchTitle('acp:dsh')"
-                  @click="selectKernel('acp:dsh')">
-                  <img :src="deepseekLogo" class="kernelLogo" alt="" aria-hidden="true" />
-                  <span
-                    v-if="dshStore.versionBlocked.value"
-                    class="kernelWarnDot"
-                    title="本机 DeepSeek Harness 的版本暂未经 Coda 验证"
-                    aria-hidden="true" />
+                  :class="{ active: kernel.active }"
+                  :aria-pressed="kernel.active"
+                  :aria-label="kernel.label"
+                  :title="kernelSwitchTitle(kernel.target)"
+                  @click="selectKernel(kernel.target)">
+                  <span class="kernelMark" aria-hidden="true">
+                    <img :src="kernel.logo" class="kernelLogo" :class="{ monochrome: kernel.family === 'codex' }" alt="" />
+                    <span v-if="kernel.warning" class="kernelWarnDot" :title="kernel.warning" />
+                  </span>
                 </button>
                 <button
                   v-if="hostCapabilities.kernelManage"
@@ -447,6 +385,40 @@
                   @click="openSettingsPanel('kernels')">
                   <icon-plus :size="14" aria-hidden="true" />
                 </button>
+              </div>
+              <!-- 只留当前内核，点开再选，把位置让给会话标题 -->
+              <div v-if="currentKernel" class="kernelFold">
+                <dropdownMenu ref="kernelMenuRef" placement="bottom-end" menuLabel="选择会话内核" @command="onKernelMenu">
+                  <button
+                    type="button"
+                    class="barPillBtn"
+                    :aria-label="`会话内核：${currentKernel.label}`"
+                    :title="kernelSwitchTitle(currentKernel.target)">
+                    <span class="kernelMark" aria-hidden="true">
+                      <img :src="currentKernel.logo" class="kernelLogo" :class="{ monochrome: currentKernel.family === 'codex' }" alt="" />
+                      <span v-if="currentKernel.warning" class="kernelWarnDot" :title="currentKernel.warning" />
+                    </span>
+                    <icon-chevron-down class="kernelFoldCaret" :size="12" aria-hidden="true" />
+                  </button>
+                  <template #dropdown>
+                    <dropdownItem
+                      v-for="kernel in kernelChoices"
+                      :key="kernel.family"
+                      :command="kernel.target"
+                      :selected="kernel.active"
+                      :title="kernelSwitchTitle(kernel.target)">
+                      <span class="kernelMark" aria-hidden="true">
+                        <img :src="kernel.logo" class="kernelLogo" :class="{ monochrome: kernel.family === 'codex' }" alt="" />
+                        <span v-if="kernel.warning" class="kernelWarnDot" />
+                      </span>
+                      {{ kernel.label }}
+                    </dropdownItem>
+                    <dropdownItem v-if="hostCapabilities.kernelManage" command="manage" divided>
+                      <icon-plus :size="16" aria-hidden="true" />
+                      管理本机内核
+                    </dropdownItem>
+                  </template>
+                </dropdownMenu>
               </div>
 
               <!-- 外部内核账号额度胶囊（本机 Antigravity / Codex、远程 Antigravity、远程 Claude Code） -->
@@ -509,7 +481,6 @@
                 :directory="currentDirectory"
                 :store="activeAcpStore"
                 :slashActions="sessionSlashActions"
-                @openFile="onOpenFileFromAcp"
                 @openSettings="openSettingsPanel"
                 @switchToCoda="selectKernel('codacli')"
                 @switchToRemoteAgy="selectKernel('tui:agy', true)"
@@ -524,14 +495,22 @@
                 :localAgyAvailable="acpKernelAvailable"
                 @openTerminal="openCcTerminal"
                 @openRemote="openRemoteForCc"
+                @showRemoteFiles="showRemoteFiles"
                 @switchToLocalAgy="selectKernel('acp:agy', true)"
                 @switchToLocalCodex="selectKernel('acp:codex', true)"
                 @draftHostChange="ccDraftHostId = $event" />
               <selectionQuoteMenu
                 :root="piStageRef"
-                :active="pageVisible && !centerDockHidden && !leftDrawerOpen && !rightDrawerOpen && !searchModalVisible && !settingsVisible && Boolean(currentDirectory)"
+                :active="stageActive"
                 :contextKey="quoteContextKey"
                 @quote="onQuoteReply" />
+              <conversationLinks
+                v-if="!isGuidePreview"
+                :root="piStageRef"
+                :active="stageActive"
+                :place="linkPlace"
+                @openFile="openFileInInspector"
+                @showRemoteFiles="showRemoteFiles" />
             </div>
 
             <!-- 无工程且处于新手引导预览时的中栏只读示例 -->
@@ -627,6 +606,8 @@
                 :reserveRight="inspectorReserveRight"
                 :isGuidePreview="isGuidePreview && !currentDirectory"
                 :closable="effectiveNarrow"
+                :drawerMaximized="rightDrawerMaximized"
+                :maximizeTitle="maximizeToggleTitle"
                 :panelOpen="rightSidebarOpen"
                 :beforeCheckout="beforeBranchCheckout"
                 :beforeDiscard="beforeGitDiscard"
@@ -634,6 +615,7 @@
                 @closeBrowserTab="closeBrowserTab"
                 @collapse="collapseRight"
                 @toggleSwap="toggleCenterRightSwap"
+                @toggleMaximize="toggleInspectorMaximize"
                 @toggleChatDrawer="maximizedChatOpen = !maximizedChatOpen"
                 @gitSummary="onGitSummary"
                 @quote="onInspectorQuote" />
@@ -649,7 +631,7 @@
           class="drawerBackdrop right"
           role="presentation"
           @click.self="void closeRightDrawer()">
-          <div ref="narrowDrawerSlotRef" class="drawerSheet right" role="dialog" aria-label="代码文件与变更检视抽屉" />
+          <div ref="narrowDrawerSlotRef" class="drawerSheet right" :class="{ maximized: rightDrawerMaximized }" role="dialog" aria-label="代码文件与变更检视抽屉" />
         </div>
       </transition>
     </div>
@@ -813,33 +795,38 @@
       :actions="availableActions"
       :leftCollapsed="!leftSidebarOpen"
       :rightCollapsed="!rightSidebarOpen"
-      :inspectorMaximized="!effectiveNarrow && inspectorMaximized"
+      :inspectorMaximized="effectiveNarrow ? rightDrawerOpen && rightDrawerMaximized : inspectorMaximized"
       :centerRightSwapped="centerRightSwapped"
       :effectiveNarrow="effectiveNarrow"
       @selectSession="onSelectProjectSession"
       @selectProject="selectProjectDirectory"
-      @openFile="onOpenFileFromSearch"
+      @openFile="openFileInInspector"
       @runCommand="onSearchCommand" />
     <settings v-if="pageVisible" v-model="settingsVisible" :panel="settingsPanel" />
   </main>
 </template>
 
 <script setup lang="ts">
-import { computed, getCurrentInstance, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, toRef, watch } from "vue";
+import { computed, getCurrentInstance, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, toRef, watch, type Component } from "vue";
 import { onBeforeRouteLeave, useRoute } from "vue-router";
 import { useSessionActions, useSessionPreferences } from "./useSessionActions";
 import {
+  IconAlertCircle,
   IconAlertTriangle,
   IconArrowLeft,
   IconArrowsMaximize,
   IconArrowsMinimize,
   IconCheck,
+  IconChevronDown,
+  IconClock,
   IconCloud,
   IconFolder,
   IconFolderOpen,
   IconFolderPlus,
+  IconGitFork,
   IconLayoutSidebar,
   IconLayoutSidebarRight,
+  IconPlayerStop,
   IconPlugConnected,
   IconPlus,
   IconServer,
@@ -862,6 +849,7 @@ import {
 import type { AgentSubAgent } from "@coda/contracts/agent/types";
 import type { AcpVendor, HarnessKernelId } from "@coda/contracts/harnessAcp";
 import type { HarnessKernelFamily } from "@coda/contracts/harnessKernels";
+import type { HarnessSyncStatus } from "@coda/contracts/harnessRemote";
 import type { AppShortcutId } from "@coda/contracts/appShortcuts";
 import sessionStart from "./sessionStart.vue";
 import fileMentionMenu from "./fileMentionMenu.vue";
@@ -890,13 +878,16 @@ import { useSessionTerminals } from "./useSessionTerminals";
 import { openTerminalChatKey } from "./remote/remoteSession";
 import archiveDialog from "./remote/sync/archiveDialog.vue";
 import approvalStack from "./remote/toolkit/approvalStack.vue";
-import { normalizePath, samePath } from "./remote/sync/syncFormat";
+import { normalizePath, pathWithin, samePath } from "./remote/sync/syncFormat";
+import { dirsOf } from "./remote/terminalTree";
 import { forgetNewAcpDrafts } from "./acp/acpDrafts";
 import { useProjectNavigation, waitForHistory, type ProjectAction, type NavigationResult } from "./useProjectNavigation";
 import { useWorktreeGroups } from "./remote/sync/worktreeGroups";
-import { useLinkStore } from "./remote/link/linkStore";
+import linkButton from "./remote/link/linkButton.vue";
+import { linkTerminalKey, useLinkStore } from "./remote/link/linkStore";
 import harnessInspectorPanel, { type HarnessInspectorTab } from "./rightInspector/harnessInspectorPanel.vue";
 import accountQuotaPopover from "./quota/accountQuotaPopover.vue";
+import conversationLinks from "./rows/conversationLinks.vue";
 import selectionQuoteMenu from "./rows/selectionQuoteMenu.vue";
 import { formatQuotedPrompt } from "./rows/quoteReply";
 import gitBranchPicker from "./rightInspector/gitBranchPicker.vue";
@@ -904,7 +895,6 @@ import type { GitSummary } from "./rightInspector/gitDiffInspector.vue";
 import { fetchGitStatus, isAbortError } from "./gitApi";
 
 const {
-  remote,
   browser: browserBridge,
   workspace: workspaceStore,
   pendingDirectory,
@@ -924,7 +914,7 @@ const {
   exitHarness,
   staysInBackground,
   registerLeaveGuard,
-  components: { agent, settings, actionButton, modalDialog, popoverPanel, textInput, workspacePicker, harnessMark },
+  components: { agent, settings, actionButton, dropdownItem, dropdownMenu, modalDialog, popoverPanel, textInput, workspacePicker, harnessMark },
 } = useHost();
 
 // ACT: 复用宿主的内置 Agent 组件；同一会话被其他页面同时打开时，由服务端会话锁保证不并发写入。
@@ -1115,13 +1105,16 @@ function onInspectorQuote(quote: HarnessQuoteItem, done?: (accepted: boolean) =>
     done?.(accepted);
   });
 }
-const codaLogo = "/logoMark.svg";
+const kernelLabels: Record<HarnessKernelFamily, string> = { coda: "Coda", claudeCode: "Claude Code", ...acpVendorLabels };
+const kernelLogos: Record<HarnessKernelFamily, string> = {
+  coda: "/logoMark.svg",
+  agy: antigravityLogo,
+  claudeCode: claudeCodeLogo,
+  codex: codexLogo,
+  dsh: deepseekLogo,
+};
 const kernelSwitchRef = ref<HTMLElement>();
-const codaSwitchBtnRef = ref<HTMLButtonElement>();
-const agySwitchBtnRef = ref<HTMLButtonElement>();
-const ccSwitchBtnRef = ref<HTMLButtonElement>();
-const dshSwitchBtnRef = ref<HTMLButtonElement>();
-const codexSwitchBtnRef = ref<HTMLButtonElement>();
+const kernelMenuRef = ref<{ handleClose(): void }>();
 const kernelThumbLeft = ref(0);
 const kernelThumbWidth = ref(0);
 const kernelThumbReady = ref(false);
@@ -1132,19 +1125,13 @@ const kernelThumbStyle = computed(() => ({
 let kernelSwitchObserver: ResizeObserver | undefined;
 
 function updateKernelThumb() {
-  const btn = activeKernel.value === "acp:agy" || activeKernel.value === "tui:agy"
-    ? agySwitchBtnRef.value
-    : activeKernel.value === "tui:claudeCode"
-      ? ccSwitchBtnRef.value
-      : activeKernel.value === "acp:dsh"
-        ? dshSwitchBtnRef.value
-        : codexActive.value
-          ? codexSwitchBtnRef.value
-          : codaSwitchBtnRef.value;
-  if (!btn || btn.offsetWidth <= 0) {
+  const btn = kernelSwitchRef.value?.querySelector<HTMLElement>(".kernelSwitchBtn.active");
+  if (!btn?.offsetWidth) {
     kernelThumbReady.value = false;
     return;
   }
+  // 顶栏变宽、整条重新显示时，窄屏菜单的按钮已隐藏，菜单一并收起，免得留在屏幕角上。
+  kernelMenuRef.value?.handleClose();
   kernelThumbLeft.value = btn.offsetLeft;
   kernelThumbWidth.value = btn.offsetWidth;
   kernelThumbReady.value = true;
@@ -1213,6 +1200,45 @@ function kernelShown(family: HarnessKernelFamily): boolean {
   return !kernelPrefs?.value.hidden.includes(family) || kernelFamily(activeKernel.value) === family;
 }
 
+// 切到某家内核时用的位置：正在用的就是当前位置，其他按上次的选择或本机是否可用。
+function kernelTarget(family: HarnessKernelFamily): HarnessKernelId {
+  if (kernelFamily(activeKernel.value) === family) return activeKernel.value;
+  switch (family) {
+    case "coda": return "codacli";
+    case "agy": return agySwitchTarget.value;
+    case "claudeCode": return "tui:claudeCode";
+    case "codex": return codexSwitchTarget.value;
+    case "dsh": return "acp:dsh";
+  }
+}
+
+// 标志角上的提示点，内容是悬停说明；空串表示没有。
+function kernelWarning(family: HarnessKernelFamily): string {
+  if (family === "agy" && acpAuthRequired.value && (activeKernel.value === "acp:agy" || agySwitchTarget.value === "acp:agy")) {
+    return "尚未登录官方 Antigravity 账号";
+  }
+  if (family === "codex" && codexAuthRequired.value && kernelTarget(family) === "acp:codex") {
+    return "尚未登录本机 Codex 账号（也可使用 Coda 模型）";
+  }
+  return family === "dsh" && dshStore.versionBlocked.value ? "本机 DeepSeek Harness 的版本暂未经 Coda 验证" : "";
+}
+
+// 顶栏切换条与窄屏菜单共用。本机与远程的同一家只占一项；Codex 与 DeepSeek 要探测到（或已配远程主机）才出现。
+const kernelChoices = computed(() => kernelFamilyIds
+  .filter(family => family === "codex" ? codexKernelVisible.value : family === "dsh" ? dshKernelVisible.value : kernelShown(family))
+  .map(family => ({
+    family,
+    label: kernelLabels[family],
+    logo: kernelLogos[family],
+    target: kernelTarget(family),
+    active: kernelFamily(activeKernel.value) === family,
+    warning: kernelWarning(family),
+  })));
+// 未打开工程、子会话与引导预览下没有内核可选，顶栏不显示切换条。
+const currentKernel = computed(() => isGuidePreview.value || !currentDirectory.value || agentState.parentFile
+  ? undefined
+  : kernelChoices.value.find(kernel => kernel.active));
+
 function kernelReady(family: HarnessKernelFamily): boolean {
   const hasHost = remoteSession.hosts.value.length > 0;
   switch (family) {
@@ -1234,14 +1260,7 @@ function freshKernel(): HarnessKernelId {
   if (prefs.hidden.includes(family)) {
     family = kernelFamilyIds.find(id => !prefs.hidden.includes(id) && kernelReady(id)) ?? current;
   }
-  if (family === current) return active;
-  switch (family) {
-    case "coda": return "codacli";
-    case "agy": return agySwitchTarget.value;
-    case "claudeCode": return "tui:claudeCode";
-    case "codex": return codexSwitchTarget.value;
-    case "dsh": return "acp:dsh";
-  }
+  return kernelTarget(family);
 }
 
 const ccDraftHostId = ref("");
@@ -1354,7 +1373,7 @@ const narrowDrawerSlotRef = ref<HTMLElement>();
 let disposeScrollReveal: (() => void) | undefined;
 const {
   workspaceRef, leftDockRef, centerDockRef, rightDockRef, resizingSide, effectiveNarrow,
-  leftDrawerOpen, rightDrawerOpen, inspectorMaximized, maximizedChatOpen, centerRightSwapped,
+  leftDrawerOpen, rightDrawerOpen, rightDrawerMaximized, inspectorMaximized, maximizedChatOpen, centerRightSwapped,
   leftDockHidden, rightResizerHidden, rightDockHidden, centerDockHidden, rightCollapsed,
   leftSidebarOpen, rightSidebarOpen, stageReserveLeft, stageReserveRight, inspectorReserveLeft, inspectorReserveRight,
   minLeftWidth, maxLeftWidth, minRightSlotWidth, maxRightWidth, effectiveColumnWidths,
@@ -1367,7 +1386,7 @@ const {
   remoteSession, ccStore, syncStore, inspectorTab, lastLocalTab, remoteFaceOpen, emptyRemoteOpen, emptyRemoteTab,
   mirrorOf, currentMirror, currentMirrorTitle, mirrorReviewPopoverOpen, mirrorPendingCount, openMirrorReview,
   overallTone, toneOf, toneText, reconnectTarget, reconnectMirror, focusMirrorTerminal, focusRemoteTarget,
-  openCcTerminal, openRemoteForCc, toggleRemoteInspector, toggleEmptyRemote, openRemoteAdd, disposeRemotePanel,
+  openCcTerminal, openRemoteForCc, showRemoteFiles, toggleRemoteInspector, toggleEmptyRemote, openRemoteAdd, disposeRemotePanel,
 } = useRemotePanel({
   currentDirectory, activeKernel, allAcpStores, hasWorkspace, isGuidePreview, effectiveNarrow, rightSidebarOpen, expandRight,
 });
@@ -1423,7 +1442,9 @@ const rightToggleTitle = computed(() => {
   return hint ? `${label} (${hint})` : label;
 });
 const maximizeToggleTitle = computed(() => {
-  const label = inspectorMaximized.value ? "还原三栏视图" : "放大右栏";
+  const label = effectiveNarrow.value
+    ? (rightDrawerMaximized.value ? "还原右栏" : "放大右栏")
+    : (inspectorMaximized.value ? "还原三栏视图" : "放大右栏");
   const hint = appShortcutHint?.("harness.toggleMaximize");
   return hint ? `${label} (${hint})` : label;
 });
@@ -1437,31 +1458,26 @@ function openSearchModal() {
   searchModalVisible.value = true;
 }
 
-function onOpenFileFromSearch(path: string) {
+function openFileInInspector(path: string, line?: number) {
   inspectorTab.value = "files";
   expandRight();
   void nextTick(() => {
-    void rightInspectorRef.value?.openFile(path);
+    void rightInspectorRef.value?.openFile(path, line);
   });
 }
 
-function onOpenFileFromAcp(rawPath: string) {
-  const clean = rawPath.replace(/#L\d+(?:-L?\d+)?$/i, "").trim();
-  if (!clean) return;
-  const normalized = clean.replace(/\\/g, "/");
-  const root = currentDirectory.value.replace(/\\/g, "/").replace(/\/+$/, "");
-  if (root && normalized.startsWith(`${root}/`)) {
-    onOpenFileFromSearch(normalized.slice(root.length + 1));
-    return;
-  }
-  if (!normalized.startsWith("/") && !/^[a-zA-Z]:\//.test(normalized)) {
-    onOpenFileFromSearch(normalized);
-    return;
-  }
-  void remote.revealInFileManager(clean).catch(() => {
-    toast.info(`文件路径：${clean}`);
-  });
-}
+// 中栏选区与链接层只在会话露着时响应。
+const stageActive = computed(() => pageVisible.value && !centerDockHidden.value && !leftDrawerOpen.value && !rightDrawerOpen.value
+  && !searchModalVisible.value && !settingsVisible.value && Boolean(currentDirectory.value));
+
+/** 会话里的路径按哪里解析：远程会话在它的主机上，依次试终端用过的目录与会话目录。 */
+const linkPlace = computed(() => {
+  if (!isRemoteTuiKernel(activeKernel.value)) return currentDirectory.value ? { directories: [currentDirectory.value] } : undefined;
+  const session = ccStore.activeSession.value;
+  if (!session) return undefined;
+  const terminal = ccStore.activeTerminal.value;
+  return { hostId: session.hostId, directories: [...new Set([...(terminal ? dirsOf(terminal) : []), session.cwd])] };
+});
 
 function openBrowserInSidebar(sessionId?: string): boolean {
   if (isGuidePreview.value) return false;
@@ -1537,7 +1553,7 @@ function onSearchCommand(command: HarnessCommandId) {
       if (!effectiveNarrow.value && !inspectorMaximized.value) toggleCenterRightSwap();
       break;
     case "toggleMaximize":
-      if (!effectiveNarrow.value) toggleInspectorMaximize();
+      toggleInspectorMaximize();
       break;
     case "openSettings":
       settingsVisible.value = true;
@@ -1721,7 +1737,7 @@ function onBranchSwitched(branch: string) {
 
 
 watch(
-  [activeKernel, acpAuthRequired, codexAuthRequired, agySwitchTarget, dshKernelVisible, codexKernelVisible, codaSwitchBtnRef, agySwitchBtnRef, ccSwitchBtnRef, dshSwitchBtnRef, codexSwitchBtnRef],
+  kernelChoices,
   () => {
     void nextTick(updateKernelThumb);
   },
@@ -1837,6 +1853,37 @@ const linkHooks: Parameters<typeof linkStore.registerHooks>[0] = {
 
 const unregisterLinkHooks = linkStore.registerHooks(linkHooks);
 
+// 中栏顶栏的「联调」按钮：远程会话所在的终端，以及要联调的绑定（主机没连上且没在联调时缺省，由「连接主机」代替）。
+// 远程会话取它所在主机、所在目录的绑定；其余会话取正在联调的，再取右栏所选主机的。
+const stageTerminal = computed(() => {
+  const terminal = isRemoteTuiKernel(activeKernel.value) ? ccStore.activeTerminal.value : undefined;
+  return terminal?.status === "ended" ? undefined : terminal;
+});
+const linkMirror = computed(() => {
+  if (isGuidePreview.value || !currentDirectory.value) return undefined;
+  const linkOf = (item: HarnessSyncStatus) => {
+    const link = linkStore.links.value[item.binding.bindingId];
+    return link?.active ? link : undefined;
+  };
+  const isRemote = isRemoteTuiKernel(activeKernel.value);
+  const hostId = isRemote ? activeQuotaHostId.value : remoteSession.selectedHostId.value;
+  const terminal = stageTerminal.value;
+  const cwd = isRemote ? terminal?.workDir ?? ccStore.activeSession.value?.cwd ?? "" : "";
+  const mirrors = syncStore.forProject(currentDirectory.value).filter(item => !isRemote || item.binding.hostId === hostId);
+  // 已经加入联调的终端看那个联调；否则取它所在目录最里层的绑定：工作树另开成工程后有自己的绑定，本机命令要落在那个工程里。
+  const around = [...mirrors, ...syncStore.forHost(hostId)]
+    .filter(item => pathWithin(cwd, item.binding.remotePath))
+    .sort((a, b) => normalizePath(b.binding.remotePath).length - normalizePath(a.binding.remotePath).length);
+  const mirror = (terminal && syncStore.forHost(hostId).find(item => linkOf(item)?.settings.terminals.includes(linkTerminalKey(terminal))))
+    ?? around[0]
+    ?? mirrors.find(linkOf)
+    ?? mirrors.find(item => item.binding.hostId === hostId)
+    ?? mirrors[0];
+  if (!mirror) return undefined;
+  const connected = remoteSession.hostStates.value[mirror.binding.hostId]?.status === "connected";
+  return connected || linkOf(mirror) ? mirror : undefined;
+});
+
 watch(currentDirectory, directory => {
   syncStore.workspaceDirectory.value = directory;
   focusMirrorTerminal(directory);
@@ -1899,9 +1946,15 @@ function selectSubAgentFromPopover(file: string) {
   onSelectSession(file);
 }
 
-function formatForkSource(from: NonNullable<AgentSubAgent["forkedFrom"]>): string {
-  return from.leafId ? `节点 ${from.leafId.slice(0, 8)}` : from.file;
-}
+// 与会话里子代理小块同一套状态图标；进行中没有图标，画呼吸光点。
+const subAgentMarks: Record<AgentSubAgent["status"], { label: string; icon?: Component }> = {
+  running: { label: "进行中" },
+  completed: { label: "已完成", icon: IconCheck },
+  error: { label: "失败", icon: IconAlertCircle },
+  limited: { label: "达到限制", icon: IconPlayerStop },
+  cancelled: { label: "已取消", icon: IconPlayerStop },
+  inputRequired: { label: "等待补充", icon: IconClock },
+};
 
 function forkSourceTitle(item: AgentSubAgent): string {
   if (!item.forkedFrom) return "分叉自当前对话上下文";
@@ -1972,9 +2025,9 @@ function kernelSwitchTitle(target: HarnessKernelId): string {
   return isCurrentSessionDraft.value ? `切换到 ${label} 内核` : `切换到 ${label} 内核并新建对话`;
 }
 
-function selectAgyKernel() {
-  if (activeKernel.value === "acp:agy" || activeKernel.value === "tui:agy") return;
-  selectKernel(agySwitchTarget.value);
+function onKernelMenu(command: HarnessKernelId | "manage") {
+  if (command === "manage") openSettingsPanel("kernels");
+  else selectKernel(command);
 }
 
 function selectKernel(target: HarnessKernelId, rememberLocation = false) {
@@ -2884,6 +2937,9 @@ onBeforeUnmount(() => {
   // 拖动带只占顶边外边距那一条（不压住卡片）；卡片顶栏的空白处另由各顶栏自身承担拖动。
   > .windowDragRegion {
     height: var(--harnessTopGutter);
+
+    // 抽屉打开时遮罩铺满整页，拖动带提到遮罩之上，顶边仍可拖动窗口。
+    &.aboveDrawer { z-index: calc(var(--uiZModeOverlay) + 1); }
   }
 
   .harnessMarkFallback {
@@ -3281,15 +3337,32 @@ onBeforeUnmount(() => {
           min-width: 0;
         }
 
-        // 左侧在顶栏变窄时让出空间：工程名、镜像主机名先截断，仍放不下时裁掉，不会压到右侧的按钮下面。
+        // 顶栏变窄时两侧都让：右侧的分支名先截断，左侧至少留 140px，再窄随顶栏减到 0，放不下的裁掉，不会压到右侧的按钮下面。
         // 撑满栏高，聚焦时的底板不被上下裁掉。
         .barLeft {
           flex: 1;
           align-self: stretch;
+          min-width: clamp(0px, 100cqi - 402px, 140px);
           overflow: hidden;
         }
 
-        .barRight { flex-shrink: 0; }
+        // 越窄越先保会话标题：工程名让给标题；不足 480px 时各胶囊只留图标或数字，内核切换条只留当前内核；再窄收起镜像标签（状态点在「远程」按钮上也有）；
+        // 分屏里最窄时收起额度。
+        @container (max-width: 620px) {
+          .barLeft.titled .stageProjectPill { display: none; }
+        }
+
+        @container (max-width: 480px) {
+          .barRight { gap: var(--uiSpace4); }
+        }
+
+        @container (max-width: 400px) {
+          .barLeft.titled .mirrorTag { display: none; }
+        }
+
+        @container (max-width: 290px) {
+          .accountQuotaWrap { display: none; }
+        }
 
         .stageProjectPill {
           display: inline-flex;
@@ -3385,27 +3458,8 @@ onBeforeUnmount(() => {
             }
 
             .kernelLogo {
-              width: 16px;
-              height: 16px;
-              object-fit: contain;
               opacity: 0.72;
               transition: opacity var(--uiDurationFast) var(--uiEaseStandard);
-
-              &.monochrome {
-                .dark & {
-                  filter: invert(1);
-                }
-              }
-            }
-
-            .kernelWarnDot {
-              position: absolute;
-              top: 2px;
-              right: 2px;
-              width: 6px;
-              height: 6px;
-              border-radius: var(--uiRadiusFull);
-              background: var(--uiWarningIcon);
             }
 
             &.active .kernelLogo,
@@ -3419,6 +3473,17 @@ onBeforeUnmount(() => {
             background: var(--uiSegIndicator);
             box-shadow: none;
           }
+
+          @container (max-width: 480px) { display: none; }
+        }
+
+        .kernelFold {
+          display: none;
+          flex-shrink: 0;
+
+          .kernelFoldCaret { color: var(--uiTextTertiary); }
+
+          @container (max-width: 480px) { display: flex; }
         }
 
         .barIconBtn {
@@ -3597,23 +3662,41 @@ onBeforeUnmount(() => {
     }
 
     .drawerBackdrop {
-      position: fixed;
-      inset: max(var(--windowInsetTop, 0px), var(--windowControlsTop, 0px)) 0 0;
+      // 遮罩铺满整页；抽屉与工作区同一套外边距起排，避开窗口按钮与一级入口导航轨。
+      position: absolute;
+      inset: 0;
       z-index: var(--uiZModeOverlay);
       display: flex;
+      box-sizing: border-box;
+      padding:
+        var(--workspacePadTop)
+        var(--workspacePadRight)
+        var(--workspacePadBottom)
+        var(--workspacePadLeft);
       background: var(--uiScrim);
 
       &.right { justify-content: flex-end; }
 
+      // 只在放大 / 还原时过渡宽度；进出场期间不写，免得盖掉滑入滑出的 transform 过渡。
+      &:not([class*="-active"]) .drawerSheet.right {
+        transition: width var(--uiDurationFold) var(--uiEaseOutExpo);
+      }
+
       .drawerSheet {
         height: 100%;
-        max-width: calc(100cqw - var(--uiSpace32));
-        background: var(--uiBgSurface);
+        border-radius: var(--uiRadiusMd);
+        // 抽屉压在对话之上，用实色底：macGlass 下 --uiBgSurface 半透明，会透出后面的输入框与顶栏。
+        background: var(--uiBgElevated);
         box-shadow: var(--uiShadowModal);
         overflow: hidden;
 
-        &.left { width: min(280px, calc(100cqw - var(--uiSpace32))); }
-        &.right { width: min(480px, calc(100cqw - var(--uiSpace32))); }
+        &.left { width: min(280px, 100%); }
+
+        &.right {
+          width: min(480px, calc(100% - var(--uiSpace32)));
+
+          &.maximized { width: 100%; }
+        }
       }
     }
   }
@@ -4084,6 +4167,10 @@ onBeforeUnmount(() => {
 
     &:hover { background: var(--uiFillDefault); }
     &:focus-visible { outline: none; background: var(--uiFocusPlate); }
+
+    @container (max-width: 480px) {
+      .reconnectLabel { display: none; }
+    }
   }
 }
 
@@ -4152,125 +4239,123 @@ onBeforeUnmount(() => {
   }
 }
 
-.subAgentPopover {
-  .subAgentHead {
-    display: flex;
-    align-items: center;
-    gap: var(--uiSpace6);
-    padding: 2px var(--uiSpace8) var(--uiSpace8);
-    color: var(--uiTextPrimary);
-    font-size: var(--uiFontBodySm);
-    font-weight: 600;
+// 内核标志与角上的提示点：切换条、窄屏按钮与菜单共用；菜单挂在 body 下，所以写在页面样式外面。
+.kernelMark {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
 
-    span { color: var(--uiTextSecondary); font-weight: 400; }
-  }
+  .kernelLogo {
+    width: 16px;
+    height: 16px;
+    object-fit: contain;
 
-  .subAgentPopList {
-    display: flex;
-    flex-direction: column;
-    gap: var(--uiSpace2);
-    max-height: 320px;
-    margin: 0;
-    padding: 0;
-    list-style: none;
-    overflow-y: auto;
-
-    .subAgentPopItem {
-      display: flex;
-      align-items: flex-start;
-      gap: var(--uiSpace8);
-      width: 100%;
-      padding: var(--uiSpace8) var(--uiMenuItemPaddingX);
-      border: 0;
-      border-radius: var(--uiRadiusMd);
-      background: transparent;
-      color: var(--uiTextPrimary);
-      text-align: left;
-      cursor: pointer;
-
-      &.selected { background: var(--uiFillSubtle); }
-      &:hover, &:focus-visible { outline: none; background: var(--uiFillDefault); }
-
-      .subPopDot {
-        flex-shrink: 0;
-        width: 7px;
-        height: 7px;
-        margin-top: 6px;
-        border-radius: var(--uiRadiusFull);
-        background: var(--uiTextTertiary);
-
-        &[data-status="running"] { background: var(--uiBrand); }
-        &[data-status="completed"] { background: var(--uiSuccessIcon); }
-        &[data-status="error"] { background: var(--uiDangerIcon); }
-        &[data-status="limited"],
-        &[data-status="inputRequired"],
-        &[data-status="pending"] { background: var(--uiWarningIcon); }
-      }
-
-      .subPopInfo {
-        display: flex;
-        flex: 1;
-        flex-direction: column;
-        gap: 2px;
-        min-width: 0;
-
-        .subPopNameRow {
-          display: flex;
-          align-items: center;
-          gap: var(--uiSpace6);
-          min-width: 0;
-
-          .subPopName {
-            min-width: 0;
-            overflow: hidden;
-            font-size: var(--uiFontBodySm);
-            line-height: var(--uiLineBodySm);
-            text-overflow: ellipsis;
-            white-space: nowrap;
-          }
-
-          .subPopForkTag {
-            flex-shrink: 0;
-            padding: 0 var(--uiSpace6);
-            border: 1px solid var(--uiBorderSubtle);
-            border-radius: var(--uiRadiusSm);
-            background: var(--uiFillSubtle);
-            color: var(--uiTextSecondary);
-            font-size: var(--uiFontCaption);
-            line-height: var(--uiLineCaption);
-            font-weight: 500;
-            white-space: nowrap;
-          }
-        }
-
-        .subPopForkSource {
-          overflow: hidden;
-          color: var(--uiTextTertiary);
-          font-size: var(--uiFontCaption);
-          line-height: var(--uiLineCaption);
-          text-overflow: ellipsis;
-          white-space: nowrap;
-        }
-
-        .subPopSummary {
-          display: -webkit-box;
-          -webkit-box-orient: vertical;
-          -webkit-line-clamp: 2;
-          overflow: hidden;
-          overflow-wrap: anywhere;
-          color: var(--uiTextSecondary);
-          font-size: var(--uiFontCaption);
-          line-height: var(--uiLineCaption);
-        }
-      }
-
-      .subPopCheck {
-        flex-shrink: 0;
-        margin-top: 2px;
-        color: var(--uiBrandText);
-      }
+    &.monochrome {
+      .dark & { filter: invert(1); }
     }
   }
+
+  .kernelWarnDot {
+    position: absolute;
+    top: -1px;
+    right: -4px;
+    width: 6px;
+    height: 6px;
+    border-radius: var(--uiRadiusFull);
+    background: var(--uiWarningIcon);
+  }
+}
+
+.subAgentPopList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace2);
+  max-height: 360px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-y: auto;
+
+  .subAgentPopItem {
+    display: grid;
+    grid-template-columns: 24px minmax(0, 1fr) auto;
+    align-items: center;
+    column-gap: var(--uiSpace10);
+    width: 100%;
+    min-height: 44px;
+    padding: var(--uiSpace6) var(--uiSpace10) var(--uiSpace6) var(--uiSpace8);
+    border: 0;
+    border-radius: var(--uiRadiusMd);
+    background: transparent;
+    color: var(--uiTextPrimary);
+    text-align: left;
+    cursor: pointer;
+
+    &:hover, &:focus-visible { outline: none; background: var(--uiFillSubtle); }
+    &.selected { background: var(--uiFillDefault); }
+
+    .subPopMark {
+      display: grid;
+      grid-row: 1 / span 2;
+      place-items: center;
+      width: 24px;
+      height: 24px;
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiFillDefault);
+      color: var(--uiTextSecondary);
+
+      .subPopPulse {
+        width: 7px;
+        height: 7px;
+        border-radius: var(--uiRadiusFull);
+        background: var(--uiBrand);
+        animation: subPopPulse var(--uiDurationPulse) var(--uiEaseInOut) infinite;
+      }
+    }
+
+    &[data-status="running"] .subPopMark { background: var(--uiBrandContainer); }
+
+    &[data-status="error"] .subPopMark {
+      background: var(--uiDangerTint);
+      color: var(--uiDangerIcon);
+    }
+
+    .subPopName {
+      min-width: 0;
+      overflow: hidden;
+      font-size: var(--uiFontBodySm);
+      font-weight: 500;
+      line-height: var(--uiLineBodySm);
+      text-overflow: ellipsis;
+      white-space: nowrap;
+
+      // 没有第二行时名称与图标居中对齐。
+      &:nth-last-child(1), &:nth-last-child(2):has(+ .subPopFork) { grid-row: 1 / span 2; }
+    }
+
+    .subPopFork {
+      color: var(--uiTextTertiary);
+
+      &:last-child { grid-row: 1 / span 2; }
+    }
+
+    .subPopSummary {
+      grid-row: 2;
+      grid-column: 2 / -1;
+      min-width: 0;
+      overflow: hidden;
+      color: var(--uiTextTertiary);
+      font-size: var(--uiFontCaption);
+      line-height: var(--uiLineCaption);
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+  }
+}
+
+@keyframes subPopPulse {
+  0%, 100% { transform: scale(1); opacity: 0.92; }
+  50% { transform: scale(1.16); opacity: 1; }
 }
 
 .harnessDrawerLeft-enter-active,
@@ -4322,6 +4407,7 @@ html.macLiveResizing .harnessPage .harnessWorkspace {
     .columnResizer,
     .dockInner,
     .centerDockInner,
+    .drawerBackdrop:not([class*="-active"]) .drawerSheet.right,
     .stageTopBar,
     .columnResizer::after,
     .stageTopBar .kernelSwitcher .kernelSwitchThumb {
@@ -4335,5 +4421,7 @@ html.macLiveResizing .harnessPage .harnessWorkspace {
       transform: none;
     }
   }
+
+  .subAgentPopList .subPopPulse { animation: none; }
 }
 </style>

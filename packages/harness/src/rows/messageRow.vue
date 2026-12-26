@@ -12,10 +12,17 @@
     <template v-else-if="msg.role === 'user'">
       <div class="convUserBubble" :class="{ command: msg.command }">
         <div v-if="msg.attachments?.length" class="convAttachTags" data-quote-skip="1">
-          <span v-for="(att, idx) in msg.attachments" :key="idx" class="convAttachChip">
+          <component
+            :is="att.path ? 'button' : 'span'"
+            v-for="(att, idx) in msg.attachments"
+            :key="idx"
+            class="convAttachChip"
+            :type="att.path ? 'button' : undefined"
+            :data-link-path="att.path"
+            :title="att.path">
             <icon-paperclip :size="12" aria-hidden="true" />
             <span>{{ att.path || att.name }}</span>
-          </span>
+          </component>
         </div>
         <template v-if="userQuotes">
           <div class="convUserQuotes" aria-label="引用回复">
@@ -88,7 +95,7 @@
     <template v-else>
       <div class="convAssistantBody">
         <template v-for="block in blocks" :key="block.key">
-          <!-- 思考与执行过程：宿主提供多轨轨迹图时按内容样式分流串联（运行中自动展开限高窗、结束后自动折叠），旧宿主回退单轨列表 -->
+          <!-- 思考与执行过程：宿主组件按步骤排成行、子代理单独成块；没有这个组件的旧宿主回退下面的列表 -->
           <component
             :is="trajectoryGraph"
             v-if="block.kind === 'process' && trajectoryGraph"
@@ -113,11 +120,11 @@
                 <toolStep
                   v-else
                   :tool="block.items[index]!.tool"
+                  :step="block.trajectorySteps[index]"
                   :directory="directory"
                   inTimeline
                   bodyOnly
                   open
-                  @openFile="emit('openFile', $event)"
                   @openImage="emit('openImage', $event)" />
               </template>
             </template>
@@ -177,7 +184,6 @@
                   inTimeline
                   :open="!state.closedTools[block.items[0]!.key]"
                   @toggle="toggle(state.closedTools, block.items[0]!.key)"
-                  @openFile="emit('openFile', $event)"
                   @openImage="emit('openImage', $event)" />
               </template>
               <template v-else>
@@ -205,7 +211,6 @@
                     inTimeline
                     :open="state.openBlocks[step.key]"
                     @toggle="toggle(state.openBlocks, step.key)"
-                    @openFile="emit('openFile', $event)"
                     @openImage="emit('openImage', $event)" />
                 </template>
               </template>
@@ -236,8 +241,8 @@
             <button
               type="button"
               class="convResourceChip"
-              :title="block.link.description || block.link.uri"
-              @click="openResourceLink(block.link)">
+              :data-link-href="block.link.uri"
+              :title="block.link.description || block.link.uri">
               <icon-external-link :size="13" aria-hidden="true" />
               <span>{{ block.link.title || block.link.name }}</span>
             </button>
@@ -262,7 +267,6 @@
             :directory="directory"
             :open="state.openBlocks[block.key]"
             @toggle="toggle(state.openBlocks, block.key)"
-            @openFile="emit('openFile', $event)"
             @openImage="emit('openImage', $event)" />
         </template>
       </div>
@@ -304,15 +308,15 @@
 <script setup lang="ts">
 // 会话里的一条消息（用户气泡、助手回复或分界提示）。每条消息一个组件：流式增量、时间刷新与列表变化只重渲染受影响的那一条，
 // 历史消息不参与；展开收起状态由 `messageRows` 统一保管（按块的 key），切换会话再回来仍保留。
-import { computed } from "vue";
+import { computed, inject } from "vue";
 import { IconAlertCircle, IconArrowBackUp, IconAtom, IconChevronRight, IconCircleCheck, IconCopy, IconCornerDownRight, IconExternalLink, IconGitFork, IconPaperclip, IconPencil, IconTrash } from "@tabler/icons-vue";
-import type { AcpResourceLink } from "@coda/contracts/harnessAcp";
 import { useHost } from "../host";
 import toolStep from "./toolStep.vue";
 import { browserToolsOf, type BrowserPreviewTool } from "./browserTools";
 import { classifyToolStatus } from "./harnessProgress";
-import { buildAcpBlocks, formatHarnessMessageTime, type AcpBlock, type RowMessage } from "./toolMeta";
+import { buildAcpBlocks, formatHarnessMessageTime, type AcpBlock, type AgentStates, type RowMessage, type TurnPhase } from "./toolMeta";
 import { isLongQuoteText, splitLeadingQuotes } from "./quoteReply";
+import { subagentSlotKey } from "./subagentSlot";
 
 export type MessageRowCapabilities = {
   userCopy?: boolean;
@@ -337,6 +341,10 @@ const props = defineProps<{
   state: MessageRowState;
   /** 会话运行中且这是最后一条：末尾的思考与正文按进行中显示。 */
   streaming: boolean;
+  /** 所在回合的状态：还没有结果的步骤与子代理据此算进行中或已停止。 */
+  turn?: TurnPhase;
+  /** 整个会话里 `codex` 子代理的最新状态；只有启动过子代理的消息才读，其余消息不随它重渲染。 */
+  agentStates?: () => AgentStates;
   directory?: string;
   remoteFiles?: boolean;
   capabilities?: MessageRowCapabilities;
@@ -355,7 +363,6 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
-  openFile: [path: string];
   openImage: [payload: { src: string; title: string }];
   rewrite: [msg: RowMessage];
   rewind: [msg: RowMessage];
@@ -367,16 +374,6 @@ const { remote, toast, components: { actionButton, messageMarkdown, browserPrevi
 
 function toggle(map: Record<string, boolean>, key: string) {
   map[key] = !map[key];
-}
-
-function openResourceLink(link: AcpResourceLink) {
-  if (link.uri.startsWith("file://")) {
-    emit("openFile", decodeURIComponent(link.uri.slice("file://".length)));
-    return;
-  }
-  if (/^https?:\/\//i.test(link.uri)) {
-    void remote.openExternal(link.uri);
-  }
 }
 
 const userQuotes = computed(() => {
@@ -429,10 +426,18 @@ const hasAssistantActions = computed(() => {
 const ownBrowserTools = computed(() => (props.showBrowserPreview && browserPreview ? browserToolsOf(props.msg) : []));
 const browserTools = computed(() => (ownBrowserTools.value.length ? ownBrowserTools.value : props.delegatedBrowser ?? []));
 
+const subagentSlot = inject(subagentSlotKey, null);
 const blocks = computed<AcpBlock[]>(() => {
   const msg = props.msg;
   const hidden = ownBrowserTools.value.length ? new Set(ownBrowserTools.value.map(tool => tool.id)) : undefined;
-  const out = buildAcpBlocks(msg, props.streaming, props.directory, hidden, tool => classifyToolStatus(tool).text);
+  const out = buildAcpBlocks(msg, props.streaming, {
+    directory: props.directory,
+    turn: props.turn,
+    browserToolIds: hidden,
+    formatRunningTool: tool => classifyToolStatus(tool).text,
+    taskOf: subagentSlot?.taskOf,
+    agentStates: props.agentStates,
+  });
   if (props.delegatedBrowser && !out.some(block => block.kind === "browser")) out.push({ kind: "browser", key: `${msg.id}:browser` });
   return out;
 });
@@ -450,14 +455,23 @@ const blocks = computed<AcpBlock[]>(() => {
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  margin-bottom: var(--uiSpace4);
+}
+
+// 时间与按钮就放在消息之间的空白里（抵掉列表间距 `--rowGap`）：悬停或键盘聚焦时才显示，最后一条与触屏上常显。
+.convMsg:has(> .convMsgActions) {
+  margin-bottom: calc(-1 * var(--rowGap, 0px));
 }
 
 .convMsgActions {
   display: flex;
   align-items: center;
   gap: var(--uiSpace4);
-  margin-top: var(--uiSpace6);
+  height: 28px;
+  transition: opacity var(--uiDurationFast) var(--uiEaseStandard);
+}
+
+@media (hover: hover) {
+  .convMsg:not(:hover, :focus-within, :last-of-type) .convMsgActions { opacity: 0; }
 }
 
 .convMsg.user .convMsgActions {
@@ -624,8 +638,21 @@ const blocks = computed<AcpBlock[]>(() => {
   border-radius: var(--uiRadiusSm);
   background: var(--uiBgSurface);
   border: 1px solid var(--uiBorderDefault);
+  font-family: inherit;
   font-size: 11px;
   color: var(--uiTextSecondary);
+  text-align: left;
+}
+
+button.convAttachChip {
+  cursor: pointer;
+
+  &:hover { color: var(--uiTextPrimary); }
+
+  &:focus-visible {
+    outline: none;
+    background: var(--uiFocusPlate);
+  }
 }
 
 .convAssistantBody {

@@ -29,7 +29,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         revision += 1
         codaIosLifecycle(revision, value)
     }
-    func sceneDidBecomeActive(_ scene: UIScene) { active(true) }
+    // 各页在切回前台时就会重连，要赶在它们的请求之前放行，不能等到激活。
+    func sceneWillEnterForeground(_ scene: UIScene) { active(true) }
     func sceneDidEnterBackground(_ scene: UIScene) { active(false) }
 }
 
