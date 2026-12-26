@@ -183,16 +183,30 @@ impl Layout {
             root.join("self-extraction")
         } else {
             if cfg!(target_os = "linux") {
-                let data = env::var_os("XDG_DATA_HOME")
-                    .map(PathBuf::from)
-                    .filter(|p| p.is_absolute() && p.parent().is_some())
-                    .or_else(|| env::var_os("HOME").map(|p| PathBuf::from(p).join(".local/share")))
-                    .ok_or("無法確認 XDG 資料目錄")?;
-                manual = fs::canonicalize(data.join(&local.identifier).join(&local.channel))
-                    .ok()
-                    .as_deref()
-                    != Some(installRoot)
-                    || app.file_name() != Some(OsStr::new("app"));
+                let isSystemPkg = env::var_os("FLATPAK_ID").is_some_and(|v| !v.is_empty())
+                    || env::var_os("CODA_LINUX_PACKAGE_FORMAT").is_some_and(|v| !v.is_empty());
+                if isSystemPkg || app.file_name() != Some(OsStr::new("app")) {
+                    manual = true;
+                } else {
+                    let data = env::var_os("XDG_DATA_HOME")
+                        .map(PathBuf::from)
+                        .filter(|p| p.is_absolute() && p.parent().is_some())
+                        .or_else(|| {
+                            env::var_os("HOME")
+                                .map(PathBuf::from)
+                                .filter(|p| p.is_absolute())
+                                .map(|p| p.join(".local/share"))
+                        });
+                    manual = match data {
+                        Some(base) => {
+                            fs::canonicalize(base.join(&local.identifier).join(&local.channel))
+                                .ok()
+                                .as_deref()
+                                != Some(installRoot)
+                        }
+                        None => true,
+                    };
+                }
             } else if app.file_name() != Some(OsStr::new("app")) {
                 manual = true;
             }
@@ -415,7 +429,27 @@ fn extract(archive: File, stage: &TempDir, appTarget: &AppTarget) -> Result<Path
     Ok(app)
 }
 
-// 成功時兩邊都仍有完整目錄。Windows 不支援目錄原子互換：先在同卷保留舊目錄，失敗就還原。
+#[cfg(any(windows, target_os = "linux"))]
+fn swapWithThreeRenames(current: &Path, other: &Path) -> Result<()> {
+    let parked = parent(other)?.join("previous");
+    if parked.try_exists()? {
+        return Err("暫存中已有待復原版本，未更換程式".into());
+    }
+    fs::rename(current, &parked)?;
+    if let Err(e) = fs::rename(other, current) {
+        fs::rename(&parked, current)?;
+        return Err(e.into());
+    }
+    if let Err(e) = fs::rename(&parked, other) {
+        fs::rename(current, other)?;
+        fs::rename(&parked, current)?;
+        return Err(e.into());
+    }
+    Ok(())
+}
+
+// 成功時兩邊都仍有完整目錄。Windows 或不支援 RENAME_EXCHANGE 的 Linux 檔案系統（如 FUSE/eCryptfs/NFSv3）：
+// 先在同卷保留舊目錄，失敗就還原。
 fn swap(current: &Path, other: &Path) -> Result<()> {
     #[cfg(unix)]
     {
@@ -435,25 +469,20 @@ fn swap(current: &Path, other: &Path) -> Result<()> {
             )
         };
         if result != 0 {
-            return Err(io::Error::last_os_error().into());
+            let err = io::Error::last_os_error();
+            #[cfg(target_os = "linux")]
+            if matches!(
+                err.raw_os_error(),
+                Some(libc::ENOSYS | libc::EINVAL | libc::EOPNOTSUPP | libc::EXDEV)
+            ) {
+                return swapWithThreeRenames(current, other);
+            }
+            return Err(err.into());
         }
     }
     #[cfg(windows)]
     {
-        let parked = parent(other)?.join("previous");
-        if parked.try_exists()? {
-            return Err("暫存中已有待復原版本，未更換程式".into());
-        }
-        fs::rename(current, &parked)?;
-        if let Err(e) = fs::rename(other, current) {
-            fs::rename(&parked, current)?;
-            return Err(e.into());
-        }
-        if let Err(e) = fs::rename(&parked, other) {
-            fs::rename(current, other)?;
-            fs::rename(&parked, current)?;
-            return Err(e.into());
-        }
+        swapWithThreeRenames(current, other)?;
     }
     Ok(())
 }

@@ -22,6 +22,8 @@ use zeroize::Zeroizing;
 
 const service: &str = "app.codabot.scopedCredential.v1";
 const secretLimit: usize = 2500; // Fits the Windows 2560-byte credential blob with the binding prefix.
+#[cfg(target_os = "linux")]
+const linuxB64SecretPrefix: &str = "CODA_B64_V1:";
 #[cfg(any(
     feature = "offlineProviders",
     feature = "desktopAccount",
@@ -127,12 +129,67 @@ impl fmt::Display for VaultError {
     }
 }
 impl std::error::Error for VaultError {}
+
+#[cfg(target_os = "linux")]
+fn sanitizeKeyringDetail(raw: &str) -> String {
+    let redacted = crate::diagnostics::redactLine(raw);
+    let cleaned: String = redacted
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(160)
+        .collect();
+    cleaned.trim().to_owned()
+}
+
+#[cfg(target_os = "linux")]
+fn describeKeyringError(err: &keyring::Error, inspectInit: bool) -> String {
+    match err {
+        keyring::Error::PlatformFailure(inner) => {
+            format!("PlatformFailure({})", sanitizeKeyringDetail(&inner.to_string()))
+        }
+        keyring::Error::NoStorageAccess(inner) => {
+            format!("NoStorageAccess({})", sanitizeKeyringDetail(&inner.to_string()))
+        }
+        keyring::Error::NoEntry => "NoEntry".to_owned(),
+        keyring::Error::BadEncoding(_) => "BadEncoding".to_owned(),
+        keyring::Error::BadDataFormat(_, inner) => {
+            format!("BadDataFormat({})", sanitizeKeyringDetail(&inner.to_string()))
+        }
+        keyring::Error::BadStoreFormat(reason) => {
+            format!("BadStoreFormat({})", sanitizeKeyringDetail(reason))
+        }
+        keyring::Error::TooLong(_, limit) => format!("TooLong(limit={limit})"),
+        keyring::Error::Invalid(_, reason) => {
+            format!("Invalid({})", sanitizeKeyringDetail(reason))
+        }
+        keyring::Error::Ambiguous(items) => format!("Ambiguous(count={})", items.len()),
+        keyring::Error::NoDefaultStore => {
+            if inspectInit && let Err(initErr) = Entry::store_status() {
+                format!("NoDefaultStore({})", describeKeyringError(initErr, false))
+            } else {
+                "NoDefaultStore".to_owned()
+            }
+        }
+        keyring::Error::NotSupportedByStore(reason) => {
+            format!("NotSupportedByStore({})", sanitizeKeyringDetail(reason))
+        }
+        _ => "Other".to_owned(),
+    }
+}
+
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 impl From<keyring::Error> for VaultError {
     fn from(e: keyring::Error) -> Self {
         match e {
             keyring::Error::NoEntry => Self::Missing,
             keyring::Error::TooLong(..) => Self::TooLarge,
+            #[cfg(target_os = "linux")]
+            other => {
+                let detail = describeKeyringError(&other, true);
+                tracing::warn!(target: "coda_core::credentials", "系统钥匙串不可用：{detail}");
+                Self::Unavailable
+            }
+            #[cfg(not(target_os = "linux"))]
             _ => Self::Unavailable,
         }
     }
@@ -147,6 +204,42 @@ impl From<keyring_core::Error> for VaultError {
             _ => Self::Unavailable,
         }
     }
+}
+
+/// Linux 下统一以 ASCII/UTF-8 安全的 `CODA_B64_V1:` + URL-safe Base64 写入系统钥匙串，
+/// 兼容仅支持 UTF-8 的旧版 KWallet；其他平台直接写入原始字节。
+fn writeEntrySecret(entry: &Entry, raw: &[u8]) -> Result<(), VaultError> {
+    #[cfg(target_os = "linux")]
+    {
+        let capacity = linuxB64SecretPrefix.len() + raw.len().div_ceil(3) * 4;
+        let mut encoded = Zeroizing::new(String::with_capacity(capacity));
+        encoded.push_str(linuxB64SecretPrefix);
+        URL_SAFE_NO_PAD.encode_string(raw, &mut encoded);
+        entry.set_secret(encoded.as_bytes())?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        entry.set_secret(raw)?;
+        Ok(())
+    }
+}
+
+/// Linux 读取时兼容新编码格式（`CODA_B64_V1:` 前缀解码）与既有原始二进制字节；其他平台直接读取。
+fn readEntrySecret(entry: &Entry) -> Result<Zeroizing<Vec<u8>>, VaultError> {
+    let raw = Zeroizing::new(entry.get_secret()?);
+    #[cfg(target_os = "linux")]
+    if let Some(rest) = raw.strip_prefix(linuxB64SecretPrefix.as_bytes()) {
+        let decoded = URL_SAFE_NO_PAD.decode(rest).map_err(|_| {
+            tracing::warn!(
+                target: "coda_core::credentials",
+                "系统钥匙串条目 Base64 解码失败，数据格式异常"
+            );
+            VaultError::Unavailable
+        })?;
+        return Ok(Zeroizing::new(decoded));
+    }
+    Ok(raw)
 }
 
 #[cfg(not(target_os = "ios"))]
@@ -591,7 +684,7 @@ impl Vault {
         let mut data = Zeroizing::new(Vec::with_capacity(32 + secret.len()));
         data.extend_from_slice(digest::digest(&SHA256, origin.as_bytes()).as_ref());
         data.extend_from_slice(secret.as_bytes());
-        self.entry(&handle)?.set_secret(&data)?;
+        writeEntrySecret(&self.entry(&handle)?, &data)?;
         Ok(handle)
     }
     pub fn remove(&self, handle: &CredentialHandle) -> Result<(), VaultError> {
@@ -602,7 +695,7 @@ impl Vault {
         handle: &CredentialHandle,
         origin: &str,
     ) -> Result<Zeroizing<Vec<u8>>, VaultError> {
-        let data = Zeroizing::new(self.entry(handle)?.get_secret()?);
+        let data = readEntrySecret(&self.entry(handle)?)?;
         if data.len() <= 32 || data.len() > 32 + secretLimit {
             return Err(VaultError::Unavailable);
         }
@@ -775,7 +868,7 @@ impl Vault {
             let mut data = Zeroizing::new(Vec::with_capacity(32 + payload.len()));
             data.extend_from_slice(digest::digest(&SHA256, b.as_bytes()).as_ref());
             data.extend_from_slice(&payload);
-            vault.slotEntry(&k)?.set_secret(&data)?;
+            writeEntrySecret(&vault.slotEntry(&k)?, &data)?;
             Ok(())
         })
         .await
@@ -794,7 +887,7 @@ impl Vault {
         let (vault, k, b) = (self.clone(), slotKey.to_owned(), binding.to_owned());
         tokio::task::spawn_blocking(move || {
             let _slot = slot;
-            let data = Zeroizing::new(vault.slotEntry(&k)?.get_secret()?);
+            let data = readEntrySecret(&vault.slotEntry(&k)?)?;
             if data.len() <= 32 || data.len() > 32 + secretLimit {
                 return Err(VaultError::Unavailable);
             }
@@ -879,7 +972,7 @@ impl Vault {
             data.extend_from_slice(chunk);
             if let Err(err) = self
                 .entryPart(&handle, idx as u8)
-                .and_then(|e| e.set_secret(&data).map_err(VaultError::from))
+                .and_then(|e| writeEntrySecret(&e, &data))
             {
                 for cleanup in (0..written).rev() {
                     if let Ok(entry) = self.entryPart(&handle, cleanup) {
@@ -898,7 +991,7 @@ impl Vault {
         manifest.extend_from_slice(&totalLen.to_be_bytes());
         if let Err(err) = self
             .entry(&handle)
-            .and_then(|e| e.set_secret(&manifest).map_err(VaultError::from))
+            .and_then(|e| writeEntrySecret(&e, &manifest))
         {
             for cleanup in (0..written).rev() {
                 if let Ok(entry) = self.entryPart(&handle, cleanup) {
@@ -924,7 +1017,7 @@ impl Vault {
         handle: &CredentialHandle,
         origin: &str,
     ) -> Result<Zeroizing<Vec<u8>>, VaultError> {
-        let data = Zeroizing::new(self.entry(handle)?.get_secret()?);
+        let data = readEntrySecret(&self.entry(handle)?)?;
         if data.len() <= 32 {
             return Err(VaultError::Unavailable);
         }
@@ -945,7 +1038,7 @@ impl Vault {
             }
             let mut assembled = Zeroizing::new(Vec::with_capacity(totalLen));
             for idx in 0..partCount {
-                let part = Zeroizing::new(self.entryPart(handle, idx)?.get_secret()?);
+                let part = readEntrySecret(&self.entryPart(handle, idx)?)?;
                 if part.len() <= 32 || part.len() > 32 + chunkPayloadLimit {
                     return Err(VaultError::Unavailable);
                 }
@@ -990,11 +1083,8 @@ impl Vault {
     pub(crate) fn removeChunked(&self, handle: &CredentialHandle) -> Result<(), VaultError> {
         let mut firstErr: Option<VaultError> = None;
         let mainEntry = self.entry(handle)?;
-        let partsToClean = match mainEntry.get_secret() {
-            Ok(data) => {
-                let data = Zeroizing::new(data);
-                chunkedManifestPartCount(&data).unwrap_or(0)
-            }
+        let partsToClean = match readEntrySecret(&mainEntry) {
+            Ok(data) => chunkedManifestPartCount(&data).unwrap_or(0),
             Err(_) => maxChunkParts,
         };
         match mainEntry.delete_credential().map_err(VaultError::from) {
@@ -1042,20 +1132,15 @@ impl Vault {
             && secret.len() <= secretLimit
         {
             let mainEntry = self.entry(handle)?;
-            let oldParts = match mainEntry.get_secret() {
-                Ok(data) => {
-                    let data = Zeroizing::new(data);
-                    chunkedManifestPartCount(&data).unwrap_or(0)
-                }
-                Err(err) => match VaultError::from(err) {
-                    VaultError::Missing => 0,
-                    other => return Err(other),
-                },
+            let oldParts = match readEntrySecret(&mainEntry) {
+                Ok(data) => chunkedManifestPartCount(&data).unwrap_or(0),
+                Err(VaultError::Missing) => 0,
+                Err(other) => return Err(other),
             };
             let mut data = Zeroizing::new(Vec::with_capacity(32 + secret.len()));
             data.extend_from_slice(digest::digest(&SHA256, origin.as_bytes()).as_ref());
             data.extend_from_slice(secret.as_bytes());
-            mainEntry.set_secret(&data)?;
+            writeEntrySecret(&mainEntry, &data)?;
             for idx in 0..oldParts {
                 if let Ok(entry) = self.entryPart(handle, idx) {
                     let _ = entry.delete_credential();

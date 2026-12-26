@@ -76,29 +76,49 @@ fn installedData(
     let product = crate::update::AppTarget::current()
         .map(|app| app.product())
         .unwrap_or("bot");
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     let data = install.join(match product {
         "work" => "data-work",
         "harness" => "data-harness",
         "science" => "data-science",
         _ => "data",
     });
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let data = install.join("data");
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        use rustix::fs::{Access, AtFlags, CWD, accessat};
+        // Linux 系统包目录（`/opt`、`/usr`、`/app`）即使在容器或 root 会话下可写，
+        // 若未预先挂载专用 data 目录也一律落入 XDG 用户数据目录，避免污染系统包安装树。
+        let systemInstall = !data.exists()
+            && (install.starts_with("/opt")
+                || install.starts_with("/usr")
+                || install.starts_with("/app"));
+        let candidate = if data.exists() { &data } else { install };
+        if systemInstall || accessat(CWD, candidate, Access::WRITE_OK, AtFlags::empty()).is_err() {
+            let base = match _xdg.filter(|p| p.is_absolute()) {
+                Some(path) => path.to_path_buf(),
+                // Freedesktop XDG 规范要求仅接受绝对路径的 XDG_DATA_HOME；
+                // 未传入或为相对路径时直接回退显式 `home/.local/share`，不绕过调用方读取进程环境变量。
+                None => _home.join(".local").join("share"),
+            };
+            let dirName = match product {
+                "work" => "coda-work/data",
+                "harness" => "coda-harness/data",
+                "science" => "coda-science/data",
+                _ => "coda-bot/data",
+            };
+            return Ok(base.join(dirName));
+        }
+    }
+    #[cfg(target_os = "macos")]
     {
         use rustix::fs::{Access, AtFlags, CWD, accessat};
         // This is the trusted shell layout, not a scoped plugin path. Keep
         // following an existing data mount/symlink exactly as the shell does.
         let candidate = if data.exists() { &data } else { install };
         if accessat(CWD, candidate, Access::WRITE_OK, AtFlags::empty()).is_err() {
-            #[cfg(target_os = "macos")]
             let base = _home.join("Library/Application Support");
-            #[cfg(target_os = "linux")]
-            let base = match _xdg.filter(|p| !p.as_os_str().is_empty()) {
-                Some(path) => absolute(path)?.to_owned(),
-                None => _home.join(".local/share"),
-            };
             let dirName = match product {
                 "work" => "coda-work/data",
                 "harness" => "coda-harness/data",

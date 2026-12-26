@@ -69,6 +69,8 @@ struct Workspace {
 struct DiskLeaseOwner {
     instance: String,
     pid: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pidNs: Option<String>,
     #[serde(default)]
     appName: String,
     client: String,
@@ -115,6 +117,13 @@ static workspaces: LazyLock<Mutex<HashMap<WorkspaceId, Workspace>>> =
     LazyLock::new(Default::default);
 static currentProcessInstanceId: LazyLock<String> =
     LazyLock::new(|| Uuid::new_v4().simple().to_string());
+#[cfg(target_os = "linux")]
+static currentProcessPidNs: LazyLock<Option<String>> = LazyLock::new(|| {
+    std::fs::read_link("/proc/self/ns/pid")
+        .ok()
+        .and_then(|p| p.into_os_string().into_string().ok())
+        .filter(|s| !s.is_empty())
+});
 static customAppName: LazyLock<RwLock<Option<String>>> = LazyLock::new(Default::default);
 
 const lifetime: Duration = Duration::from_secs(90);
@@ -393,6 +402,60 @@ fn writeDiskLease(codaDir: &Dir, state: &DiskLeaseState) -> Result<(), StorageEr
     Ok(commitResult?)
 }
 
+#[cfg(target_os = "linux")]
+fn currentPidNs() -> Option<&'static str> {
+    currentProcessPidNs.as_deref()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn currentPidNs() -> Option<&'static str> {
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn isLinuxZombieOrDead(pid: i32) -> bool {
+    if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        && let Some(afterComm) = stat.rsplit_once(')').map(|(_, rest)| rest.trim_start())
+        && matches!(afterComm.as_bytes().first(), Some(b'Z' | b'X' | b'x'))
+    {
+        return true;
+    }
+    false
+}
+
+#[cfg(target_os = "linux")]
+fn isLinuxProcessAlive(pid: u32, samePidNs: bool) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    if pid == std::process::id() {
+        return true;
+    }
+    let Ok(pid) = i32::try_from(pid) else {
+        return false;
+    };
+    if pid <= 0 {
+        return false;
+    }
+    if unsafe { libc::kill(pid, 0) } == 0 {
+        if samePidNs && isLinuxZombieOrDead(pid) {
+            return false;
+        }
+        return true;
+    }
+    let err = io::Error::last_os_error();
+    if err.raw_os_error() == Some(libc::ESRCH) {
+        return false;
+    }
+    if err.raw_os_error() == Some(libc::EPERM) && samePidNs && isLinuxZombieOrDead(pid) {
+        return false;
+    }
+    // EPERM 或其他未知错误（含缺失 pidNs 的旧记录命中 pid<=2 / 内核线程）保守视为未知，
+    // 严格回退租约过期时间，绝不静默强抢跨容器或权限隔离的活租约。
+    true
+}
+
+#[cfg(not(target_os = "linux"))]
 fn isProcessAlive(pid: u32) -> bool {
     if pid == 0 {
         return false;
@@ -447,6 +510,29 @@ fn isProcessAlive(pid: u32) -> bool {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn ownerActive(holder: &DiskLeaseOwner, nowMs: u64) -> bool {
+    if holder.expiresAtMs <= nowMs {
+        return false;
+    }
+    if holder.instance == processInstanceId() {
+        return true;
+    }
+    let samePidNs = match (holder.pidNs.as_deref(), currentPidNs()) {
+        (Some(ownerNs), Some(selfNs)) => {
+            if ownerNs != selfNs {
+                // 跨 PID 命名空间（如 Flatpak 沙箱与宿主机）的 PID 不可互查，
+                // 跳过本机 PID 探测并严格按租约过期时间判定存活。
+                return true;
+            }
+            true
+        }
+        _ => false,
+    };
+    isLinuxProcessAlive(holder.pid, samePidNs)
+}
+
+#[cfg(not(target_os = "linux"))]
 fn ownerActive(holder: &DiskLeaseOwner, nowMs: u64) -> bool {
     holder.expiresAtMs > nowMs
         && (holder.instance == processInstanceId() || isProcessAlive(holder.pid))
@@ -626,6 +712,7 @@ impl Leases {
         DiskLeaseOwner {
             instance: processInstanceId().to_owned(),
             pid: std::process::id(),
+            pidNs: currentPidNs().map(str::to_owned),
             appName: appName(),
             client: self.client.to_string(),
             label: label.to_owned(),
@@ -828,6 +915,7 @@ impl Leases {
                 let nextExpiresMs = expiresAtMsFrom(nowMs);
                 holder.expiresAtMs = nextExpiresMs;
                 holder.pid = std::process::id();
+                holder.pidNs = currentPidNs().map(str::to_owned);
                 holder.appName = appName();
                 let holderLabel = holder.label.clone();
                 writeDiskLease(&codaDir, &disk)?;

@@ -15,6 +15,7 @@ pub(crate) mod lanTls {
 }
 #[cfg(feature = "storage")]
 pub mod lease;
+pub mod linuxEnv;
 #[cfg(feature = "model")]
 pub mod model;
 #[cfg(any(feature = "offlineProviders", feature = "desktopAccount"))]
