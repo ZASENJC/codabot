@@ -1662,7 +1662,7 @@ export function createCcStore(remote: RemoteSession) {
   // —— 发送 ——
 
   function slashCommand(text: string): string | undefined {
-    const trimmed = text.trim();
+    const trimmed = text.trim().replace(/^／/, "/"); // 中文输入法会打出全角斜杠
     return /^\/[A-Za-z][\w:-]*(\s|$)/.test(trimmed) && !trimmed.includes("\n") ? trimmed : undefined;
   }
 

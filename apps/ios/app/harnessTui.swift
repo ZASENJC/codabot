@@ -154,7 +154,9 @@ final class TuiPage: ConversationPage {
     private(set) var control: SessionControl
     private var connected = false
     private var waiting = false
+    /// 切换模型、强度或权限时，电脑会短暂打开终端里的选择面板：不当成要回答的对话框，最后一份状态留到切完再显示。
     private var configuring = false
+    private var held: Record?
     private var resuming = false
     private var ended = false
     private var dialogOpen = false
@@ -194,7 +196,7 @@ final class TuiPage: ConversationPage {
     private var pages: [String: NSNumber] = [:]
     private var terminalItem: UIBarButtonItem!
     override var allowAppend: Bool { !waiting && !ended && !dialogOpen }
-    override var hasInput: Bool { (super.hasInput || !(input?.isEmpty ?? true)) && !waiting && pendingSend == nil }
+    override var hasInput: Bool { (super.hasInput || !(input?.isEmpty ?? true)) && !waiting && !configuring && pendingSend == nil }
 
     init(_ relay: HarnessRelay, _ scope: RelayScope, title: String, kernel: HarnessKernel, snapshot: Record? = nil) {
         self.relay = relay
@@ -242,6 +244,7 @@ final class TuiPage: ConversationPage {
         }
         let kernel = kernel
         input.commands = { TuiCommands.list(kernel) }
+        input.plainCommands = true
         input.install()
         canWrite = false
         bind()
@@ -335,7 +338,7 @@ final class TuiPage: ConversationPage {
         guard isViewLoaded else { return }
         var items: [UIBarButtonItem] = []
         if kernel != .tuiCodex || !agents.isEmpty { items.append(moreItem) }
-        if !terminalId.isEmpty { items.append(terminalItem) }
+        if !terminalId.isEmpty || ended { items.append(terminalItem) }
         heading.limit = headingLimit(in: self, icons: items.count, handBack: control.active)
         if control.active { items.append(handBack) }
         navigationItem.rightBarButtonItems = items
@@ -396,7 +399,8 @@ final class TuiPage: ConversationPage {
         mode = view.text("mode")
         if ended { control.release() }
         title = view.text("title", title ?? "远程会话")
-        let dialog = view.object("dialog")
+        held = view
+        let dialog = configuring ? [:] : view.object("dialog")
         dialogOpen = !dialog.isEmpty
         panelDialog = dialog
         if let panelPage {
@@ -407,7 +411,9 @@ final class TuiPage: ConversationPage {
         canWrite = true
         splice(view)
         lines = Line.history(older + recent)
-        if dialogOpen {
+        if configuring {
+            setStatus("正在切换…", .running)
+        } else if dialogOpen {
             let q = card(dialog)
             lines.append(.prompt(q))
             setStatus(q.flag("terminalOnly") ? "请在终端里处理" : "等你处理…", .asking)
@@ -447,7 +453,7 @@ final class TuiPage: ConversationPage {
         refreshHeading()
         render(initial)
         // 工作中发送也会进 CLI 原生队列；只等启动和对话框。
-        if let next = pendingSend, !ended, !resuming, !dialogOpen, agentState == "idle" || agentState == "working" {
+        if let next = pendingSend, !ended, !resuming, !configuring, !dialogOpen, agentState == "idle" || agentState == "working" {
             pendingSend = nil
             deliver(next.text, next.files)
         }
@@ -552,6 +558,7 @@ final class TuiPage: ConversationPage {
     override func updateActions() {
         super.updateActions()
         if configuring || resuming { modelButton.isEnabled = false }
+        terminalItem?.isEnabled = canWrite && !resuming
         input?.setEnabled(canWrite && !waiting && !resuming)
     }
 
@@ -631,15 +638,22 @@ final class TuiPage: ConversationPage {
         let context = conversationContext
         guard canWrite, !busy, !ended, !configuring else { return }
         configuring = true
+        setStatus("正在切换…", .running)
         updateActions()
         performTask { [weak self] in
             guard let self else { return }
-            defer { configuring = false; updateActions() }
+            var outcome: Record?
+            defer {
+                configuring = false
+                // 途中重连过的以重连后收到的为准。
+                if connected, let view = (context == conversationContext ? outcome : nil) ?? held { apply(view) }
+                updateActions()
+            }
             let view = try await control.send(.config, input)
+            outcome = view
             if let lines = view.object("outcome")["models"] as? [String] {
                 TuiModels.remember(lines, api: api, hostId: hostId, kernel: kernel)
             }
-            if context == conversationContext { apply(view) }
         }
     }
 
@@ -648,7 +662,7 @@ final class TuiPage: ConversationPage {
         TouchFeedback.play(.press)
         let text = field.text ?? ""
         let files = input.files
-        if ended { resume(with: text, files) } else { deliver(text, files) }
+        if ended { reopen(sending: (text, files)) } else { deliver(text, files) }
     }
 
     /// 工作中发送按 CLI 原生排队处理。附件先写进电脑工程，再由电脑传到远端并把路径写进输入框。
@@ -689,14 +703,21 @@ final class TuiPage: ConversationPage {
         deliver(text, [])
     }
 
-    /// 已结束的会话先在远端续接，等 CLI 空闲后再发这条消息。续接可能换了会话编号，随之换成新的控制与订阅。
-    private func resume(with text: String, _ files: [Attachment]) {
+    /// 已结束的会话先在远端续接：有草稿就等 CLI 空闲后发出，没有则直接打开终端。
+    /// 续接可能换了会话编号，随之换成新的控制与订阅。
+    private func reopen(sending draft: (text: String, files: [Attachment])? = nil) {
         resuming = true
         waiting = true
         updateActions()
         setStatus("正在继续会话…", .running)
         performTask { [self] in
-            defer { resuming = false; waiting = false; updateActions() }
+            var done = false
+            defer {
+                resuming = false
+                waiting = false
+                if !done, connected, let held { apply(held) }
+                updateActions()
+            }
             var options: Record = ["resume": true]
             if let nextLaunch {
                 options["model"] = TuiModels.launchModel(nextLaunch.model, kernel: kernel) ?? ""
@@ -712,10 +733,11 @@ final class TuiPage: ConversationPage {
                 bind()
             }
             let token = UUID()
-            pendingSend = (token, text, files)
+            if let draft { pendingSend = (token, draft.text, draft.files) }
+            done = true
             apply(view)
             beginWatch()
-            expirePending(token)
+            if draft != nil { expirePending(token) } else if !ended { openTerminal() }
         }
     }
 
@@ -776,8 +798,11 @@ final class TuiPage: ConversationPage {
     }
 
     private func openTerminal() {
+        if ended {
+            if canWrite, !waiting, !resuming { reopen() }
+            return
+        }
         guard !terminalId.isEmpty else { return }
-        TouchFeedback.play(.tap)
         push(TerminalPage(relay, RelayScope(vendor: "terminal", directory: "", sessionId: terminalId), title: title ?? kernel.name))
     }
 

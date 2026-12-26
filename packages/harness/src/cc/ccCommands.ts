@@ -22,9 +22,23 @@ const commands: Record<HarnessCcAdapter, CcCommand[]> = {
   agy: list([["/clear", "清空上下文，开始新会话"], ["/resume", "切换到其他会话"], ["/usage", "用量"], ["/help", "帮助与全部命令"]]),
 };
 
-/** 只写了 `/` 或命令开头时的候选；已写全的命令不再提示。 */
+/** 草稿以斜杠开头（中文输入法会打出全角的）。 */
+export const isSlashDraft = (text: string) => /^[/／]/.test(text);
+
+/**
+ * 整段草稿是命令时的候选，与手机 `CommandSuggest.match` 同一规则。`/` 开头：名字或说明里含有输入的都列出，以它开头的在前；
+ * 不带斜杠：命令名的前三个字母起，或说明开头的两个汉字起，最多三条。已写全的不再提示。
+ */
 export function matchCcCommands(adapter: HarnessCcAdapter, text: string): CcCommand[] {
-  if (!/^\/[a-z-]*$/i.test(text)) return [];
+  if (!text || /\s/.test(text)) return [];
+  const all = commands[adapter];
   const typed = text.toLowerCase();
-  return commands[adapter].filter(item => item.name.startsWith(typed) && item.name !== typed);
+  if (isSlashDraft(typed)) {
+    const word = typed.slice(1);
+    if (typed.startsWith("/") && all.some(item => item.name === typed)) return [];
+    const rank = (item: CcCommand) => (item.name.startsWith(`/${word}`) ? 0 : item.name.includes(word) ? 1 : item.hint.toLowerCase().includes(word) ? 2 : 3);
+    return all.filter(item => rank(item) < 3).sort((a, b) => rank(a) - rank(b));
+  }
+  if (/^[a-z-]{3,}$/.test(typed)) return all.filter(item => item.name.startsWith(`/${typed}`)).slice(0, 3);
+  return /^[\u4e00-\u9fff]{2,}$/.test(typed) ? all.filter(item => item.hint.startsWith(typed)).slice(0, 3) : [];
 }

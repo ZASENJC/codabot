@@ -292,10 +292,15 @@ export interface HarnessRemoteInputAck {
 
 /** `POST /terminals/:terminalId/reclaim`：真人收回控制权（侧边栏「收回」），返回 `HarnessRemoteTerminal`。 */
 
-/** `POST /terminals/:terminalId/resize` */
+/** `POST /terminals/:terminalId/resize`，返回 `HarnessRemoteResized`。 */
 export interface HarnessRemoteResize {
   cols: number;
   rows: number;
+}
+
+export interface HarnessRemoteResized {
+  /** 手机正按自己的行列操作这个终端：这次的尺寸只记下，手机交还后生效，届时另发 `term.snapshot`。 */
+  held: boolean;
 }
 
 /** 受管 tmux 会话（`tmux -L coda-harness list-sessions`）。 */

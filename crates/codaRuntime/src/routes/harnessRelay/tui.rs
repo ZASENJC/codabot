@@ -21,16 +21,16 @@ const searchPages: usize = 12;
 /// 面板里固定可按的键；页脚另外写明的键随 `hints` 下发。
 const panelKeys: [&str; 10] = ["Up", "Down", "Left", "Right", "Enter", "Tab", "Space", "Backspace", "PageUp", "PageDown"];
 
-/// 与桌面 `slashCommand` 相同：单行、`/` 后跟字母开头的名称。
+/// 与桌面 `slashCommand` 相同：单行、`/`（中文输入法打出的全角也算）后跟字母开头的名称。
 fn slashCommand(text: &str) -> Option<String> {
     let trimmed = text.trim();
-    let name = trimmed.strip_prefix('/')?;
+    let name = trimmed.strip_prefix(['/', '／'])?;
     let head = name.split(char::is_whitespace).next().unwrap_or_default();
     let valid = head.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
         && head
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':' | '-'));
-    (valid && !trimmed.contains('\n')).then(|| trimmed.to_owned())
+    (valid && !trimmed.contains('\n')).then(|| format!("/{name}"))
 }
 
 fn kernel(adapter: Adapter) -> Option<&'static str> {
@@ -969,6 +969,7 @@ fn stream(
                 conversation: vec![id.clone()],
                 resync: vec![],
                 seq: Some(1),
+                follow: false,
             },
         )
         .map_err(remoteFail)?;

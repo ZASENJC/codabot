@@ -443,11 +443,11 @@ final class SessionControl {
                 if let self, token == self.version { self.acquiring = nil }
                 throw error
             }
+            if let self, token == self.version { self.acquiring = nil }
             guard let self, token == self.version, UIApplication.shared.applicationState == .active else {
                 Task { _ = try? await relay.call(scope, .release, epoch: id) }
                 throw CancellationError()
             }
-            self.acquiring = nil
             self.granted(id)
             return id
         }

@@ -46,6 +46,7 @@ struct Subscription {
 struct StreamInner {
     closed: bool,
     sync: bool,
+    follow: bool,
     lastSubSeq: u64,
     control: VecDeque<Bytes>,
     subs: HashMap<String, Subscription>,
@@ -256,6 +257,7 @@ impl StreamRegistry {
             inner.lastSubSeq = seq;
         }
         inner.sync = request.sync;
+        inner.follow = request.follow;
         inner.conv = request.conversation.iter().cloned().collect();
         let wanted: HashSet<&str> = request.terminals.iter().map(String::as_str).collect();
         let resync: HashSet<&str> = request.resync.iter().map(String::as_str).collect();
@@ -296,6 +298,28 @@ impl StreamRegistry {
             sub.snapshot = Some(snap);
         }
         shared.wake.notify_one();
+    }
+
+    /// 终端换了行列：给 `follow` 的流（`all` 时为全部）补发 `snapshot()`。须在持有终端状态锁时调用。
+    /// 积压的输出先送完，前端据序号看出没有遗漏，只重画可见屏、留住回滚。
+    pub(crate) fn refresh(&self, terminalId: &str, all: bool, snapshot: &dyn Fn() -> SnapshotData) {
+        for shared in self.streams.read().values() {
+            {
+                let mut inner = shared.inner.lock();
+                if !all && !inner.follow {
+                    continue;
+                }
+                let Some(sub) = inner.subs.get_mut(terminalId).filter(|sub| sub.live) else { continue };
+                let snap = snapshot();
+                let out = std::mem::take(&mut sub.out);
+                // 上一份快照还没送出：其后的输出由新快照覆盖
+                let lines = if sub.snapshot.is_none() { encodeOutput(terminalId, sub.endSeq, &out) } else { vec![] };
+                sub.endSeq = snap.seq;
+                sub.snapshot = Some(snap);
+                inner.control.extend(lines);
+            }
+            shared.wake.notify_one();
+        }
     }
 
     pub(crate) fn dropSubscription(&self, streamId: &str, terminalId: &str) {

@@ -22,13 +22,16 @@ final class HarnessInput: NSObject, PHPickerViewControllerDelegate, UIDocumentPi
     private(set) var importing = false
     /// 当前能否加附件（如 Coda 回复进行中只能追加文字）。
     var attachable = true { didSet { refresh() } }
-    /// 打开「+」时生成命令清单。
+    /// 打开「+」或输入 `/` 时生成命令清单。
     var commands: (() async throws -> [Command])?
+    /// 不带斜杠的命令名或说法也提示（远程 CLI 的固定命令）。技能清单长、说明随意，只认斜杠。
+    var plainCommands = false
     /// 「+」里额外的页面入口（Git 变更、终端等桌面面板对应的手机页面）。
     var panels: () -> [UIMenuElement] = { [] }
     /// 可以用 `@` 引用工程文件（远程终端的文件在远端，不提供）。
     var relay: HarnessRelay?
     private var suggest: FileSuggest?
+    private var guide: CommandSuggest?
     /// 附件增减后通知页面刷新发送按钮。
     var changed: () -> Void = {}
 
@@ -48,8 +51,16 @@ final class HarnessInput: NSObject, PHPickerViewControllerDelegate, UIDocumentPi
         if let relay {
             let suggest = FileSuggest(relay, directory: directory, page: page)
             page.composer.insertArrangedSubview(suggest, at: 0)
-            page.draftMoved = { [weak suggest] in suggest?.update() }
             self.suggest = suggest
+        }
+        if let commands {
+            let guide = CommandSuggest(page: page, plain: plainCommands, load: commands)
+            page.composer.insertArrangedSubview(guide, at: 0)
+            self.guide = guide
+        }
+        page.draftMoved = { [weak self] in
+            self?.suggest?.update()
+            self?.guide?.update()
         }
         strip.preview = { [weak self] path in
             guard let self, let page = self.page, let file = files.first(where: { $0.path == path }) else { return }
@@ -305,5 +316,128 @@ final class HarnessInput: NSObject, PHPickerViewControllerDelegate, UIDocumentPi
             ]))
         }
         return DockRow(symbol: agents > 0 ? "person.2" : "terminal", title: parts.joined(separator: " · "), menu: items)
+    }
+}
+
+/// 输入框上方的命令候选：打 `/` 就列出，接着输入便筛选，点一下填入。
+@MainActor
+final class CommandSuggest: UIScrollView {
+    typealias Command = HarnessInput.Command
+    private static let rowHeight: CGFloat = 40
+    private weak var page: ConversationPage?
+    private let plain: Bool
+    private let load: () async throws -> [Command]
+    private let list = UIStackView()
+    private var height: NSLayoutConstraint!
+    private var known: [Command] = []
+    private var loading: Task<Void, Never>?
+    private var shown: [String] = []
+
+    init(page: ConversationPage, plain: Bool, load: @escaping () async throws -> [Command]) {
+        self.page = page
+        self.plain = plain
+        self.load = load
+        super.init(frame: .zero)
+        isHidden = true
+        list.axis = .vertical
+        list.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(list)
+        height = heightAnchor.constraint(equalToConstant: 0)
+        height.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            height,
+            list.leadingAnchor.constraint(equalTo: contentLayoutGuide.leadingAnchor), list.trailingAnchor.constraint(equalTo: contentLayoutGuide.trailingAnchor),
+            list.topAnchor.constraint(equalTo: contentLayoutGuide.topAnchor), list.bottomAnchor.constraint(equalTo: contentLayoutGuide.bottomAnchor),
+            list.widthAnchor.constraint(equalTo: frameLayoutGuide.widthAnchor)
+        ])
+    }
+    required init?(coder: NSCoder) { nil }
+
+    /// 与桌面 `matchCcCommands` 同一规则。`/` 开头：名字或说明里含有输入的都列出，以它开头的在前；
+    /// 不带斜杠：命令名的前三个字母起，或说明开头的两个汉字起，最多三条。已写全的不再提示。
+    static func match(_ commands: [Command], _ draft: String, plain: Bool) -> [Command] {
+        let text = draft.lowercased()
+        guard let first = text.first, !text.contains(where: \.isWhitespace) else { return [] }
+        let name = { (item: Command) in item.title.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "/$")) }
+        if "/／$＄".contains(first) {
+            let word = String(text.dropFirst())
+            if word.isEmpty { return commands }
+            if "/$".contains(first), commands.contains(where: { name($0) == word }) { return [] }
+            let starts = commands.filter { name($0).hasPrefix(word) }
+            let inside = commands.filter { !name($0).hasPrefix(word) && name($0).contains(word) }
+            let described = commands.filter { !name($0).contains(word) && $0.detail.lowercased().contains(word) }
+            return Array((starts + inside + described).prefix(40))
+        }
+        guard plain else { return [] }
+        if text.allSatisfy({ $0.isASCII && ($0.isLetter || $0 == "-") }) {
+            return text.count < 3 ? [] : Array(commands.filter { name($0).hasPrefix(text) }.prefix(3))
+        }
+        return text.count < 2 ? [] : Array(commands.filter { $0.detail.hasPrefix(text) }.prefix(3))
+    }
+
+    func update() {
+        guard let field = page?.field, field.isFirstResponder, var draft = field.text else { show([]); return }
+        // 中文键盘里字母先以拼音形式出现，字母间夹着空格，也按已输入的命令筛选。
+        if field.markedTextRange != nil {
+            guard let first = draft.first, "/／$＄".contains(first) else { return }
+            draft.removeAll { $0.isWhitespace || $0 == "'" || $0 == "’" }
+        }
+        if known.isEmpty, !draft.isEmpty { fetch() }
+        show(Self.match(known, draft, plain: plain))
+    }
+
+    private func fetch() {
+        guard loading == nil else { return }
+        loading = Task { [weak self, load] in
+            let next = try? await load()
+            guard let self else { return }
+            loading = nil
+            guard let next, !next.isEmpty else { return }
+            known = next
+            update()
+        }
+    }
+
+    private func show(_ commands: [Command]) {
+        let ids = commands.map(\.insert)
+        guard ids != shown else { return }
+        shown = ids
+        list.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        commands.forEach { list.addArrangedSubview(row($0)) }
+        // 多出的半行提示还能往下翻
+        height.constant = min(CGFloat(commands.count), 5.5) * Self.rowHeight
+        if let page { height.constant = min(height.constant, max(Self.rowHeight * 2.5, page.view.bounds.height * 0.3)) }
+        contentOffset = .zero
+        isHidden = commands.isEmpty
+        if !commands.isEmpty { flashScrollIndicators() }
+    }
+
+    private func row(_ command: Command) -> UIButton {
+        var title = AttributedString(command.title)
+        title.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .monospacedSystemFont(ofSize: 15, weight: .semibold), maximumPointSize: 19)
+        title.foregroundColor = .label
+        var detail = AttributedString("  " + command.detail)
+        detail.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: .systemFont(ofSize: 13), maximumPointSize: 16)
+        detail.foregroundColor = .secondaryLabel
+        var config = UIButton.Configuration.plain()
+        config.attributedTitle = title + detail
+        config.titleLineBreakMode = .byTruncatingTail
+        config.contentInsets = .init(top: 0, leading: 10, bottom: 0, trailing: 10)
+        let button = UIButton(configuration: config)
+        button.contentHorizontalAlignment = .leading
+        button.accessibilityLabel = command.title
+        button.accessibilityHint = command.detail
+        button.heightAnchor.constraint(equalToConstant: Self.rowHeight).isActive = true
+        button.addAction(touchAction(.selection) { [weak self] _ in self?.pick(command) }, for: .touchUpInside)
+        return button
+    }
+
+    /// 候选只在整段草稿就是命令时出现，直接换掉。
+    private func pick(_ command: Command) {
+        guard let page else { return }
+        page.field.unmarkText()
+        page.field.text = command.insert
+        page.textViewDidChange(page.field)
+        show([])
     }
 }

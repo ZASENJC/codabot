@@ -288,7 +288,7 @@ flowchart TB
   - `sync.*`、`host.*`：同步进度、熔断、冲突、待审与连接状态；`sync.worktreeProject` 报告新建的工作树工程（`source: "ui" | "tool"`）。
 - **背压**：某终端未送达积压超过阈值（如 1 MiB）时丢弃积压并改发一次 `term.snapshot` 重同步；Rust 侧始终读空 SSH 通道，`vt100` 状态不因前端慢而落后。
 - **输入**：`POST /api/harness/remote/terminals/:terminalId/input`，正文 `{ inputSeq, origin: "key" | "paste" | "mouse" | "focus", data }`。同一终端前端同一时刻只有一个在途请求，期间的输入合并进下一个；服务端按 `inputSeq` 去重排序后写入 PTY。只有 `key`、`paste` 计为真人输入（§5.5）。
-- **尺寸**：`POST .../resize` 同步调整远端 PTY 与 `vt100` 的 `cols × rows`；侧边栏未挂载时保持最后尺寸。
+- **尺寸**：`POST .../resize` 同步调整远端 PTY 与 `vt100` 的 `cols × rows`；侧边栏未挂载时保持最后尺寸。手机正按自己的行列操作时只记下并返回 `held: true`，手机离开后生效并补发 `term.snapshot`（[接力直达](./harnessRelayDirectDesign.md) HD-D14）。补发前先送完积压的输出；前端见 `seq` 与已显示的相同，说明内容没有遗漏，只换行列、由终端自己重排，不拿快照重画（后端网格变窄时会截断长行），回滚保留。
 - 回环 RTT < 1ms，零改动 `gateway/guard.rs` 禁升级边界，并复用 `validateRequest` 与路由守卫。只有压测确有必要时，才另行评估对精确白名单路径开放受限 WebSocket。
 
 ### 4.3 `PtyHub`：唯一终端应答者与屏幕视图（`H-D3`）

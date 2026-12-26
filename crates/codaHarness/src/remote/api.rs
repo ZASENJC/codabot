@@ -512,6 +512,9 @@ pub struct Subscribe {
     /// 前端单调递增的订阅请求序号；用于丢弃乱序到达的旧请求。
     #[serde(default)]
     pub seq: Option<u64>,
+    /// 只跟看、不参与定尺寸的流（手机接力）：终端行列一变就补发快照。
+    #[serde(skip)]
+    pub follow: bool,
 }
 
 /// 受管 tmux 会话。

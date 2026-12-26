@@ -1809,8 +1809,8 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         draftMoved?()
     }
     func textViewDidChangeSelection(_ textView: UITextView) { draftMoved?() }
-    func textViewDidBeginEditing(_ textView: UITextView) { updateActions() }
-    func textViewDidEndEditing(_ textView: UITextView) { updateActions() }
+    func textViewDidBeginEditing(_ textView: UITextView) { updateActions(); draftMoved?() }
+    func textViewDidEndEditing(_ textView: UITextView) { updateActions(); draftMoved?() }
     override var keyCommands: [UIKeyCommand]? {
         [UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(keySend))]
     }

@@ -162,6 +162,10 @@ let resizeTimer: ReturnType<typeof setTimeout> | undefined;
 let lastSeq = 0;
 let awaitingSnapshot = true;
 let reportedSize = { cols: props.terminal.cols, rows: props.terminal.rows };
+// 本窗口最近一次想要的行列；与 `reportedSize`（远端实际行列）不同，说明手机正按自己的行列操作。
+let wantedSize: { cols: number; rows: number } | undefined;
+let resizing = false;
+let resizeAgain = false;
 let pasting = false;
 // 快照写入前需先取历史：期间到达的事件排队，写完后按序处理。
 let applying = false;
@@ -432,15 +436,17 @@ async function loadHistory() {
 async function applySnapshot(event: Extract<TerminalFeedEvent, { type: "term.snapshot" }>) {
   applying = true;
   try {
-    const history = await loadHistory();
+    // 没有漏掉输出的快照只为换行列而来：内容已经齐了，和拖动窗口一样由 xterm 自己重排。后端的网格变窄时会截断长行，不能拿来重画。
+    const intact = !awaitingSnapshot && event.seq === lastSeq;
+    const history = intact ? undefined : await loadHistory();
     if (!term || disposed) return;
-    term.reset();
+    if (!intact) term.reset();
     term.resize(event.cols, event.rows);
     if (history?.length) {
       term.write(history);
       term.write("\r\n".repeat(event.rows));
     }
-    term.write(decode(event.data));
+    if (!intact) term.write(decode(event.data));
     lastSeq = event.seq;
     awaitingSnapshot = false;
     reportedSize = { cols: event.cols, rows: event.rows };
@@ -460,6 +466,22 @@ function runPendingCommand() {
   input.push("key", "utf8", `${command}\r`);
 }
 
+const sameSize = (a: { cols: number; rows: number }, b: { cols: number; rows: number }) => a.cols === b.cols && a.rows === b.rows;
+
+// 手机的行数常比这里多：放不下时整体缩小，最下面的输入行才不会被裁掉。
+function showSize(size: { cols: number; rows: number }) {
+  if (!term) return;
+  if (!sameSize(term, size)) term.resize(size.cols, size.rows);
+  const room = wantedSize ?? size;
+  const ratio = Math.min(1, room.cols / size.cols, room.rows / size.rows);
+  const box = term.element?.style;
+  if (!box) return;
+  // 用变形而不是 zoom：后者会改画布的像素尺寸，WebGL 画面会被裁。
+  box.transformOrigin = "0 0";
+  box.transform = ratio < 1 ? `scale(${ratio})` : "";
+  box.width = box.height = ratio < 1 ? `${100 / ratio}%` : "";
+}
+
 function scheduleResize() {
   if (resizeTimer) clearTimeout(resizeTimer);
   resizeTimer = setTimeout(() => void syncSize(), resizeDebounceMs);
@@ -468,14 +490,31 @@ function scheduleResize() {
 async function syncSize() {
   resizeTimer = undefined;
   if (!term || !fit || disposed || !screenRef.value?.clientWidth) return;
-  fit.fit();
-  const { cols, rows } = term;
-  if (cols === reportedSize.cols && rows === reportedSize.rows) return;
-  reportedSize = { cols, rows };
+  // 改尺寸逐个发，上一个没回来就等它：后发先到会让远端停在旧尺寸。
+  resizeAgain = resizing;
+  if (resizing) return;
+  const size = fit.proposeDimensions();
+  if (!size) return;
+  const following = wantedSize && !sameSize(wantedSize, reportedSize);
+  wantedSize = size;
+  if (sameSize(size, reportedSize)) {
+    showSize(size);
+    return;
+  }
+  // 手机操作期间先问后排，画面不来回跳。
+  if (!following) showSize(size);
+  const before = reportedSize;
+  resizing = true;
   try {
-    await resizeTerminal(props.terminal.terminalId, { cols, rows });
+    const { held } = await resizeTerminal(props.terminal.terminalId, size);
+    // 等待期间收到过快照的，以快照的行列为准。
+    if (!held && reportedSize === before) reportedSize = size;
+    if (!disposed) showSize(reportedSize);
   } catch (error) {
     notice.value = error instanceof Error ? error.message : "调整终端尺寸失败";
+  } finally {
+    resizing = false;
+    if (resizeAgain && !disposed) scheduleResize();
   }
 }
 

@@ -280,7 +280,7 @@
         </div>
 
         <div v-if="commandChoices.length" class="ccCommands" role="listbox" aria-label="命令">
-          <button v-for="(item, index) in commandChoices" :key="item.name" type="button" role="option" class="ccOption" :aria-selected="index === 0" @mousedown.prevent @click="acceptCommand(item.name)">
+          <button v-for="(item, index) in commandChoices" :id="`${commandListId}-${index}`" :key="item.name" type="button" role="option" class="ccOption" :class="{ active: index === commandIndex }" :aria-selected="index === commandIndex" @mousemove="hoverCommand($event, item.name)" @mousedown.prevent @click="acceptCommand(item.name)">
             <span class="ccOptionText">{{ item.name }}</span>
             <span class="ccOptionDesc">{{ item.hint }}</span>
           </button>
@@ -506,7 +506,7 @@
 // 中栏 Claude Code 内核视图（设计 harnessTermViewDesign §6）：会话来自远端终端里原版 CC 的会话记录（结构层）与屏幕（实时层），
 // 输入按真人输入经 `compose` 写进终端；工作中回车即走 CC 原生排队，停止发 `Escape`，对话框到终端作答。
 // 输入浮岛与 agy 同一套结构与样式：新建与续接时选模型与思考强度作启动参数，会话中直接切换（只改本会话）。
-import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, shallowReactive, watch } from "vue";
+import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, shallowReactive, useId, watch } from "vue";
 import {
   IconAlertTriangle,
   IconArrowBarToRight,
@@ -566,7 +566,7 @@ import quoteTray from "../rows/quoteTray.vue";
 import { formatQuotedPrompt, maxAttachedQuotes, quoteDedupKey } from "../rows/quoteReply";
 import { subagentSlotKey } from "../rows/subagentSlot";
 import { toolOutputSlotKey } from "../rows/toolOutputSlot";
-import { matchCcCommands } from "./ccCommands";
+import { isSlashDraft, matchCcCommands } from "./ccCommands";
 import ccSubagent from "./ccSubagent.vue";
 import { useReadingAnchor } from "./readingAnchor";
 import ccTaskBar from "./ccTaskBar.vue";
@@ -1830,7 +1830,39 @@ function acceptSuggestion() {
   });
 }
 
-const commandChoices = computed(() => (inputDisabled.value || draftQuotes.value.length ? [] : matchCcCommands(session.value?.adapter ?? effectiveAdapter.value, text.value)));
+const commandListId = useId();
+const activeCommand = ref("");
+const commandsDismissed = ref(false);
+const commandChoices = computed(() => (inputDisabled.value || draftQuotes.value.length || commandsDismissed.value ? [] : matchCcCommands(session.value?.adapter ?? effectiveAdapter.value, text.value)));
+const commandIndex = computed(() => Math.max(0, commandChoices.value.findIndex(item => item.name === activeCommand.value)));
+watch(text, () => {
+  activeCommand.value = "";
+  commandsDismissed.value = false;
+}, { flush: "sync" });
+
+// 候选弹出在静止的鼠标下面时不算选中。
+function hoverCommand(event: MouseEvent, name: string) {
+  if (event.movementX || event.movementY) activeCommand.value = name;
+}
+
+// 方向键选、回车或 Tab 填入、Esc 收起。没打斜杠时只是顺带认出来的，只有 Tab 填入，回车照常发送。
+// 自定义命令不在候选里：打的不是候选名的开头、也没选过时，回车照原样发送。
+function onCommandKey(event: KeyboardEvent): boolean {
+  const choices = commandChoices.value;
+  if (!choices.length || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return false;
+  const slash = isSlashDraft(text.value);
+  const { name } = choices[commandIndex.value]!;
+  const chosen = slash && (activeCommand.value || name.startsWith(`/${text.value.slice(1).toLowerCase()}`));
+  if (event.key === "Tab" || (chosen && event.key === "Enter")) acceptCommand(name);
+  else if (slash && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+    const next = (commandIndex.value + (event.key === "ArrowDown" ? 1 : -1) + choices.length) % choices.length;
+    activeCommand.value = choices[next]!.name;
+    document.getElementById(`${commandListId}-${next}`)?.scrollIntoView({ block: "nearest" });
+  } else if (slash && event.key === "Escape") commandsDismissed.value = true;
+  else return false;
+  event.preventDefault();
+  return true;
+}
 
 function acceptCommand(name: string) {
   if (!replaceTextareaText(textareaRef.value, name)) text.value = name;
@@ -1842,11 +1874,7 @@ function acceptCommand(name: string) {
 
 function onKeydown(event: KeyboardEvent) {
   if (event.isComposing || event.keyCode === 229) return;
-  if (event.key === "Tab" && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && commandChoices.value[0]) {
-    event.preventDefault();
-    acceptCommand(commandChoices.value[0].name);
-    return;
-  }
+  if (onCommandKey(event)) return;
   if (event.key === "Tab" && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && ghostDisplay.value) {
     event.preventDefault();
     acceptSuggestion();
@@ -2505,7 +2533,8 @@ defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom, ha
   text-align: left;
   cursor: pointer;
 
-  &:hover:not(:disabled) { background: var(--uiFillDefault, var(--uiFillSubtle)); }
+  &:hover:not(:disabled, [role="option"]),
+  &.active { background: var(--uiFillDefault, var(--uiFillSubtle)); }
   &:focus-visible { outline: 2px solid var(--uiFocusRing, var(--uiBrand)); outline-offset: -2px; }
   &:disabled { color: var(--uiTextTertiary); cursor: default; }
   &.current .ccOptionText { color: var(--uiBrandText, var(--uiBrand)); }
