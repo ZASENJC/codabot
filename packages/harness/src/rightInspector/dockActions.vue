@@ -1,5 +1,5 @@
 <template>
-  <!-- 右栏的面板动作：检视面与远程面的顶栏最右共用同一组（放大、展开与收起由工作区最右侧的固定按钮负责） -->
+  <!-- 右栏的面板动作：检视面与远程面的顶栏最右共用同一组（桌面停靠时放大与收放由工作区最右侧的固定按钮负责，窄屏抽屉盖住了它们，在这里另放一组） -->
   <div class="dockActions">
     <button
       v-if="maximized"
@@ -28,6 +28,18 @@
       v-if="closable"
       type="button"
       class="dockIconBtn"
+      :class="{ active: drawerMaximized }"
+      :aria-pressed="Boolean(drawerMaximized)"
+      :aria-label="drawerMaximized ? '还原右栏' : '放大右栏'"
+      :title="maximizeTitle"
+      @click="emit('toggleMaximize')">
+      <icon-arrows-minimize v-if="drawerMaximized" :size="16" aria-hidden="true" />
+      <icon-arrows-maximize v-else :size="16" aria-hidden="true" />
+    </button>
+    <button
+      v-if="closable"
+      type="button"
+      class="dockIconBtn"
       aria-label="收起右栏"
       title="收起右栏"
       @click="emit('close')">
@@ -37,7 +49,7 @@
 </template>
 
 <script setup lang="ts">
-import { IconArrowsExchange, IconLayoutSidebarRight, IconMessageCircle } from "@tabler/icons-vue";
+import { IconArrowsExchange, IconArrowsMaximize, IconArrowsMinimize, IconLayoutSidebarRight, IconMessageCircle } from "@tabler/icons-vue";
 
 defineProps<{
   maximized?: boolean;
@@ -45,12 +57,16 @@ defineProps<{
   swapped?: boolean;
   chatDrawerOpen?: boolean;
   streaming?: boolean;
+  /** 窄屏抽屉：显示放大与收起。 */
   closable?: boolean;
+  drawerMaximized?: boolean;
+  maximizeTitle?: string;
 }>();
 
 const emit = defineEmits<{
   toggleChatDrawer: [];
   toggleSwap: [];
+  toggleMaximize: [];
   close: [];
 }>();
 </script>

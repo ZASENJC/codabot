@@ -1142,6 +1142,14 @@ onBeforeUnmount(() => {
     flex: 0 1 152px;
     width: 152px;
     min-width: 64px;
+
+    // 下拉框在窄窗口下会加高到触控尺寸，撑满顶栏；鼠标操作时保持与旁边按钮同高。
+    @media (max-width: 640px) and (pointer: fine) {
+      :deep(.selectTrigger.selectTrigger.sizeSmall) {
+        min-height: 28px;
+        border-radius: var(--uiRadiusSm);
+      }
+    }
   }
 
   .statusDot {

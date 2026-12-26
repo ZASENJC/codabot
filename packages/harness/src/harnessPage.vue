@@ -1,6 +1,6 @@
 <template>
   <main ref="pageRef" class="harnessPage" :class="{ standalone: isStandaloneApp }" data-density="dense">
-    <div v-if="hasInsetTitlebar && pageVisible" class="windowDragRegion harnessDragRegion electrobun-webkit-app-region-drag" aria-hidden="true" />
+    <div v-if="hasInsetTitlebar && pageVisible" class="windowDragRegion harnessDragRegion electrobun-webkit-app-region-drag" :class="{ aboveDrawer: effectiveNarrow && (leftDrawerOpen || rightDrawerOpen) }" aria-hidden="true" />
 
     <!-- 三栏工作区（已打开工程或新手引导预览） -->
     <div
@@ -627,6 +627,8 @@
                 :reserveRight="inspectorReserveRight"
                 :isGuidePreview="isGuidePreview && !currentDirectory"
                 :closable="effectiveNarrow"
+                :drawerMaximized="rightDrawerMaximized"
+                :maximizeTitle="maximizeToggleTitle"
                 :panelOpen="rightSidebarOpen"
                 :beforeCheckout="beforeBranchCheckout"
                 :beforeDiscard="beforeGitDiscard"
@@ -634,6 +636,7 @@
                 @closeBrowserTab="closeBrowserTab"
                 @collapse="collapseRight"
                 @toggleSwap="toggleCenterRightSwap"
+                @toggleMaximize="toggleInspectorMaximize"
                 @toggleChatDrawer="maximizedChatOpen = !maximizedChatOpen"
                 @gitSummary="onGitSummary"
                 @quote="onInspectorQuote" />
@@ -649,7 +652,7 @@
           class="drawerBackdrop right"
           role="presentation"
           @click.self="void closeRightDrawer()">
-          <div ref="narrowDrawerSlotRef" class="drawerSheet right" role="dialog" aria-label="代码文件与变更检视抽屉" />
+          <div ref="narrowDrawerSlotRef" class="drawerSheet right" :class="{ maximized: rightDrawerMaximized }" role="dialog" aria-label="代码文件与变更检视抽屉" />
         </div>
       </transition>
     </div>
@@ -813,7 +816,7 @@
       :actions="availableActions"
       :leftCollapsed="!leftSidebarOpen"
       :rightCollapsed="!rightSidebarOpen"
-      :inspectorMaximized="!effectiveNarrow && inspectorMaximized"
+      :inspectorMaximized="effectiveNarrow ? rightDrawerOpen && rightDrawerMaximized : inspectorMaximized"
       :centerRightSwapped="centerRightSwapped"
       :effectiveNarrow="effectiveNarrow"
       @selectSession="onSelectProjectSession"
@@ -1354,7 +1357,7 @@ const narrowDrawerSlotRef = ref<HTMLElement>();
 let disposeScrollReveal: (() => void) | undefined;
 const {
   workspaceRef, leftDockRef, centerDockRef, rightDockRef, resizingSide, effectiveNarrow,
-  leftDrawerOpen, rightDrawerOpen, inspectorMaximized, maximizedChatOpen, centerRightSwapped,
+  leftDrawerOpen, rightDrawerOpen, rightDrawerMaximized, inspectorMaximized, maximizedChatOpen, centerRightSwapped,
   leftDockHidden, rightResizerHidden, rightDockHidden, centerDockHidden, rightCollapsed,
   leftSidebarOpen, rightSidebarOpen, stageReserveLeft, stageReserveRight, inspectorReserveLeft, inspectorReserveRight,
   minLeftWidth, maxLeftWidth, minRightSlotWidth, maxRightWidth, effectiveColumnWidths,
@@ -1423,7 +1426,9 @@ const rightToggleTitle = computed(() => {
   return hint ? `${label} (${hint})` : label;
 });
 const maximizeToggleTitle = computed(() => {
-  const label = inspectorMaximized.value ? "还原三栏视图" : "放大右栏";
+  const label = effectiveNarrow.value
+    ? (rightDrawerMaximized.value ? "还原右栏" : "放大右栏")
+    : (inspectorMaximized.value ? "还原三栏视图" : "放大右栏");
   const hint = appShortcutHint?.("harness.toggleMaximize");
   return hint ? `${label} (${hint})` : label;
 });
@@ -1537,7 +1542,7 @@ function onSearchCommand(command: HarnessCommandId) {
       if (!effectiveNarrow.value && !inspectorMaximized.value) toggleCenterRightSwap();
       break;
     case "toggleMaximize":
-      if (!effectiveNarrow.value) toggleInspectorMaximize();
+      toggleInspectorMaximize();
       break;
     case "openSettings":
       settingsVisible.value = true;
@@ -2884,6 +2889,9 @@ onBeforeUnmount(() => {
   // 拖动带只占顶边外边距那一条（不压住卡片）；卡片顶栏的空白处另由各顶栏自身承担拖动。
   > .windowDragRegion {
     height: var(--harnessTopGutter);
+
+    // 抽屉打开时遮罩铺满整页，拖动带提到遮罩之上，顶边仍可拖动窗口。
+    &.aboveDrawer { z-index: calc(var(--uiZModeOverlay) + 1); }
   }
 
   .harnessMarkFallback {
@@ -3597,23 +3605,41 @@ onBeforeUnmount(() => {
     }
 
     .drawerBackdrop {
-      position: fixed;
-      inset: max(var(--windowInsetTop, 0px), var(--windowControlsTop, 0px)) 0 0;
+      // 遮罩铺满整页；抽屉与工作区同一套外边距起排，避开窗口按钮与一级入口导航轨。
+      position: absolute;
+      inset: 0;
       z-index: var(--uiZModeOverlay);
       display: flex;
+      box-sizing: border-box;
+      padding:
+        var(--workspacePadTop)
+        var(--workspacePadRight)
+        var(--workspacePadBottom)
+        var(--workspacePadLeft);
       background: var(--uiScrim);
 
       &.right { justify-content: flex-end; }
 
+      // 只在放大 / 还原时过渡宽度；进出场期间不写，免得盖掉滑入滑出的 transform 过渡。
+      &:not([class*="-active"]) .drawerSheet.right {
+        transition: width var(--uiDurationFold) var(--uiEaseOutExpo);
+      }
+
       .drawerSheet {
         height: 100%;
-        max-width: calc(100cqw - var(--uiSpace32));
-        background: var(--uiBgSurface);
+        border-radius: var(--uiRadiusMd);
+        // 抽屉压在对话之上，用实色底：macGlass 下 --uiBgSurface 半透明，会透出后面的输入框与顶栏。
+        background: var(--uiBgElevated);
         box-shadow: var(--uiShadowModal);
         overflow: hidden;
 
-        &.left { width: min(280px, calc(100cqw - var(--uiSpace32))); }
-        &.right { width: min(480px, calc(100cqw - var(--uiSpace32))); }
+        &.left { width: min(280px, 100%); }
+
+        &.right {
+          width: min(480px, calc(100% - var(--uiSpace32)));
+
+          &.maximized { width: 100%; }
+        }
       }
     }
   }
@@ -4322,6 +4348,7 @@ html.macLiveResizing .harnessPage .harnessWorkspace {
     .columnResizer,
     .dockInner,
     .centerDockInner,
+    .drawerBackdrop:not([class*="-active"]) .drawerSheet.right,
     .stageTopBar,
     .columnResizer::after,
     .stageTopBar .kernelSwitcher .kernelSwitchThumb {

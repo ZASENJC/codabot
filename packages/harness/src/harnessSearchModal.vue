@@ -300,11 +300,10 @@ const commandItems = computed<PaletteResultItem[]>(() => {
     },
     {
       id: "toggleMaximize",
-      title: props.inspectorMaximized ? "还原三栏视图" : "一键放大代码与变更检视区",
+      title: props.inspectorMaximized ? (props.effectiveNarrow ? "还原右栏" : "还原三栏视图") : "一键放大代码与变更检视区",
       subtitle: "专注审阅 Diff 与代码编辑",
       keywords: "maximize focus fullscreen",
       icon: props.inspectorMaximized ? IconArrowsMinimize : IconArrowsMaximize,
-      hidden: Boolean(props.effectiveNarrow),
     },
   ];
 
