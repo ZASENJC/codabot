@@ -70,6 +70,7 @@ type AnyWeak = Weak<dyn std::any::Any + Send + Sync>;
 pub struct DesktopHost {
     data: PathBuf,
     bots: PathBuf,
+    botsReal: Arc<std::sync::OnceLock<PathBuf>>,
     model: Option<ModelAuthority>,
     interactions: Arc<Interactions>,
     runs: Arc<runs::RunRegistry>,
@@ -188,8 +189,16 @@ impl DesktopHost {
         hub.getOrOpen(file)
     }
 
+    /// Coda 主目录的真实路径。会话头与运行登记都按真实路径认归属，iPhone 容器的 `/var` 别名或链接到别处的
+    /// `.coda` 若原样使用，会被当成另一个工作区。目录还没建好时先给原路径，建好后再解析。
     pub(crate) fn botsDir(&self) -> &Path {
-        &self.bots
+        if let Some(real) = self.botsReal.get() {
+            return real;
+        }
+        match coda_core::path::canonicalizePath(&self.bots) {
+            Ok(real) => self.botsReal.get_or_init(|| real),
+            Err(_) => &self.bots,
+        }
     }
 
     pub(crate) fn mcpClients(&self) -> Option<&Arc<crate::mcpClient::McpClients>> {
@@ -477,6 +486,7 @@ pub fn routesWithRegistry(
     let host = Arc::new(DesktopHost {
         data: data.clone(),
         bots,
+        botsReal: Arc::default(),
         model,
         bundleTools,
         protectedRoots,

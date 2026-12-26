@@ -1634,7 +1634,7 @@ const slowRequest: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// 原生路由总入口：5xx 与慢请求写诊断日志，5xx 响应带请求编号供反馈对照（`docs/diagnosticLogDesign.md` §8.1）。
 /// 只记方法、路径（不含查询串）、状态码、耗时与错误码，不记请求与响应正文。
-fn observe(
+pub(crate) fn observe(
     method: &Method,
     path: &str,
     started: std::time::Instant,

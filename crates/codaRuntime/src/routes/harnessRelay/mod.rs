@@ -125,7 +125,7 @@ pub(super) fn projects(control: &Control) -> Result<Vec<Value>, Fail> {
             let stored = item["directory"].as_str()?;
             let path = coda_harness::validateCodingDirectory(stored).ok()?;
             if path != Path::new(stored)
-                || path.starts_with(&control.bots)
+                || path.starts_with(control.desktopHost.botsDir())
                 || path.starts_with(&control.data)
             {
                 return None;

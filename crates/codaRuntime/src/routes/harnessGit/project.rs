@@ -25,9 +25,9 @@ fn registered(control: &Control, scope: &Scope) -> Result<Vec<(PathBuf, Value)>>
         let path = Path::new(stored);
         if matches!(scope, Scope::Workspace(target) if target != path)
             || path.parent().is_none()
-            || [&control.data, &control.bots]
+            || [control.data.as_path(), control.desktopHost.botsDir()]
                 .into_iter()
-                .chain(control.protectedRoots())
+                .chain(control.protectedRoots().iter().map(PathBuf::as_path))
                 .any(|root| isSameOrWithinPath(root, path) || isSameOrWithinPath(path, root))
         {
             continue;

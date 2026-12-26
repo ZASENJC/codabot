@@ -122,18 +122,19 @@ pub(super) async fn dispatch(
             if control.desktopHost.interactions().finishDevice(&ctx, &input)? {
                 return Ok(Out::Data(json!({})));
             }
-            // 不接受手机提供的本机目录。仅能回答这台设备签发的回合卡片。
+            // 不接受手机提供的本机目录。仅能回答这台设备签发的回合卡片，卡片按真实路径登记。
+            let home = control.desktopHost.botsDir();
             input
                 .as_object_mut()
                 .ok_or_else(bad)?
-                .insert("directory".into(), json!(control.bots));
+                .insert("directory".into(), json!(home));
             let (_, call, answer) = parseAnswerBody(&input)?;
             ctx.source = ctx.questionOrigin();
             let result =
                 control
                     .desktopHost
                     .interactions()
-                    .answer(&control.bots, &call, &ctx, &answer)?;
+                    .answer(home, &call, &ctx, &answer)?;
             Ok(Out::Data(json!({"answer":result})))
         }
         Op::BotTurn => {

@@ -47,10 +47,14 @@ impl MobileHost {
                     return TurnError::forbidden("请在前台使用可信设备接力").response();
                 }
                 if path.starts_with("/api/bot/relay/") {
-                    return self
+                    // 不经过路由总入口，失败在这里记下，否则手机的诊断日志里查不到原因。
+                    let (method, path) = (req.method().clone(), path.to_owned());
+                    let started = Instant::now();
+                    let response = self
                         .companionRequest(req, device)
                         .await
                         .unwrap_or_else(TurnError::response);
+                    return crate::routes::observe(&method, &path, started, response);
                 }
                 match self.signer.prepare(&self.remoteClient, device, req).await {
                     Ok(request) => request,
@@ -108,7 +112,7 @@ impl Timing {
 impl Drop for Timing {
     fn drop(&mut self) {
         tracing::info!(
-            target: "coda::relayTiming",
+            target: "coda_runtime::relayTiming",
             route = %self.route,
             transport = %self.transport,
             status = self.status,

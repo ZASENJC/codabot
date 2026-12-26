@@ -165,7 +165,7 @@ MCP stdio worker（不写文件，stderr 归外部 MCP 客户端）
 
 ### 8.1 网关中间层（`LG-D10`）
 
-- 在原生路由总入口 `ControlRoutes`（`handle` 与 `handleVerified`，本机、同账号接力、配对设备与 Android 本机都经过这里）统一记录：响应为 5xx，或返回响应头前耗时超过 10 秒（事件流在返回响应头时即计时结束，不受影响）时记一行：方法、路径（不含查询串）、状态码、耗时、错误码、请求编号。
+- 在原生路由总入口 `ControlRoutes`（`handle` 与 `handleVerified`，本机、同账号接力、配对设备与 Android 本机都经过这里）统一记录：响应为 5xx，或返回响应头前耗时超过 10 秒（事件流在返回响应头时即计时结束，不受影响）时记一行：方法、路径（不含查询串）、状态码、耗时、错误码、请求编号。iPhone 的主工作机接力（`/api/bot/relay/*`）不经过这个入口，由 [`mobile/native.rs`](../crates/codaRuntime/src/mobile/native.rs) 调用同一个函数记录。
 - 错误码由 `TurnError` 生成响应时随响应扩展带出；更具体的原因由各链路在出错处记录（§5.1 所列关键链路），入口只补上下文。Harness 远程连接只记主机编号、状态码与错误码，不记主机地址与用户名。
 - 5xx 响应附加响应头 `x-coda-request-id`（随机 8 字节十六进制），对外文案仍是「服务暂时不可用，请稍后再试」；前端 `watchFetch` / `watchXhr` 记录失败请求时带上该编号，反馈里的前端行与后端行按编号对上。
 

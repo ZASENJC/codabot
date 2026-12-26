@@ -399,7 +399,7 @@ impl MobileHost {
                 .await;
                 // 一次同步内部的往返次数与下行字节，和接力请求耗时一起作为切换延迟的基线。
                 tracing::info!(
-                    target: "coda::relayTiming",
+                    target: "coda_runtime::relayTiming",
                     trips = connection.trips.load(Ordering::Relaxed),
                     bytes = connection.received.load(Ordering::Relaxed),
                     totalMs = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
