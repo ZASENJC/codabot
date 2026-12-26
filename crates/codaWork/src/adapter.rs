@@ -183,6 +183,22 @@ impl WorkspaceAdapter {
             | OpenFlags::SQLITE_OPEN_CREATE
             | OpenFlags::SQLITE_OPEN_NOFOLLOW;
         let mut conn = Connection::open_with_flags(&dbPath, flags)?;
+        #[cfg(target_os = "linux")]
+        {
+            let journalPragma = if coda_core::linuxEnv::isNetworkOrFuseFs(&dbPath) {
+                "PRAGMA journal_mode = DELETE;"
+            } else {
+                "PRAGMA journal_mode = WAL;"
+            };
+            conn.execute_batch(&format!(
+                "
+                {journalPragma}
+                PRAGMA synchronous = NORMAL;
+                PRAGMA busy_timeout = 5000;
+                "
+            ))?;
+        }
+        #[cfg(not(target_os = "linux"))]
         conn.execute_batch(
             "
             PRAGMA journal_mode = WAL;

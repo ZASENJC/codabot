@@ -1325,7 +1325,10 @@ async fn execScienceOcrWorkflow(
             let runSystemOcr = args
                 .get("runSystemOcr")
                 .and_then(Value::as_bool)
-                .unwrap_or(matches!(sourceKind, WorkflowSourceKind::Paper | WorkflowSourceKind::Pdf));
+                .unwrap_or(
+                    cfg!(not(target_os = "linux"))
+                        && matches!(sourceKind, WorkflowSourceKind::Paper | WorkflowSourceKind::Pdf),
+                );
             let runMultimodalProofread = args
                 .get("runMultimodalProofread")
                 .and_then(Value::as_bool)

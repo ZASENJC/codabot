@@ -31,6 +31,8 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 const vaultService: &str = "app.codabot.codaWork.v1";
+#[cfg(target_os = "linux")]
+const linuxB64SecretPrefix: &str = "CODA_B64_V1:";
 const maxTokenBytes: usize = 8192;
 const maxVaultFileBytes: usize = 4 * 1024 * 1024;
 const vaultStateVersion: u32 = 1;
@@ -66,11 +68,75 @@ pub struct SaveRemoteWorkspaceInput {
     pub r2Enabled: bool,
 }
 
+#[cfg(target_os = "linux")]
+fn sanitizeKeyringDetail(raw: &str) -> String {
+    let redacted = coda_core::diagnostics::redactLine(raw);
+    let cleaned: String = redacted
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(160)
+        .collect();
+    cleaned.trim().to_owned()
+}
+
+#[cfg(target_os = "linux")]
+fn logVaultWarn(message: &str) {
+    coda_core::diagnostics::record(
+        coda_core::diagnostics::Level::Warn,
+        "coda-work",
+        "coda_work::vaultStore",
+        message,
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn describeKeyringError(err: &keyring::Error, inspectInit: bool) -> String {
+    match err {
+        keyring::Error::PlatformFailure(inner) => {
+            format!("PlatformFailure({})", sanitizeKeyringDetail(&inner.to_string()))
+        }
+        keyring::Error::NoStorageAccess(inner) => {
+            format!("NoStorageAccess({})", sanitizeKeyringDetail(&inner.to_string()))
+        }
+        keyring::Error::NoEntry => "NoEntry".to_owned(),
+        keyring::Error::BadEncoding(_) => "BadEncoding".to_owned(),
+        keyring::Error::BadDataFormat(_, inner) => {
+            format!("BadDataFormat({})", sanitizeKeyringDetail(&inner.to_string()))
+        }
+        keyring::Error::BadStoreFormat(reason) => {
+            format!("BadStoreFormat({})", sanitizeKeyringDetail(reason))
+        }
+        keyring::Error::TooLong(_, limit) => format!("TooLong(limit={limit})"),
+        keyring::Error::Invalid(_, reason) => {
+            format!("Invalid({})", sanitizeKeyringDetail(reason))
+        }
+        keyring::Error::Ambiguous(items) => format!("Ambiguous(count={})", items.len()),
+        keyring::Error::NoDefaultStore => {
+            if inspectInit && let Err(initErr) = Entry::store_status() {
+                format!("NoDefaultStore({})", describeKeyringError(initErr, false))
+            } else {
+                "NoDefaultStore".to_owned()
+            }
+        }
+        keyring::Error::NotSupportedByStore(reason) => {
+            format!("NotSupportedByStore({})", sanitizeKeyringDetail(reason))
+        }
+        _ => "Other".to_owned(),
+    }
+}
+
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn mapKeyringError(err: keyring::Error) -> VaultError {
     match err {
         keyring::Error::NoEntry => VaultError::Missing,
         keyring::Error::TooLong(..) => VaultError::TooLarge,
+        #[cfg(target_os = "linux")]
+        other => {
+            let detail = describeKeyringError(&other, true);
+            logVaultWarn(&format!("系统钥匙串不可用：{detail}"));
+            VaultError::Unavailable
+        }
+        #[cfg(not(target_os = "linux"))]
         _ => VaultError::Unavailable,
     }
 }
@@ -82,6 +148,37 @@ fn mapKeyringError(err: keyring_core::Error) -> VaultError {
         keyring_core::Error::TooLong(..) => VaultError::TooLarge,
         _ => VaultError::Unavailable,
     }
+}
+
+/// Linux 下以 ASCII/UTF-8 安全的 `CODA_B64_V1:` + URL-safe Base64 写入钥匙串，
+/// 兼容仅支持 UTF-8 的旧版 KWallet；其他平台直接写入原始字节。
+fn writeKeyringSecret(entry: &Entry, raw: &[u8]) -> Result<(), VaultError> {
+    #[cfg(target_os = "linux")]
+    {
+        let capacity = linuxB64SecretPrefix.len() + raw.len().div_ceil(3) * 4;
+        let mut encoded = Zeroizing::new(String::with_capacity(capacity));
+        encoded.push_str(linuxB64SecretPrefix);
+        URL_SAFE_NO_PAD.encode_string(raw, &mut encoded);
+        entry.set_secret(encoded.as_bytes()).map_err(mapKeyringError)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        entry.set_secret(raw).map_err(mapKeyringError)
+    }
+}
+
+/// Linux 读取时兼容新编码格式（`CODA_B64_V1:` 前缀解码）与既有原始二进制字节；其他平台直接读取。
+fn readKeyringSecret(entry: &Entry) -> Result<Zeroizing<Vec<u8>>, VaultError> {
+    let raw = Zeroizing::new(entry.get_secret().map_err(mapKeyringError)?);
+    #[cfg(target_os = "linux")]
+    if let Some(rest) = raw.strip_prefix(linuxB64SecretPrefix.as_bytes()) {
+        let decoded = URL_SAFE_NO_PAD.decode(rest).map_err(|_| {
+            logVaultWarn("系统钥匙串条目 Base64 解码失败，数据格式异常");
+            VaultError::Unavailable
+        })?;
+        return Ok(Zeroizing::new(decoded));
+    }
+    Ok(raw)
 }
 
 #[cfg(not(target_os = "ios"))]
@@ -181,10 +278,7 @@ fn sealTokenInKeychain(
     payload.extend_from_slice(secret.as_bytes());
 
     let entry = openKeyringEntry(&account).map_err(WorkError::fromVault)?;
-    entry
-        .set_secret(&payload)
-        .map_err(mapKeyringError)
-        .map_err(WorkError::fromVault)?;
+    writeKeyringSecret(&entry, &payload).map_err(WorkError::fromVault)?;
     Ok(handleWire)
 }
 
@@ -196,12 +290,7 @@ fn loadTokenFromKeychain(
 ) -> WorkResult<Zeroizing<String>> {
     let account = keyringAccountKey(profile, workspaceId, handleWire)?;
     let entry = openKeyringEntry(&account).map_err(WorkError::fromVault)?;
-    let data = Zeroizing::new(
-        entry
-            .get_secret()
-            .map_err(mapKeyringError)
-            .map_err(WorkError::fromVault)?,
-    );
+    let data = readKeyringSecret(&entry).map_err(WorkError::fromVault)?;
     if data.len() <= 32 || data.len() > 32 + maxTokenBytes {
         return Err(WorkError::fromVault(VaultError::Unavailable));
     }

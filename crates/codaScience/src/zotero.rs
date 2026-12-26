@@ -206,10 +206,120 @@ fn unescapeJsString(raw: &str) -> String {
     out
 }
 
+#[cfg(target_os = "linux")]
+fn pushProfileCandidate(
+    profilesRoot: &Path,
+    rawPath: Option<String>,
+    isRelative: bool,
+    isDefault: bool,
+    preferred: &mut Vec<PathBuf>,
+    others: &mut Vec<PathBuf>,
+) {
+    let Some(raw) = rawPath else {
+        return;
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let resolved = if isRelative {
+        let rel = Path::new(trimmed);
+        if rel.is_absolute() || rel.components().any(|c| matches!(c, Component::ParentDir)) {
+            None
+        } else {
+            Some(profilesRoot.join(rel))
+        }
+    } else {
+        let abs = PathBuf::from(trimmed);
+        abs.is_absolute().then_some(abs)
+    };
+    if let Some(dir) = resolved {
+        let target = if isDefault { preferred } else { others };
+        if !target.contains(&dir) {
+            target.push(dir);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn readProfileDirsFromIni(profilesRoot: &Path) -> Vec<PathBuf> {
+    let Ok(content) = fs::read_to_string(profilesRoot.join("profiles.ini")) else {
+        return Vec::new();
+    };
+    let mut preferred = Vec::new();
+    let mut others = Vec::new();
+    let mut curPath: Option<String> = None;
+    let mut curIsRelative = true;
+    let mut curIsDefault = false;
+
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
+            continue;
+        }
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            pushProfileCandidate(
+                profilesRoot,
+                curPath.take(),
+                curIsRelative,
+                curIsDefault,
+                &mut preferred,
+                &mut others,
+            );
+            curIsRelative = true;
+            curIsDefault = false;
+            continue;
+        }
+        if let Some((k, v)) = trimmed.split_once('=') {
+            let key = k.trim();
+            let val = v.trim();
+            if key.eq_ignore_ascii_case("Path") {
+                curPath = Some(val.to_owned());
+            } else if key.eq_ignore_ascii_case("IsRelative") {
+                curIsRelative = val != "0";
+            } else if key.eq_ignore_ascii_case("Default") {
+                curIsDefault = val == "1";
+            }
+        }
+    }
+    pushProfileCandidate(
+        profilesRoot,
+        curPath.take(),
+        curIsRelative,
+        curIsDefault,
+        &mut preferred,
+        &mut others,
+    );
+    for dir in others {
+        if !preferred.contains(&dir) {
+            preferred.push(dir);
+        }
+    }
+    preferred
+}
+
 fn readCustomDataDirFromPrefs(profilesRoot: &Path) -> Option<PathBuf> {
-    let entries = fs::read_dir(profilesRoot).ok()?;
-    for entry in entries.flatten() {
-        let prefs = entry.path().join("prefs.js");
+    #[cfg(target_os = "linux")]
+    let profileDirs = {
+        let mut profileDirs = readProfileDirsFromIni(profilesRoot);
+        if let Ok(entries) = fs::read_dir(profilesRoot) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() && !profileDirs.contains(&path) {
+                    profileDirs.push(path);
+                }
+            }
+        }
+        profileDirs
+    };
+    #[cfg(not(target_os = "linux"))]
+    let profileDirs: Vec<PathBuf> = fs::read_dir(profilesRoot)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .collect();
+    for profileDir in profileDirs {
+        let prefs = profileDir.join("prefs.js");
         if !prefs.is_file() {
             continue;
         }
@@ -246,11 +356,15 @@ pub fn detectZoteroDataDir(explicitDir: Option<&Path>) -> ScienceResult<PathBuf>
     let profileRoots = {
         // 标明元素类型：Android 等没有 Zotero 安装位置的平台上下面一项都不加，否则推断不出 Vec 的元素类型。
         #[allow(unused_mut)]
-        let mut roots: Vec<PathBuf> = Vec::with_capacity(2);
+        let mut roots: Vec<PathBuf> = Vec::with_capacity(if cfg!(target_os = "linux") { 3 } else { 2 });
         #[cfg(target_os = "macos")]
         roots.push(home.join("Library/Application Support/Zotero/Profiles"));
         #[cfg(target_os = "linux")]
-        roots.push(home.join(".zotero/zotero"));
+        {
+            roots.push(home.join(".zotero/zotero"));
+            roots.push(home.join(".var/app/org.zotero.Zotero/.zotero/zotero"));
+            roots.push(home.join("snap/zotero-snap/common/.zotero/zotero"));
+        }
         #[cfg(windows)]
         if let Some(appdata) = std::env::var_os("APPDATA") {
             roots.push(PathBuf::from(appdata).join("Zotero/Zotero/Profiles"));
@@ -264,14 +378,30 @@ pub fn detectZoteroDataDir(explicitDir: Option<&Path>) -> ScienceResult<PathBuf>
         }
     }
 
-    let defaultDir = home.join("Zotero");
-    if defaultDir.join("zotero.sqlite").is_file() {
-        return Ok(dunce::canonicalize(defaultDir)?);
+    let defaultDataDirs = {
+        #[allow(unused_mut)]
+        let mut dirs = vec![home.join("Zotero")];
+        #[cfg(target_os = "linux")]
+        {
+            dirs.push(home.join(".var/app/org.zotero.Zotero/Zotero"));
+            dirs.push(home.join(".var/app/org.zotero.Zotero/data/zotero"));
+            dirs.push(home.join("snap/zotero-snap/common/Zotero"));
+        }
+        dirs
+    };
+
+    for defaultDir in defaultDataDirs {
+        if defaultDir.join("zotero.sqlite").is_file() {
+            return Ok(dunce::canonicalize(defaultDir)?);
+        }
     }
 
-    Err(ScienceError::notFound(
-        "未探测到本机 Zotero 数据目录（已检查配置目录与 ~/Zotero）",
-    ))
+    let notFoundMsg = if cfg!(target_os = "linux") {
+        "未探测到本机 Zotero 数据目录（已检查配置目录、~/Zotero 及 Flatpak / Snap 默认目录）"
+    } else {
+        "未探测到本机 Zotero 数据目录（已检查配置目录与 ~/Zotero）"
+    };
+    Err(ScienceError::notFound(notFoundMsg))
 }
 
 struct ZoteroSnapshot {

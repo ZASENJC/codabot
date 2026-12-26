@@ -322,6 +322,32 @@ impl RemoteWorkspaceClient {
         Ok((status, bytes))
     }
 
+    #[cfg(target_os = "linux")]
+    async fn loadBoundOriginAndToken(
+        vault: &WorkspaceVaultStore,
+        workspaceId: &str,
+        cancel: &CancellationToken,
+    ) -> WorkResult<(String, Zeroizing<String>)> {
+        if cancel.is_cancelled() {
+            return Err(WorkError::cancelled());
+        }
+        let vaultClone = vault.clone();
+        let id = workspaceId.to_owned();
+        let mut task = tokio::task::spawn_blocking(move || {
+            let rec = vaultClone
+                .getRemoteWorkspace(&id)?
+                .ok_or_else(|| WorkError::notFound("找不到目标在线协作空间"))?;
+            let token = vaultClone.loadBoundToken(&id, &rec.workerOrigin)?;
+            Ok((rec.workerOrigin, token))
+        });
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => Err(WorkError::cancelled()),
+            res = &mut task => res
+                .map_err(|_| WorkError::unavailable("读取协作空间钥匙串凭据任务异常终止"))?,
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn callAuthedBytes(
         &self,
@@ -334,11 +360,18 @@ impl RemoteWorkspaceClient {
         maxBytes: usize,
         cancel: &CancellationToken,
     ) -> WorkResult<Vec<u8>> {
-        let rec = vault
-            .getRemoteWorkspace(workspaceId)?
-            .ok_or_else(|| WorkError::notFound("找不到目标在线协作空间"))?;
-        let token = vault.loadBoundToken(workspaceId, &rec.workerOrigin)?;
-        let fullUrl = format!("{}{}", rec.workerOrigin, pathAndQuery);
+        #[cfg(target_os = "linux")]
+        let (workerOrigin, token) =
+            Self::loadBoundOriginAndToken(vault, workspaceId, cancel).await?;
+        #[cfg(not(target_os = "linux"))]
+        let (workerOrigin, token) = {
+            let rec = vault
+                .getRemoteWorkspace(workspaceId)?
+                .ok_or_else(|| WorkError::notFound("找不到目标在线协作空间"))?;
+            let token = vault.loadBoundToken(workspaceId, &rec.workerOrigin)?;
+            (rec.workerOrigin, token)
+        };
+        let fullUrl = format!("{workerOrigin}{pathAndQuery}");
         let (status, bytes) = self
             .sendRaw(
                 method,
@@ -607,6 +640,16 @@ impl RemoteWorkspaceClient {
         workspaceId: &str,
         cancel: &CancellationToken,
     ) -> WorkResult<WorkspaceOverview> {
+        #[cfg(target_os = "linux")]
+        let rec = {
+            let vaultClone = vault.clone();
+            let id = workspaceId.to_owned();
+            tokio::task::spawn_blocking(move || vaultClone.getRemoteWorkspace(&id))
+                .await
+                .map_err(|_| WorkError::unavailable("读取协作空间配置任务异常终止"))??
+                .ok_or_else(|| WorkError::notFound("找不到目标在线协作空间"))?
+        };
+        #[cfg(not(target_os = "linux"))]
         let rec = vault
             .getRemoteWorkspace(workspaceId)?
             .ok_or_else(|| WorkError::notFound("找不到目标在线协作空间"))?;
@@ -624,6 +667,17 @@ impl RemoteWorkspaceClient {
             .as_str()
             .and_then(WorkspaceRole::parse)
             .unwrap_or(rec.role);
+        #[cfg(target_os = "linux")]
+        {
+            let vaultClone = vault.clone();
+            let id = workspaceId.to_owned();
+            let nextName = name.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                vaultClone.updateMetadata(&id, Some(&nextName), Some(role), Some(r2Enabled))
+            })
+            .await;
+        }
+        #[cfg(not(target_os = "linux"))]
         let _ = vault.updateMetadata(workspaceId, Some(&name), Some(role), Some(r2Enabled));
 
         let spaces: Vec<SpaceRecord> = match data.get("spaces") {
@@ -1576,13 +1630,19 @@ impl RemoteWorkspaceClient {
         attachmentId: &str,
         cancel: &CancellationToken,
     ) -> WorkResult<(Option<String>, Vec<u8>)> {
-        let rec = vault
-            .getRemoteWorkspace(workspaceId)?
-            .ok_or_else(|| WorkError::notFound("找不到目标在线协作空间"))?;
-        let token = vault.loadBoundToken(workspaceId, &rec.workerOrigin)?;
+        #[cfg(target_os = "linux")]
+        let (workerOrigin, token) =
+            Self::loadBoundOriginAndToken(vault, workspaceId, cancel).await?;
+        #[cfg(not(target_os = "linux"))]
+        let (workerOrigin, token) = {
+            let rec = vault
+                .getRemoteWorkspace(workspaceId)?
+                .ok_or_else(|| WorkError::notFound("找不到目标在线协作空间"))?;
+            let token = vault.loadBoundToken(workspaceId, &rec.workerOrigin)?;
+            (rec.workerOrigin, token)
+        };
         let fullUrl = format!(
-            "{}/api/v1/attachments/{}",
-            rec.workerOrigin,
+            "{workerOrigin}/api/v1/attachments/{}",
             encodePathSegment(attachmentId)
         );
         let (status, bytes, _, respContentType) = self

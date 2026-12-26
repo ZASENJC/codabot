@@ -250,6 +250,26 @@ fn openWorkspaceDb(root: &Path) -> WorkResult<WorkspaceDbConn> {
         });
     }
     let conn = Connection::open_with_flags(&dbPath, flags)?;
+    #[cfg(target_os = "linux")]
+    {
+        let pragmaBatch = if coda_core::linuxEnv::isNetworkOrFuseFs(&dbPath) {
+            "
+            PRAGMA journal_mode = DELETE;
+            PRAGMA synchronous = NORMAL;
+            PRAGMA busy_timeout = 5000;
+            PRAGMA foreign_keys = ON;
+            "
+        } else {
+            "
+            PRAGMA journal_mode = WAL;
+            PRAGMA synchronous = NORMAL;
+            PRAGMA busy_timeout = 5000;
+            PRAGMA foreign_keys = ON;
+            "
+        };
+        conn.execute_batch(pragmaBatch)?;
+    }
+    #[cfg(not(target_os = "linux"))]
     conn.execute_batch(
         "
         PRAGMA journal_mode = WAL;

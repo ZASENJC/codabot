@@ -143,7 +143,25 @@ fn openConn(dataRoot: &Path) -> NewsResult<NewsDbConn> {
         }
     };
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    let conn = {
+        let db = Connection::open_with_flags(&dbPath, flags)?;
+        db.busy_timeout(Duration::from_secs(5))?;
+        if coda_core::linuxEnv::isNetworkOrFuseFs(&dbPath) {
+            let mode: String = db.query_row("pragma journal_mode = delete", [], |r| r.get(0))?;
+            if !mode.eq_ignore_ascii_case("delete") && !mode.eq_ignore_ascii_case("wal") {
+                return Err(NewsError::unavailable("DB_UNAVAILABLE", "资讯数据库无法设置日志模式"));
+            }
+        } else {
+            let mode: String = db.query_row("pragma journal_mode = wal", [], |r| r.get(0))?;
+            if !mode.eq_ignore_ascii_case("wal") {
+                return Err(NewsError::unavailable("DB_UNAVAILABLE", "资讯数据库无法启用 WAL 模式"));
+            }
+        }
+        NewsDbConn { conn: db }
+    };
+
+    #[cfg(not(any(windows, target_os = "linux")))]
     let conn = {
         let db = Connection::open_with_flags(&dbPath, flags)?;
         db.busy_timeout(Duration::from_secs(5))?;

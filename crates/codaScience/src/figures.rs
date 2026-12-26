@@ -280,8 +280,11 @@ fn isInsideDir(candidate: &Path, root: &Path, canonRoot: &Path) -> bool {
 }
 
 /// 子进程 `PATH`：所选解释器所在目录放在最前（conda 等解释器要用同目录的 DLL 与辅助程序），
-/// 其余为排除工作区内部目录后的进程 `PATH`。
+/// 其余为排除工作区内部目录后的进程 `PATH`（Linux 桌面启动器下补全常见用户工具目录）。
 fn filteredSystemPath(workspace: &Path, exe: &Path) -> Option<std::ffi::OsString> {
+    #[cfg(target_os = "linux")]
+    let pathEnv = coda_core::linuxEnv::augmentedPath(None);
+    #[cfg(not(target_os = "linux"))]
     let pathEnv = std::env::var_os("PATH").unwrap_or_default();
     let canonRoot =
         coda_core::path::canonicalizePath(workspace).unwrap_or_else(|_| workspace.to_path_buf());
@@ -310,6 +313,24 @@ fn applyIsolatedFigureEnv(cmd: &mut Command, workspace: &Path, scratchDir: &Path
             cmd.env(key, val);
         }
     }
+    // Linux 透传字体配置、XDG 数据目录与科学计算共享库路径，并在 Flatpak 沙箱下剥离 `/app/lib`。
+    #[cfg(target_os = "linux")]
+    {
+        for key in [
+            "FONTCONFIG_FILE",
+            "FONTCONFIG_PATH",
+            "XDG_DATA_HOME",
+            "XDG_DATA_DIRS",
+            "LD_LIBRARY_PATH",
+        ] {
+            if let Some(val) = std::env::var_os(key)
+                && !val.is_empty()
+            {
+                cmd.env(key, val);
+            }
+        }
+        coda_core::linuxEnv::stripFlatpakLibraryPath(cmd);
+    }
     cmd.env("TMPDIR", scratchDir)
         .env("TEMP", scratchDir)
         .env("TMP", scratchDir)
@@ -335,7 +356,8 @@ const condaRootNames: [&str; 4] = ["miniforge3", "mambaforge", "miniconda3", "an
 
 /// 按序实测候选解释器，取第一个能运行的，跳过 Microsoft Store 占位壳（退出码 9009）、坏掉的 shim 与 Python 2。
 // ACT: 只覆盖进程 `PATH` 与各平台常见安装位置（python.org 安装包与 `py` 启动器、Homebrew、CRAN R、conda / Miniforge
-// 默认根目录、`~/.local/bin`），不展开 pyenv / asdf 等 shim 管理器的 shell 初始化，也不认自定义安装目录与 conda 非 base 环境；
+// 默认根目录、`~/.local/bin`，以及 Linux 经 `coda_core::linuxEnv::userSearchDirs()` 补全的 pyenv / mise / asdf / uv / Linuxbrew 目录），
+// 不展开交互式 shell 初始化，也不认自定义安装目录与 conda 非 base 环境；
 // macOS 未装命令行工具时探测 `/usr/bin/python3` 会像终端里一样弹出安装提示。以后可加设置项让用户指定解释器路径。
 async fn resolveInterpreter(
     workspace: &Path,
@@ -460,7 +482,31 @@ fn searchDirs() -> Vec<PathBuf> {
     dirs
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
+fn extraSearchDirs() -> Vec<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let mut list = Vec::new();
+    let mut pushUnique = |dir: PathBuf| {
+        if !dir.as_os_str().is_empty() && !list.contains(&dir) {
+            list.push(dir);
+        }
+    };
+    // conda / Miniforge base：终端里由 `conda init` 放在 `PATH` 最前。
+    for base in home.iter().cloned().chain([PathBuf::from("/opt")]) {
+        for name in condaRootNames {
+            pushUnique(base.join(name).join("bin"));
+        }
+    }
+    for dir in coda_core::linuxEnv::userSearchDirs() {
+        pushUnique(dir);
+    }
+    if let Some(dir) = home {
+        pushUnique(dir.join(".local").join("bin"));
+    }
+    list
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
 fn extraSearchDirs() -> Vec<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let mut list = Vec::new();
@@ -580,7 +626,23 @@ fn interpreterHints(lang: FigureLanguage) -> (&'static str, &'static str, &'stat
     }
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(target_os = "linux")]
+fn interpreterHints(lang: FigureLanguage) -> (&'static str, &'static str, &'static str) {
+    match lang {
+        FigureLanguage::Python => (
+            "Python 3 解释器",
+            "系统 PATH、~/.local/bin、pyenv / mise / asdf / uv Python 目录、/home/linuxbrew/.linuxbrew/bin、/usr/local/bin，以及用户目录与 /opt 下的 Miniforge / Miniconda / Anaconda",
+            "可用系统包管理器（如 apt install python3-matplotlib）、uv 或 Miniforge 安装 Python 3 与 matplotlib 等绘图库；装在其他位置时请把所在目录加入登录会话的 PATH 后重启 Coda",
+        ),
+        FigureLanguage::R => (
+            "Rscript",
+            "系统 PATH、~/.local/bin、/home/linuxbrew/.linuxbrew/bin、/usr/local/bin 与常见 conda 目录",
+            "可用系统包管理器（如 apt install r-base）安装 R，再安装 ggplot2 等绘图包",
+        ),
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 fn interpreterHints(lang: FigureLanguage) -> (&'static str, &'static str, &'static str) {
     match lang {
         FigureLanguage::Python => (

@@ -257,7 +257,24 @@ fn openIndexDb(workspace: &Path) -> ScienceResult<(IndexDbConn, bool)> {
         }
         (db, None)
     };
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    let (mut db, guard) = {
+        let db = Connection::open_with_flags(&dbPath, flags)?;
+        db.busy_timeout(Duration::from_secs(5))?;
+        if coda_core::linuxEnv::isNetworkOrFuseFs(&dbPath) {
+            let mode: String = db.query_row("pragma journal_mode = delete", [], |r| r.get(0))?;
+            if !mode.eq_ignore_ascii_case("delete") && !mode.eq_ignore_ascii_case("wal") {
+                return Err(ScienceError::internal("科研索引库无法设置日志模式"));
+            }
+        } else {
+            let mode: String = db.query_row("pragma journal_mode = wal", [], |r| r.get(0))?;
+            if !mode.eq_ignore_ascii_case("wal") {
+                return Err(ScienceError::internal("科研索引库无法启用 WAL 模式"));
+            }
+        }
+        (db, None)
+    };
+    #[cfg(not(any(windows, target_os = "linux")))]
     let (mut db, guard) = {
         let db = Connection::open_with_flags(&dbPath, flags)?;
         db.busy_timeout(Duration::from_secs(5))?;

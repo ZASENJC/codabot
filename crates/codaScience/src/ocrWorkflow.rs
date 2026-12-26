@@ -1,5 +1,5 @@
 //! 可自由编排的 OCR 审校与三审三校一致表决工作流引擎：
-//! Stage 1（可选）：macOS 系统级 Vision + PDFKit 快速离线识别（或直接采用已有底本）；
+//! Stage 1（可选）：macOS 系统级 Vision + PDFKit 快速离线识别，或通过 `coda-docs` PDF 文本层/多模态视觉提取与已有底本；
 //! Stage 2（基础流程，可选）：多模态模型对照原图/底本对中文错漏与遣词造句标红/标黄（未配置模型时明确提醒）；
 //! Stage 3（可选）：三大模型三审三校（独立提案 → 匿名交叉表决 → 一致表决版本合入）。
 #![allow(non_snake_case, non_upper_case_globals)]
@@ -29,6 +29,8 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+#[cfg(target_os = "linux")]
+use std::io;
 use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -37,6 +39,13 @@ const maxWorkflowPages: u32 = 40;
 const maxProofreadChunkChars: usize = 4200;
 const maxReviewBaseChars: usize = 24_000;
 const workflowDirRel: &str = ".coda/science/ocrWorkflows";
+#[cfg(target_os = "linux")]
+const workflowRasterBatchPages: u32 = 8;
+#[cfg(target_os = "linux")]
+const workflowRasterDpi: f32 = 180.0;
+#[cfg(target_os = "linux")]
+const emptyPdfTextLayerPlaceholder: &str =
+    "_(本页无内嵌可选中文本，建议触发多模态视觉 OCR 转写)_";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -747,6 +756,400 @@ fn parseVotesFromJson(raw: &str) -> HashMap<String, (bool, String)> {
     map
 }
 
+#[cfg(target_os = "linux")]
+struct PdfExtractCtx<'a, 's> {
+    root: &'a Path,
+    clientId: Option<&'a str>,
+    req: &'a OcrWorkflowRunRequest,
+    services: &'a OcrWorkflowServices<'s>,
+    onEvent: &'a Option<WorkflowEventCallback>,
+    cancel: &'a CancellationToken,
+}
+
+#[cfg(target_os = "linux")]
+fn parsePageMarkerLine(line: &str) -> Option<u32> {
+    let inner = line.trim().strip_prefix("<!--")?.strip_suffix("-->")?.trim();
+    let rest = inner
+        .strip_prefix("page:")
+        .or_else(|| inner.strip_prefix("PAGE:"))
+        .or_else(|| inner.strip_prefix("Page:"))?
+        .trim();
+    rest.parse::<u32>().ok().filter(|&n| n >= 1)
+}
+
+#[cfg(target_os = "linux")]
+fn cleanExtractedPageBody(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed == emptyPdfTextLayerPlaceholder {
+        String::new()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn parseTextLayerPages(raw: &str) -> Vec<(u32, String)> {
+    let mut pages: Vec<(u32, String)> = Vec::new();
+    let mut currentPage: Option<u32> = None;
+    let mut buf = String::new();
+
+    for line in raw.lines() {
+        if let Some(pageNum) = parsePageMarkerLine(line) {
+            if let Some(prev) = currentPage.replace(pageNum) {
+                pages.push((prev, cleanExtractedPageBody(&buf)));
+            }
+            buf.clear();
+            continue;
+        }
+        if !buf.is_empty() {
+            buf.push('\n');
+        }
+        buf.push_str(line);
+    }
+    if let Some(lastPage) = currentPage {
+        pages.push((lastPage, cleanExtractedPageBody(&buf)));
+    } else {
+        let body = cleanExtractedPageBody(raw);
+        if !body.is_empty() {
+            pages.push((1, body));
+        }
+    }
+    pages
+}
+
+#[cfg(target_os = "linux")]
+fn readWorkflowPdfBytes(
+    root: &Path,
+    req: &OcrWorkflowRunRequest,
+    record: &mut OcrWorkflowRecord,
+) -> ScienceResult<(Vec<u8>, Option<String>)> {
+    if let Some(pdfPath) = req.localPdfPath.as_deref() {
+        if !pdfPath.is_absolute() {
+            return Err(ScienceError::bad("本地 PDF 路径必须是绝对路径"));
+        }
+        let meta = fs::symlink_metadata(pdfPath).map_err(|err| match err.kind() {
+            io::ErrorKind::NotFound => ScienceError::notFound("指定的本地 PDF 文件不存在"),
+            _ => ScienceError::from(err),
+        })?;
+        if isSymlinkMeta(&meta) || !meta.is_file() {
+            return Err(ScienceError::forbidden("本地 PDF 不能是符号链接"));
+        }
+        if meta.len() > crate::ocr::maxPdfFileBytes as u64 {
+            return Err(ScienceError::tooLarge("本地 PDF 超过 150 MiB 上限"));
+        }
+        let bytes = fs::read(pdfPath)?;
+        let titleHint = pdfPath
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(str::to_owned);
+        return Ok((bytes, titleHint));
+    }
+    if let Some(rel) = req
+        .relativePath
+        .as_deref()
+        .or(record.relativePath.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+    {
+        let bytes = readWorkspaceBytes(root, &rel, crate::ocr::maxPdfFileBytes)?;
+        record.relativePath = Some(rel.clone());
+        let titleHint = Path::new(&rel)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(str::to_owned);
+        return Ok((bytes, titleHint));
+    }
+    Err(ScienceError::bad("缺少 PDF 文件路径"))
+}
+
+fn maybeWritePaperFulltext(
+    root: &Path,
+    clientId: Option<&str>,
+    writeFulltext: bool,
+    record: &OcrWorkflowRecord,
+    ocrMode: &str,
+) -> ScienceResult<()> {
+    if writeFulltext
+        && let Some(slug) = record.paperSlug.as_deref()
+        && let Ok(mut meta) = readPaperMeta(root, slug)
+    {
+        let fulltextMd = format!("# {}\n\n{}\n", meta.title, record.baseText.trim());
+        let rel = format!("literature/{slug}/fulltext.md");
+        writeWorkspaceText(root, clientId, &rel, &fulltextMd, WriteMode::Atomic, None)?;
+        meta.ocrMode = ocrMode.to_owned();
+        meta.status = "ready".to_owned();
+        meta.updatedAt = nowIsoUtc();
+        let _ = writePaperMeta(root, clientId, &meta);
+        let _ = syncWorkspaceIndex(root);
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+async fn extractPdfBaseWithoutSystemOcr(
+    ctx: &PdfExtractCtx<'_, '_>,
+    pdfBytes: &[u8],
+    record: &mut OcrWorkflowRecord,
+) -> ScienceResult<()> {
+    let workflowId = record.workflowId.clone();
+    emit(
+        ctx.onEvent,
+        OcrWorkflowEvent::Stage {
+            workflowId: workflowId.clone(),
+            stage: "systemOcr".to_owned(),
+            status: "running".to_owned(),
+            message: "正在通过本地 PDF 解析引擎提取文本层底本…".to_owned(),
+        },
+    );
+
+    let inspection = coda_docs::extract::inspectPdf(pdfBytes.to_vec(), Some(ctx.cancel)).await?;
+    if ctx.cancel.is_cancelled() {
+        return Err(ScienceError::cancelled());
+    }
+
+    let totalPages = inspection.pageCount.max(1);
+    let start = ctx.req.startPage.unwrap_or(1).max(1).min(totalPages);
+    let end = ctx
+        .req
+        .endPage
+        .map(|e| e.max(start).min(start + maxWorkflowPages - 1))
+        .unwrap_or(start + maxWorkflowPages - 1)
+        .min(totalPages);
+    let selectedPageCount = (end - start + 1) as usize;
+
+    let parsedPages = match coda_docs::extract::extractPdfTextLayer(
+        pdfBytes.to_vec(),
+        None,
+        Some(ctx.cancel),
+    )
+    .await
+    {
+        Ok(raw) => parseTextLayerPages(&raw),
+        Err(err) if err.code == "CANCELLED" || err.code == "TOO_LARGE" => {
+            return Err(err.into());
+        }
+        Err(_) => Vec::new(),
+    };
+    if ctx.cancel.is_cancelled() {
+        return Err(ScienceError::cancelled());
+    }
+
+    let selectedPages: Vec<(u32, String)> = if parsedPages.len() == 1
+        && parsedPages[0].0 == 1
+        && totalPages > 1
+        && !parsedPages[0].1.is_empty()
+    {
+        parsedPages
+    } else {
+        parsedPages
+            .into_iter()
+            .filter(|(p, _)| *p >= start && *p <= end)
+            .collect()
+    };
+
+    let readableChars: usize = selectedPages
+        .iter()
+        .map(|(_, text)| text.chars().filter(|c| !c.is_whitespace()).count())
+        .sum();
+    let nonEmptyPages = selectedPages
+        .iter()
+        .filter(|(_, text)| text.chars().filter(|c| !c.is_whitespace()).count() >= 10)
+        .count();
+    let selectedPagesNeedingOcr = inspection
+        .pagesNeedingOcr
+        .iter()
+        .filter(|&&p| p >= start && p <= end)
+        .count();
+    let hasAlmostNoText = readableChars < 5 || (inspection.isScanned && readableChars < 20);
+    let isMostlyScanned = hasAlmostNoText
+        || (selectedPagesNeedingOcr * 2 >= selectedPageCount
+            && nonEmptyPages * 2 < selectedPageCount);
+
+    let visionModelId = ctx
+        .req
+        .visionModelId
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if isMostlyScanned {
+        if let (Some(modelId), Some(vision)) = (visionModelId, ctx.services.vision) {
+            emit(
+                ctx.onEvent,
+                OcrWorkflowEvent::Stage {
+                    workflowId: workflowId.clone(),
+                    stage: "systemOcr".to_owned(),
+                    status: "running".to_owned(),
+                    message: format!(
+                        "检测到该 PDF 为扫描件（无可用文本层），正在调用多模态视觉模型（{modelId}）逐页识别底本（第 {start}–{end} 页）…"
+                    ),
+                },
+            );
+
+            let pagesDirRel = format!("{workflowDirRel}/{workflowId}/pages");
+            ensureWorkspaceDirs(ctx.root, ctx.clientId, &[&pagesDirRel])?;
+
+            let mut wfPages = Vec::with_capacity(selectedPageCount);
+            let mut combined = String::new();
+            let mut batchStart = start;
+            while batchStart <= end {
+                if ctx.cancel.is_cancelled() {
+                    return Err(ScienceError::cancelled());
+                }
+                let batchEnd = (batchStart + workflowRasterBatchPages - 1).min(end);
+                let rendered = coda_docs::extract::rasterizePdfPages(
+                    pdfBytes.to_vec(),
+                    coda_docs::extract::PdfRasterizeOptions {
+                        startPage: batchStart,
+                        endPage: batchEnd,
+                        dpi: workflowRasterDpi,
+                        maxEdgePx: crate::ocr::maxRasterEdgePx,
+                        password: String::new(),
+                    },
+                    Some(ctx.cancel),
+                )
+                .await?;
+                if rendered.is_empty() {
+                    return Err(ScienceError::internal("PDF 页面栅格化未生成有效图像"));
+                }
+                for pageImg in rendered {
+                    if ctx.cancel.is_cancelled() {
+                        return Err(ScienceError::cancelled());
+                    }
+                    let fileName = format!("page-{:04}.png", pageImg.page);
+                    let targetRel = format!("{pagesDirRel}/{fileName}");
+                    let relImg = writeWorkspaceBytes(
+                        ctx.root,
+                        ctx.clientId,
+                        &targetRel,
+                        &pageImg.pngBytes,
+                        WriteMode::Atomic,
+                        None,
+                    )
+                    .ok()
+                    .map(|_| targetRel);
+
+                    let b64 = base64Standard.encode(&pageImg.pngBytes);
+                    let out = vision
+                        .transcribePage(VisionPageRequest {
+                            modelId,
+                            customProviderId: ctx.req.visionCustomProviderId.as_deref(),
+                            pageNumber: pageImg.page,
+                            totalPages,
+                            pngBase64: &b64,
+                            systemPrompt: crate::prompts::visionOcrSystemPrompt(),
+                            paperTitle: Some(&record.title),
+                            cancel: ctx.cancel,
+                        })
+                        .await?;
+                    let pageText = out.markdown.trim().to_owned();
+                    if !combined.is_empty() {
+                        combined.push_str("\n\n");
+                    }
+                    combined.push_str(&format!("<!-- page: {} -->\n\n{}", pageImg.page, pageText));
+                    wfPages.push(OcrWorkflowPage {
+                        page: pageImg.page,
+                        text: pageText,
+                        confidence: 1.0,
+                        imageRelPath: relImg,
+                    });
+                }
+                batchStart = batchEnd.saturating_add(1);
+            }
+
+            record.baseText = combined;
+            record.pages = wfPages;
+            record.systemOcrStatus = "visionOcr".to_owned();
+            record.proofreadText = record.baseText.clone();
+            record.updatedAt = nowIsoUtc();
+            maybeWritePaperFulltext(
+                ctx.root,
+                ctx.clientId,
+                ctx.req.writePaperFulltext,
+                record,
+                "vision",
+            )?;
+            saveWorkflowRecord(ctx.root, ctx.clientId, record)?;
+            emit(
+                ctx.onEvent,
+                OcrWorkflowEvent::SystemOcrDone {
+                    workflowId,
+                    pageCount: record.pages.len(),
+                    charCount: record.baseText.chars().count(),
+                },
+            );
+            return Ok(());
+        }
+
+        if hasAlmostNoText {
+            let msg = if cfg!(target_os = "macos") {
+                "该 PDF 为扫描件且未提取到可读文本层，请启用系统级快速 OCR 或配置多模态视觉模型后重试"
+            } else if visionModelId.is_some() && ctx.services.vision.is_none() {
+                "该 PDF 为扫描件且未提取到可读文本层，当前宿主未配置可用的多模态模型服务，请先完成模型服务配置后重试"
+            } else {
+                "该 PDF 为扫描件且未提取到可读文本层；当前系统不支持离线系统级 OCR，请在「设置 → 设备与工具 → OCR」或工作流编排栏配置多模态视觉模型后重试"
+            };
+            return Err(ScienceError::conflict("SCANNED_PDF_REQUIRES_VISION_OCR", msg));
+        }
+
+        let warnMsg = "该 PDF 部分页面为扫描件且未配置多模态视觉模型，仅提取到已有内嵌文本层；如需完整识别扫描页，请配置多模态视觉模型后重试。".to_owned();
+        record.warnings.push(OcrWorkflowWarning {
+            stage: "systemOcr".to_owned(),
+            code: "PDF_PARTIAL_TEXT_LAYER".to_owned(),
+            message: warnMsg.clone(),
+        });
+        emit(
+            ctx.onEvent,
+            OcrWorkflowEvent::Warning {
+                workflowId: workflowId.clone(),
+                stage: "systemOcr".to_owned(),
+                code: "PDF_PARTIAL_TEXT_LAYER".to_owned(),
+                message: warnMsg,
+            },
+        );
+    }
+
+    let mut wfPages = Vec::with_capacity(selectedPages.len());
+    let mut combined = String::new();
+    for (pageNum, pageText) in selectedPages {
+        let trimmed = pageText.trim();
+        if !combined.is_empty() {
+            combined.push_str("\n\n");
+        }
+        combined.push_str(&format!("<!-- page: {pageNum} -->\n\n{trimmed}"));
+        wfPages.push(OcrWorkflowPage {
+            page: pageNum,
+            text: trimmed.to_owned(),
+            confidence: 1.0,
+            imageRelPath: None,
+        });
+    }
+
+    record.baseText = combined;
+    record.pages = wfPages;
+    record.systemOcrStatus = "textLayer".to_owned();
+    record.proofreadText = record.baseText.clone();
+    record.updatedAt = nowIsoUtc();
+    maybeWritePaperFulltext(
+        ctx.root,
+        ctx.clientId,
+        ctx.req.writePaperFulltext,
+        record,
+        "textLayer",
+    )?;
+    saveWorkflowRecord(ctx.root, ctx.clientId, record)?;
+    emit(
+        ctx.onEvent,
+        OcrWorkflowEvent::SystemOcrDone {
+            workflowId,
+            pageCount: record.pages.len(),
+            charCount: record.baseText.chars().count(),
+        },
+    );
+    Ok(())
+}
+
 pub async fn runOcrWorkflow(
     directory: &Path,
     clientId: Option<&str>,
@@ -811,15 +1214,20 @@ pub async fn runOcrWorkflow(
     record.language = language.clone();
     record.warnings.clear();
 
-    // 1. 准备底本（Stage 1：系统级快速 OCR 或读取已有底本）
+    // 1. 准备底本（Stage 1：系统级快速 OCR，或读取已有底本 / Linux 下通过 coda-docs 提取 PDF 文本层）
     if req.runSystemOcr {
+        let stageMessage = if cfg!(target_os = "linux") {
+            "正在调用系统级离线 OCR 进行快速识别…"
+        } else {
+            "正在调用 macOS 系统级实况文本 (Vision) 进行快速离线识别…"
+        };
         emit(
             &onEvent,
             OcrWorkflowEvent::Stage {
                 workflowId: workflowId.clone(),
                 stage: "systemOcr".to_owned(),
                 status: "running".to_owned(),
-                message: "正在调用 macOS 系统级实况文本 (Vision) 进行快速离线识别…".to_owned(),
+                message: stageMessage.to_owned(),
             },
         );
         let tempDir = TempDir::new()?;
@@ -846,10 +1254,29 @@ pub async fn runOcrWorkflow(
                 fs::write(&tempPdf, &bytes)?;
                 tempPdf
             }
-            WorkflowSourceKind::Pdf => req
-                .localPdfPath
-                .clone()
-                .ok_or_else(|| ScienceError::bad("缺少本地 PDF 路径"))?,
+            WorkflowSourceKind::Pdf => {
+                #[cfg(target_os = "linux")]
+                if let Some(localPath) = req.localPdfPath.clone() {
+                    localPath
+                } else {
+                    let (bytes, titleHint) = readWorkflowPdfBytes(&root, &req, &mut record)?;
+                    if record.title == "OCR 审校工作流"
+                        && let Some(stem) =
+                            titleHint.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                    {
+                        record.title = format!("{stem} · 审校");
+                    }
+                    let tempPdf = tempDir.path().join("source.pdf");
+                    fs::write(&tempPdf, &bytes)?;
+                    tempPdf
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    req.localPdfPath
+                        .clone()
+                        .ok_or_else(|| ScienceError::bad("缺少本地 PDF 路径"))?
+                }
+            }
             WorkflowSourceKind::Markdown | WorkflowSourceKind::Text => {
                 return Err(ScienceError::bad("纯文本或 Markdown 底本无需执行 PDF 系统 OCR"));
             }
@@ -915,19 +1342,7 @@ pub async fn runOcrWorkflow(
         record.proofreadText = record.baseText.clone();
         record.updatedAt = nowIsoUtc();
 
-        if req.writePaperFulltext
-            && let Some(slug) = record.paperSlug.as_deref()
-            && let Ok(mut meta) = readPaperMeta(&root, slug)
-        {
-            let fulltextMd = format!("# {}\n\n{}\n", meta.title, record.baseText.trim());
-            let rel = format!("literature/{slug}/fulltext.md");
-            writeWorkspaceText(&root, clientId, &rel, &fulltextMd, WriteMode::Atomic, None)?;
-            meta.ocrMode = "system".to_owned();
-            meta.status = "ready".to_owned();
-            meta.updatedAt = nowIsoUtc();
-            let _ = writePaperMeta(&root, clientId, &meta);
-            let _ = syncWorkspaceIndex(&root);
-        }
+        maybeWritePaperFulltext(&root, clientId, req.writePaperFulltext, &record, "system")?;
 
         saveWorkflowRecord(&root, clientId, &record)?;
         emit(
@@ -939,7 +1354,9 @@ pub async fn runOcrWorkflow(
             },
         );
     } else if record.baseText.trim().is_empty() {
-        // 跳过系统 OCR：加载已有底本
+        // 跳过系统 OCR：加载已有底本（Linux 下 PDF 及缺少 fulltext.md 但存在源 PDF 的论文走 coda-docs 文本层/多模态视觉提取）
+        #[allow(unused_mut)]
+        let mut extractedViaPdf = false;
         match req.sourceKind {
             WorkflowSourceKind::Text => {
                 let text = req
@@ -977,22 +1394,85 @@ pub async fn runOcrWorkflow(
                 validateSlug(&slug, "paperSlug")?;
                 record.paperSlug = Some(slug.clone());
                 let rel = format!("literature/{slug}/fulltext.md");
-                let content = readWorkspaceText(&root, &rel, maxWorkspaceReadBytes).map_err(|_| {
-                    ScienceError::conflict(
-                        "MISSING_BASE_TEXT",
-                        "该文献尚未生成全文底本，请先勾选「系统级快速 OCR」生成底本",
-                    )
-                })?;
-                record.baseText = content;
+                #[cfg(target_os = "linux")]
+                if let Ok(content) = readWorkspaceText(&root, &rel, maxWorkspaceReadBytes)
+                    && !content.trim().is_empty()
+                {
+                    record.baseText = content;
+                } else {
+                    let pdfRel = format!("literature/{slug}/source.pdf");
+                    match readWorkspaceBytes(&root, &pdfRel, crate::ocr::maxPdfFileBytes) {
+                        Ok(pdfBytes) => {
+                            if record.title == "OCR 审校工作流"
+                                && let Ok(meta) = readPaperMeta(&root, &slug)
+                            {
+                                record.title = format!("{} · 审校", meta.title);
+                            }
+                            let ctx = PdfExtractCtx {
+                                root: &root,
+                                clientId,
+                                req: &req,
+                                services: &services,
+                                onEvent: &onEvent,
+                                cancel,
+                            };
+                            extractPdfBaseWithoutSystemOcr(&ctx, &pdfBytes, &mut record).await?;
+                            extractedViaPdf = true;
+                        }
+                        Err(_) => {
+                            return Err(ScienceError::conflict(
+                                "MISSING_BASE_TEXT",
+                                "该文献尚未生成全文底本且未附带源 PDF，请先导入 PDF 或在文献库中生成全文底本",
+                            ));
+                        }
+                    }
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    let content = readWorkspaceText(&root, &rel, maxWorkspaceReadBytes).map_err(
+                        |_| {
+                            ScienceError::conflict(
+                                "MISSING_BASE_TEXT",
+                                "该文献尚未生成全文底本，请先勾选「系统级快速 OCR」生成底本",
+                            )
+                        },
+                    )?;
+                    record.baseText = content;
+                }
             }
             WorkflowSourceKind::Pdf => {
-                return Err(ScienceError::bad("PDF 来源需启用系统级快速 OCR 以提取底本"));
+                #[cfg(target_os = "linux")]
+                {
+                    let (pdfBytes, titleHint) = readWorkflowPdfBytes(&root, &req, &mut record)?;
+                    if record.title == "OCR 审校工作流"
+                        && let Some(stem) =
+                            titleHint.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                    {
+                        record.title = format!("{stem} · 审校");
+                    }
+                    let ctx = PdfExtractCtx {
+                        root: &root,
+                        clientId,
+                        req: &req,
+                        services: &services,
+                        onEvent: &onEvent,
+                        cancel,
+                    };
+                    extractPdfBaseWithoutSystemOcr(&ctx, &pdfBytes, &mut record).await?;
+                    extractedViaPdf = true;
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    return Err(ScienceError::bad("PDF 来源需启用系统级快速 OCR 以提取底本"));
+                }
             }
         }
-        record.systemOcrStatus = "reusedBase".to_owned();
-        record.proofreadText = record.baseText.clone();
-        record.updatedAt = nowIsoUtc();
-        saveWorkflowRecord(&root, clientId, &record)?;
+        if !extractedViaPdf {
+            record.systemOcrStatus = "reusedBase".to_owned();
+            record.proofreadText = record.baseText.clone();
+            record.updatedAt = nowIsoUtc();
+            saveWorkflowRecord(&root, clientId, &record)?;
+        }
     }
 
     if cancel.is_cancelled() {
@@ -1117,6 +1597,18 @@ pub async fn runOcrWorkflow(
             record.updatedAt = nowIsoUtc();
             saveWorkflowRecord(&root, clientId, &record)?;
         } else {
+            #[cfg(target_os = "linux")]
+            let msg = {
+                let baseDesc = if record.systemOcrStatus == "completed" {
+                    "系统级快速识别底本"
+                } else {
+                    "当前底本"
+                };
+                format!(
+                    "尚未配置多模态审校模型，已保留{baseDesc}；请在「设置 → 设备与工具 → OCR」或下方工作流编排栏选择支持视觉的模型后运行中文标黄标红审校。"
+                )
+            };
+            #[cfg(not(target_os = "linux"))]
             let msg = "尚未配置多模态审校模型，已保留系统级快速识别底本；请在「设置 → 设备与工具 → OCR」或下方工作流编排栏选择支持视觉的模型后运行中文标黄标红审校。".to_owned();
             record.proofreadStatus = "skippedNoModel".to_owned();
             record.warnings.push(OcrWorkflowWarning {

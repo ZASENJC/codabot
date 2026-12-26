@@ -78,6 +78,20 @@ struct RawImageOutput {
     error: Option<String>,
 }
 
+fn systemOcrUnavailableMessage(forPdf: bool) -> &'static str {
+    if cfg!(target_os = "linux") {
+        if forPdf {
+            "当前系统不支持离线系统级 OCR（仅 macOS 可用），请切换多模态视觉模型或使用本地文本提取"
+        } else {
+            "当前系统不支持离线系统级 OCR（仅 macOS 可用），请切换多模态视觉模型"
+        }
+    } else if forPdf {
+        "当前环境不可用 macOS 系统级 OCR 辅助程序，请切换多模态模型或重新构建桌面应用"
+    } else {
+        "当前环境不可用 macOS 系统级 OCR 辅助程序"
+    }
+}
+
 pub async fn runSystemOcrPdf(
     binaryHint: Option<&Path>,
     pdfPath: &Path,
@@ -91,7 +105,7 @@ pub async fn runSystemOcrPdf(
         ScienceError::new(
             503,
             "SYSTEM_OCR_UNAVAILABLE",
-            "当前环境不可用 macOS 系统级 OCR 辅助程序，请切换多模态模型或重新构建桌面应用",
+            systemOcrUnavailableMessage(true),
         )
     })?;
     let lang = normalizeOcrLanguage(language);
@@ -136,7 +150,7 @@ pub async fn runSystemOcrImage(
         ScienceError::new(
             503,
             "SYSTEM_OCR_UNAVAILABLE",
-            "当前环境不可用 macOS 系统级 OCR 辅助程序",
+            systemOcrUnavailableMessage(false),
         )
     })?;
     let lang = normalizeOcrLanguage(language);
