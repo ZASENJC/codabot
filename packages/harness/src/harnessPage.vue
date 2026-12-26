@@ -348,9 +348,9 @@
               <!-- 与「连接主机」同一处：主机连上后才出现，文字变长只占标题的位置，不推动右边的按钮 -->
               <linkButton v-if="linkMirror" stage :status="linkMirror" :terminal="stageTerminal" />
 
-              <!-- 内核切换条与分支选择器保持同等胶囊尺度（harnessTermViewDesign §6.1） -->
+              <!-- 内核切换条与分支选择器保持同等胶囊尺度（harnessTermViewDesign §6.1）；顶栏不足 480px 时换成下面的 kernelFold -->
               <div
-                v-if="!isGuidePreview && currentDirectory && !agentState.parentFile"
+                v-if="currentKernel"
                 ref="kernelSwitchRef"
                 class="kernelSwitcher"
                 :class="{ ready: kernelThumbReady }"
@@ -362,91 +362,63 @@
                   :style="kernelThumbStyle"
                   aria-hidden="true" />
                 <button
-                  v-if="kernelShown('coda')"
-                  ref="codaSwitchBtnRef"
+                  v-for="kernel in kernelChoices"
+                  :key="kernel.family"
                   type="button"
                   class="kernelSwitchBtn"
-                  :class="{ active: activeKernel === 'codacli' }"
-                  :aria-pressed="activeKernel === 'codacli'"
-                  aria-label="Coda"
-                  :title="kernelSwitchTitle('codacli')"
-                  @click="selectKernel('codacli')">
-                  <img :src="codaLogo" class="kernelLogo" alt="" aria-hidden="true" />
-                </button>
-                <button
-                  v-if="kernelShown('agy')"
-                  ref="agySwitchBtnRef"
-                  type="button"
-                  class="kernelSwitchBtn"
-                  :class="{ active: activeKernel === 'acp:agy' || activeKernel === 'tui:agy' }"
-                  :aria-pressed="activeKernel === 'acp:agy' || activeKernel === 'tui:agy'"
-                  aria-label="Antigravity"
-                  :title="kernelSwitchTitle(activeKernel === 'acp:agy' || activeKernel === 'tui:agy' ? activeKernel : agySwitchTarget)"
-                  @click="selectAgyKernel()">
-                  <img :src="antigravityLogo" class="kernelLogo" alt="" aria-hidden="true" />
-                  <span
-                    v-if="acpAuthRequired && (activeKernel === 'acp:agy' || agySwitchTarget === 'acp:agy')"
-                    class="kernelWarnDot"
-                    title="尚未登录官方 Antigravity 账号"
-                    aria-hidden="true" />
-                </button>
-                <button
-                  v-if="kernelShown('claudeCode')"
-                  ref="ccSwitchBtnRef"
-                  type="button"
-                  class="kernelSwitchBtn"
-                  :class="{ active: activeKernel === 'tui:claudeCode' }"
-                  :aria-pressed="activeKernel === 'tui:claudeCode'"
-                  aria-label="Claude Code"
-                  :title="kernelSwitchTitle('tui:claudeCode')"
-                  @click="selectKernel('tui:claudeCode')">
-                  <img :src="claudeCodeLogo" class="kernelLogo" alt="" aria-hidden="true" />
-                </button>
-                <!-- 本机与远程 Codex 共享一个图标；远程主机不依赖本机安装。 -->
-                <button
-                  v-if="codexKernelVisible"
-                  ref="codexSwitchBtnRef"
-                  type="button"
-                  class="kernelSwitchBtn"
-                  :class="{ active: codexActive }"
-                  :aria-pressed="codexActive"
-                  aria-label="Codex"
-                  :title="kernelSwitchTitle(codexActive ? activeKernel : codexSwitchTarget)"
-                  @click="!codexActive && selectKernel(codexSwitchTarget)">
-                  <img :src="codexLogo" class="kernelLogo monochrome" alt="" aria-hidden="true" />
-                  <span
-                    v-if="codexAuthRequired && (codexActive ? activeKernel : codexSwitchTarget) === 'acp:codex'"
-                    class="kernelWarnDot"
-                    title="尚未登录本机 Codex 账号（也可使用 Coda 模型）"
-                    aria-hidden="true" />
-                </button>
-                <!-- DeepSeek Harness 段：本机探测到 dsh 才出现（探测只读状态，不拉起进程） -->
-                <button
-                  v-if="dshKernelVisible"
-                  ref="dshSwitchBtnRef"
-                  type="button"
-                  class="kernelSwitchBtn"
-                  :class="{ active: activeKernel === 'acp:dsh' }"
-                  :aria-pressed="activeKernel === 'acp:dsh'"
-                  aria-label="DeepSeek Harness"
-                  :title="kernelSwitchTitle('acp:dsh')"
-                  @click="selectKernel('acp:dsh')">
-                  <img :src="deepseekLogo" class="kernelLogo" alt="" aria-hidden="true" />
-                  <span
-                    v-if="dshStore.versionBlocked.value"
-                    class="kernelWarnDot"
-                    title="本机 DeepSeek Harness 的版本暂未经 Coda 验证"
-                    aria-hidden="true" />
+                  :class="{ active: kernel.active }"
+                  :aria-pressed="kernel.active"
+                  :aria-label="kernel.label"
+                  :title="kernelSwitchTitle(kernel.target)"
+                  @click="selectKernel(kernel.target)">
+                  <span class="kernelMark" aria-hidden="true">
+                    <img :src="kernel.logo" class="kernelLogo" :class="{ monochrome: kernel.family === 'codex' }" alt="" />
+                    <span v-if="kernel.warning" class="kernelWarnDot" :title="kernel.warning" />
+                  </span>
                 </button>
                 <button
                   v-if="hostCapabilities.kernelManage"
                   type="button"
-                  class="kernelSwitchBtn kernelManage"
+                  class="kernelSwitchBtn"
                   aria-label="管理本机内核"
                   title="管理本机内核"
                   @click="openSettingsPanel('kernels')">
                   <icon-plus :size="14" aria-hidden="true" />
                 </button>
+              </div>
+              <!-- 只留当前内核，点开再选，把位置让给会话标题 -->
+              <div v-if="currentKernel" class="kernelFold">
+                <dropdownMenu ref="kernelMenuRef" placement="bottom-end" menuLabel="选择会话内核" @command="onKernelMenu">
+                  <button
+                    type="button"
+                    class="barPillBtn"
+                    :aria-label="`会话内核：${currentKernel.label}`"
+                    :title="kernelSwitchTitle(currentKernel.target)">
+                    <span class="kernelMark" aria-hidden="true">
+                      <img :src="currentKernel.logo" class="kernelLogo" :class="{ monochrome: currentKernel.family === 'codex' }" alt="" />
+                      <span v-if="currentKernel.warning" class="kernelWarnDot" :title="currentKernel.warning" />
+                    </span>
+                    <icon-chevron-down class="kernelFoldCaret" :size="12" aria-hidden="true" />
+                  </button>
+                  <template #dropdown>
+                    <dropdownItem
+                      v-for="kernel in kernelChoices"
+                      :key="kernel.family"
+                      :command="kernel.target"
+                      :selected="kernel.active"
+                      :title="kernelSwitchTitle(kernel.target)">
+                      <span class="kernelMark" aria-hidden="true">
+                        <img :src="kernel.logo" class="kernelLogo" :class="{ monochrome: kernel.family === 'codex' }" alt="" />
+                        <span v-if="kernel.warning" class="kernelWarnDot" />
+                      </span>
+                      {{ kernel.label }}
+                    </dropdownItem>
+                    <dropdownItem v-if="hostCapabilities.kernelManage" command="manage" divided>
+                      <icon-plus :size="16" aria-hidden="true" />
+                      管理本机内核
+                    </dropdownItem>
+                  </template>
+                </dropdownMenu>
               </div>
 
               <!-- 外部内核账号额度胶囊（本机 Antigravity / Codex、远程 Antigravity、远程 Claude Code） -->
@@ -838,6 +810,7 @@ import {
   IconArrowsMaximize,
   IconArrowsMinimize,
   IconCheck,
+  IconChevronDown,
   IconClock,
   IconCloud,
   IconFolder,
@@ -933,7 +906,7 @@ const {
   exitHarness,
   staysInBackground,
   registerLeaveGuard,
-  components: { agent, settings, actionButton, modalDialog, popoverPanel, textInput, workspacePicker, harnessMark },
+  components: { agent, settings, actionButton, dropdownItem, dropdownMenu, modalDialog, popoverPanel, textInput, workspacePicker, harnessMark },
 } = useHost();
 
 // ACT: 复用宿主的内置 Agent 组件；同一会话被其他页面同时打开时，由服务端会话锁保证不并发写入。
@@ -1124,13 +1097,16 @@ function onInspectorQuote(quote: HarnessQuoteItem, done?: (accepted: boolean) =>
     done?.(accepted);
   });
 }
-const codaLogo = "/logoMark.svg";
+const kernelLabels: Record<HarnessKernelFamily, string> = { coda: "Coda", claudeCode: "Claude Code", ...acpVendorLabels };
+const kernelLogos: Record<HarnessKernelFamily, string> = {
+  coda: "/logoMark.svg",
+  agy: antigravityLogo,
+  claudeCode: claudeCodeLogo,
+  codex: codexLogo,
+  dsh: deepseekLogo,
+};
 const kernelSwitchRef = ref<HTMLElement>();
-const codaSwitchBtnRef = ref<HTMLButtonElement>();
-const agySwitchBtnRef = ref<HTMLButtonElement>();
-const ccSwitchBtnRef = ref<HTMLButtonElement>();
-const dshSwitchBtnRef = ref<HTMLButtonElement>();
-const codexSwitchBtnRef = ref<HTMLButtonElement>();
+const kernelMenuRef = ref<{ handleClose(): void }>();
 const kernelThumbLeft = ref(0);
 const kernelThumbWidth = ref(0);
 const kernelThumbReady = ref(false);
@@ -1141,19 +1117,13 @@ const kernelThumbStyle = computed(() => ({
 let kernelSwitchObserver: ResizeObserver | undefined;
 
 function updateKernelThumb() {
-  const btn = activeKernel.value === "acp:agy" || activeKernel.value === "tui:agy"
-    ? agySwitchBtnRef.value
-    : activeKernel.value === "tui:claudeCode"
-      ? ccSwitchBtnRef.value
-      : activeKernel.value === "acp:dsh"
-        ? dshSwitchBtnRef.value
-        : codexActive.value
-          ? codexSwitchBtnRef.value
-          : codaSwitchBtnRef.value;
-  if (!btn || btn.offsetWidth <= 0) {
+  const btn = kernelSwitchRef.value?.querySelector<HTMLElement>(".kernelSwitchBtn.active");
+  if (!btn?.offsetWidth) {
     kernelThumbReady.value = false;
     return;
   }
+  // 顶栏变宽、整条重新显示时，窄屏菜单的按钮已隐藏，菜单一并收起，免得留在屏幕角上。
+  kernelMenuRef.value?.handleClose();
   kernelThumbLeft.value = btn.offsetLeft;
   kernelThumbWidth.value = btn.offsetWidth;
   kernelThumbReady.value = true;
@@ -1222,6 +1192,45 @@ function kernelShown(family: HarnessKernelFamily): boolean {
   return !kernelPrefs?.value.hidden.includes(family) || kernelFamily(activeKernel.value) === family;
 }
 
+// 切到某家内核时用的位置：正在用的就是当前位置，其他按上次的选择或本机是否可用。
+function kernelTarget(family: HarnessKernelFamily): HarnessKernelId {
+  if (kernelFamily(activeKernel.value) === family) return activeKernel.value;
+  switch (family) {
+    case "coda": return "codacli";
+    case "agy": return agySwitchTarget.value;
+    case "claudeCode": return "tui:claudeCode";
+    case "codex": return codexSwitchTarget.value;
+    case "dsh": return "acp:dsh";
+  }
+}
+
+// 标志角上的提示点，内容是悬停说明；空串表示没有。
+function kernelWarning(family: HarnessKernelFamily): string {
+  if (family === "agy" && acpAuthRequired.value && (activeKernel.value === "acp:agy" || agySwitchTarget.value === "acp:agy")) {
+    return "尚未登录官方 Antigravity 账号";
+  }
+  if (family === "codex" && codexAuthRequired.value && kernelTarget(family) === "acp:codex") {
+    return "尚未登录本机 Codex 账号（也可使用 Coda 模型）";
+  }
+  return family === "dsh" && dshStore.versionBlocked.value ? "本机 DeepSeek Harness 的版本暂未经 Coda 验证" : "";
+}
+
+// 顶栏切换条与窄屏菜单共用。本机与远程的同一家只占一项；Codex 与 DeepSeek 要探测到（或已配远程主机）才出现。
+const kernelChoices = computed(() => kernelFamilyIds
+  .filter(family => family === "codex" ? codexKernelVisible.value : family === "dsh" ? dshKernelVisible.value : kernelShown(family))
+  .map(family => ({
+    family,
+    label: kernelLabels[family],
+    logo: kernelLogos[family],
+    target: kernelTarget(family),
+    active: kernelFamily(activeKernel.value) === family,
+    warning: kernelWarning(family),
+  })));
+// 未打开工程、子会话与引导预览下没有内核可选，顶栏不显示切换条。
+const currentKernel = computed(() => isGuidePreview.value || !currentDirectory.value || agentState.parentFile
+  ? undefined
+  : kernelChoices.value.find(kernel => kernel.active));
+
 function kernelReady(family: HarnessKernelFamily): boolean {
   const hasHost = remoteSession.hosts.value.length > 0;
   switch (family) {
@@ -1243,14 +1252,7 @@ function freshKernel(): HarnessKernelId {
   if (prefs.hidden.includes(family)) {
     family = kernelFamilyIds.find(id => !prefs.hidden.includes(id) && kernelReady(id)) ?? current;
   }
-  if (family === current) return active;
-  switch (family) {
-    case "coda": return "codacli";
-    case "agy": return agySwitchTarget.value;
-    case "claudeCode": return "tui:claudeCode";
-    case "codex": return codexSwitchTarget.value;
-    case "dsh": return "acp:dsh";
-  }
+  return kernelTarget(family);
 }
 
 const ccDraftHostId = ref("");
@@ -1732,7 +1734,7 @@ function onBranchSwitched(branch: string) {
 
 
 watch(
-  [activeKernel, acpAuthRequired, codexAuthRequired, agySwitchTarget, dshKernelVisible, codexKernelVisible, codaSwitchBtnRef, agySwitchBtnRef, ccSwitchBtnRef, dshSwitchBtnRef, codexSwitchBtnRef],
+  kernelChoices,
   () => {
     void nextTick(updateKernelThumb);
   },
@@ -2020,9 +2022,9 @@ function kernelSwitchTitle(target: HarnessKernelId): string {
   return isCurrentSessionDraft.value ? `切换到 ${label} 内核` : `切换到 ${label} 内核并新建对话`;
 }
 
-function selectAgyKernel() {
-  if (activeKernel.value === "acp:agy" || activeKernel.value === "tui:agy") return;
-  selectKernel(agySwitchTarget.value);
+function onKernelMenu(command: HarnessKernelId | "manage") {
+  if (command === "manage") openSettingsPanel("kernels");
+  else selectKernel(command);
 }
 
 function selectKernel(target: HarnessKernelId, rememberLocation = false) {
@@ -3341,8 +3343,8 @@ onBeforeUnmount(() => {
           overflow: hidden;
         }
 
-        // 越窄越先保会话标题：工程名让给标题；不足 480px 时各胶囊只留图标或数字；再窄收起镜像标签（状态点在「远程」按钮上也有）
-        // 与设置里也有的内核管理；分屏里最窄时收起额度。
+        // 越窄越先保会话标题：工程名让给标题；不足 480px 时各胶囊只留图标或数字，内核切换条只留当前内核；再窄收起镜像标签（状态点在「远程」按钮上也有）；
+        // 分屏里最窄时收起额度。
         @container (max-width: 620px) {
           .barLeft.titled .stageProjectPill { display: none; }
         }
@@ -3352,8 +3354,7 @@ onBeforeUnmount(() => {
         }
 
         @container (max-width: 400px) {
-          .barLeft.titled .mirrorTag,
-          .kernelSwitcher .kernelSwitchBtn.kernelManage { display: none; }
+          .barLeft.titled .mirrorTag { display: none; }
         }
 
         @container (max-width: 290px) {
@@ -3454,27 +3455,8 @@ onBeforeUnmount(() => {
             }
 
             .kernelLogo {
-              width: 16px;
-              height: 16px;
-              object-fit: contain;
               opacity: 0.72;
               transition: opacity var(--uiDurationFast) var(--uiEaseStandard);
-
-              &.monochrome {
-                .dark & {
-                  filter: invert(1);
-                }
-              }
-            }
-
-            .kernelWarnDot {
-              position: absolute;
-              top: 2px;
-              right: 2px;
-              width: 6px;
-              height: 6px;
-              border-radius: var(--uiRadiusFull);
-              background: var(--uiWarningIcon);
             }
 
             &.active .kernelLogo,
@@ -3488,6 +3470,17 @@ onBeforeUnmount(() => {
             background: var(--uiSegIndicator);
             box-shadow: none;
           }
+
+          @container (max-width: 480px) { display: none; }
+        }
+
+        .kernelFold {
+          display: none;
+          flex-shrink: 0;
+
+          .kernelFoldCaret { color: var(--uiTextTertiary); }
+
+          @container (max-width: 480px) { display: flex; }
         }
 
         .barIconBtn {
@@ -4240,6 +4233,33 @@ onBeforeUnmount(() => {
     align-items: center;
     gap: var(--uiSpace8);
     padding-top: var(--uiSpace2);
+  }
+}
+
+// 内核标志与角上的提示点：切换条、窄屏按钮与菜单共用；菜单挂在 body 下，所以写在页面样式外面。
+.kernelMark {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+
+  .kernelLogo {
+    width: 16px;
+    height: 16px;
+    object-fit: contain;
+
+    &.monochrome {
+      .dark & { filter: invert(1); }
+    }
+  }
+
+  .kernelWarnDot {
+    position: absolute;
+    top: -1px;
+    right: -4px;
+    width: 6px;
+    height: 6px;
+    border-radius: var(--uiRadiusFull);
+    background: var(--uiWarningIcon);
   }
 }
 
