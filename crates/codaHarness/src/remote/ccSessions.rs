@@ -1127,12 +1127,23 @@ impl RemoteHub {
 
     /// 终端里的 CLI 开始或结束一轮时记下时间：左栏与手机的会话列表按最近活动排序。
     pub(crate) fn ccTouch(&self, term: &Terminal) {
+        self.ccEdit(term, |_| true, |item| item.updatedAt = nowMs());
+    }
+
+    /// 接入时还没读到目录的会话补上目录：历史扫描与续接都按目录找会话，留空就续接不上。
+    pub(crate) fn ccLearnCwd(&self, term: &Terminal, cwd: &str) {
+        self.ccEdit(term, |s| s.cwd.is_empty(), |item| item.cwd = cwd.to_owned());
+    }
+
+    /// 改这个终端所属会话的索引条目，不满足 `wanted` 时不动。
+    fn ccEdit(&self, term: &Terminal, wanted: impl Fn(&CcSession) -> bool, edit: impl FnOnce(&mut CcSession)) {
         let tmux = term.tmux().map(|b| b.sessionName.clone());
         let adapter = term.agentView().adapter;
         let owns = |s: &CcSession| {
             s.adapter == adapter
                 && (s.terminalId.as_deref() == Some(term.terminalId())
                     || (tmux.is_some() && s.hostId == term.hostId() && s.tmuxSession == tmux))
+                && wanted(s)
         };
         // 多数终端不在索引里，先查缓存，不为它们复制整份索引
         if !self.ccIndex.cached().is_ok_and(|list| list.iter().any(owns)) {
@@ -1140,11 +1151,11 @@ impl RemoteHub {
         }
         let saved = self.ccIndex.with(|list| {
             if let Some(item) = list.iter_mut().find(|s| owns(s)) {
-                item.updatedAt = nowMs();
+                edit(item);
             }
         });
         if let Err(error) = saved {
-            tracing::warn!(error = %error, "记录远程会话的活动时间失败");
+            tracing::warn!(error = %error, "更新远程会话索引失败");
         }
     }
 
@@ -1245,17 +1256,22 @@ impl RemoteHub {
         let tr = conversationRef(self, &term).await;
         let view = term.view();
         let mut cwd = view.workDir.or(view.cwd).unwrap_or_default();
-        if adapter == Adapter::Codex {
+        // Codex 以会话记录为准；其余在终端的目录还没读到时才去查
+        if adapter == Adapter::Codex || cwd.is_empty() {
             if let Some(tr) = &tr
                 && let Some(work) = super::transcript::readWorkDir(self, term.hostId(), tr).await
             {
                 cwd = work.path;
-            } else if let Ok(snap) = super::procTree::snapshot(self, &term).await
+            } else if adapter == Adapter::Codex
+                && let Ok(snap) = super::procTree::snapshot(self, &term).await
                 && let Some((Adapter::Codex, proc)) = snap.findAgent()
                 && let Some(path) = super::procTree::processCwd(self,term.hostId(),proc.pid).await
             {
                 cwd = path;
             }
+        }
+        if let Some(tr) = &tr {
+            cwd = super::transcript::launchDir(tr, &cwd).to_owned();
         }
         let mut seedTitle = if super::terminal::isDefaultTitle(&view.title) {
             String::new()

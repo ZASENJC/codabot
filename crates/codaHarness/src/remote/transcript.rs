@@ -979,6 +979,15 @@ fn claudeProjectDir(cwd: &str) -> String {
     cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
 }
 
+/// 会话的启动目录。Claude Code 的记录放在按启动目录命名的文件夹里，续接也只在那里找；会话中途 `cd` 过时记录里的 `cwd` 会变，
+/// 从它往上找与文件夹对得上的那一级，找不到时原样返回。
+pub(crate) fn launchDir<'a>(tr: &TranscriptRef, cwd: &'a str) -> &'a str {
+    let Some(folder) = tr.path.rsplit('/').nth(1).filter(|_| tr.format == Format::Claude) else { return cwd };
+    std::iter::successors(Some(cwd), |dir| dir.rfind('/').filter(|at| *at > 0).map(|at| &dir[..at]))
+        .find(|dir| claudeProjectDir(dir) == folder)
+        .unwrap_or(cwd)
+}
+
 /// 只从受管 rollout 文件名提取末尾 UUID，日期前缀不属于线程标识。
 pub(crate) fn codexSessionIdOf(path: &str) -> Option<&str> {
     let (_, rel) = path.rsplit_once("/sessions/")?;

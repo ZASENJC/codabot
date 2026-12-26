@@ -285,6 +285,7 @@ async fn readWorkDirOnce(hub: &RemoteHub, term: &Arc<Terminal>, relocate: bool) 
             )
         };
         if let Some(work) = work {
+            hub.ccLearnCwd(term, transcript::launchDir(&tr, &work.path));
             term.setWorkDir(Some((work.path, work.branch)));
         }
         if let Some(title) = title {
