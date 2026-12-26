@@ -110,7 +110,7 @@ export function targetsForProduct(product: DesktopAppProduct = resolveDesktopPro
     linuxX64: {
       label: "Linux x64",
       installers: version => linuxInstallers(version, "x64", product),
-      isInstaller: name => name.endsWith(".deb"),
+      isInstaller: name => linuxPackageFormats.some(format => name.endsWith(`.${format}`)),
       manifest: `${productUpdatePrefix(product, "stable", "linux", "x64")}update.json`,
     },
     androidArm64: {
