@@ -529,7 +529,7 @@ mod tests {
     use super::super::convApi::ConvBody;
 
     fn entry(offset: u64, index: usize) -> ConvEntry {
-        ConvEntry { id: format!("{offset}:{index}"), offset, at: None, body: ConvBody::Interrupted {} }
+        ConvEntry { id: format!("{offset}:{index}"), offset, at: None, parent: None, body: ConvBody::Interrupted {} }
     }
 
     #[test]

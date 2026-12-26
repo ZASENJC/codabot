@@ -89,6 +89,10 @@
         <div v-for="(text, index) in pendingQueue" :key="`q${index}`" class="ccQueued" data-quote-skip="1">
           <span class="ccQueuedTag">排队中</span>
           <span class="ccQueuedText">{{ text }}</span>
+          <button v-if="canRecall && index === pendingQueue.length - 1" type="button" class="ccLinkBtn muted" :disabled="answering" title="取回到输入框修改" @click="recallQueue">撤回</button>
+        </div>
+        <div v-if="working && conv?.live?.canBackground" class="ccQueued" data-quote-skip="1">
+          <button type="button" class="ccLinkBtn muted" :disabled="answering" title="命令继续在后台跑，先回到对话" @click="moveToBackground">转到后台运行</button>
         </div>
 
         <!-- 启动时遇终端交互对话框（信任目录、登录等）：留在消息流给出完整说明与跳转按钮 -->
@@ -106,7 +110,7 @@
             <span class="ccSpacer" />
             <button type="button" class="ccLinkBtn muted" @click="openTerminal">去终端</button>
           </div>
-          <pre v-if="dialogBodyText" class="ccDialogTitle">{{ dialogBodyText }}</pre>
+          <pre v-if="dialogBodyText" class="ccDialogTitle" :class="{ ccDialogScreen: dialogCard.screen?.length }">{{ dialogBodyText }}</pre>
           <div v-if="isShortcutDialog" class="ccDialogActions" role="group" aria-label="权限操作">
             <actionButton
               v-for="(action, index) in dialogCard.actions"
@@ -119,7 +123,7 @@
               <kbd class="ccActionKey">{{ action.key }}</kbd>
             </actionButton>
           </div>
-          <div v-else class="ccDialogOptions" role="list">
+          <div v-else-if="dialogCard.options.length" class="ccDialogOptions" role="list">
             <button
               v-for="(option, index) in dialogCard.options"
               :key="index"
@@ -129,15 +133,41 @@
               :class="{ current: dialogCard.picker === 'model' && optionParts(option).current }"
               :disabled="answering"
               @click="chooseOption(index)">
-              <span class="ccOptionNum">{{ index + 1 }}</span>
-              <span class="ccOptionText">{{ optionParts(option).label }}</span>
+              <span class="ccOptionNum">{{ optionNumber(index) }}</span>
+              <span class="ccOptionText">{{ optionParts(option).label }}<small v-if="dialogCard.details?.[index]" class="ccOptionDetail">{{ dialogCard.details[index] }}</small></span>
               <span v-if="optionParts(option).desc" class="ccOptionDesc">{{ optionParts(option).desc }}</span>
             </button>
+          </div>
+          <div v-if="dialogCard.keypad" class="ccDialogKeys" role="group" aria-label="终端按键">
+            <actionButton
+              v-for="item in panelKeys"
+              :key="item.key"
+              variant="secondary"
+              size="small"
+              iconOnly
+              :title="item.label"
+              :aria-label="item.label"
+              :disabled="answering"
+              @click="pressPanelKey(item.key)">
+              <component :is="item.icon" :size="15" aria-hidden="true" />
+            </actionButton>
+            <actionButton v-for="hint in panelHints" :key="hint.key" variant="secondary" size="small" :disabled="answering" @click="pressPanelKey(hint.key)">
+              <span>{{ hint.key === "Right" ? "下一题" : hint.label }}</span>
+              <kbd v-if="hint.key !== 'Right'" class="ccActionKey">{{ hint.key }}</kbd>
+            </actionButton>
+            <input
+              v-model="panelText"
+              class="ccPanelInput"
+              type="text"
+              spellcheck="false"
+              placeholder="输入文字，或直接按方向键、回车"
+              aria-label="写到终端面板的文字"
+              @keydown="onPanelKeydown" />
           </div>
           <div class="ccDialogFoot">
             <span>{{ dialogFootHint }}</span>
             <span class="ccSpacer" />
-            <button v-if="!isShortcutDialog" type="button" class="ccLinkBtn muted" :disabled="answering" @click="cancelDialog">取消（Esc）</button>
+            <button v-if="!isShortcutDialog" type="button" class="ccLinkBtn muted" :disabled="answering" @click="cancelDialog">{{ dialogCard.screen?.length ? "关闭" : "取消" }}（Esc）</button>
           </div>
         </div>
         <div v-else-if="awaiting && !store.switchingModel.value && !checkingUsage" class="ccAwait" data-quote-skip="1" role="alert">
@@ -246,6 +276,13 @@
             <span>{{ file.name || "图片" }}</span>
             <button type="button" class="ccChipRemove" aria-label="移除附件" @click="attachments.splice(index, 1)">×</button>
           </span>
+        </div>
+
+        <div v-if="commandChoices.length" class="ccCommands" role="listbox" aria-label="命令">
+          <button v-for="(item, index) in commandChoices" :key="item.name" type="button" role="option" class="ccOption" :aria-selected="index === 0" @mousedown.prevent @click="acceptCommand(item.name)">
+            <span class="ccOptionText">{{ item.name }}</span>
+            <span class="ccOptionDesc">{{ item.hint }}</span>
+          </button>
         </div>
 
         <div class="senderBody">
@@ -471,9 +508,14 @@
 import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, watch } from "vue";
 import {
   IconAlertTriangle,
+  IconArrowBarToRight,
+  IconArrowDown,
+  IconArrowLeft,
+  IconArrowRight,
   IconArrowUp,
   IconCheck,
   IconChevronDown,
+  IconCornerDownLeft,
   IconCpu,
   IconFolder,
   IconServer,
@@ -489,6 +531,7 @@ import {
   IconShieldCheck,
   IconShieldOff,
   IconShieldQuestion,
+  IconSpace,
   IconTerminal2,
 } from "@tabler/icons-vue";
 import {
@@ -521,6 +564,8 @@ import messageRows from "../rows/messageRows.vue";
 import quoteTray from "../rows/quoteTray.vue";
 import { formatQuotedPrompt, maxAttachedQuotes, quoteDedupKey } from "../rows/quoteReply";
 import { subagentSlotKey } from "../rows/subagentSlot";
+import { toolOutputSlotKey } from "../rows/toolOutputSlot";
+import { matchCcCommands } from "./ccCommands";
 import ccSubagent from "./ccSubagent.vue";
 import { useReadingAnchor } from "./readingAnchor";
 import ccTaskBar from "./ccTaskBar.vue";
@@ -787,7 +832,7 @@ const dialogCard = computed(() => {
   const dialog = conv.value?.live?.dialog;
   // 自己在直接切换模型时，选择器是后端开的、马上会关，不弹卡片
   if (dialog?.picker === "model" && props.store.switchingModel.value) return null;
-  const hasInteractive = Boolean(dialog?.options.length || dialog?.actions?.length);
+  const hasInteractive = Boolean(dialog?.options.length || dialog?.actions?.length || dialog?.screen?.length);
   return dialog && !terminalOnlyDialogs.has(dialog.kind) && hasInteractive ? dialog : null;
 });
 // 上翻时「回到最新消息」按钮的提示：下方有没有等主人处理的授权或提问。
@@ -833,6 +878,7 @@ const dialogCardLabel = computed(() => {
     if (subject && tool) return `权限确认 · ${subject} 请求 ${tool}`;
     if (subject) return `权限确认 · ${subject}`;
   }
+  if (dialog.screen?.length) return "终端面板";
   if (dialog.kind === "permission") return "权限确认";
   if (/^Ask\b/.test(dialog.title)) return `${brandName.value} 的提问`;
   return dialogLabels[dialog.kind] ?? "需要你选择";
@@ -841,6 +887,7 @@ const dialogCardLabel = computed(() => {
 const dialogBodyText = computed(() => {
   const dialog = dialogCard.value;
   if (!dialog) return "";
+  if (dialog.screen?.length) return dialog.screen.join("\n");
   if (parsedApproval.value?.body) return parsedApproval.value.body;
   return dialog.title;
 });
@@ -850,6 +897,7 @@ const dialogFootHint = computed(() => {
   if (!dialog) return "";
   if (isShortcutDialog.value) return "与在终端里按对应快捷键等效；拒绝或查看更多可点「在终端管理」";
   if (dialog.picker === "model") return isAgy.value ? "在远端 agy 终端中按回车切换模型" : "只改本会话，不改新会话的默认模型";
+  if (dialog.keypad) return "按键与文字直接写到终端，画面同步刷新";
   return "与在终端里按对应数字等效；画面变了会提示重选";
 });
 
@@ -902,16 +950,104 @@ async function chooseOption(index: number) {
   const dialog = dialogCard.value;
   if (!dialog || answering.value) return;
   const label = optionParts(dialog.options[index] ?? "").label;
-  // 需要打字的选项（「Type something else」等）与第 10 项之后没有数字键：去终端作答
-  if (dialog.picker !== "model" && (/^(type something|chat about this)/i.test(label) || index >= 9)) {
-    toast.info("这一项需要在终端里输入");
+  // 第 10 项之后没有数字键；需要打字的选项选中后在下方输入框里写
+  if (dialog.picker !== "model" && optionNumber(index) > 9) {
+    toast.info("这一项没有数字键，请在终端里选择");
     openTerminal();
     return;
   }
+  const typed = /^(?:\[.\]\s*)?(type something|chat about this)/i.test(label);
   answering.value = true;
   try {
-    const result = dialog.picker === "model" ? await props.store.pickModel(index, dialog.fingerprint) : await props.store.answer(String(index + 1), dialog.fingerprint);
+    const result = dialog.picker === "model" ? await props.store.pickModel(index, dialog.fingerprint) : await props.store.answer(String(optionNumber(index)), dialog.fingerprint);
     if (!result.ok) dialogFailed(result);
+    else if (typed) void nextTick(() => document.querySelector<HTMLInputElement>(".ccPanelInput")?.focus());
+  } finally {
+    answering.value = false;
+  }
+}
+
+// —— 终端面板：没有编号的列表、多选与多页提问用按键操作，画面随实时层刷新 ——
+
+const optionNumber = (index: number) => dialogCard.value?.numbers?.[index] ?? index + 1;
+const panelText = ref("");
+const panelKeys = [
+  { key: "Up", label: "上", icon: IconArrowUp },
+  { key: "Down", label: "下", icon: IconArrowDown },
+  { key: "Left", label: "左", icon: IconArrowLeft },
+  { key: "Right", label: "右", icon: IconArrowRight },
+  { key: "Tab", label: "Tab", icon: IconArrowBarToRight },
+  { key: "Space", label: "空格", icon: IconSpace },
+  { key: "Enter", label: "回车", icon: IconCornerDownLeft },
+];
+const panelHints = computed(() => (dialogCard.value?.hints ?? []).filter(item => !["Enter", "Tab", "Space", "Escape"].includes(item.key)));
+
+async function panelAction(run: (fingerprint: string) => ReturnType<typeof props.store.answer>) {
+  const dialog = dialogCard.value;
+  if (!dialog || answering.value) return false;
+  answering.value = true;
+  try {
+    const result = await run(dialog.fingerprint);
+    if (!result.ok) dialogFailed(result);
+    return result.ok;
+  } finally {
+    answering.value = false;
+  }
+}
+
+function pressPanelKey(key: string) {
+  return panelAction(fingerprint => props.store.answer(key, fingerprint));
+}
+
+const panelKeyNames: Record<string, string> = {
+  ArrowUp: "Up", ArrowDown: "Down", ArrowLeft: "Left", ArrowRight: "Right", Enter: "Enter", Backspace: "Backspace", Escape: "Escape", " ": "Space",
+};
+
+/** 输入框空着时方向键、回车等直接按到终端；写了文字则回车把文字写过去。 */
+function onPanelKeydown(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return;
+  if (panelText.value) {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    const value = panelText.value;
+    void panelAction(fingerprint => props.store.typeInto(value, fingerprint)).then(ok => {
+      if (ok && panelText.value === value) panelText.value = "";
+    });
+    return;
+  }
+  const key = panelKeyNames[event.key];
+  if (!key || event.ctrlKey || event.metaKey || event.altKey) return;
+  event.preventDefault();
+  event.stopPropagation();
+  void pressPanelKey(key);
+}
+
+const canRecall = computed(() => !isAgy.value && !isCodex.value);
+
+async function recallQueue() {
+  const texts = [...pendingQueue.value];
+  if (!texts.length || answering.value) return;
+  answering.value = true;
+  try {
+    const result = await props.store.recallQueued();
+    if (!result.ok) {
+      toast.warning(result.message);
+      return;
+    }
+    text.value = [...texts, text.value].filter(Boolean).join("\n");
+    expandComposer(true);
+    void nextTick(autoGrow);
+  } finally {
+    answering.value = false;
+  }
+}
+
+async function moveToBackground() {
+  if (answering.value) return;
+  answering.value = true;
+  try {
+    const result = await props.store.toBackground();
+    if (!result.ok) toast.warning(result.message);
   } finally {
     answering.value = false;
   }
@@ -1131,6 +1267,30 @@ const subagentView = defineComponent({
   props: { agentId: { type: String, required: true } },
   setup(slotProps) {
     return () => h(ccSubagent, { agentId: slotProps.agentId, store: props.store, directory: session.value?.cwd });
+  },
+});
+
+// 会话记录里长输出只带开头：展开工具后按条目位置取回全文
+const truncatedResults = computed(() => {
+  const found = new Map<string, { offset: number; index: number }>();
+  for (const entry of conv.value?.entries ?? []) {
+    if (entry.kind === "toolResult" && entry.truncated) found.set(entry.toolUseId, { offset: entry.offset, index: Number(entry.id.split(":").at(-1)) || 0 });
+  }
+  return found;
+});
+
+provide(toolOutputSlotKey, {
+  truncated: id => !ended.value && truncatedResults.value.has(id),
+  async load(id) {
+    const at = truncatedResults.value.get(id);
+    if (!at) return "";
+    try {
+      const entry = await props.store.loadConversationItem(at.offset, at.index);
+      return entry?.kind === "toolResult" ? entry.text : "";
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "读取完整输出失败");
+      return "";
+    }
   },
 });
 
@@ -1630,8 +1790,23 @@ function acceptSuggestion() {
   });
 }
 
+const commandChoices = computed(() => (inputDisabled.value || draftQuotes.value.length ? [] : matchCcCommands(session.value?.adapter ?? effectiveAdapter.value, text.value)));
+
+function acceptCommand(name: string) {
+  if (!replaceTextareaText(textareaRef.value, name)) text.value = name;
+  void nextTick(() => {
+    autoGrow();
+    textareaRef.value?.focus();
+  });
+}
+
 function onKeydown(event: KeyboardEvent) {
   if (event.isComposing || event.keyCode === 229) return;
+  if (event.key === "Tab" && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && commandChoices.value[0]) {
+    event.preventDefault();
+    acceptCommand(commandChoices.value[0].name);
+    return;
+  }
   if (event.key === "Tab" && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && ghostDisplay.value) {
     event.preventDefault();
     acceptSuggestion();
@@ -2225,6 +2400,47 @@ defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom, ha
   line-height: 1.5;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.ccDialogScreen {
+  max-height: min(46vh, 420px);
+  overflow: auto;
+  white-space: pre;
+  overflow-wrap: normal;
+}
+
+.ccDialogKeys {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--uiSpace6);
+}
+
+.ccPanelInput {
+  flex: 1 1 200px;
+  min-width: 0;
+  padding: var(--uiSpace4) var(--uiSpace8);
+  border: 1px solid var(--uiBorderSubtle, transparent);
+  border-radius: var(--uiRadiusSm);
+  background: var(--uiFillDefault, transparent);
+  color: var(--uiTextPrimary);
+  font: inherit;
+
+  &:focus-visible { outline: 2px solid var(--uiFocusRing, var(--uiBrand)); outline-offset: -1px; }
+}
+
+.ccOptionDetail {
+  display: block;
+  color: var(--uiTextTertiary);
+  font-size: var(--uiFontLabel);
+}
+
+.ccCommands {
+  display: flex;
+  flex-direction: column;
+  max-height: 220px;
+  overflow: auto;
+  padding: var(--uiSpace6);
 }
 
 .ccDialogOptions {

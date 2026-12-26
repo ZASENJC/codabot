@@ -3,7 +3,7 @@
 //! 排队中的消息。按画面变化节流约 60 ms、只在内容变化时推送 `term.live`；只作临时显示，会话记录到达后由前端替换。
 
 use super::adapter::{Observation, dockTasks, isApprovalShortcutFooter, promptBox};
-use super::agentApi::DialogInfo;
+use super::agentApi::{DialogAction, DialogInfo, DialogLayout};
 use super::api::{Adapter, AgentState, Event};
 use super::convApi::{LiveDialog, LiveSpinner, LiveTool, LiveView};
 use super::terminal::Terminal;
@@ -63,7 +63,10 @@ fn spinnerOf(adapter: Adapter, row: &str) -> Option<LiveSpinner> {
     let mut chars = row.chars();
     let glyph = chars.next()?;
     let matched = match adapter {
-        Adapter::ClaudeCode => spinnerGlyphs.contains(&glyph) && chars.next() == Some(' '),
+        Adapter::ClaudeCode => {
+            let bullet = textBullets.contains(&glyph);
+            (bullet || spinnerGlyphs.contains(&glyph)) && chars.next() == Some(' ') && (!bullet || super::adapter::isBulletSpinner(chars.as_str()))
+        }
         Adapter::Agy => isBrailleSpinner(glyph) && chars.next() == Some(' '),
         _ => false,
     };
@@ -485,6 +488,13 @@ pub(crate) fn extract(adapter: Adapter, contents: &str, cols: u16) -> Option<Liv
     extractDetailed(adapter, contents, cols).view
 }
 
+/// 屏幕上此刻排队中的消息。
+pub(super) fn queuedNow(term: &Terminal) -> Vec<String> {
+    let adapter = term.agentView().adapter;
+    let (screen, _) = term.observeScreen(adapter);
+    extractDetailed(adapter, &screen.contents, screen.cols).view.map(|view| view.queued).unwrap_or_default()
+}
+
 /// Codex 的输入框上方是最后一个 `•` 正文或工具块，以及包含 Esc 提示的活动行。
 /// 只在自己的提示符与活动行同时可辨认时展示，避免把旧输出或授权菜单认作新回复。
 fn codexLive(contents: &str, cols: u16) -> ExtractOutcome {
@@ -702,6 +712,9 @@ fn extractDetailed(adapter: Adapter, contents: &str, cols: u16) -> ExtractOutcom
                 lines.push(stripTimer(&content).to_owned());
             }
             let skip = lines.len().saturating_sub(toolLinesMax);
+            // 新版把正文用的 `●` 与走秒也画在工具行上（`● Running sleep 25 · 3s`）
+            let title = title.trim_start_matches(textBullets).trim_start().trim_end_matches('…').trim_end();
+            let title = title.rsplit_once(" · ").filter(|(_, t)| isClock(t)).map_or(title, |(head, _)| head).to_owned();
             tool = Some(LiveTool { title, lines: lines.split_off(skip) });
         }
         None if !endedText && start == 0 && !body.is_empty() && body.iter().all(|(_, l)| l.trim().is_empty() || l.starts_with("  ")) => {
@@ -724,9 +737,14 @@ fn extractDetailed(adapter: Adapter, contents: &str, cols: u16) -> ExtractOutcom
     ExtractOutcome { view: (view != LiveView::default()).then_some(view), scrolledTop, endedText, turnKey }
 }
 
+/// 走秒：`3s`、`1m 20s`。
+fn isClock(text: &str) -> bool {
+    !text.is_empty() && text.split(' ').all(|part| part.strip_suffix(['s', 'm', 'h']).is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())))
+}
+
 fn isRule(line: &str) -> bool {
     let t = line.trim();
-    !t.is_empty() && t.chars().all(|c| matches!(c, '─' | '━' | '╌' | '┄' | '-' | '═'))
+    !t.is_empty() && t.chars().all(|c| matches!(c, '─' | '━' | '╌' | '┄' | '-' | '═' | '▔' | '▁'))
 }
 
 fn isOptionLine(line: &str) -> bool {
@@ -1042,10 +1060,14 @@ pub(crate) fn dialogViewFrom(info: DialogInfo) -> Option<LiveDialog> {
             picker: None,
             effortLevels: None,
             actions: info.actions,
+            ..LiveDialog::blank(info.kind)
         });
     }
-    if info.options.len() < 2 {
-        return None;
+    let hints = footerHints(&info.layout.rows);
+    let isPicker = info.text.lines().any(|line| isModelTitle(line.trim()));
+    if info.options.len() < 2 || (info.layout.numbers.is_empty() && !isPicker) {
+        let screen = panelScreen(&info.layout.rows);
+        return (!screen.is_empty()).then(|| LiveDialog { fingerprint: info.fingerprint, screen, keypad: true, hints, ..LiveDialog::blank(info.kind) });
     }
     let firstOption = info.options.first().map(String::as_str);
     let mut title: Vec<&str> = info
@@ -1061,10 +1083,96 @@ pub(crate) fn dialogViewFrom(info: DialogInfo) -> Option<LiveDialog> {
     }
     let picker = title
         .iter()
-        .any(|line| line.eq_ignore_ascii_case("Select model") || line.eq_ignore_ascii_case("Switch Model"))
+        .any(|line| isModelTitle(line))
         .then(|| "model".to_owned());
     let effortLevels = if picker.is_some() { pickerEffortLevels(&info.text) } else { None };
-    Some(LiveDialog { kind: info.kind, title: title.join("\n"), options: info.options, selected: info.selected, fingerprint: info.fingerprint, picker, effortLevels, actions: Vec::new() })
+    let DialogLayout { numbers, mut details, .. } = info.layout;
+    let mut hints = hints;
+    // 多页提问选项下面的「Next」是翻到下一题，等同 `→`
+    if let Some(last) = details.last_mut()
+        && let Some(head) = last.strip_suffix("Next").or_else(|| last.strip_suffix("Submit")).filter(|head| head.is_empty() || head.ends_with(' '))
+    {
+        *last = head.trim_end().to_owned();
+        hints.insert(0, DialogAction { key: "Right".to_owned(), label: "next".to_owned() });
+    }
+    // 多选、多页提问与需要打字的选项光靠数字键答不完
+    let keypad = picker.is_none()
+        && (title.iter().any(|line| line.starts_with("Ask ") || line.starts_with('←'))
+            || info.options.iter().any(|o| {
+                let lower = o.to_lowercase();
+                ["[ ]", "[✔]", "[x]", "☐", "☑", "☒"].iter().any(|mark| lower.starts_with(mark)) || lower.starts_with("type something") || lower.starts_with("chat about this")
+            })
+            || hints.iter().any(|h| h.key == "Tab"));
+    Some(LiveDialog {
+        title: title.join("\n"),
+        options: info.options,
+        selected: info.selected,
+        fingerprint: info.fingerprint,
+        picker,
+        effortLevels,
+        numbers: if numbers.iter().zip(1..).all(|(a, b)| *a == b) { Vec::new() } else { numbers },
+        details: if details.iter().all(String::is_empty) { Vec::new() } else { details },
+        keypad,
+        hints,
+        ..LiveDialog::blank(info.kind)
+    })
+}
+
+impl LiveDialog {
+    fn blank(kind: super::api::DialogKind) -> Self {
+        Self {
+            kind,
+            title: String::new(),
+            options: Vec::new(),
+            selected: None,
+            fingerprint: String::new(),
+            picker: None,
+            effortLevels: None,
+            actions: Vec::new(),
+            numbers: Vec::new(),
+            details: Vec::new(),
+            screen: Vec::new(),
+            keypad: false,
+            hints: Vec::new(),
+        }
+    }
+}
+
+fn isModelTitle(line: &str) -> bool {
+    line.eq_ignore_ascii_case("Select model") || line.eq_ignore_ascii_case("Switch Model")
+}
+
+/// 面板画面：去掉首尾空行与共同缩进。
+fn panelScreen(rows: &[String]) -> Vec<String> {
+    let blank = |row: &&String| row.trim().is_empty() || isRule(row);
+    let body: Vec<&String> = rows.iter().skip_while(blank).collect();
+    let keep = body.iter().rposition(|row| !blank(row)).map_or(0, |at| at + 1);
+    let indent = body[..keep].iter().filter(|r| !r.trim().is_empty()).map(|r| r.chars().take_while(|c| c.is_whitespace()).count()).min().unwrap_or(0);
+    body[..keep].iter().map(|r| r.chars().skip(indent).collect()).collect()
+}
+
+/// 页脚的按键提示：`enter to view · x to stop · esc to close` → 按键与作用。方向键不列（按键区固定有）。
+fn footerHints(rows: &[String]) -> Vec<DialogAction> {
+    let mut hints: Vec<DialogAction> = Vec::new();
+    let tail: Vec<&String> = rows.iter().rev().filter(|r| !r.trim().is_empty()).take(3).collect();
+    for part in tail.iter().rev().flat_map(|row| row.split('·')) {
+        let Some((key, label)) = part.trim().split_once(" to ") else { continue };
+        let key = match key.trim().to_ascii_lowercase().as_str() {
+            "enter" => "Enter".to_owned(),
+            "esc" => "Escape".to_owned(),
+            "tab" => "Tab".to_owned(),
+            "shift+tab" => "Shift+Tab".to_owned(),
+            "space" => "Space".to_owned(),
+            single if single.chars().count() == 1 && single.chars().all(|c| c.is_ascii_graphic()) => key.trim().to_owned(),
+            _ => continue,
+        };
+        let label = label.trim();
+        if label.is_empty() || label.chars().count() > 40 || hints.iter().any(|h| h.key == key) {
+            continue;
+        }
+        hints.push(DialogAction { key, label: label.to_owned() });
+    }
+    hints
 }
 
 /// 文本前段指纹（忽略空白与常见符号），用于识别同回合内已被新块或工具取代的旧 `●` 段落。
@@ -1403,6 +1511,9 @@ fn attachScreenMeta(adapter: Adapter, contents: &str, obs: &Observation, live: &
         && let Some(suggestion) = obs.prompt.as_ref().and_then(|p| p.suggestion.clone())
     {
         live.get_or_insert_with(LiveView::default).suggestion = Some(suggestion);
+    }
+    if obs.view.state == AgentState::Working && rows.iter().rev().take(24).any(|row| row.contains("to run in background")) {
+        live.get_or_insert_with(LiveView::default).canBackground = true;
     }
 }
 

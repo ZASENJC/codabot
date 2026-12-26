@@ -2,7 +2,7 @@
 //! 各 CLI 的模式串集中放在 `claudeTui.rs` / `codexTui.rs` / `agyTui.rs`，这里只放与具体 CLI 无关的版面算法。
 //! 不识别的屏幕一律返回 `unknown`，不猜测。
 
-use super::agentApi::{DialogAction, DialogInfo};
+use super::agentApi::{DialogAction, DialogInfo, DialogLayout};
 use super::api::{Adapter, AgentState, AgentView, DialogKind};
 use super::convApi::LiveTask;
 use super::{agyTui, claudeTui, codexTui};
@@ -12,8 +12,10 @@ use sha2::{Digest, Sha256};
 const belowOptionsMax: usize = 10;
 /// 标题在选项块上方允许的最大行距：更远的文字不算该对话框的标题。
 const titleSpanMax: usize = 8;
+/// 找得到对话框上边线时，标题最多往上取多少行。
+const panelSpanMax: usize = 80;
 /// 对话框原文最大字符数。
-const dialogTextMax: usize = 2000;
+const dialogTextMax: usize = 6000;
 /// 转圈行与输入框之间允许夹着的行数（待办列表、提示行等）。
 const spinnerSpan: usize = 24;
 /// 输入框底分隔线下无明确页脚关键词时允许的最大非空行数。
@@ -334,6 +336,10 @@ fn validFooter(rows: &[&str], top: usize, footerTop: usize, p: &Patterns) -> boo
 
 /// 行首提示符后的文字；不是提示符行返回 `None`。
 fn stripGlyph(line: &str, glyph: char) -> Option<&str> {
+    // Claude Code 的 `!` 命令模式把提示符换成 `!`：连同 `!` 一起算作输入框内容，普通消息因此不会误当命令执行
+    if glyph == '❯' && line.strip_prefix('!').is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '\u{a0}'])) {
+        return Some(line);
+    }
     let rest = line.trim_start().strip_prefix(glyph)?;
     match rest.chars().next() {
         None => Some(""),
@@ -704,15 +710,34 @@ fn hasBusyMarker(row: &str, p: &Patterns) -> bool {
     })
 }
 
+/// 新版 Claude Code（2.1.358 起见到）把转圈字形也画成正文用的 `●`：只认「动词… (时长 …」或单独一个词加 `…`，
+/// 不与正文、`● Running 1 shell command…` 混淆。`rest` 是字形与空格之后的内容。
+pub(super) fn isBulletSpinner(rest: &str) -> bool {
+    let Some((verb, tail)) = rest.trim().split_once('…') else { return false };
+    let (verb, tail) = (verb.trim(), tail.trim());
+    if !verb.chars().next().is_some_and(char::is_alphabetic) {
+        return false;
+    }
+    let Some(detail) = tail.strip_prefix('(') else {
+        return tail.is_empty() && verb.chars().all(|c| c.is_ascii_alphabetic() || matches!(c, '\'' | '-'));
+    };
+    let digits = detail.chars().take_while(char::is_ascii_digit).count();
+    digits > 0 && detail[digits..].starts_with(['s', 'm', 'h'])
+}
+
 /// 转圈行：行首（不缩进）是转圈字形与一个空格，随后是以 `…` 或 `...` 收尾、不含括号与 `·` 的动词。
 /// 不缩进可排除回复正文里的列表（正文续行缩进两格，首行用 `●` 起头，不在字形表里）。
 fn isSpinnerLine(row: &str, p: &Patterns) -> bool {
     let mut chars = row.chars();
     let Some(glyph) = chars.next() else { return false };
-    if !p.spinnerGlyphs.contains(&glyph) || chars.next() != Some(' ') {
+    let bullet = matches!(glyph, '●' | '⏺') && !p.spinnerGlyphs.is_empty();
+    if !(bullet || p.spinnerGlyphs.contains(&glyph)) || chars.next() != Some(' ') {
         return false;
     }
     let rest = chars.as_str();
+    if bullet && !isBulletSpinner(rest) {
+        return false;
+    }
     let Some((verb, _)) = rest.split_once('…').or_else(|| rest.split_once("...")) else { return false };
     let verb = verb.trim();
     verb.chars().next().is_some_and(char::is_alphabetic) && verb.chars().count() <= spinnerVerbMax && !verb.contains(['(', ')', '·'])
@@ -1215,6 +1240,33 @@ struct Block {
     last: usize,
     options: Vec<String>,
     selected: usize,
+    numbers: Vec<u32>,
+    details: Vec<String>,
+}
+
+/// 选项行的编号。
+fn numberOf(line: &str) -> Option<u32> {
+    parseNumbered(line)?;
+    line.trim_start().trim_start_matches(selectorGlyphs).trim_start().chars().take_while(char::is_ascii_digit).collect::<String>().parse().ok()
+}
+
+/// Claude Code 全屏面板的上边线（整行 `▔`）。
+fn isPanelEdge(line: &str) -> bool {
+    let t = line.trim();
+    t.chars().count() >= 20 && t.chars().all(|c| c == '▔')
+}
+
+/// 对话框上边线（整行 `▔` / `─`；正文里的 `╌` 是命令与改动的内框，不算）所在行。
+fn panelTop(rows: &[&str], upto: usize) -> Option<usize> {
+    let from = upto.saturating_sub(panelSpanMax);
+    rows[from..upto].iter().rposition(|row| {
+        let t = row.trim();
+        t.chars().count() >= 10 && t.chars().all(|c| isRuleChar(c) || c == '▔')
+    }).map(|i| from + i)
+}
+
+fn layoutRows(rows: &[&str], top: usize) -> Vec<String> {
+    rows[top..].iter().map(|r| r.trim_end().to_owned()).collect()
 }
 
 /// 以光标行为中心向上下扩展出选项块。
@@ -1277,6 +1329,8 @@ fn expandBlock(rows: &[&str], at: usize) -> Block {
     }
     let mut options = Vec::new();
     let mut selected = 0;
+    let mut numbers = Vec::new();
+    let mut details: Vec<String> = Vec::new();
     for (k, row) in rows.iter().enumerate().take(last + 1).skip(first) {
         let label = if k == at { Some(sel.label.clone()) } else { accept(row).flatten() };
         if let Some(label) = label {
@@ -1284,9 +1338,19 @@ fn expandBlock(rows: &[&str], at: usize) -> Block {
                 selected = options.len();
             }
             options.push(label);
+            details.push(String::new());
+            numbers.extend(numberOf(row));
+        } else if let Some(detail) = details.last_mut().filter(|_| !row.trim().is_empty()) {
+            if !detail.is_empty() {
+                detail.push(' ');
+            }
+            detail.push_str(row.trim());
         }
     }
-    Block { first, last, options, selected }
+    if numbers.len() != options.len() {
+        numbers.clear();
+    }
+    Block { first, last, options, selected, numbers, details }
 }
 
 fn detectDialog(rows: &[&str], p: &Patterns, boxed: Option<BoxSpan>) -> Option<DialogInfo> {
@@ -1318,7 +1382,9 @@ fn detectOptions(rows: &[&str], p: &Patterns, boxed: Option<BoxSpan>) -> Option<
     if below.len() > belowOptionsMax {
         return None;
     }
-    let titleFrom = block.first.saturating_sub(titleSpanMax);
+    // 上边线之上是会话内容，不属于对话框；其他 CLI 的框线不可靠，只在近处认
+    let near = block.first.saturating_sub(titleSpanMax);
+    let titleFrom = panelTop(rows, block.first).map(|top| top + 1).filter(|from| !p.spinnerGlyphs.is_empty() || *from >= near).unwrap_or(near);
     let title: Vec<&str> = rows[titleFrom..block.first].to_vec();
     if title.iter().all(|r| r.trim().is_empty()) {
         return None;
@@ -1328,7 +1394,8 @@ fn detectOptions(rows: &[&str], p: &Patterns, boxed: Option<BoxSpan>) -> Option<
     let around = clipText(&title.iter().copied().chain(stableBelow).collect::<Vec<_>>());
     let region: Vec<&str> = title.into_iter().chain(rows[block.first..].iter().copied()).collect();
     let text = clipText(&region);
-    let kind = classify(&text, p);
+    // 种类只看选项附近：长计划、长命令的正文里可能碰巧有登录、信任之类的字眼
+    let kind = classify(&clipText(&rows[near.max(titleFrom)..]), p);
     // 摘要只含标题、页脚与选项文字：光标箭头的位置不入摘要，导航键不改变它
     Some(DialogInfo {
         kind,
@@ -1337,6 +1404,7 @@ fn detectOptions(rows: &[&str], p: &Patterns, boxed: Option<BoxSpan>) -> Option<
         options: block.options,
         selected: Some(block.selected),
         actions: Vec::new(),
+        layout: DialogLayout { numbers: block.numbers, details: block.details, rows: layoutRows(rows, titleFrom) },
     })
 }
 
@@ -1586,6 +1654,7 @@ fn detectApprovalBanner(rows: &[&str], p: &Patterns, boxed: Option<BoxSpan>) -> 
                 selected: None,
                 fingerprint,
                 actions,
+                layout: DialogLayout::default(),
             });
         }
     }
@@ -1640,7 +1709,7 @@ fn detectTextOnly(rows: &[&str], p: &Patterns) -> Option<DialogInfo> {
     let joined = tail.join("\n").to_lowercase();
     let (kind, _) = p.textOnly.iter().find(|(_, needle)| joined.contains(needle))?;
     let text = clipText(tail);
-    Some(DialogInfo { kind: *kind, fingerprint: fingerprintOf(*kind, &text, &[]), text, options: Vec::new(), selected: None, actions: Vec::new() })
+    Some(DialogInfo { kind: *kind, fingerprint: fingerprintOf(*kind, &text, &[]), text, options: Vec::new(), selected: None, actions: Vec::new(), layout: DialogLayout::default() })
 }
 
 /// 无输入框且非标准多选项菜单时的模态浮层（如 `/usage`、`/status`、`/help`、`/config`、仅单项的 `/tasks` 或 `ctrl+o` 详情页）：
@@ -1669,12 +1738,18 @@ fn detectModalFooter(rows: &[&str], p: &Patterns) -> Option<DialogInfo> {
     .iter()
     .any(|m| foot.contains(m))
         || (foot.contains("esc to cancel") && !p.busy.contains(&"esc to cancel"));
-    if !hasControl {
+    // 面板比屏幕高时（如 `/usage`）页脚的按键提示被裁掉，靠上边线认
+    let edge = trimmed.iter().rposition(|r| isPanelEdge(r));
+    if !hasControl && edge.is_none() {
         return None;
     }
-    let tail = &trimmed[trimmed.len().saturating_sub(16)..];
+    let top = edge.or_else(|| panelTop(trimmed, trimmed.len())).map_or(trimmed.len().saturating_sub(16), |at| at + 1);
+    let tail = &trimmed[top..];
+    if tail.iter().all(|r| r.trim().is_empty()) {
+        return None;
+    }
     let text = clipText(tail);
-    let kind = classify(&text, p);
+    let kind = classify(&clipText(&trimmed[top.max(trimmed.len().saturating_sub(16))..]), p);
     Some(DialogInfo {
         kind,
         fingerprint: fingerprintOf(kind, &text, &[]),
@@ -1682,6 +1757,7 @@ fn detectModalFooter(rows: &[&str], p: &Patterns) -> Option<DialogInfo> {
         options: Vec::new(),
         selected: None,
         actions: Vec::new(),
+        layout: DialogLayout { rows: layoutRows(trimmed, top), ..DialogLayout::default() },
     })
 }
 

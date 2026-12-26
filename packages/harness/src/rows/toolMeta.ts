@@ -308,12 +308,12 @@ export function planEntriesFromTool(tool: AcpToolCall): AcpPlanEntry[] {
   if (!isPlanTool(tool)) return [];
   const rec = parseToolArgsObject(tool.args);
   if (!rec) return [];
-  const rawList = rec.steps ?? rec.todos ?? rec.entries ?? rec.items;
+  const rawList = rec.steps ?? rec.todos ?? rec.plan ?? rec.entries ?? rec.items;
   if (!Array.isArray(rawList)) return [];
   return rawList.flatMap(item => {
     if (!item || typeof item !== "object") return [];
     const entry = item as Record<string, unknown>;
-    const title = readString(entry, ["title", "content", "text"]);
+    const title = readString(entry, ["title", "content", "step", "text"]);
     if (!title) return [];
     const priority = readString(entry, ["priority"]).toLowerCase();
     return [{

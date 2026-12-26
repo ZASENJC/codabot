@@ -5,7 +5,7 @@ use super::adapter::Observation;
 use super::agentApi::{SendAction, SendGrant, SendOutcome, SendPlan, semanticKeys};
 use super::convApi::{ComposeOutcome, ComposeRequest, ModelSwitch};
 use super::api::{Adapter, AgentState, ControlView, UploadRequest};
-use super::liveRegion::{dialogViewFrom, footerMode, pickerEffort, pickerEffortLevels};
+use super::liveRegion::{queuedNow, dialogViewFrom, footerMode, pickerEffort, pickerEffortLevels};
 use super::ptyChannel::claudeEfforts;
 use super::keys::{encodeClaudeInline, guardLeading, isNavKey, keyBytes, repeatMax, sanitize, shouldUseClaudeInline, splitSegments, squash, tailKey};
 use super::terminal::{ControlLease, Terminal, reclaimedError};
@@ -35,6 +35,8 @@ const queueWaitMax: Duration = Duration::from_secs(300);
 const imageWait: Duration = Duration::from_secs(5);
 /// 一次最多附加的文件数。
 const filesMax: usize = 20;
+/// 往面板里打字一次最多多少字。
+const inputMax: usize = 2000;
 const imageExts: &[&str] = &[".png", ".jpg", ".jpeg", ".gif", ".webp"];
 
 /// 已校验的单个动作。
@@ -195,13 +197,29 @@ enum ComposeAct {
     Mode(String),
     ModelPick(usize),
     SwitchModel(ModelSwitch),
+    /// 往面板当前的输入位置打字。
+    Input(String),
+    /// 单行 `!` 命令：直接在远端目录执行。
+    Shell(String),
+    Recall,
+    Background,
 }
 
 fn parseCompose(req: &ComposeRequest) -> Result<ComposeAct, RemoteError> {
     let hasMessage = req.message.as_deref().is_some_and(|m| !m.trim().is_empty()) || !req.files.is_empty() || !req.uploaded.is_empty();
-    let given = [hasMessage, req.command.is_some(), req.key.is_some(), req.mode.is_some(), req.modelPick.is_some(), req.switchModel.is_some()].iter().filter(|b| **b).count();
+    let given = [hasMessage, req.command.is_some(), req.key.is_some(), req.mode.is_some(), req.modelPick.is_some(), req.switchModel.is_some(), req.input.is_some(), req.recall].iter().filter(|b| **b).count();
     if given != 1 {
-        return Err(invalid("须恰好指定消息（可带附件）、command、key、mode、modelPick、switchModel 之一"));
+        return Err(invalid("须恰好指定消息（可带附件）、command、key、mode、modelPick、switchModel、input、recall 之一"));
+    }
+    if req.recall {
+        return Ok(ComposeAct::Recall);
+    }
+    if let Some(input) = &req.input {
+        let line = sanitize(input).replace(['\n', '\t'], " ");
+        if req.dialogFingerprint.is_none() || line.is_empty() || line.chars().count() > inputMax {
+            return Err(invalid("input 须带 dialogFingerprint，且为 1–2000 字的单行文字"));
+        }
+        return Ok(ComposeAct::Input(line));
     }
     if let Some(switch) = &req.switchModel {
         let model = switch.model.as_deref().map(str::trim).filter(|m| !m.is_empty());
@@ -243,6 +261,15 @@ fn parseCompose(req: &ComposeRequest) -> Result<ComposeAct, RemoteError> {
         {
             return Ok(ComposeAct::Digit(c));
         }
+        match key.as_str() {
+            // 面板上的单字母按键（如 `x to stop`）只对着看到的那个面板按
+            "Space" if req.dialogFingerprint.is_some() => return Ok(ComposeAct::Digit(' ')),
+            single if single.len() == 1 && req.dialogFingerprint.is_some() && single.chars().all(|c| c.is_ascii_graphic()) => {
+                return Ok(ComposeAct::Digit(single.chars().next().unwrap_or(' ')));
+            }
+            "Ctrl+B" => return Ok(ComposeAct::Background),
+            _ => {}
+        }
         if !semanticKeys.contains(&key.as_str()) {
             return Err(invalid("未知的语义按键"));
         }
@@ -250,6 +277,16 @@ fn parseCompose(req: &ComposeRequest) -> Result<ComposeAct, RemoteError> {
     }
     if req.uploaded.iter().any(|p| !p.starts_with('/') || p.contains(['\n', '\r', '\0'])) {
         return Err(invalid("已上传附件须是远端绝对路径"));
+    }
+    if let Some(shell) = req.message.as_deref().map(str::trim).and_then(|m| m.strip_prefix('!'))
+        && req.files.is_empty()
+        && req.uploaded.is_empty()
+    {
+        let line = sanitize(shell);
+        let line = line.trim();
+        if !line.is_empty() && !line.contains('\n') {
+            return Ok(ComposeAct::Shell(line.to_owned()));
+        }
     }
     Ok(ComposeAct::Message { text: req.message.clone().unwrap_or_default(), files: req.files.clone(), uploaded: req.uploaded.clone() })
 }
@@ -367,6 +404,25 @@ impl RemoteHub {
             ComposeAct::Message { text, files, uploaded } => {
                 queued = flow.composeMessage(text, files, uploaded, req.queue, req.clearPrompt).await?;
             }
+            // 只有 Claude Code 核对过 `!` 的画面，其他 CLI 仍按普通文字发
+            ComposeAct::Shell(line) if adapter != Adapter::ClaudeCode => {
+                queued = flow.composeMessage(&format!("!{line}"), &[], &[], req.queue, req.clearPrompt).await?;
+            }
+            ComposeAct::Shell(line) => {
+                if req.clearPrompt {
+                    flow.clearPrompt().await?;
+                }
+                flow.guardDialog(&Act::Text(line.clone()))?;
+                flow.shell(line).await?;
+            }
+            ComposeAct::Input(line) => {
+                flow.expectDialog(req.dialogFingerprint.as_deref().unwrap_or_default()).await?;
+                flow.guardDialog(&Act::Text(line.clone()))?;
+                flow.settleDialog().await?;
+                flow.write(line.as_bytes()).await?;
+            }
+            ComposeAct::Recall => flow.recall().await?,
+            ComposeAct::Background => flow.background().await?,
             ComposeAct::Command(command) => {
                 if req.clearPrompt {
                     flow.clearPrompt().await?;
@@ -376,7 +432,7 @@ impl RemoteHub {
             }
             ComposeAct::Key(name) => {
                 if let Some(fingerprint) = req.dialogFingerprint.as_deref() {
-                    flow.expectDialog(fingerprint).await?;
+                    flow.expectPanelKey(name, fingerprint).await?;
                 }
                 let probe = Act::Key { name: name.clone(), repeat: 1 };
                 flow.guardDialog(&probe)?;
@@ -783,6 +839,60 @@ impl Flow<'_> {
             Some(_) => Ok(()),
             None => Err(RemoteError::conflict("DIALOG_CHANGED", "屏幕上的对话框与卡片上的不一致，未作答")),
         }
+    }
+
+    /// 面板里的方向键、翻页、`Esc`：内容会自己刷新（如 `/usage` 正在统计），只要面板还开着就能按；其余一律核对指纹。
+    async fn expectPanelKey(&self, name: &str, fingerprint: &str) -> Result<(), RemoteError> {
+        if isNavKey(name) {
+            let term = self.term;
+            let panel = || freshObs(term).dialog.and_then(dialogViewFrom).filter(|d| !d.screen.is_empty() || d.fingerprint == fingerprint);
+            if self.waitFor(pickWait, panel).await?.is_some() {
+                return Ok(());
+            }
+        }
+        self.expectDialog(fingerprint).await
+    }
+
+    /// `!` 命令：`!` 单独按下才会进入 Claude Code 的命令模式，随后写命令并回车。
+    async fn shell(&self, line: &str) -> Result<(), RemoteError> {
+        if freshObs(self.term).view.state != AgentState::Idle {
+            return Err(RemoteError::conflict("AGENT_BUSY", "等这一轮结束后才能直接执行命令"));
+        }
+        self.requireEmptyPrompt()?;
+        self.write(b"!").await?;
+        self.pause(submitDelay).await?;
+        let base = self.promptBase();
+        self.write(line.as_bytes()).await?;
+        self.confirmEcho(&tailKey(line), base, echoBase).await?;
+        self.pause(submitDelay).await?;
+        self.write(b"\r").await
+    }
+
+    /// 撤回排队中的消息：空输入框里按 `↑`，CLI 把全部排队消息放回输入框，再清空。
+    async fn recall(&self) -> Result<(), RemoteError> {
+        let term = self.term;
+        let queued = || queuedNow(term);
+        if self.adapter() != Adapter::ClaudeCode || queued().is_empty() {
+            return Err(RemoteError::conflict("NOTHING_QUEUED", "没有还在排队的消息，可能已经送达"));
+        }
+        self.requireEmptyPrompt()?;
+        let up = keyBytes("Up", term.applicationCursor()).ok_or_else(|| invalid("未知的语义按键"))?;
+        self.write(up).await?;
+        let back = self.waitFor(pickCloseWait, || (queued().is_empty() && freshObs(term).prompt.is_some_and(|p| !p.empty)).then_some(())).await?;
+        if back.is_none() {
+            return Err(RemoteError::conflict("NOTHING_QUEUED", "没能撤回排队的消息，可能已经送达"));
+        }
+        self.clearPrompt().await
+    }
+
+    /// 把运行中的命令转到后台。Claude Code 在 tmux 里要按两次 `Ctrl+B`（第一次留给 tmux 前缀）。
+    async fn background(&self) -> Result<(), RemoteError> {
+        if self.adapter() != Adapter::ClaudeCode || freshObs(self.term).view.state != AgentState::Working {
+            return Err(RemoteError::conflict("AGENT_BUSY", "现在没有可以转到后台的命令"));
+        }
+        self.write(b"\x02").await?;
+        self.pause(Duration::from_millis(120)).await?;
+        self.write(b"\x02").await
     }
 
     /// 在 `/model` 打开的选择器里选第 `index` 项：指纹须与卡片上的一致，方向键把高亮移过去、核对后确认

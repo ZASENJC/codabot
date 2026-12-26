@@ -1423,7 +1423,8 @@ export type HarnessConvBody =
   | { kind: "queue"; op: "enqueue" | "remove" | "dequeue" | "popAll" | string; text: string };
 
 /** 一条条目：`id` 为 `<offset>:<index>`，`offset` 为来源行的起始字节偏移。 */
-export type HarnessConvEntry = HarnessConvBody & { id: string; offset: number; at?: string };
+/** `parent`：用户消息与命令的上一条记录（Claude Code）；两条同一上级，说明前一条已被 `/rewind` 回退。 */
+export type HarnessConvEntry = HarnessConvBody & { id: string; offset: number; at?: string; parent?: string };
 
 /** 会话元数据（输入框状态条与标题）；事件里只带出现过的字段，按字段合并。 */
 export interface HarnessConvMeta {
@@ -1469,6 +1470,8 @@ export interface HarnessConvLive {
   tasks?: HarnessConvLiveTask[];
   /** 终端空输入框里由 CLI 生成的幽灵自动补全建议（仅 Claude Code，已去掉 `↵ send` 等尾注与静态占位符）。 */
   suggestion?: string;
+  /** 运行中的命令可以转到后台（`compose` 的 `key: "Ctrl+B"`）。 */
+  canBackground?: boolean;
 }
 
 /** 终端屏幕状态槽里实时显示的一条子代理或后台任务。 */
@@ -1501,6 +1504,16 @@ export interface HarnessConvLiveDialog {
   effortLevels?: HarnessCcEffort[];
   /** 快捷键作答动作（如 `agy` 的 `Ctrl+K` / `Alt+J`）；非空时按对应快捷键按钮作答而非数字键。 */
   actions?: HarnessConvLiveDialogAction[];
+  /** 各选项在屏幕上的真实编号；缺省即从 1 起。 */
+  numbers?: number[];
+  /** 各选项下方的说明或折行，与 `options` 等长。 */
+  details?: string[];
+  /** 没有编号可点的面板（`/config`、`/mcp`、`/usage` 等）的整块画面，此时 `options` 为空。 */
+  screen?: string[];
+  /** 光点选项不够用（无编号面板、多选、多页提问、需要打字）：同时给出方向键等按键与输入框。 */
+  keypad?: boolean;
+  /** 页脚上写明的按键与作用（如 `x to stop`）。 */
+  hints?: HarnessConvLiveDialogAction[];
 }
 
 /** `GET /terminals/:terminalId/conversation/subagent?agentId=`：子代理自己的会话记录（只读末尾）。 */
@@ -1532,6 +1545,10 @@ export interface HarnessConvCompose {
   modelPick?: number;
   /** 直接切换模型与（或）思考强度：后端自己打开 `/model`、移到目标、调强度、按 `s` 只改本会话。 */
   switchModel?: { model?: string; effort?: HarnessCcEffort };
+  /** 往终端面板当前的输入位置打字，不回车；须带 `dialogFingerprint`。 */
+  input?: string;
+  /** 撤回全部排队中的消息并清空终端输入框（仅 Claude Code）。 */
+  recall?: boolean;
 }
 
 /** Claude Code 的思考强度（`--effort`，选择器里 `←` / `→` 调节）。 */

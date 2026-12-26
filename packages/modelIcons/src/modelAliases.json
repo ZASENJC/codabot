@@ -1,6 +1,6 @@
 {
   "openai": ["gpt", "chatgpt", "codex", "whisper", "tts", "o1", "o3", "o4"],
-  "claude": ["anthropic"],
+  "claude": ["anthropic", "opus", "sonnet", "haiku", "fable"],
   "qwen": ["qwq", "qvq", "qwenimage", "cosyvoice", "funasr", "sensevoice", "通义千问"],
   "meta": ["llama", "meta-llama"],
   "mistral": ["mixtral", "magistral", "codestral", "ministral", "pixtral", "devstral", "voxtral"],

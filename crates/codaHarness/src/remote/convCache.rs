@@ -495,7 +495,7 @@ impl RemoteHub {
     }
 
     /// 终端接着的中栏会话（终端不属于任何中栏会话时为 `None`）。
-    pub(crate) fn ccSessionOfTerminal(&self, terminalId: &str) -> Option<CcSession> {
+    pub fn ccSessionOfTerminal(&self, terminalId: &str) -> Option<CcSession> {
         self.ccSessions().ok()?.sessions.into_iter().find(|s| s.terminalId.as_deref() == Some(terminalId))
     }
 

@@ -1157,6 +1157,7 @@ struct Line {
                                    reference: reply.text("id").nilIfEmpty,
                                    avatar: portraits[speaker.text("file")] ?? speaker.text("avatar").nilIfEmpty))
                 result[result.count - 1].kernel = message.text("kernel").nilIfEmpty
+                if message.flag("queued") { result[result.count - 1].note = "排队中" }
             }
             var consecutive = false
             for (index, part) in parts.enumerated() {
@@ -1252,7 +1253,7 @@ private func toolTitle(_ tool: Record) -> String {
             "generateVideo": "生成视频", "generateAudio": "生成语音", "generateMusic": "生成音乐", "listMediaModels": "查看可用模型",
             "getMediaStatus": "查询生成进度", "getMusicStatus": "查询音乐进度",
             "webfetch": "读取网页", "websearch": "搜索网页", "multiedit": "编辑文件", "notebookedit": "编辑笔记本", "task": "子代理", "agent": "子代理",
-            "todowrite": "更新待办", "askuserquestion": "向你提问", "skill": "使用技能", "toolsearch": "查找工具"]
+            "todowrite": "更新待办", "askuserquestion": "向你提问", "skill": "使用技能", "toolsearch": "查找工具", "subagenthandback": "交回结果"]
     return names[name] ?? names[name.lowercased()] ?? name
 }
 
@@ -1486,6 +1487,7 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
     private var displayed: [Line] = []
     private var displayedAvatar = ""
     private var expandedTools = Set<String>()
+    private var heights: [String: CGFloat] = [:]
     /// 思考和工具收起时只占一行小字。
     var compactSteps: Bool { false }
     private var toolDetails: [String: Record] = [:]
@@ -1691,6 +1693,8 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         let anchors = (table.indexPathsForVisibleRows ?? []).filter { displayed.indices.contains($0.row) }.map {
             (id: displayed[$0.row].id, gap: table.rectForRow(at: $0).minY - table.contentOffset.y)
         }
+        // 先停住惯性，否则它会按插入前的位置继续滚。
+        table.setContentOffset(table.contentOffset, animated: false)
         render()
         for anchor in anchors {
             guard let row = displayed.firstIndex(where: { $0.id == anchor.id }) else { continue }
@@ -1698,7 +1702,11 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
             UIView.performWithoutAnimation {
                 table.scrollToRow(at: path, at: .top, animated: false)
                 table.layoutIfNeeded()
-                table.contentOffset.y = max(-table.adjustedContentInset.top, table.rectForRow(at: path).minY - anchor.gap)
+                // 上方的行排版后高度会变，再对一次位置。
+                for _ in 0..<2 {
+                    table.contentOffset.y = max(-table.adjustedContentInset.top, table.rectForRow(at: path).minY - anchor.gap)
+                    table.layoutIfNeeded()
+                }
             }
             break
         }
@@ -1919,6 +1927,7 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
             displayedContext = conversationContext
             expandedTools.removeAll()
             unfolded.removeAll()
+            heights.removeAll()
         }
         let nearEnd = distanceToEnd <= 70
         let follow = toBottom || (nearEnd && !table.isDragging && !table.isDecelerating)
@@ -2115,6 +2124,16 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
     }
 
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { displayed.count }
+    // 显示过的行按实际高度估算：统一估高在长回复多时误差很大，开头插入内容后会跳位、叠行。
+    func tableView(_ tableView: UITableView, estimatedHeightForRowAt indexPath: IndexPath) -> CGFloat {
+        guard displayed.indices.contains(indexPath.row) else { return 76 }
+        let line = displayed[indexPath.row]
+        return heights[line.id] ?? (line.isCard ? 48 : 76)
+    }
+    func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
+        guard displayed.indices.contains(indexPath.row), cell.frame.height > 1 else { return }
+        heights[displayed[indexPath.row].id] = cell.frame.height
+    }
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         guard displayed.indices.contains(indexPath.row) else { return UITableViewCell() }
         let line = displayed[indexPath.row]

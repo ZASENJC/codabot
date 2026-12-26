@@ -52,7 +52,11 @@ fn stripAnsi(text: &str) -> String {
             Some(']') => {
                 chars.next();
                 while let Some(n) = chars.next() {
-                    if n == '\u{7}' || (n == '\u{1b}' && chars.peek() == Some(&'\\')) {
+                    if n == '\u{7}' {
+                        break;
+                    }
+                    if n == '\u{1b}' && chars.peek() == Some(&'\\') {
+                        chars.next();
                         break;
                     }
                 }
@@ -198,10 +202,15 @@ fn mapAny(rec: &Value, offset: u64, limits: Limits) -> Vec<ConvEntry> {
         Some("queue-operation") => queueBodies(rec, limits),
         _ => Vec::new(),
     };
+    // 只有真人消息与命令要认上级：`/rewind` 之后新消息与被回退的那条同一上级
+    let parent = rec.get("parentUuid").map(|p| p.as_str().unwrap_or("root").to_owned());
     bodies
         .into_iter()
         .enumerate()
-        .map(|(index, body)| ConvEntry { id: format!("{offset}:{index}"), offset, at: at.clone(), body })
+        .map(|(index, body)| {
+            let parent = parent.clone().filter(|_| matches!(body, ConvBody::User { queued: false, .. } | ConvBody::Command { .. }));
+            ConvEntry { id: format!("{offset}:{index}"), offset, at: at.clone(), parent, body }
+        })
         .collect()
 }
 
@@ -456,7 +465,8 @@ fn userText(text: &str, images: u32, limits: Limits) -> Vec<ConvBody> {
     if let Some(tasks) = parseTaskNotifications(text, limits) {
         return tasks;
     }
-    if !trimmed.starts_with("<pasted_content id=\"") {
+    // 标记只在 CLI 自己写的记录开头出现；正文里引用这些标签仍是普通文字
+    if ["<command-", "<bash-", "<local-command-"].iter().any(|head| trimmed.starts_with(head)) {
         if let Some(name) = tagged(text, "command-name") {
             let args = tagged(text, "command-args").unwrap_or("").trim().to_owned();
             return vec![ConvBody::Command { name: name.trim().to_owned(), args }];
@@ -467,7 +477,7 @@ fn userText(text: &str, images: u32, limits: Limits) -> Vec<ConvBody> {
         let outputs: Vec<&str> = ["local-command-stdout", "local-command-stderr", "bash-stdout", "bash-stderr"].iter().filter_map(|tag| tagged(text, tag)).collect();
         if !outputs.is_empty() {
             let joined = stripAnsi(&outputs.into_iter().filter(|o| !o.trim().is_empty()).collect::<Vec<_>>().join("\n"));
-            return if joined.trim().is_empty() { Vec::new() } else { vec![ConvBody::CommandOutput { text: clip(joined.trim_end(), limits.result).0 }] };
+            return if joined.trim().is_empty() { Vec::new() } else { vec![ConvBody::CommandOutput { text: marked(clip(joined.trim_end(), limits.result)) }] };
         }
     }
     if trimmed.starts_with("<system-reminder>") || trimmed.starts_with("<local-command-caveat>") {
@@ -478,6 +488,11 @@ fn userText(text: &str, images: u32, limits: Limits) -> Vec<ConvBody> {
         return Vec::new();
     }
     vec![ConvBody::User { text: clip(&unwrapped, limits.text).0, images, queued: false }]
+}
+
+/// 截断过的文字在末尾注明。
+fn marked((text, cut): (String, bool)) -> String {
+    if cut { format!("{text}\n…（已截断）") } else { text }
 }
 
 fn blockText(content: &Value) -> String {
@@ -767,6 +782,7 @@ fn mapCodex(rec: &Value, offset: u64, limits: Limits) -> Vec<ConvEntry> {
         id: format!("{offset}:0"),
         offset,
         at: str(rec, "timestamp").map(str::to_owned),
+        parent: None,
         body,
     }]
 }
@@ -1260,7 +1276,7 @@ fn mapAgySubagentRecord(rec: &Value, offset: u64, limits: Limits) -> Vec<ConvEnt
         return bodies
             .into_iter()
             .enumerate()
-            .map(|(index, body)| ConvEntry { id: format!("{offset}:{index}"), offset, at: at.clone(), body })
+            .map(|(index, body)| ConvEntry { id: format!("{offset}:{index}"), offset, at: at.clone(), parent: None, body })
             .collect();
     }
     mapAgyRecord(rec, offset, limits)
@@ -1336,7 +1352,7 @@ fn mapAgyRecord(rec: &Value, offset: u64, limits: Limits) -> Vec<ConvEntry> {
     bodies
         .into_iter()
         .enumerate()
-        .map(|(index, body)| ConvEntry { id: format!("{offset}:{index}"), offset, at: at.clone(), body })
+        .map(|(index, body)| ConvEntry { id: format!("{offset}:{index}"), offset, at: at.clone(), parent: None, body })
         .collect()
 }
 

@@ -279,7 +279,8 @@ final class HarnessInput: NSObject, PHPickerViewControllerDelegate, UIDocumentPi
     }
 
     /// 远程终端状态槽里的子代理与后台任务（`kind` / `status` / `title` / `activity` / `elapsed`）。
-    static func taskRow(_ tasks: [Record], background: [String], openTerminal: (() -> Void)?) -> DockRow? {
+    static func taskRow(_ tasks: [Record], background: [String], openTerminal: (() -> Void)?,
+                        manage: @escaping () -> Void = {}) -> DockRow? {
         guard !tasks.isEmpty || !background.isEmpty else { return nil }
         let agents = tasks.filter { $0.text("kind") == "subagent" }.count
         let others = tasks.count - agents
@@ -297,6 +298,7 @@ final class HarnessInput: NSObject, PHPickerViewControllerDelegate, UIDocumentPi
         }
         if let openTerminal {
             items.append(UIMenu(options: .displayInline, children: [
+                touchAction(title: "查看与结束", image: icon("list.bullet")) { _ in manage() },
                 touchAction(title: "去终端", image: icon("terminal")) { _ in openTerminal() }
             ]))
         }

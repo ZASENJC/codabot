@@ -553,7 +553,7 @@ private enum Activity {
 
 /// 各工程最近一次取到的会话列表（HD-D12），先显示再按修订号校验。只留在内存里，按账号和电脑隔离。
 @MainActor
-private enum SessionCache {
+enum SessionCache {
     private static var owner = ""
     private static var lists: [String: (revision: String, rows: [Record])] = [:]
     /// 与桌面同一规则：运行中的会话结束时没在看，就记为未读，打开后清除。只留在内存里。
@@ -887,7 +887,7 @@ private final class ProjectPage: ListPage, UISearchResultsUpdating {
         let archived = row.flag("archived")
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
             var items: [UIMenuElement] = []
-            if kernel == .coda || kernel == .codex {
+            if kernel == .coda || kernel == .codex || kernel.isRemote {
                 items.append(touchAction(title: "重命名", image: icon("pencil")) { _ in self?.rename(row, kernel) })
             }
             items.append(touchAction(.selection, title: archived ? "恢复" : "归档",

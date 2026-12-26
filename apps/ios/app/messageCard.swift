@@ -242,7 +242,7 @@ final class MessageCardCell: UITableViewCell {
             detail.text = [line.note.nilIfEmpty, restriction].compactMap { $0 }.joined(separator: " · ")
             message.text = line.text == line.name ? nil : line.text
             action.isHidden = respond == nil
-            action.configuration?.title = question.flag("terminalOnly") ? "打开终端" : permission ? "允许…" : "回答…"
+            action.configuration?.title = question.flag("terminalOnly") ? "打开终端" : question.flag("panel") ? "打开面板" : permission ? "允许…" : "回答…"
             action.configuration?.showsActivityIndicator = false
             action.accessibilityHint = permission ? "打开授权选项，可选择允许或拒绝" : nil
         } else if line.role == "codaSearch" {

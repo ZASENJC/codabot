@@ -1735,6 +1735,21 @@ export function createCcStore(remote: RemoteSession) {
     return composeActive({ key, dialogFingerprint });
   }
 
+  /** 往终端面板当前的输入位置打字（搜索、自由回答、补充说明），不回车。 */
+  function typeInto(input: string, dialogFingerprint: string): Promise<CcSendResult> {
+    return composeActive({ input, dialogFingerprint });
+  }
+
+  /** 撤回全部排队中的消息：终端里按 `↑` 取回并清空输入框，文字由中栏放回自己的输入框。 */
+  function recallQueued(): Promise<CcSendResult> {
+    return composeActive({ recall: true });
+  }
+
+  /** 把运行中的命令转到后台（终端里的 `Ctrl+B`）。 */
+  function toBackground(): Promise<CcSendResult> {
+    return composeActive({ key: "Ctrl+B" });
+  }
+
   /** 切权限模式（§6.6）：后端按 `Shift+Tab` 循环并核对终端页脚。 */
   function setMode(mode: string): Promise<CcSendResult> {
     return composeActive({ mode });
@@ -2172,7 +2187,7 @@ export function createCcStore(remote: RemoteSession) {
     startPhase, sendingKeys, drafts, unsent, replacements, draftTarget, validTarget, pendingFirst, runningFileKeys,
     load, syncBoundHistories, expandProjectHistory, hasMoreForProject, dispose,
     select, clearActive, cancelPendingSelect, remove, create, resume, openInTerminal, send, stop, answer, setMode, openModelPicker, pickModel, switchModel, switchingModel, markCheckingUsage, isCheckingUsage, loadOlder,
-    agentIds, subagentOf, loadSubagent, loadConversationItem, attachableTerminals, attachTerminal, history, liveTerminalId, activeHostConnected, liveTps,
+    typeInto, recallQueued, toBackground, agentIds, subagentOf, loadSubagent, loadConversationItem, attachableTerminals, attachTerminal, history, liveTerminalId, activeHostConnected, liveTps,
     terminalOf, sessionById, isIndexed, isOpen, isDetached, isConnected, title, sessionsForProject, historyItemsForProject,
   };
 }

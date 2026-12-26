@@ -44,6 +44,9 @@
           <button v-if="hiddenChars" type="button" class="outputMore" data-quote-skip="1" @click="showAll = true">显示前面 {{ hiddenChars.toLocaleString() }} 个字符</button>
           <pre class="terminalOutput" tabindex="0" @vue:mounted="showTail" aria-label="终端输出">{{ shownOutput || (state === 'running' ? '正在执行…' : '(无输出)') }}</pre>
         </div>
+        <div v-if="canLoadFull" class="outputFull" data-quote-skip="1">
+          <button type="button" class="outputMore" :disabled="loadingFull" @click="loadFull">{{ loadingFull ? "正在读取…" : "显示完整输出" }}</button>
+        </div>
 
         <!-- 文件改动：按行对比，只留改动附近的上下文（§11.11 代码 Diff 块） -->
         <div v-for="(view, index) in diffs" :key="index" class="diffBlock">
@@ -189,6 +192,7 @@ import {
   toolState,
   toolTarget,
 } from "./toolMeta";
+import { toolOutputSlotKey } from "./toolOutputSlot";
 import { subagentSlotKey } from "./subagentSlot";
 
 // 一次工具调用：一行摘要（图标、名称、目标、增删行数、状态），点开后显示终端输出、文件改动或参数与输出。
@@ -229,16 +233,30 @@ const locations = computed<AcpLocation[]>(() => {
 // 超长输出先只显示末尾一到两段，点按钮再显示全部：整段塞进页面会拖慢展开与流式刷新。
 // 起点按段前移，输出还在增长时正在看的文字不会每次都跟着挪。
 const outputChunkChars = 20_000;
+const outputSlot = inject(toolOutputSlotKey, null);
+const fullOutput = ref("");
+const loadingFull = ref(false);
+const outputText = computed(() => fullOutput.value || (props.tool.output ?? ""));
+const canLoadFull = computed(() => !fullOutput.value && Boolean(outputSlot?.truncated(props.tool.toolCallId)));
+async function loadFull() {
+  if (!outputSlot || loadingFull.value) return;
+  loadingFull.value = true;
+  try {
+    fullOutput.value = await outputSlot.load(props.tool.toolCallId);
+  } finally {
+    loadingFull.value = false;
+  }
+}
 const showAll = ref(false);
 const hiddenChars = computed(() => {
-  const output = props.tool.output ?? "";
+  const output = outputText.value;
   const cut = showAll.value ? 0 : (Math.floor(output.length / outputChunkChars) - 1) * outputChunkChars;
   if (cut <= 0) return 0;
   // 尽量从整行开始；附近没有换行就照字数切。
   const line = output.indexOf("\n", cut);
   return line >= 0 && line - cut < 1000 ? line + 1 : cut;
 });
-const shownOutput = computed(() => props.tool.output?.slice(hiddenChars.value) ?? "");
+const shownOutput = computed(() => outputText.value.slice(hiddenChars.value));
 function showTail({ el }: VNode) {
   if (hiddenChars.value) (el as HTMLElement).scrollTop = (el as HTMLElement).scrollHeight;
 }
