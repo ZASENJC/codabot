@@ -558,7 +558,9 @@ fn extractDetailed(adapter: Adapter, contents: &str, cols: u16) -> ExtractOutcom
     let Some(top) = promptBox(adapter, &rows).map(|b| b.top) else {
         return ExtractOutcome::default();
     };
-    let region = &rows[..top];
+    // 输入框正上方贴右边的一行是 CLI 的按键提示（`ctrl+y to paste deleted text`），不是会话内容
+    let corner = top.checked_sub(1).is_some_and(|i| isCornerHint(rows[i], cols as usize));
+    let region = &rows[..top - usize::from(corner)];
 
     // 自下而上：先收排队中的消息，遇到第一条非排队的用户提示行即当前回合开头
     let mut queued: Vec<(usize, usize, String)> = Vec::new();
@@ -735,6 +737,13 @@ fn extractDetailed(adapter: Adapter, contents: &str, cols: u16) -> ExtractOutcom
 
     let view = LiveView { spinner, text, tool, queued: queued.into_iter().map(|(_, _, text)| text).collect(), ..LiveView::default() };
     ExtractOutcome { view: (view != LiveView::default()).then_some(view), scrolledTop, endedText, turnKey }
+}
+
+/// 右对齐到屏幕边缘的单行提示：左半边全空、右端贴边。
+fn isCornerHint(line: &str, cols: usize) -> bool {
+    let line = line.trim_end();
+    let lead = line.len() - line.trim_start_matches(' ').len();
+    lead > cols / 2 && width(line) + 4 >= cols
 }
 
 /// 走秒：`3s`、`1m 20s`。

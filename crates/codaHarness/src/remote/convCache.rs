@@ -472,6 +472,9 @@ impl RemoteHub {
                 continue;
             }
             let to = end + consumed as u64;
+            if let Some(model) = meta.model.as_deref() {
+                self.ccLearnModel(&session.sessionId, model);
+            }
             let piece = Chunk { path: tr.path.clone(), from: end, to, entries, meta, at: nowMs() };
             if !self.writeChunk(&file, piece).await {
                 return;

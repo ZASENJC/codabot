@@ -67,6 +67,8 @@ final class HarnessInput: NSObject, PHPickerViewControllerDelegate, UIDocumentPi
         }
         let plus = page.addTool("plus", "附件与命令", leading: true) {}
         plus.enableTouchMenu()
+        // 按钮在屏幕底部，系统默认会把清单倒过来，常用命令就落到最后
+        plus.preferredMenuElementOrder = .fixed
         plus.menu = UIMenu(children: [ModelMenu.deferred { [weak self] in try await self?.menu() ?? [] }])
         button = plus
         refresh()
@@ -91,10 +93,10 @@ final class HarnessInput: NSObject, PHPickerViewControllerDelegate, UIDocumentPi
             let photo = touchAction(title: "照片", image: icon("photo")) { [weak self] _ in self?.pickPhotos(remaining) }
             let file = touchAction(title: "文件", image: icon("folder")) { [weak self] _ in self?.pickFiles() }
             if remaining <= 0 { photo.attributes = .disabled; file.attributes = .disabled }
-            sections.append(UIMenu(options: .displayInline, children: [photo, file]))
+            sections.append(UIMenu(options: .displayInline, children: [file, photo]))
         }
         let panels = panels()
-        if !panels.isEmpty { sections.append(UIMenu(options: .displayInline, children: panels)) }
+        if !panels.isEmpty { sections.append(UIMenu(options: .displayInline, children: panels.reversed())) }
         if let commands {
             let list: [Command]
             do { list = try await commands() } catch {
@@ -113,7 +115,7 @@ final class HarnessInput: NSObject, PHPickerViewControllerDelegate, UIDocumentPi
                 sections.append(UIMenu(title: actions.count > 12 ? "" : "命令与技能", options: .displayInline, children: grouped))
             }
         }
-        return sections
+        return sections.reversed()
     }
 
     /// 命令写在正文开头，保留已输入的内容。

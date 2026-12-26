@@ -9,6 +9,7 @@ final class TuiPanelPage: UIViewController, UITextFieldDelegate {
     private let options = UIStackView()
     private let hints = UIStackView()
     private let field = UITextField()
+    private lazy var screenHeight = screen.heightAnchor.constraint(equalToConstant: 80)
     private var sending = false
 
     init(_ dialog: Record, send: @escaping (Record) async throws -> Void, openTerminal: @escaping () -> Void) {
@@ -39,7 +40,7 @@ final class TuiPanelPage: UIViewController, UITextFieldDelegate {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
-        navigationItem.leftBarButtonItem = UIBarButtonItem(title: "关闭面板", primaryAction: touchAction(.stop) { [weak self] _ in self?.press("Escape") })
+        navigationItem.leftBarButtonItem = UIBarButtonItem(title: "返回", primaryAction: touchAction(.stop) { [weak self] _ in self?.press("Escape") })
         navigationItem.rightBarButtonItems = [
             UIBarButtonItem(title: "收起", primaryAction: touchAction { [weak self] _ in self?.dismiss(animated: true) }),
             buttonItem("terminal", "打开终端") { [weak self] in
@@ -63,9 +64,14 @@ final class TuiPanelPage: UIViewController, UITextFieldDelegate {
         field.autocapitalizationType = .none
         field.returnKeyType = .send
         field.delegate = self
+        // 画面短时按内容收紧，选项紧跟在题目下面，空出来的地方留在按键区上方
+        let filler = UIView()
+        filler.setContentHuggingPriority(.init(1), for: .vertical)
+        filler.setContentCompressionResistancePriority(.init(1), for: .vertical)
+        screenHeight.priority = .defaultHigh
         let arrows = row([("Left", "arrow.left", "左"), ("Up", "arrow.up", "上"), ("Down", "arrow.down", "下"), ("Right", "arrow.right", "右")])
         let keys = row([("Tab", "arrow.right.to.line", "Tab"), ("Space", "space", "空格"), ("Backspace", "delete.left", "退格"), ("Enter", "return", "回车")])
-        let stack = UIStackView(arrangedSubviews: [screen, options, hints, field, arrows, keys])
+        let stack = UIStackView(arrangedSubviews: [screen, options, hints, filler, field, arrows, keys])
         stack.axis = .vertical
         stack.spacing = 10
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -75,7 +81,8 @@ final class TuiPanelPage: UIViewController, UITextFieldDelegate {
             stack.leadingAnchor.constraint(equalTo: view.layoutMarginsGuide.leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: view.layoutMarginsGuide.trailingAnchor),
             stack.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor, constant: -10),
-            screen.heightAnchor.constraint(greaterThanOrEqualToConstant: 80)
+            screen.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+            screenHeight
         ])
         refresh()
     }
@@ -85,11 +92,20 @@ final class TuiPanelPage: UIViewController, UITextFieldDelegate {
         if isViewLoaded { refresh() }
     }
 
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let height = screen.sizeThatFits(CGSize(width: screen.bounds.width, height: .greatestFiniteMagnitude)).height.rounded(.up)
+        if screen.bounds.width > 0, abs(screenHeight.constant - height) > 1 { screenHeight.constant = height }
+        // 内容放得下就回到顶端；首次排版时宽度为 0，算出的滚动位置不可用
+        if !screen.isDragging, !screen.isDecelerating, height <= screen.bounds.height + 1 { screen.contentOffset.y = -screen.adjustedContentInset.top }
+    }
+
     private func refresh() {
         let text = Self.text(dialog)
         if screen.text != text {
             let offset = screen.contentOffset
             screen.text = text
+            view.setNeedsLayout()
             screen.layoutIfNeeded()
             screen.contentOffset.y = min(offset.y, max(-screen.adjustedContentInset.top, screen.contentSize.height - screen.bounds.height))
         }

@@ -1088,6 +1088,26 @@ impl RemoteHub {
         }
     }
 
+    /// 会话记录里实际回复的模型与索引里记的不是同一个（中途切过）时改记新的：续接与 `/clear` 后的新会话才不会退回启动时的模型。
+    /// 只认模型全名；同一模型的别名（`opus`、`opus[1m]`）保持原样，免得丢掉 1M 上下文。
+    pub(crate) fn ccLearnModel(&self, sessionId: &str, model: &str) {
+        let differs = |s: &CcSession| {
+            let saved = s.model.as_deref().unwrap_or_default().split('[').next().unwrap_or_default().to_owned();
+            s.sessionId == sessionId && s.adapter == Adapter::ClaudeCode && !saved.is_empty() && !model.contains(&saved)
+        };
+        if !model.starts_with("claude-") || !self.ccIndex.cached().is_ok_and(|list| list.iter().any(differs)) {
+            return;
+        }
+        let saved = self.ccIndex.with(|list| {
+            if let Some(item) = list.iter_mut().find(|s| differs(s)) {
+                item.model = Some(model.to_owned());
+            }
+        });
+        if let Err(error) = saved {
+            tracing::warn!(error = %error, "记录远程会话当前模型失败");
+        }
+    }
+
     /// `PATCH /cc/sessions/:sessionId`：改标题（前端跟随会话记录的 `ai-title` 回写，或用户重命名）。
     pub fn ccPatch(&self, sessionId: &str, patch: CcPatch) -> Result<CcSession, RemoteError> {
         let updated = self
