@@ -59,8 +59,6 @@ const accessRefreshWindowMs: u64 = 60 * 1000;
 const refreshTransientCooldownMs: u64 = 5_000;
 const refreshRateLimitDefaultCooldownMs: u64 = 10_000;
 const refreshRateLimitMaxCooldownMs: u64 = 30_000;
-const ssoSitesTtlMs: u64 = 60_000;
-const ssoSitesFailureCooldownMs: u64 = 15_000;
 const gatewayModelsTtlMs: u64 = 30_000;
 const gatewayModelsMaxItems: usize = 8192;
 const gatewayModelsMaxBytes: usize = 8 * 1024 * 1024;
@@ -432,33 +430,9 @@ pub enum PollOutcome {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SiteOptions {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub passwordLogin: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub registration: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub emailVerification: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub turnstileSiteKey: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub federatedLogin: Option<bool>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DesktopSiteEntry {
-    pub id: Tenant,
-    pub label: String,
-    pub available: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub options: Option<SiteOptions>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DesktopAccountStatus {
     pub enabled: bool,
     pub origin: String,
-    pub sites: Vec<DesktopSiteEntry>,
     pub signedIn: bool,
     pub tenant: Option<Tenant>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -738,15 +712,6 @@ fn snapshotFromAccount(
     }
 }
 
-fn defaultSsoSites() -> Vec<DesktopSiteEntry> {
-    vec![DesktopSiteEntry {
-        id: Tenant::Coda,
-        label: "Coda Bot 账号".to_owned(),
-        available: true,
-        options: None,
-    }]
-}
-
 struct PendingLoginSession {
     id: u64,
     issuer: String,
@@ -764,12 +729,6 @@ struct RefreshCooldown {
     startedAt: u64,
     status: u16,
     message: String,
-}
-
-struct CachedSsoSites {
-    modelSources: bool,
-    sites: Vec<DesktopSiteEntry>,
-    expiresAt: u64,
 }
 
 struct CachedGatewayModels {
@@ -823,11 +782,6 @@ struct InnerState {
     clientPublishThrottle: Option<ClientPublishThrottle>,
 }
 
-struct SsoSitesState {
-    cache: Option<CachedSsoSites>,
-    cooldownUntil: u64,
-}
-
 pub struct DesktopAccountAuthority {
     accountDir: PathBuf,
     profile: String,
@@ -839,7 +793,6 @@ pub struct DesktopAccountAuthority {
     vault: Vault,
     jwks: Arc<JwksCache>,
     stateLock: Mutex<InnerState>,
-    sitesLock: Mutex<SsoSitesState>,
     sourceLocks: Mutex<HashMap<String, std::sync::Weak<Mutex<()>>>>,
     authEpoch: AtomicU64,
     signingOutCount: AtomicUsize,
@@ -889,10 +842,6 @@ impl DesktopAccountAuthority {
                 clientPublishThrottle: None,
             }),
             sourceLocks: Mutex::new(HashMap::new()),
-            sitesLock: Mutex::new(SsoSitesState {
-                cache: None,
-                cooldownUntil: 0,
-            }),
             authEpoch: AtomicU64::new(0),
             signingOutCount: AtomicUsize::new(0),
             inflightExchanges: AtomicUsize::new(0),
@@ -1267,48 +1216,6 @@ impl DesktopAccountAuthority {
         })
     }
 
-    /// Fetch public SSO sites list with 60s cache and 15s failure cooldown, falling back to the `coda` tenant only.
-    pub async fn resolveSsoSites(&self) -> Vec<DesktopSiteEntry> {
-        let now = nowMillis();
-        {
-            let guard = self.sitesLock.lock().await;
-            if let Some(cached) = &guard.cache
-                && cached.expiresAt > now
-            {
-                return cached.sites.clone();
-            }
-            if guard.cooldownUntil > now {
-                return guard
-                    .cache
-                    .as_ref()
-                    .map(|c| c.sites.clone())
-                    .unwrap_or_else(defaultSsoSites);
-            }
-        }
-
-        let fetched = self.fetchSsoSitesOnce().await;
-        let mut guard = self.sitesLock.lock().await;
-        match fetched {
-            Ok((sites, modelSources)) => {
-                guard.cooldownUntil = 0;
-                guard.cache = Some(CachedSsoSites {
-                    modelSources,
-                    sites: sites.clone(),
-                    expiresAt: nowMillis() + ssoSitesTtlMs,
-                });
-                sites
-            }
-            Err(_) => {
-                guard.cooldownUntil = nowMillis() + ssoSitesFailureCooldownMs;
-                guard
-                    .cache
-                    .as_ref()
-                    .map(|c| c.sites.clone())
-                    .unwrap_or_else(defaultSsoSites)
-            }
-        }
-    }
-
     async fn fetchSsoMeta(&self) -> Result<RawSsoMeta, DesktopAccountError> {
         let url = Url::parse(&format!("{}/api/meta", self.ssoOrigin)).map_err(|_| {
             DesktopAccountError::unavailable("INVALID_META_URL", serviceUnavailableMessage)
@@ -1347,45 +1254,8 @@ impl DesktopAccountAuthority {
         Ok(parsed)
     }
 
-    async fn fetchSsoSitesOnce(
-        &self,
-    ) -> Result<(Vec<DesktopSiteEntry>, bool), DesktopAccountError> {
-        let meta = self.fetchSsoMeta().await?;
-        let mut out = vec![DesktopSiteEntry {
-            id: Tenant::Coda,
-            label: "Coda Bot 账号".to_owned(),
-            available: true,
-            options: None,
-        }];
-        let mut seen = HashSet::from([Tenant::Coda]);
-        for site in meta.sites {
-            if !seen.insert(site.tenant) {
-                continue;
-            }
-            let defaultLabel = match site.tenant {
-                Tenant::Coda => "Coda Bot 账号",
-                Tenant::SiteA => "AITREEZ",
-                Tenant::SiteB => "🍑Code",
-            };
-            let trimmed = site.label.trim();
-            let label = if trimmed.is_empty() {
-                defaultLabel
-            } else {
-                trimmed
-            };
-            out.push(DesktopSiteEntry {
-                id: site.tenant,
-                label: label.to_owned(),
-                available: true,
-                options: None,
-            });
-        }
-        Ok((out, meta.modelSources))
-    }
-
     pub async fn status(&self) -> Result<DesktopAccountStatus, DesktopAccountError> {
         self.waitInflightExchanges().await;
-        let sites = self.resolveSsoSites().await;
         let mut inner = self.stateLock.lock().await;
         self.ensureLoadedLocked(&mut inner).await?;
         let signingOut = self.signingOutCount.load(Ordering::SeqCst) > 0;
@@ -1406,7 +1276,6 @@ impl DesktopAccountAuthority {
         Ok(DesktopAccountStatus {
             enabled: true,
             origin: self.ssoOrigin.clone(),
-            sites,
             signedIn,
             tenant,
             user,
@@ -1484,38 +1353,14 @@ impl DesktopAccountAuthority {
         Ok(())
     }
 
-    pub async fn start(
-        self: &Arc<Self>,
-        tenantHint: Option<Tenant>,
-    ) -> Result<PendingAuthView, DesktopAccountError> {
+    pub async fn start(self: &Arc<Self>) -> Result<PendingAuthView, DesktopAccountError> {
         if self.signingOutCount.load(Ordering::SeqCst) > 0 {
             return Err(DesktopAccountError::conflict("正在退出登录，请稍后再试"));
         }
         self.waitInflightExchanges().await;
 
-        let modelSources = if tenantHint.is_none_or(|hint| hint == Tenant::Coda) {
-            self.resolveSsoSites().await;
-            self.sitesLock
-                .lock()
-                .await
-                .cache
-                .as_ref()
-                .is_some_and(|c| c.expiresAt > nowMillis() && c.modelSources)
-        } else {
-            false
-        };
-        if let Some(hint) = tenantHint
-            && hint != Tenant::Coda
-        {
-            let sites = self.resolveSsoSites().await;
-            if !sites.iter().any(|s| s.id == hint && s.available) {
-                return Err(DesktopAccountError::withStatus(
-                    400,
-                    "SITE_UNAVAILABLE",
-                    "该合作站点暂未开放登录",
-                ));
-            }
-        }
+        // 服务端没有开放站点关联时不能申请来源权限，授权页会直接拒绝。
+        let modelSources = self.fetchSsoMeta().await.is_ok_and(|meta| meta.modelSources);
 
         let mut inner = self.stateLock.lock().await;
         self.ensureLoadedLocked(&mut inner).await?;
@@ -1567,7 +1412,6 @@ impl DesktopAccountAuthority {
             &stateParam,
             &nonce,
             &challenge,
-            tenantHint,
             modelSources,
         )?;
         let expiresAt = nowMillis() + waitMs;
@@ -3041,13 +2885,6 @@ impl DesktopAccountAuthority {
                     "登录会话已失效，请重新登录",
                 ));
             }
-            if matches!(errCode.as_deref(), Some("site_session_expired")) {
-                return Err(DesktopAccountError::withStatus(
-                    401,
-                    "site_session_expired",
-                    "合作站点登录状态已失效，请重新用该站点登录",
-                ));
-            }
             if matches!(errCode.as_deref(), Some("missing_api_key" | "invalid_api_key")) {
                 let hash = sha256Hex(token.as_bytes());
                 let _ = self
@@ -3470,16 +3307,11 @@ impl DesktopAccountAuthority {
         tenant: Option<Tenant>,
     ) -> Result<SiteEntitlementResult, DesktopAccountError> {
         let models = self.listGatewayModels(tenant, false).await?;
-        let sites = self.resolveSsoSites().await;
-        let planName = sites
-            .iter()
-            .find(|site| site.id == models.snapshot.tenant)
-            .map(|site| site.label.clone())
-            .unwrap_or_else(|| match models.snapshot.tenant {
-                Tenant::Coda => "Coda Bot 账号".to_owned(),
-                Tenant::SiteA => "AITREEZ".to_owned(),
-                Tenant::SiteB => "🍑Code".to_owned(),
-            });
+        let planName = match models.snapshot.tenant {
+            Tenant::Coda => "Coda Bot 账号",
+            Tenant::SiteA => "AITREEZ",
+            Tenant::SiteB => "🍑Code",
+        };
         // 展示用权益只计去重后的 MVP 可用文本模型，避免裸 ID 与 @主分组重复计数，也不计未开放的媒体/向量条目。
         let displayIds: Vec<String> = dedupAndSortGatewayModels(&models.modelIds, &models.modelMetadata)
             .into_iter()
@@ -3526,7 +3358,7 @@ impl DesktopAccountAuthority {
                 status: "active".to_owned(),
                 plan: SiteEntitlementPlan {
                     code: models.snapshot.tenant.asStr().to_owned(),
-                    name: planName,
+                    name: planName.to_owned(),
                 },
                 modelIds: displayIds,
                 modelMetadata: metadata,
@@ -4275,13 +4107,6 @@ fn normalizeRawRelayDevice(raw: RawRelayDevice) -> Option<RelayDeviceItem> {
 }
 
 #[derive(Deserialize)]
-struct RawSsoMetaSite {
-    tenant: Tenant,
-    #[serde(default)]
-    label: String,
-}
-
-#[derive(Deserialize)]
 struct RawSsoMetaRelay {
     mode: String,
     #[serde(default)]
@@ -4294,8 +4119,6 @@ struct RawSsoMeta {
     modelSources: bool,
     #[serde(default)]
     issuer: Option<String>,
-    #[serde(default)]
-    sites: Vec<RawSsoMetaSite>,
     #[serde(default)]
     relay: Option<RawSsoMetaRelay>,
 }
@@ -4854,9 +4677,6 @@ pub fn mapGatewayErrorMessage(
         }),
         Some("insufficient_points") => Some("积分不足，请充值后再试".to_owned()),
         Some("session_revoked") => Some("登录会话已失效，请重新登录".to_owned()),
-        Some("site_session_expired") => {
-            Some("合作站点登录状态已失效，请重新用该站点登录".to_owned())
-        }
         Some("missing_api_key" | "invalid_api_key") => {
             Some("登录凭证已失效，请重新登录".to_owned())
         }

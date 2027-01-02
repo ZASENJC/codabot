@@ -12,7 +12,6 @@ use coda_core::desktopAccount::{
     DesktopAccountAuthority, DesktopAccountError, DesktopAccountSnapshot, GatewayMediaResponse,
     mapGatewayErrorMessage,
 };
-use coda_core::oidc::Tenant;
 use regex::Regex;
 use serde_json::{Map, Value, json};
 use std::{collections::HashSet, sync::LazyLock, time::Duration};
@@ -833,7 +832,6 @@ fn codaReplyFailure(reply: &GatewayMediaResponse) -> HostFailure {
             403,
             "Coda 积分不足，搜索未执行。请告诉用户充值，或在联网搜索设置里换用其他服务，本轮不要重复搜索。".to_owned(),
         ),
-        (Some("endpoint_not_supported"), _) => (403, codaSiteAccount.to_owned()),
         (Some("search_not_configured"), _) | (None, 404) => (503, "Coda 搜索暂未开放。".to_owned()),
         (Some("upstream_unavailable"), _) => {
             (503, "Coda 搜索暂时不可用，本次未扣积分，请稍后再试。".to_owned())
@@ -849,8 +847,6 @@ fn codaReplyFailure(reply: &GatewayMediaResponse) -> HostFailure {
     byStatus(status, message)
 }
 
-const codaSiteAccount: &str = "合作站点账号暂不支持 Coda 搜索，请改用其他搜索服务。";
-
 async fn codaSearch(
     request: &Request,
     account: Option<&DesktopAccountAuthority>,
@@ -859,9 +855,6 @@ async fn codaSearch(
     let snapshot = codaSnapshot(account)
         .await?
         .ok_or_else(|| byStatus(403, "尚未登录 Coda，无法使用 Coda 搜索。请先登录，或在联网搜索设置里换用其他服务。"))?;
-    if snapshot.tenant != Tenant::Coda {
-        return Err(byStatus(403, codaSiteAccount));
-    }
     let mut payload = json!({"query": request.query, "maxResults": request.maxResults});
     if let Some(range) = &request.timeRange {
         payload["timeRange"] = json!(range);
@@ -915,9 +908,6 @@ pub(crate) async fn codaStatus(account: Option<&DesktopAccountAuthority>) -> Val
         let Some(snapshot) = codaSnapshot(account).await? else {
             return Ok(json!({"state": "signedOut"}));
         };
-        if snapshot.tenant != Tenant::Coda {
-            return Ok(json!({"state": "siteAccount"}));
-        }
         let reply = account
             .gatewayMediaRequest(&snapshot, "GET", "/v1/search", None, None, None, true, 64 * 1024)
             .await
@@ -925,7 +915,6 @@ pub(crate) async fn codaStatus(account: Option<&DesktopAccountAuthority>) -> Val
         let body: Value = serde_json::from_slice(&reply.body).unwrap_or(Value::Null);
         Ok::<_, HostFailure>(match (reply.status, body["available"].as_bool()) {
             (200, Some(true)) => json!({"state": "available", "price": body["price"]}),
-            (200, Some(false)) if body["reason"] == "siteAccount" => json!({"state": "siteAccount"}),
             (200, Some(false)) | (404, _) => json!({"state": "notConfigured"}),
             (401, _) => json!({"state": "signedOut"}),
             _ => json!({"state": "unknown"}),

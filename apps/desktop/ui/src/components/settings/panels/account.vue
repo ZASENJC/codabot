@@ -41,7 +41,7 @@
               <div class="userSummary">
                 <div class="userTitleRow">
                   <h3 class="userName">{{ user.displayName }}</h3>
-                  <span class="settingTag">{{ siteName(actualTenant) }}</span>
+                  <span class="settingTag">{{ tenantLabels[user.tenant ?? "coda"] }}</span>
                 </div>
                 <p class="userHandle">{{ user.username }}</p>
               </div>
@@ -58,7 +58,7 @@
                 <icon-refresh :size="16" aria-hidden="true" />
                 <span>刷新状态</span>
               </actionButton>
-              <actionButton variant="secondary" size="medium" compactTouch :disabled="busy" @click="switchAccount(actualTenant)">切换账号</actionButton>
+              <actionButton variant="secondary" size="medium" compactTouch :disabled="busy" @click="switchAccount">切换账号</actionButton>
               <actionButton variant="danger" size="medium" compactTouch :loading="busy" @click="logout">
                 <icon-logout v-if="!busy" :size="16" aria-hidden="true" />
                 <span>退出当前客户端</span>
@@ -88,11 +88,11 @@
               </div>
               <div v-if="entitlement.manageUrl || entitlement.rechargeUrl" class="entitlementLinks">
                 <a v-if="entitlement.manageUrl" class="linkBtn" :href="entitlement.manageUrl" target="_blank" rel="noopener noreferrer">
-                  <span>{{ actualTenant === "coda" ? "安全设置" : "站点控制台" }}</span>
+                  <span>安全设置</span>
                   <icon-external-link :size="14" aria-hidden="true" />
                 </a>
                 <a v-if="entitlement.rechargeUrl" class="linkBtn" :href="entitlement.rechargeUrl" target="_blank" rel="noopener noreferrer">
-                  <span>{{ actualTenant === "coda" ? "积分充值 / 钱包" : "前往站点充值" }}</span>
+                  <span>积分充值 / 钱包</span>
                   <icon-external-link :size="14" aria-hidden="true" />
                 </a>
               </div>
@@ -127,39 +127,18 @@
             <div class="settingRow">
               <div class="codaIdentity">
                 <img class="codaLogo" src="/favicon.svg" alt="" />
-                <span id="loginEntryTitle" class="settingRowTitle">{{ siteName("coda") }}</span>
+                <span id="loginEntryTitle" class="settingRowTitle">{{ tenantLabels.coda }}</span>
               </div>
               <div class="settingRowControl">
-                <actionButton variant="ink" size="medium" compactTouch :loading="busy" :disabled="!codaSite?.available" @click="codaSite && quickLogin(codaSite)">
-                  {{ codaSite?.available ? "登录" : "暂时不可用" }}
-                </actionButton>
+                <actionButton variant="ink" size="medium" compactTouch :loading="busy" @click="start">登录</actionButton>
               </div>
             </div>
-            <div v-if="partnerSites.length" class="loginGroup">
-              <div class="settingSubTitle">其他账号登录</div>
-              <div class="partnerSites" role="group" aria-label="其他账号登录">
-                <actionButton
-                  v-for="site in partnerSites"
-                  :key="site.id"
-                  variant="secondary"
-                  size="medium"
-                  compactTouch
-                  :disabled="busy || !site.available"
-                  @click="quickLogin(site)"
-                >
-                  <img v-if="siteLogos[site.id]" class="siteLogo" :src="siteLogos[site.id]" alt="" />
-                  <span>{{ site.available ? siteName(site.id) : `${siteName(site.id)}（暂时不可用）` }}</span>
-                </actionButton>
-              </div>
-            </div>
-            <div v-if="offlineEntry" class="loginGroup">
+            <div v-if="offlineEntry" class="offlineGroup">
               <div class="settingSubTitle">或离线使用</div>
-              <div class="partnerSites">
-                <actionButton variant="secondary" size="medium" compactTouch @click="openOfflineProviders">
-                  <icon-server-cog :size="16" aria-hidden="true" />
-                  <span>离线模式 · 自定义供应商</span>
-                </actionButton>
-              </div>
+              <actionButton variant="secondary" size="medium" compactTouch @click="openOfflineProviders">
+                <icon-server-cog :size="16" aria-hidden="true" />
+                <span>离线模式 · 自定义供应商</span>
+              </actionButton>
             </div>
           </section>
         </div>
@@ -167,22 +146,6 @@
           <div class="settingSubTitle">Token 活跃度</div>
           <tokenUsageActivity :visible="visible" :refreshKey="usageRefreshKey" @unavailable="usageUnavailable = $event" />
         </section>
-        <footer v-if="user && switcherSites.length" class="siteFooter">
-          <div class="settingSubTitle">切换账号渠道</div>
-          <div class="siteSwitcher" role="group" aria-label="切换站点">
-            <actionButton
-              v-for="site in switcherSites"
-              :key="site.id"
-              variant="secondary"
-              size="medium"
-              compactTouch
-              :disabled="busy || !site.available"
-              @click="changeSite(site.id)"
-            >
-              <span>{{ site.available ? siteName(site.id) : `${siteName(site.id)}（暂时不可用）` }}</span>
-            </actionButton>
-          </div>
-        </footer>
       </template>
       <div v-else class="disabledAccount">
         <div class="statusBanner errorBanner" role="status">
@@ -219,7 +182,7 @@ import {
 } from "@tabler/icons-vue";
 import { createIdentityClient, type IdentityUser } from "@coda/identity/client";
 import type { ClientLoginProgress } from "@coda/contracts/clientPolicy";
-import { tenantLabels, type SiteEntitlement, type TenantId } from "@coda/identity/types";
+import { tenantLabels, type SiteEntitlement } from "@coda/identity/types";
 import {
   clearBrokenAccountAvatar,
   refreshAccountAvatar,
@@ -227,7 +190,7 @@ import {
   uploadAccountAvatar,
   useAccountAvatar,
 } from "@/lib/accountAvatar";
-import { accountCacheRevision, currentAccountScopeKey, markDesktopAccountInvalidated, peekDesktopAccount, selectSite, selectedSite, syncDesktopAccountSnapshot } from "@/lib/cloudClient";
+import { accountCacheRevision, currentAccountScopeKey, markDesktopAccountInvalidated, peekDesktopAccount, selectSite, syncDesktopAccountSnapshot } from "@/lib/cloudClient";
 import actionButton from "@coda/ui/actionButton";
 import inlineAlert from "@coda/ui/inlineAlert";
 import tokenUsageActivity from "./tokenUsageActivity.vue";
@@ -257,16 +220,7 @@ const client = createIdentityClient(fetchRequest, "/api/desktop/account");
 
 type Authorization = { verificationUri: string; userCode?: string; expiresAt: number };
 type PendingLogin = Partial<Authorization> & { completing?: boolean };
-type SiteEntry = { id: TenantId; label: string; available: boolean };
 
-const siteLogos: Partial<Record<TenantId, string>> = { coda: "/favicon.svg", siteA: "/aitreezLogo.png", siteB: "/xpeachLogo.png" };
-
-const defaultSites: SiteEntry[] = [
-  { id: "coda", label: tenantLabels.coda, available: true },
-];
-
-const sites = ref<SiteEntry[]>([]);
-const siteId = ref<TenantId>("coda");
 const enabled = ref(false);
 const user = ref<IdentityUser>();
 const entitlement = ref<SiteEntitlement | null>(null);
@@ -341,24 +295,6 @@ function syncOwnSnapshot(account: Parameters<typeof syncDesktopAccountSnapshot>[
   }
 }
 
-const displaySites = computed<SiteEntry[]>(() => {
-  const active = sites.value.filter(item => item.available);
-  return active.length ? active : defaultSites;
-});
-const actualTenant = computed<TenantId>(() => user.value?.tenant ?? siteId.value);
-const currentSite = computed(() => displaySites.value.find(item => item.id === siteId.value) ?? displaySites.value[0]);
-const codaSite = computed(() => displaySites.value.find(item => item.id === "coda"));
-const partnerSites = computed(() => displaySites.value.filter(item => item.id !== "coda" && item.available));
-const switcherSites = computed(() => displaySites.value.filter(item => item.id !== actualTenant.value && item.available));
-
-function isValidSiteId(value: unknown): value is TenantId {
-  return value === "coda" || value === "siteA" || value === "siteB";
-}
-
-function siteName(id: TenantId) {
-  return tenantLabels[id] ?? id;
-}
-
 async function request<T>(path: string, post = false, body: unknown = {}): Promise<T> {
   const response = await fetchRequest(`/api/desktop/account/${path}`, {
     method: post ? "POST" : "GET",
@@ -390,9 +326,8 @@ async function perform(run: (generation: number) => Promise<void>) {
   } catch (cause) {
     if (current !== generation) return;
     if ((cause as { status?: number })?.status === 401) {
-      clearSite();
+      clearAccount();
       markDesktopAccountInvalidated();
-      selectSite(siteId.value);
     }
     if (!disposed) {
       error.value = cause instanceof TypeError ? "暂时无法连接账号服务" : cause instanceof Error ? cause.message : "账号操作未完成";
@@ -411,22 +346,23 @@ async function perform(run: (generation: number) => Promise<void>) {
   }
 }
 
-function clearSite() {
+// 登录后一律是 Coda 账号。记着站点的只有还没失效的旧登录，退出后不再沿用。
+function clearAccount() {
   user.value = undefined;
   entitlement.value = null;
   pending.value = null;
+  selectSite("coda");
 }
 
-function syncAuthenticatedTenant(authenticatedUser: IdentityUser) {
-  const resolved = isValidSiteId(authenticatedUser.tenant) ? authenticatedUser.tenant : siteId.value;
-  siteId.value = resolved;
-  selectSite(resolved);
-  return resolved;
+function signedInAs(authenticated: IdentityUser) {
+  const tenant = authenticated.tenant ?? "coda";
+  selectSite(tenant);
+  return { ...authenticated, tenant };
 }
 
-async function loadEntitlement(current: number, targetSiteId: TenantId) {
+async function loadEntitlement(current: number) {
   try {
-    const result = await request<SiteEntitlement>(`entitlement?${new URLSearchParams({ siteId: targetSiteId })}`);
+    const result = await request<SiteEntitlement>("entitlement");
     if (current === generation) entitlement.value = result;
   } catch {
     if (current === generation) entitlement.value = null;
@@ -439,63 +375,38 @@ async function readStatus(current: number) {
   const result = await request<{
     enabled: boolean;
     origin: string;
-    sites?: SiteEntry[];
     signedIn?: boolean;
     user?: IdentityUser;
     pending: Authorization | null;
-  }>(`status?${new URLSearchParams({ siteId: siteId.value })}`);
+  }>("status");
   if (current !== generation || startScope !== currentAccountScopeKey()) return;
   enabled.value = result.enabled;
   loaded.value = true;
-  if (result.sites?.length) sites.value = result.sites;
-  if (startRevision !== accountCacheRevision()) {
-    const latest = peekDesktopAccount();
-    if (latest?.signedIn && latest.user) {
-      pending.value = null;
-      const tenant = syncAuthenticatedTenant({ ...latest.user, tenant: latest.tenant });
-      user.value = { ...latest.user, tenant };
-      await loadEntitlement(current, tenant);
-    } else {
-      pending.value = result.pending;
-      user.value = undefined;
-      entitlement.value = null;
-      selectSite(siteId.value);
-    }
-    return;
-  }
-  pending.value = result.pending;
-  const currentUser = result.signedIn ? (result.user ?? await client.me(siteId.value)) : undefined;
+  if (startRevision !== accountCacheRevision()) return showLatestAccount(current, result.pending);
+  const currentUser = result.signedIn ? (result.user ?? await client.me()) : undefined;
   if (current !== generation || startScope !== currentAccountScopeKey()) return;
-  if (startRevision !== accountCacheRevision()) {
-    const latest = peekDesktopAccount();
-    if (latest?.signedIn && latest.user) {
-      pending.value = null;
-      const tenant = syncAuthenticatedTenant({ ...latest.user, tenant: latest.tenant });
-      user.value = { ...latest.user, tenant };
-      await loadEntitlement(current, tenant);
-    } else {
-      user.value = undefined;
-      entitlement.value = null;
-    }
-    return;
-  }
-  user.value = currentUser;
+  if (startRevision !== accountCacheRevision()) return showLatestAccount(current, result.pending);
   if (currentUser) {
-    const tenant = syncAuthenticatedTenant(currentUser);
-    syncOwnSnapshot(
-      { enabled: result.enabled, signedIn: true, tenant, user: { ...currentUser, tenant } },
-      accountCacheRevision(),
-      startScope,
-    );
-    await loadEntitlement(current, tenant);
+    pending.value = null;
+    user.value = signedInAs(currentUser);
+    syncOwnSnapshot({ enabled: result.enabled, signedIn: true, tenant: user.value.tenant, user: user.value }, accountCacheRevision(), startScope);
+    await loadEntitlement(current);
   } else {
-    entitlement.value = null;
-    syncOwnSnapshot(
-      { enabled: result.enabled, signedIn: false, tenant: siteId.value },
-      accountCacheRevision(),
-      startScope,
-    );
-    selectSite(siteId.value);
+    clearAccount();
+    pending.value = result.pending;
+    syncOwnSnapshot({ enabled: result.enabled, signedIn: false }, accountCacheRevision(), startScope);
+  }
+}
+
+// 读取期间别处已经登录或退出，以它记下的为准。
+async function showLatestAccount(current: number, waiting: Authorization | null) {
+  const latest = peekDesktopAccount();
+  clearAccount();
+  if (latest?.signedIn && latest.user) {
+    user.value = signedInAs({ ...latest.user, tenant: latest.tenant });
+    await loadEntitlement(current);
+  } else {
+    pending.value = waiting;
   }
 }
 
@@ -514,38 +425,9 @@ function refreshStatus() {
   return load();
 }
 
-function resetSite() {
-  generation++;
-  clearTimeout(timer);
-  retryPoll = false;
-  clearSite();
-  error.value = "";
-  notice.value = "";
-  busy.value = false;
-}
-
-function changeSite(value: TenantId) {
-  if (user.value) return value === user.value.tenant ? undefined : switchAccount(value);
-  if (value === siteId.value) return;
-  resetSite();
-  siteId.value = value;
-  selectSite(value);
-  return load();
-}
-
-async function quickLogin(site: SiteEntry) {
-  if (busy.value || !site.available) return;
-  if (site.id !== siteId.value) {
-    resetSite();
-    siteId.value = site.id;
-    selectSite(site.id);
-  }
-  if (!busy.value && !disposed && !user.value) await start(site.id);
-}
-
-function start(targetSiteId: TenantId = siteId.value) {
+function start() {
   return perform(async current => {
-    const result = await request<Authorization>("start", true, { siteId: targetSiteId });
+    const result = await request<Authorization>("start", true);
     if (current !== generation) return;
     pending.value = result;
     openAuthorization(result.verificationUri);
@@ -558,15 +440,13 @@ function openAuthorization(url?: string) {
 }
 
 // 本机必须先退出当前账号才能发起新登录；授权页带 select_account，在浏览器的账号中心完成登录与人机验证。
-function switchAccount(targetSiteId: TenantId) {
+function switchAccount() {
   return perform(async current => {
-    const result = await client.logout(actualTenant.value);
+    const result = await client.logout();
     if (current !== generation) return;
-    clearSite();
-    siteId.value = targetSiteId;
-    selectSite(siteId.value);
+    clearAccount();
     emitAccountAuthenticated();
-    const authorization = await request<Authorization>("start", true, { siteId: siteId.value });
+    const authorization = await request<Authorization>("start", true);
     if (current !== generation) return;
     pending.value = authorization;
     openAuthorization(authorization.verificationUri);
@@ -576,7 +456,7 @@ function switchAccount(targetSiteId: TenantId) {
 
 function poll() {
   return perform(async current => {
-    const result = await request<ClientLoginProgress & { user?: IdentityUser }>("poll", true, { siteId: siteId.value });
+    const result = await request<ClientLoginProgress & { user?: IdentityUser }>("poll", true);
     if (current !== generation) return;
     if (result.state === "pending") {
       pending.value = { ...pending.value, completing: result.completing === true };
@@ -584,14 +464,14 @@ function poll() {
     }
     if (result.state === "authenticated" && result.user) {
       retryPoll = false;
-      user.value = result.user;
+      const authenticated = signedInAs(result.user);
+      user.value = authenticated;
       pending.value = null;
       notice.value = "客户端已登录";
-      const tenant = syncAuthenticatedTenant(result.user);
-      await loadEntitlement(current, tenant);
+      await loadEntitlement(current);
       if (current !== generation) return;
       emitAccountAuthenticated(true);
-      syncOwnSnapshot({ enabled: true, signedIn: true, tenant, user: { ...result.user, tenant } });
+      syncOwnSnapshot({ enabled: true, signedIn: true, tenant: authenticated.tenant, user: authenticated });
       emit("authenticated", result.user);
     } else {
       pending.value = null;
@@ -610,14 +490,8 @@ function requestPoll() {
 }
 
 function onAccountLogin(event: WindowEventMap["coda:account-login"]) {
-  const detail = event.detail;
-  if (disposed || !detail || !isValidSiteId(detail.siteId)) return;
+  if (disposed || !event.detail) return;
   event.preventDefault();
-  if (detail.siteId !== siteId.value) {
-    resetSite();
-    siteId.value = detail.siteId;
-    selectSite(detail.siteId);
-  }
   requestPoll();
 }
 
@@ -627,13 +501,11 @@ function onWindowFocus() {
 
 function onAccountAuthenticated() {
   if (disposed || dispatchingOwnAuthEvent) return;
-  const next = selectedSite();
   const hadUser = Boolean(user.value);
   generation += 1;
   clearTimeout(timer);
   retryPoll = false;
   busy.value = false;
-  siteId.value = next;
   void perform(async current => {
     await readStatus(current);
     if (current === generation && !hadUser && user.value) notice.value = "客户端已登录";
@@ -647,7 +519,7 @@ function onAccountInvalidated() {
   retryPoll = false;
   busy.value = false;
   loaded.value = true;
-  clearSite();
+  clearAccount();
 }
 
 function onAccountReplaced() {
@@ -662,26 +534,21 @@ function onAccountReplaced() {
   pending.value = null;
   entitlement.value = null;
   enabled.value = latest.enabled;
-  const tenant = isValidSiteId(latest.tenant) ? latest.tenant : siteId.value;
-  siteId.value = tenant;
-  user.value = { ...latest.user, tenant };
-  const current = generation;
-  void loadEntitlement(current, tenant);
+  user.value = signedInAs({ ...latest.user, tenant: latest.tenant });
+  void loadEntitlement(generation);
 }
 
 function logout() {
   return perform(async current => {
-    const result = await client.logout(actualTenant.value);
+    const result = await client.logout();
     if (current !== generation) return;
-    clearSite();
-    selectSite(siteId.value);
+    clearAccount();
     emitAccountAuthenticated();
     if (!result.upstreamSignedOut) error.value = "本机已退出，云端暂未确认撤销设备授权";
   });
 }
 
 onMounted(() => {
-  siteId.value = selectedSite();
   window.addEventListener("coda:account-login", onAccountLogin);
   window.addEventListener("coda:account-authenticated", onAccountAuthenticated);
   window.addEventListener("coda:account-scope-changed", onAccountAuthenticated);
@@ -935,26 +802,12 @@ onBeforeUnmount(() => {
       }
     }
 
-    .loginGroup {
+    .offlineGroup {
       display: flex;
       flex-direction: column;
+      align-items: flex-start;
       gap: var(--uiSpace8);
       min-width: 0;
-    }
-
-    .partnerSites {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: var(--uiSpace8);
-
-      .siteLogo {
-        flex-shrink: 0;
-        width: 16px;
-        aspect-ratio: 1;
-        border-radius: var(--uiRadiusSm);
-        object-fit: cover;
-      }
     }
   }
 
@@ -968,24 +821,6 @@ onBeforeUnmount(() => {
     .settingSubTitle {
       margin: var(--uiSpace4) 0 0;
     }
-  }
-
-  .siteFooter {
-    display: flex;
-    flex-direction: column;
-    gap: var(--uiSpace8);
-    min-width: 0;
-
-    .settingSubTitle {
-      margin: var(--uiSpace8) 0 0;
-    }
-  }
-
-  .siteSwitcher {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--uiSpace8);
   }
 
   .disabledAccount {

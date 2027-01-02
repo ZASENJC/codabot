@@ -168,7 +168,7 @@ async function changeSetting(key: keyof typeof preferences.value, event: Event) 
 function login(switching: boolean) {
   if (busy.value) return;
   try {
-    startLogin(user.value?.tenant ?? "coda", switching ? { prompt: "select_account" } : undefined);
+    startLogin(switching ? "select_account" : undefined);
     pending.value = true;
   } catch (cause) {
     error.value = message(cause);

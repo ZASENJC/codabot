@@ -11,8 +11,8 @@
   - `services/relayBrowser` 与[独立 Web 画布](../../apps/web/readme.md) 均以 OIDC 机密客户端（BFF）接入，服务地址为 `CODA_SSO_ORIGIN`。
   - `services/relay` 直接通过远端 JWKS 公钥与内省接口核验工作台访问令牌。
 - 只识别 `coda`、`siteA`、`siteB` 三个租户，用户唯一约束为 `tenant + subject`。**严禁合并账号**或跨租户使用会话、令牌与资源。
-- 客户端只能传 `tenant_hint` 预选登录页，不能提交站点地址、issuer、用户 ID 或角色。
-- 当前开放的合作站点登录渠道一律以 SSO 公开 `GET /api/meta` 的 `sites` 为准，不在客户端写死。
+- 客户端不能提交站点地址、issuer、用户 ID 或角色。
+- 合作站点账号不能单独登录，只经 Coda 账号关联使用。
 
 - 支持[长期关联](../unifiedAccountPlan.md)的服务中，客户端始终使用主账号身份做接力和本机归属校验。已选合作站点使用独立来源执行令牌，按主会话、绑定编号和版本隔离。令牌仅在可信 Rust 内存中使用。失效时不能自动切换来源或回落到个人密钥。
 
@@ -49,7 +49,7 @@
 
 | 状态码 | 含义 |
 | --- | --- |
-| 401 | 会话失效，按 `missing_api_key`、`invalid_api_key`、`session_revoked`、`site_session_expired` 区分处理 |
+| 401 | 会话失效，按 `missing_api_key`、`invalid_api_key`、`session_revoked` 区分处理 |
 | 402 | 余额不足，区分 `insufficient_points` 与合作站点 `site_insufficient_quota` |
 | 403 | 权限不足或跨租户操作 |
 | 404 | 跨用户资源 |

@@ -3556,13 +3556,7 @@
   "安全设置": [
     "apps/desktop/ui/src/components/settings/panels/account.vue"
   ],
-  "站点控制台": [
-    "apps/desktop/ui/src/components/settings/panels/account.vue"
-  ],
   "积分充值 / 钱包": [
-    "apps/desktop/ui/src/components/settings/panels/account.vue"
-  ],
-  "前往站点充值": [
     "apps/desktop/ui/src/components/settings/panels/account.vue"
   ],
   "正在完成本机登录": [
@@ -3591,15 +3585,6 @@
     "apps/desktop/ui/src/components/bot/userMenu.vue",
     "services/relayBrowser/ui/src/app.vue"
   ],
-  "暂时不可用": [
-    "apps/desktop/ui/src/components/settings/panels/account.vue"
-  ],
-  "其他账号登录": [
-    "apps/desktop/ui/src/components/settings/panels/account.vue"
-  ],
-  "{0}（暂时不可用）": [
-    "apps/desktop/ui/src/components/settings/panels/account.vue"
-  ],
   "或离线使用": [
     "apps/desktop/ui/src/components/settings/panels/account.vue"
   ],
@@ -3607,12 +3592,6 @@
     "apps/desktop/ui/src/components/settings/panels/account.vue"
   ],
   "Token 活跃度": [
-    "apps/desktop/ui/src/components/settings/panels/account.vue"
-  ],
-  "切换账号渠道": [
-    "apps/desktop/ui/src/components/settings/panels/account.vue"
-  ],
-  "切换站点": [
     "apps/desktop/ui/src/components/settings/panels/account.vue"
   ],
   "此客户端尚未配置账号服务": [

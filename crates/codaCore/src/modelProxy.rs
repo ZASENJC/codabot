@@ -1015,15 +1015,6 @@ async fn handleOnlineProxy(State(state): State<OnlineModelState>, req: Request) 
                             &secretRefs,
                         );
                     }
-                    Some("site_session_expired") => {
-                        return gatewayErrorResponse(
-                            statusCode,
-                            upstream.headers(),
-                            &rawErrBody,
-                            &sanitized,
-                            &secretRefs,
-                        );
-                    }
                     Some("missing_api_key" | "invalid_api_key") => {
                         let hash = crate::desktopAccount::migration::sha256Hex(token.as_bytes());
                         let _ = state

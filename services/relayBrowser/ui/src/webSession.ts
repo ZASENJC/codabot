@@ -1,7 +1,6 @@
 import { shallowRef } from "vue";
 import { locale } from "@coda/i18n/vue";
 import { createIdentityClient, type IdentityUser } from "@coda/identity/client";
-import type { TenantId } from "@coda/identity/types";
 
 // 接力入口使用服务端写入的 HttpOnly Cookie。跨标签切换账号时，先在 Web Locks 内更新修订号，再广播状态。
 let epoch = 0;
@@ -225,7 +224,7 @@ export async function savePreference<T>(save: () => Promise<T>): Promise<T> {
 
 const loginNonceKey = "coda.cloud.loginNonce";
 
-export function startLogin(tenantHint: TenantId, options?: { prompt?: "select_account" | "login" }) {
+export function startLogin(prompt?: "select_account") {
   const bytes = new Uint8Array(32);
   crypto.getRandomValues(bytes);
   let binary = "";
@@ -235,8 +234,7 @@ export function startLogin(tenantHint: TenantId, options?: { prompt?: "select_ac
   catch { throw new Error("当前浏览器禁止会话存储，无法发起安全登录"); }
   const target = new URL("/api/cloud/auth/login", location.origin);
   target.searchParams.set("login_nonce", nonce);
-  target.searchParams.set("tenant_hint", tenantHint);
-  if (options?.prompt) target.searchParams.set("prompt", options.prompt);
+  if (prompt) target.searchParams.set("prompt", prompt);
   location.assign(target.toString());
 }
 

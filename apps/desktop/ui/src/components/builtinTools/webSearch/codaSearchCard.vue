@@ -32,7 +32,7 @@ async function load() {
   loading.value = true;
   try {
     const next = await loadCodaSearch();
-    const usable = next.provider !== "coda" && next.coda.state !== "siteAccount" && next.coda.state !== "notConfigured";
+    const usable = next.provider !== "coda" && next.coda.state !== "notConfigured";
     view.value = usable ? next : undefined;
   } catch {
     // 远程访问等场景读不到本机设置，保持原样。

@@ -401,7 +401,6 @@ pub(crate) fn buildAuthorizeUrl(
     state: &str,
     nonce: &str,
     codeChallenge: &str,
-    tenantHint: Option<Tenant>,
     modelSources: bool,
 ) -> Result<String, DesktopAccountError> {
     let mut url = Url::parse(&format!("{origin}/oidc/authorize")).map_err(|_| {
@@ -426,9 +425,6 @@ pub(crate) fn buildAuthorizeUrl(
         pairs.append_pair("code_challenge_method", "S256");
         pairs.append_pair("audience", "codaGateway");
         pairs.append_pair("prompt", "select_account");
-        if let Some(tenant) = tenantHint {
-            pairs.append_pair("tenant_hint", tenant.asStr());
-        }
     }
     Ok(url.into())
 }

@@ -73,11 +73,11 @@ pub(super) async fn handle(
     shared: &Shared<'_>,
     input: &Map<String, Value>,
 ) -> Reply {
-    let hint = tenant(input)?;
+    let requested = tenant(input)?;
     let account = authority(control)?;
     let data = match op {
         Op::Status => view(&account.status().await.map_err(fail)?)?,
-        Op::Start => view(&account.start(hint).await.map_err(fail)?)?,
+        Op::Start => view(&account.start().await.map_err(fail)?)?,
         Op::Me => view(&account.me().await.map_err(fail)?)?,
         Op::Poll => {
             let outcome = account.poll().await.map_err(fail)?;
@@ -119,7 +119,7 @@ pub(super) async fn handle(
         Op::Entitlement => {
             // 接力与配对设备只看自己登录的租户，不能指定站点。
             let site = matches!(shared.context.source, RequestSource::Local)
-                .then_some(hint)
+                .then_some(requested)
                 .flatten();
             view(
                 &account
