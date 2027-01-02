@@ -507,6 +507,11 @@ impl MediaTaskEngine {
                 .await?
                 .ok_or_else(|| MediaFailure::new(401, "尚未登录账号"))?;
             let expectedUser = task.userId.as_deref().or(project.userId.as_deref());
+            if task.siteId != Tenant::Coda.asStr() && session.tenant == Tenant::Coda {
+                return Err(MediaFailure::conflict(
+                    "该任务是用站点账号直接登录时提交的，现在不能在这里查询，请到原站点查看结果",
+                ));
+            }
             if expectedUser.is_none()
                 || task.projectId != project.projectId
                 || task.siteId != session.tenant.asStr()

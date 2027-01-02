@@ -175,11 +175,11 @@ export async function signOutAccount() {
   return data.data.upstreamSignedOut;
 }
 
-// 联网生产前确认清单存在；桌面来源工程跟随当前租户，以前线上接手的工程固定为清单绑定租户。
+// 联网生产前确认清单存在。以前线上接手、绑定到 Coda 账号的工程固定用它，其余跟随当前账号。
 export async function prepareCloudProject(directory: string) {
   const manifest = await readManifest(useWorkspaceFiles(directory));
   if (!manifest) throw new Error("项目清单缺失，不能进行联网生产");
-  return { siteId: manifest.origin === "desktop" ? selectedSite() : manifest.siteId ?? selectedSite(), manifest };
+  return { siteId: manifest.origin === "cloud" && manifest.siteId === "coda" ? manifest.siteId : selectedSite(), manifest };
 }
 
 const siteKey = "coda.cloudSite";

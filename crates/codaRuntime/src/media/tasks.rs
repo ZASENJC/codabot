@@ -242,6 +242,11 @@ fn canonicalDir(directory: &Path) -> Result<PathBuf, MediaFailure> {
         .map_err(|_| MediaFailure::new(404, "工作目录不存在，请重新选择文件夹"))
 }
 
+/// 合作站点账号已不能单独登录，绑定到它的旧工程无法再切回原账号。按未绑定处理，跟随当前账号，清单不改写。
+pub(crate) fn retiredBinding(site: Option<Tenant>) -> bool {
+    site.is_some_and(|tenant| tenant != Tenant::Coda)
+}
+
 pub fn readProjectManifestAllowOffline(directory: &Path) -> Result<DesktopProjectInfo, MediaFailure> {
     let target = resolveSafePath(directory, ".coda.json", false)
         .map_err(|_| MediaFailure::conflict("项目清单缺失，不能进行生产"))?;
@@ -272,25 +277,30 @@ pub fn readProjectManifestAllowOffline(directory: &Path) -> Result<DesktopProjec
         .filter(|s| isValidUuid(s))
         .ok_or_else(|| MediaFailure::conflict("项目清单无效，不能进行生产"))?
         .to_owned();
-    let origin = match obj.get("origin").and_then(Value::as_str) {
+    let mut origin = match obj.get("origin").and_then(Value::as_str) {
         Some("cloud") => "cloud".to_owned(),
         Some("desktop") => "desktop".to_owned(),
         _ => return Err(MediaFailure::conflict("项目清单无效，不能进行生产")),
     };
-    let boundSiteId = match obj.get("siteId") {
+    let mut boundSiteId = match obj.get("siteId") {
         Some(Value::Null) => None,
         Some(Value::String(s)) => {
             Some(parseTenantStr(s).ok_or_else(|| MediaFailure::conflict("项目清单无效，不能进行生产"))?)
         }
         _ => return Err(MediaFailure::conflict("项目清单无效，不能进行生产")),
     };
-    let userId = match obj.get("userId") {
+    let mut userId = match obj.get("userId") {
         Some(Value::Null) => None,
         Some(Value::String(s)) if isValidUuid(s) => Some(s.clone()),
         _ => return Err(MediaFailure::conflict("项目清单无效，不能进行生产")),
     };
     if boundSiteId.is_none() != userId.is_none() {
         return Err(MediaFailure::conflict("项目清单无效，不能进行生产"));
+    }
+    if retiredBinding(boundSiteId) {
+        origin = "desktop".to_owned();
+        boundSiteId = None;
+        userId = None;
     }
     Ok(DesktopProjectInfo {
         projectId,

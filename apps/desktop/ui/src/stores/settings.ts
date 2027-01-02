@@ -434,10 +434,13 @@ function clearGatewayModelsFromCache() {
 }
 
 export function effectiveCloudSite() {
-  const workspace = useWorkspaceStore();
-  // 桌面来源工程不绑定账号，跟随当前登录租户；线上来源工程固定为清单绑定的租户。
-  if (!workspace.editing || workspace.isDesktopProject) return selectedSite();
-  return workspace.manifest?.siteId ?? workspace.project?.siteId ?? selectedSite();
+  return useWorkspaceStore().boundCloudSite ?? selectedSite();
+}
+
+/** 工程绑定了账号时只向本机要那个账号的模型。 */
+function boundModelSite() {
+  if (!hostCapabilities.desktopAccount || hostCapabilities.remoteConnection) return;
+  return useWorkspaceStore().boundCloudSite ?? undefined;
 }
 
 export async function refreshAiModels() {
@@ -445,13 +448,7 @@ export async function refreshAiModels() {
   aiModelsRequestedAt = Date.now();
   invalidateNodeModels("language");
   invalidateNodeModels("media");
-  const workspace = useWorkspaceStore();
-  const boundSiteId = workspace.editing && !workspace.isDesktopProject
-    ? (workspace.manifest?.siteId ?? workspace.project?.siteId ?? undefined)
-    : undefined;
-  const requestSiteId = hostCapabilities.desktopAccount && !hostCapabilities.remoteConnection && boundSiteId
-    ? boundSiteId
-    : undefined;
+  const requestSiteId = boundModelSite();
   const computeCatalogScope = () => {
     const knownAccount = peekDesktopAccount();
     const identityPart = knownAccount
@@ -598,14 +595,7 @@ if (typeof window !== "undefined") {
     confirmedModelAccount = next;
     if (!prev) {
       if (next) {
-        const workspace = useWorkspaceStore();
-        const boundSiteId = workspace.editing && !workspace.isDesktopProject
-          ? (workspace.manifest?.siteId ?? workspace.project?.siteId ?? undefined)
-          : undefined;
-        const requestSiteId = hostCapabilities.desktopAccount && !hostCapabilities.remoteConnection && boundSiteId
-          ? boundSiteId
-          : undefined;
-        const upgradedScope = `${scopeKey}|${next.tenant}:${next.userId}|${requestSiteId ?? selectedSite()}`;
+        const upgradedScope = `${scopeKey}|${next.tenant}:${next.userId}|${boundModelSite() ?? selectedSite()}`;
         if (aiModelCatalogScope && isSameScopeHydrationUpgrade(aiModelCatalogScope, upgradedScope)) {
           aiModelCatalogScope = upgradedScope;
         }
