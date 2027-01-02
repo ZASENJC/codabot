@@ -102,6 +102,14 @@ fn optionalTenant(input: &Map<String, Value>) -> Result<Option<Tenant>, Fail> {
     }
 }
 
+/// 音源要配哪个音乐模型用。归那个模型所属的账号保管，不给时归主账号。
+fn optionalModel(input: &Map<String, Value>) -> Result<Option<String>, Fail> {
+    match input.get("modelId") {
+        None => Ok(None),
+        Some(_) => Ok(Some(text(input, "modelId", 1, 256)?.to_owned())),
+    }
+}
+
 fn requireUuid<'a>(input: &'a Map<String, Value>, key: &str) -> Result<&'a str, Fail> {
     input
         .get(key)
@@ -185,7 +193,7 @@ pub(super) async fn handle(
             let dir = resolveCanonicalWorkspace(control, caller, directory).await?;
             let (_manifest, effectiveSite) =
                 readProject(&dir, siteId, control.account.as_ref()).await?;
-            let sourceUpload = control.media.musicSourceUpload(effectiveSite, None)
+            let sourceUpload = control.media.musicSourceUpload(effectiveSite, None, None)
                 .await.unwrap_or(false);
             publicMusicConfig(sourceUpload, service::audioEnabled(&control.data, &control.settings))
         }
@@ -198,9 +206,10 @@ pub(super) async fn handle(
             let siteId = optionalTenant(&input)?;
             let request = match op {
                 Op::Works => MusicRequest::Works,
-                Op::BilibiliResolve => {
-                    MusicRequest::BilibiliResolve(text(&input, "input", 1, 4096)?.to_owned())
-                }
+                Op::BilibiliResolve => MusicRequest::BilibiliResolve {
+                    input: text(&input, "input", 1, 4096)?.to_owned(),
+                    modelId: optionalModel(&input)?,
+                },
                 Op::BilibiliExtract => MusicRequest::BilibiliExtract {
                     leaseClient: parts.headers.get("x-coda-lease")
                         .and_then(|value| value.to_str().ok()).map(str::to_owned),
@@ -211,6 +220,7 @@ pub(super) async fn handle(
                         .and_then(safeInt)
                         .filter(|&n| n >= 1)
                         .ok_or_else(|| invalidField("page"))?,
+                    modelId: optionalModel(&input)?,
                 },
                 Op::ConnectionStatus | Op::ConnectionDisconnect => MusicRequest::ConnectionStatus,
                 _ => return Err(super::unavailable()),

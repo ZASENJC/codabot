@@ -69,8 +69,8 @@ impl NativeServices {
         })
     }
 
-    pub(crate) fn account(&self) -> Option<&DesktopAccountAuthority> {
-        self.account.as_deref()
+    pub(crate) fn account(&self) -> Option<&Arc<DesktopAccountAuthority>> {
+        self.account.as_ref()
     }
 
     #[cfg(feature = "bot")]

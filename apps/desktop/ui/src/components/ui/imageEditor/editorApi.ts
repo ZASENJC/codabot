@@ -28,7 +28,8 @@ function parseKeepaliveJson(raw: string): { code?: number; data?: unknown; messa
   return JSON.parse(trimmed) as { code?: number; data?: unknown; message?: string };
 }
 
-export async function fetchImageModels(signal?: AbortSignal): Promise<EditorMediaModel[]> {
+/** `partial` 表示还有关联站点没读到，过一会儿再取就有它们的模型。 */
+export async function fetchImageModels(signal?: AbortSignal): Promise<{ models: EditorMediaModel[]; partial: boolean }> {
   const siteId = effectiveCloudSite();
   const query = siteId ? `?siteId=${encodeURIComponent(siteId)}` : "";
   const response = await fetch(`/api/ai/media/models${query}`, {
@@ -39,7 +40,8 @@ export async function fetchImageModels(signal?: AbortSignal): Promise<EditorMedi
   if (!response.ok || payload?.code !== 200 || !Array.isArray(payload.data)) {
     throw new Error(payload?.message || `模型列表读取失败（HTTP ${response.status}）`);
   }
-  return (payload.data as EditorMediaModel[]).filter(item => item && item.type === "image" && typeof item.modelId === "string");
+  const models = (payload.data as EditorMediaModel[]).filter(item => item && item.type === "image" && typeof item.modelId === "string");
+  return { models, partial: response.headers.get("x-coda-linked-models") === "pending" };
 }
 
 export function pickNearestRatio(aspectRatio: number, available?: readonly string[]): string {

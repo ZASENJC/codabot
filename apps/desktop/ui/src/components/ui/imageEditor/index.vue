@@ -872,6 +872,7 @@ import {
 } from "@tabler/icons-vue";
 import { toast } from "@/components/ui/toast";
 import { writeClipboardImage } from "@/lib/clipboard";
+import { autoModels } from "@coda/contracts/modelCatalog";
 import modelSelect from "@/components/modelSelect.vue";
 import { acquireOverlayZIndex, registerEscDismiss } from "@coda/ui/floating";
 import { isLinux } from "@/lib/platform";
@@ -1291,15 +1292,18 @@ function resetEditorState() {
   activeTool.value = canAiEdit.value ? "describe" : null;
 }
 
+let modelsPartial = false;
 async function ensureImageModelsLoaded() {
-  if (!canAiEdit.value || imageModels.value.length || modelsLoading.value) return;
+  if (!canAiEdit.value || (imageModels.value.length && !modelsPartial) || modelsLoading.value) return;
   modelsLoading.value = true;
   modelsError.value = "";
   try {
-    const models = await fetchImageModels();
+    const { models, partial } = await fetchImageModels();
     imageModels.value = models;
+    modelsPartial = partial;
+    if (partial) setTimeout(() => void ensureImageModelsLoaded(), 4000);
     if (models.length && !models.some(item => item.modelId === selectedModelId.value)) {
-      selectedModelId.value = models[0]!.modelId;
+      selectedModelId.value = autoModels(models)[0]?.modelId ?? "";
     }
   } catch (error) {
     modelsError.value = error instanceof Error ? error.message : "图片模型列表读取失败";

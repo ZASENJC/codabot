@@ -106,7 +106,7 @@
 import { computed, inject, nextTick, onMounted, onScopeDispose, ref, watch } from "vue";
 import { ElButton, ElCard, ElLoading, ElImageViewer } from "element-plus";
 import { IconCheck, IconPhotoAi, IconSparkles, IconArrowUp, IconPlayerStop, IconTransfer, IconLayoutGrid, IconBrush, IconPencil, IconSun, IconCameraRotate, IconPanoramaHorizontal, IconChevronDown } from "@tabler/icons-vue";
-import { nodeSkeleton, nodeTools, resolveModelChoice, useNode, z, type NodeMediaModel, type NodeImageRequest, type NodeHandle } from "@coda/nodes-scaffold/runtime";
+import { autoModels, nodeSkeleton, nodeTools, resolveModelChoice, useNode, z, type NodeMediaModel, type NodeImageRequest, type NodeHandle } from "@coda/nodes-scaffold/runtime";
 import { readNodeModelId } from "@coda/node-shared/groupNodeModels";
 import { defaultImageRatio, defaultImageSize, imageRatios } from "@coda/canvas/image";
 import modelSelect from "@coda/node-shared/modelSelect";
@@ -261,6 +261,7 @@ const previewUrl = files.useFileUrl(
 onMounted(() => {
   window.addEventListener("coda:plugin-installed", refreshProviderModels);
   window.addEventListener("coda:cloud-site-changed", refreshProviderModels);
+  window.addEventListener("coda:linked-models-ready", refreshProviderModels);
   void loadModels().catch(error => { if (!disposed) showNodeError(error, "模型读取失败"); });
   resumeGeneration();
 });
@@ -268,6 +269,7 @@ onScopeDispose(() => {
   disposed = true;
   window.removeEventListener("coda:plugin-installed", refreshProviderModels);
   window.removeEventListener("coda:cloud-site-changed", refreshProviderModels);
+  window.removeEventListener("coda:linked-models-ready", refreshProviderModels);
   generationController?.abort();
 });
 
@@ -313,7 +315,7 @@ function loadModels() {
     models.value = items.filter((item) => item.type === "image");
     // ACT: 只给空配置选默认模型，保留暂时不可用的旧选择及其参数。
     if (!data.value.model) {
-      const first = models.value[0];
+      const first = autoModels(models.value)[0];
       data.value.model = first ? first.modelId : "";
     }
   }).finally(() => {

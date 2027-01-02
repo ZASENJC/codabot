@@ -52,7 +52,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { IconSearch } from "@tabler/icons-vue";
-import { createModelNamer, groupModels, isModelOffline, offlineModelHint, offlineModelTag, type CatalogEntry } from "@coda/contracts/modelCatalog";
+import { createModelNamer, groupCaption, groupModels, isModelOffline, offlineModelHint, offlineModelTag, type CatalogEntry } from "@coda/contracts/modelCatalog";
 import { modelIcon } from "@coda/model-icons";
 import selectBox from "@coda/ui/selectBox";
 import selectGroup from "@coda/ui/selectGroup";
@@ -62,7 +62,7 @@ import { filterAndRankModels, type SearchableModel } from "@/lib/modelSearch";
 import { aiModelsReady, ensureAiModelsLoaded, modelChoices, modelSourceAway, modelUnread, supportsVision, type ResolvedAiModel } from "@/stores/settings";
 import modelRow from "./modelRow.vue";
 import modelSourceFilter from "./modelSourceFilter.vue";
-import { groupCaption, selectedCaption, useModelSources } from "@/lib/modelSources";
+import { selectedCaption, useModelSources } from "@/lib/modelSources";
 
 type ModelItem = CatalogEntry & SearchableModel & Pick<ResolvedAiModel, "pricing">;
 

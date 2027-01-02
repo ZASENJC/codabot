@@ -17,7 +17,8 @@ use crate::executors::ffmpeg::FfmpegPrograms;
 use crate::{builtinTools::mediaGeneration::bilibili, media::MediaTaskEngine, routes::SettingsStore};
 use axum::http::StatusCode;
 use coda_core::{
-    desktopAccount::{DesktopAccountAuthority, DesktopAccountSnapshot, GatewayMediaResponse},
+    desktopAccount::{DesktopAccountAuthority, GatewayMediaResponse, GatewayPayer, LinkedModel, SourceLink},
+    modelId::isLinked,
     oidc::Tenant,
     storage::{LockKind, PathKey, WriteQueue},
 };
@@ -51,6 +52,21 @@ struct UploadReceipt {
     sourceId: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     fileName: Option<String>,
+    /// 音源由关联账号保管时，记下上传时选的模型，续查和删除据此找回同一条关联。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    modelId: Option<String>,
+}
+
+impl UploadReceipt {
+    fn source(&self) -> Result<Option<SourceLink>, Fail> {
+        sourceOf(self.modelId.as_deref())
+    }
+}
+
+/// 关联账号的模型对应哪一条关联，其他模型由主账号付费。
+fn sourceOf(modelId: Option<&str>) -> Result<Option<SourceLink>, Fail> {
+    let linked = LinkedModel::parse(modelId.unwrap_or_default()).map_err(accountFail)?;
+    Ok(linked.map(|model| model.source))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,6 +97,7 @@ fn validReceipt(receipt: &UploadReceipt) -> bool {
             .sourceId
             .as_deref()
             .is_none_or(isDirectSourceId)
+        && receipt.source().is_ok()
 }
 
 fn extensionMime(path: &Path) -> &'static str {
@@ -746,7 +763,7 @@ struct AccountUploadContext<'a> {
     project: super::manifest::DesktopProject,
     effectiveSiteId: Tenant,
     userId: String,
-    snapshot: DesktopAccountSnapshot,
+    payer: GatewayPayer,
     account: &'a Arc<DesktopAccountAuthority>,
 }
 
@@ -754,6 +771,7 @@ async fn resolveAccountContext<'a>(
     directory: &Path,
     requestedSite: Option<Tenant>,
     accountOpt: Option<&'a Arc<DesktopAccountAuthority>>,
+    modelId: Option<&str>,
 ) -> Result<AccountUploadContext<'a>, Fail> {
     let project = readManifestAllowOffline(directory).await?;
     if project.origin == ProjectOrigin::Cloud
@@ -799,7 +817,7 @@ async fn resolveAccountContext<'a>(
         project,
         effectiveSiteId,
         userId: user.id,
-        snapshot,
+        payer: GatewayPayer { account: snapshot, source: sourceOf(modelId)? },
         account,
     })
 }
@@ -919,6 +937,7 @@ pub(super) async fn create(
         .and_then(Value::as_str)
         .filter(|s| s.len() <= 64)
         .map(str::to_owned);
+    let modelId = super::optionalModel(input)?;
 
     let dir = fsPath::workspaceRoot(&control.data, &control.bots, caller, directory)?;
     createInDirectory(
@@ -929,10 +948,12 @@ pub(super) async fn create(
         control.account.as_ref(),
         Some((control.data.clone(), control.settings.clone())),
         op,
+        modelId,
     )
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn createInDirectory(
     dir: PathBuf,
     requestId: String,
@@ -941,6 +962,7 @@ pub(crate) async fn createInDirectory(
     accountOpt: Option<&Arc<DesktopAccountAuthority>>,
     ffmpegTools: Option<(PathBuf, Arc<SettingsStore>)>,
     op: Option<String>,
+    modelId: Option<String>,
 ) -> Result<Value, Fail> {
     let requestId = requestId.to_ascii_lowercase();
     let dirForCanon = dir.clone();
@@ -949,9 +971,9 @@ pub(crate) async fn createInDirectory(
         project,
         effectiveSiteId,
         userId,
-        snapshot,
+        payer,
         account,
-    } = resolveAccountContext(&directory, requestedSite, accountOpt).await?;
+    } = resolveAccountContext(&directory, requestedSite, accountOpt, modelId.as_deref()).await?;
 
     let normalized = sourcePath.replace('\\', "/");
     let dirClone = directory.clone();
@@ -986,6 +1008,7 @@ pub(crate) async fn createInDirectory(
         state: ReceiptState::Uploading,
         sourceId: None,
         fileName: fileName.clone(),
+        modelId: modelId.filter(|id| isLinked(id)),
     };
 
     let receiptClone = receiptPath.clone();
@@ -1020,7 +1043,8 @@ pub(crate) async fn createInDirectory(
             && previous.userId == expectedClone.userId
             && previous.requestId == expectedClone.requestId
             && previous.path == expectedClone.path
-            && previous.sha256 == expectedClone.sha256;
+            && previous.sha256 == expectedClone.sha256
+            && previous.source()? == expectedClone.source()?;
         if !sameBase {
             return Err(conflict("该请求标识已绑定其他文件或工程"));
         }
@@ -1030,7 +1054,7 @@ pub(crate) async fn createInDirectory(
 
     if let Some(mut previous) = existingReceipt {
         previous.fileName = previous.fileName.or(fileName);
-        return resumeUpload(account, &snapshot, &requestId, previous).await;
+        return resumeUpload(account, &payer, &requestId, previous).await;
     }
 
     let targetClone = target.clone();
@@ -1079,12 +1103,12 @@ pub(crate) async fn createInDirectory(
         prepared
     };
 
-    finishUpload(account, &snapshot, receiptPath, expected, prepared, None).await
+    finishUpload(account, &payer, receiptPath, expected, prepared, None).await
 }
 
 async fn resumeUpload(
-    account: &DesktopAccountAuthority,
-    snapshot: &DesktopAccountSnapshot,
+    account: &Arc<DesktopAccountAuthority>,
+    payer: &GatewayPayer,
     requestId: &str,
     previous: UploadReceipt,
 ) -> Result<Value, Fail> {
@@ -1094,7 +1118,7 @@ async fn resumeUpload(
     };
     let resp = account
         .gatewayMediaRequest(
-            snapshot,
+            payer,
             "GET",
             &queryPath,
             None,
@@ -1118,8 +1142,8 @@ async fn resumeUpload(
 }
 
 async fn finishUpload(
-    account: &DesktopAccountAuthority,
-    snapshot: &DesktopAccountSnapshot,
+    account: &Arc<DesktopAccountAuthority>,
+    payer: &GatewayPayer,
     receiptPath: PathBuf,
     expected: UploadReceipt,
     prepared: PreparedUpload,
@@ -1130,7 +1154,7 @@ async fn finishUpload(
         buildMultipartUpload(&requestId, &prepared.mimeType, &prepared.bytes);
     let resp = account
         .gatewayMediaRequest(
-            snapshot,
+            payer,
             "POST",
             "/v1/music/sources",
             Some(&contentType),
@@ -1172,8 +1196,13 @@ async fn finishUpload(
     Ok(view)
 }
 
-async fn requireSourceUpload(engine: &MediaTaskEngine, ctx: &AccountUploadContext<'_>) -> Result<(), Fail> {
-    let enabled = engine.musicSourceUpload(ctx.effectiveSiteId, Some(&ctx.snapshot)).await
+async fn requireSourceUpload(
+    engine: &MediaTaskEngine,
+    ctx: &AccountUploadContext<'_>,
+    modelId: Option<&str>,
+) -> Result<(), Fail> {
+    let modelId = Some(modelId.unwrap_or_default());
+    let enabled = engine.musicSourceUpload(ctx.effectiveSiteId, Some(&ctx.payer.account), modelId).await
         .map_err(|error| {
             let status = StatusCode::from_u16(error.status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
             if status.is_server_error() {
@@ -1193,10 +1222,11 @@ pub(super) async fn resolveBilibili(
     site: Option<Tenant>,
     engine: &MediaTaskEngine,
     input: &str,
+    modelId: Option<String>,
 ) -> Result<Value, Fail> {
     let directory = blocking(move || fsPath::canonical(&dir)).await?;
-    let ctx = resolveAccountContext(&directory, site, engine.account()).await?;
-    requireSourceUpload(engine, &ctx).await?;
+    let ctx = resolveAccountContext(&directory, site, engine.account(), modelId.as_deref()).await?;
+    requireSourceUpload(engine, &ctx, modelId.as_deref()).await?;
     bilibili::resolve(input).await.map_err(sourceError)
 }
 
@@ -1207,13 +1237,14 @@ pub(super) async fn extractBilibili(
     requestId: String,
     source: bilibili::Source,
     leaseClient: Option<String>,
+    modelId: Option<String>,
 ) -> Result<Value, Fail> {
     if !isValidUuid(&requestId) {
         return Err(invalidField("requestId"));
     }
     let requestId = requestId.to_ascii_lowercase();
     let directory = blocking(move || fsPath::canonical(&dir)).await?;
-    let ctx = resolveAccountContext(&directory, site, engine.account()).await?;
+    let ctx = resolveAccountContext(&directory, site, engine.account(), modelId.as_deref()).await?;
     let root = directory.clone();
     let id = requestId.clone();
     let lease = leaseClient.clone();
@@ -1240,14 +1271,15 @@ pub(super) async fn extractBilibili(
             || receipt.siteId != ctx.effectiveSiteId
             || receipt.requestId != requestId
             || receipt.path != origin
+            || receipt.source()? != ctx.payer.source
         {
             return Err(conflict("该请求标识已绑定其他音源、账号或工程"));
         }
-        return resumeUpload(ctx.account, &ctx.snapshot, &requestId, receipt).await;
+        return resumeUpload(ctx.account, &ctx.payer, &requestId, receipt).await;
     }
 
     // 仅在内存中整理媒体。落盘的只有收据，网关请求发出后同一标识只能查询。
-    requireSourceUpload(engine, &ctx).await?;
+    requireSourceUpload(engine, &ctx, modelId.as_deref()).await?;
     let bytes = source.extract().await.map_err(sourceError)?;
     let current = readManifestAllowOffline(&directory).await?;
     if current.projectId != ctx.project.projectId || current.origin != ctx.project.origin
@@ -1266,6 +1298,7 @@ pub(super) async fn extractBilibili(
         state: ReceiptState::Uploading,
         sourceId: None,
         fileName: Some(name.clone()),
+        modelId: modelId.filter(|id| isLinked(id)),
     };
     let path = receiptPath.clone();
     let saved = receipt.clone();
@@ -1293,7 +1326,25 @@ pub(super) async fn extractBilibili(
         mimeType: "audio/mp4".to_owned(),
         bytes,
     };
-    finishUpload(ctx.account, &ctx.snapshot, receiptPath, receipt, prepared, leaseClient).await
+    finishUpload(ctx.account, &ctx.payer, receiptPath, receipt, prepared, leaseClient).await
+}
+
+/// 续查和删除只认本人在这个工程里留下的收据，音源归谁保管也以它为准。
+async fn resolveReceiptContext<'a>(
+    directory: &Path,
+    requestId: &str,
+    requestedSite: Option<Tenant>,
+    accountOpt: Option<&'a Arc<DesktopAccountAuthority>>,
+) -> Result<(AccountUploadContext<'a>, Option<UploadReceipt>), Fail> {
+    let mut ctx = resolveAccountContext(directory, requestedSite, accountOpt, None).await?;
+    let (dir, id) = (directory.to_path_buf(), requestId.to_owned());
+    let receipt = blocking(move || readReceiptOpt(&dir, &id))
+        .await?
+        .filter(|r| r.siteId == ctx.effectiveSiteId && r.userId == ctx.userId);
+    if let Some(receipt) = &receipt {
+        ctx.payer.source = receipt.source()?;
+    }
+    Ok((ctx, receipt))
 }
 
 pub(crate) async fn statusInDirectory(
@@ -1308,18 +1359,9 @@ pub(crate) async fn statusInDirectory(
     }
     let dirForCanon = dir.clone();
     let directory = blocking(move || fsPath::canonical(&dirForCanon)).await?;
-    let AccountUploadContext {
-        effectiveSiteId,
-        userId,
-        snapshot,
-        account,
-        ..
-    } = resolveAccountContext(&directory, requestedSite, accountOpt).await?;
-
-    let dirClone = directory.clone();
-    let reqIdClone = requestId.clone();
-    let receipt = blocking(move || readReceiptOpt(&dirClone, &reqIdClone)).await?;
-    let matchedReceipt = receipt.filter(|r| r.siteId == effectiveSiteId && r.userId == userId);
+    let (ctx, matchedReceipt) =
+        resolveReceiptContext(&directory, &requestId, requestedSite, accountOpt).await?;
+    let (account, payer) = (ctx.account, &ctx.payer);
     let queryPath = match matchedReceipt
         .as_ref()
         .and_then(|r| r.sourceId.as_deref())
@@ -1330,7 +1372,7 @@ pub(crate) async fn statusInDirectory(
     };
     let resp = account
         .gatewayMediaRequest(
-            &snapshot,
+            payer,
             "GET",
             &queryPath,
             None,
@@ -1357,18 +1399,9 @@ pub(crate) async fn removeInDirectory(
     }
     let dirForCanon = dir.clone();
     let directory = blocking(move || fsPath::canonical(&dirForCanon)).await?;
-    let AccountUploadContext {
-        effectiveSiteId,
-        userId,
-        snapshot,
-        account,
-        ..
-    } = resolveAccountContext(&directory, requestedSite, accountOpt).await?;
-
-    let dirClone = directory.clone();
-    let reqIdClone = requestId.clone();
-    let receipt = blocking(move || readReceiptOpt(&dirClone, &reqIdClone)).await?;
-    let matchedReceipt = receipt.filter(|r| r.siteId == effectiveSiteId && r.userId == userId);
+    let (ctx, matchedReceipt) =
+        resolveReceiptContext(&directory, &requestId, requestedSite, accountOpt).await?;
+    let (account, payer) = (ctx.account, &ctx.payer);
     let fileName = matchedReceipt.as_ref().and_then(|r| r.fileName.clone());
     let sourceId = match matchedReceipt
         .as_ref()
@@ -1379,7 +1412,7 @@ pub(crate) async fn removeInDirectory(
         None => {
             let lookup = account
                 .gatewayMediaRequest(
-                    &snapshot,
+                    payer,
                     "GET",
                     &format!("/v1/music/sourceRequests/{requestId}"),
                     None,
@@ -1401,7 +1434,7 @@ pub(crate) async fn removeInDirectory(
 
     let resp = account
         .gatewayMediaRequest(
-            &snapshot,
+            payer,
             "POST",
             &format!("/v1/music/sources/{sourceId}/delete"),
             None,

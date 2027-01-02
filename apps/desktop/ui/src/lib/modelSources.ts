@@ -23,12 +23,6 @@ export function selectedCaption(text: string, model?: CatalogEntry) {
   return { text: text.slice(0, at) + name + text.slice(at + model.sourceAccount.length), code: compactCode(code) };
 }
 
-export function groupCaption(group: string, model?: CatalogEntry) {
-  if (!model?.sourceId) return group;
-  const prefix = [model.sourceLabel, model.sourceAccount, ""].join(" · ");
-  return group.startsWith(prefix) ? group.slice(prefix.length) : group;
-}
-
 function siteOf(item: CatalogEntry) {
   if (item.customProviderId) return "custom";
   return item.sourceId ? "site:" + (item.sourceTenant || item.sourceLabel || item.sourceId) : "coda";

@@ -18,7 +18,7 @@
     @change="handleModelChange"
     @visibleChange="handleVisibleChange">
     <template v-if="selectedModel || $slots.prefix" #prefix>
-      <modelIcon v-if="selectedModel" :model="iconModel || selectedModel" :size="15" />
+      <modelIcon v-if="selectedModel" :model="iconModel || selectedChoice?.upstreamModelId || selectedModel" :size="15" />
       <slot v-else name="prefix" />
     </template>
     <template #label>
@@ -36,10 +36,10 @@
           class="modelOptionRow"
           @mouseenter="showDetail(model, $event)"
           @mouseleave="scheduleHideDetail">
-          <modelIcon :model="iconModel || model.modelId" :size="16" />
+          <modelIcon :model="iconModel || model.upstreamModelId || model.modelId" :size="16" />
           <span class="modelOptionText">
             <span class="modelOptionName">
-              <span class="modelScrollText">{{ model.label }}</span>
+              <span class="modelScrollText">{{ model.sourceModelLabel || model.label }}</span>
             </span>
             <span v-if="id" class="modelOptionId" :title="id">{{ id }}</span>
           </span>

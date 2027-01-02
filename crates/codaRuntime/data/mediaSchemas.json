@@ -645,6 +645,12 @@
           "siteA",
           "siteB"
         ]
+      },
+      "modelId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 256,
+        "description": "modelId (from listMediaModels) of the music model that will use this source. Required when that model belongs to a linked site account: the source is stored under that account and only its models can use it."
       }
     },
     "required": [
@@ -661,6 +667,12 @@
         "type": "string",
         "minLength": 1,
         "maxLength": 4096
+      },
+      "modelId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 256,
+        "description": "modelId (from listMediaModels) of the music model that will use this source. Required when that model belongs to a linked site account: the source is stored under that account and only its models can use it."
       }
     },
     "required": [
@@ -686,6 +698,12 @@
         "type": "integer",
         "exclusiveMinimum": 0,
         "maximum": 9007199254740991
+      },
+      "modelId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 256,
+        "description": "modelId (from listMediaModels) of the music model that will use this source. Required when that model belongs to a linked site account: the source is stored under that account and only its models can use it."
       }
     },
     "required": [

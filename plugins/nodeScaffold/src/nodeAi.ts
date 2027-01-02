@@ -10,7 +10,7 @@ import type { WorkspaceFiles } from "./workspaceFiles";
 export type NodeModelPricing = MediaModelPricing;
 export { buildModelPricingRows };
 // 模型怎么分组、怎么命名、旧编号怎么对回条目，与宿主各处同一份；节点只经这里取用。
-export { autoModels, createModelNamer, groupModels, isModelOffline, modelGroupTitle, modelRatio, offlineModelHint, resolveModelChoice } from "@coda/contracts/modelCatalog";
+export { autoModels, createModelNamer, groupCaption, groupModels, isModelOffline, linkedAccountOf, modelGroupTitle, modelRatio, offlineModelHint, peerModels, resolveModelChoice } from "@coda/contracts/modelCatalog";
 export type NodeAiModel = {
   providerLabel: string;
   modelId: string;
@@ -30,6 +30,11 @@ export type NodeAiModel = {
   customProviderId?: string;
   isPrimary?: boolean;
   upstreamModelId?: string;
+  sourceId?: string;
+  sourceTenant?: string;
+  sourceLabel?: string;
+  sourceAccount?: string;
+  sourceModelLabel?: string;
 };
 export type NodeMediaModel = Omit<MediaModel, "mode"> & {
   mode?: (string | string[])[];
@@ -220,11 +225,25 @@ export function invalidateNodeModels(type: "language" | "media") {
   if (type === "media") mediaPriceCache.prices.clear();
 }
 
+// 有关联站点没读到时，宿主先给手上有的。过一会儿重取，并让打开着的节点换上新列表。
+function refetchLater(url: string) {
+  const partial = modelCache.get(url);
+  setTimeout(() => {
+    // 缓存可能已被别处清掉或换新，打开着的节点手里仍是旧列表，所以都要通知。
+    if (modelCache.get(url) === partial) modelCache.delete(url);
+    window.dispatchEvent(new Event("coda:linked-models-ready"));
+  }, 4000);
+}
+
 async function readModels<T>(url: string, signal: AbortSignal): Promise<T[]> {
   signal.throwIfAborted();
   let pending = modelCache.get(url);
   if (!pending) {
-    const request = fetch(url, { cache: "no-store", headers: { "x-coda-desktop": "1", "x-coda-workspace": "1" } }).then(readResult<unknown[]>).catch(error => {
+    const request = fetch(url, { cache: "no-store", headers: { "x-coda-desktop": "1", "x-coda-workspace": "1" } }).then(async response => {
+      const models = await readResult<unknown[]>(response);
+      if (response.headers.get("x-coda-linked-models") === "pending") refetchLater(url);
+      return models;
+    }).catch(error => {
       if (modelCache.get(url) === request) modelCache.delete(url);
       throw error;
     });

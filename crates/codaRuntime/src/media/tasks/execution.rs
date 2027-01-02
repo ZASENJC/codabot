@@ -50,6 +50,11 @@ impl ActiveReservation {
                 return;
             }
             let outcome = self.runLocalTask(&project, recovery, allowCustom).await;
+            if recovery {
+                // 续查本身可能要等一阵，冷却从结束时算。否则一回到待确认又立刻续查，页面一直显示生成中。
+                let key = (self.dir.clone(), self.requestId.clone());
+                self.engine.autoRecoveryAt.lock().insert(key, Instant::now());
+            }
             let _ = self
                 .engine
                 .finalizeTaskOutcome(&self.dir, &self.requestId, outcome, &self.token)
@@ -113,10 +118,10 @@ impl ActiveReservation {
         if recovery
             && task.mediaType == "video"
             && task.upstreamTaskId.is_none()
-            && let CompatBackend::Online { account, snapshot } = &backend
+            && let CompatBackend::Online { account, payer } = &backend
         {
             let id = self
-                .recoverVideoId(&task, &model, &request, account, snapshot)
+                .recoverVideoId(&task, &model, &request, account, payer)
                 .await?;
             ws.recordUpstream(&self.requestId, id.clone()).await;
             self.engine.saveWorkspace(&self.dir).await?;
@@ -158,38 +163,48 @@ impl ActiveReservation {
         task: &LocalDesktopTask,
         runModel: &Value,
         runRequest: &Value,
-        authority: &DesktopAccountAuthority,
-        snap: &DesktopAccountSnapshot,
+        authority: &Arc<DesktopAccountAuthority>,
+        payer: &GatewayPayer,
     ) -> Result<String, MediaFailure> {
+        let linked = LinkedModel::parse(&task.modelId).map_err(accountFailure)?;
+        let entry = linked.map_or_else(|| task.modelId.clone(), |model| model.entry);
         if task.kind.as_deref() == Some("music")
             || runRequest.get("kind").is_some()
-            || runRequest["modelId"].as_str() != Some(task.modelId.as_str())
-            || runModel["modelId"].as_str() != Some(task.modelId.as_str())
+            || runRequest["modelId"].as_str() != Some(entry.as_str())
+            || runModel["modelId"].as_str() != Some(entry.as_str())
             || runModel["type"].as_str() != Some("video")
         {
             return Err(MediaFailure::conflict("原视频任务记录不匹配"));
         }
+        let snap = &payer.account;
         verifyAccount(authority, snap).await?;
-        let found = authority
-            .gatewayVideoRequest(&task.requestId, &task.modelId, Some(snap.tenant))
-            .await
-            .map_err(|err| {
-                let mut f = MediaFailure::new(
-                    err.status(),
-                    if err.status() >= 500 {
-                        "服务暂时不可用，请稍后再试"
-                    } else {
-                        err.message()
-                    },
-                );
-                if err.upstreamTerminal() {
-                    f.upstreamTerminal = true;
+        let deadline = Instant::now() + videoPendingLimit;
+        let abandoned = payer.source.is_some()
+            && nowMillis() - task.createdAt > siteSubmitLimit.as_millis() as i64;
+        let tid = loop {
+            let found = authority.gatewayVideoRequest(payer, &task.requestId, &entry).await;
+            if self.token.is_cancelled() {
+                return Err(MediaFailure::new(499, "任务已取消"));
+            }
+            let waiting = match found {
+                Ok(Some(tid)) => break tid,
+                Ok(None) if abandoned => {
+                    let message = "站点没有返回任务编号，请到站点核对任务和账单";
+                    return Err(MediaFailure::conflict(message).terminal());
                 }
-                f
-            })?;
-        if self.token.is_cancelled() {
-            return Err(MediaFailure::new(499, "任务已取消"));
-        }
+                Ok(None) => MediaFailure::conflict("原视频任务是否已创建尚未确认，请勿重复提交"),
+                Err(err) if err.code() == requestPending => accountFailure(err),
+                Err(err) => return Err(accountFailure(err)),
+            };
+            if Instant::now() >= deadline {
+                return Err(waiting);
+            }
+            tokio::select! {
+                biased;
+                _ = self.token.cancelled() => return Err(MediaFailure::new(499, "任务已取消")),
+                _ = tokio::time::sleep(Duration::from_secs(3)) => {}
+            }
+        };
         verifyAccount(authority, snap).await?;
         let dirClone = self.dir.clone();
         let refreshedProj =
@@ -202,11 +217,6 @@ impl ActiveReservation {
         {
             return Err(MediaFailure::conflict("工程绑定的账号已切换，请切回原账号"));
         }
-        let Some(tid) = found else {
-            return Err(MediaFailure::conflict(
-                "原视频任务是否已创建尚未确认，请勿重复提交",
-            ));
-        };
         Ok(tid)
     }
 
@@ -359,7 +369,7 @@ impl LocalRun {
         urlStr: String,
         maxBytes: usize,
     ) -> Result<(Vec<u8>, String), MediaFailure> {
-        let (account, snapshot) = match &self.transport.backend {
+        let (account, payer) = match &self.transport.backend {
             CompatBackend::Custom {
                 providers,
                 providerId,
@@ -378,8 +388,9 @@ impl LocalRun {
                     }),
                 };
             }
-            CompatBackend::Online { account, snapshot } => (account, snapshot),
+            CompatBackend::Online { account, payer } => (account, payer),
         };
+        let snapshot = &payer.account;
         verifyAccount(account, snapshot).await?;
         let music = self.musicPolicy;
         if !music && !self.boundMedia() {
@@ -388,18 +399,9 @@ impl LocalRun {
             return Ok(result);
         }
         let policy = account
-            .gatewayDownloadPolicy(&self.transport.requestId, Some(snapshot.tenant))
+            .gatewayDownloadPolicy(payer, &self.transport.requestId)
             .await
-            .map_err(|e| {
-                MediaFailure::new(
-                    e.status(),
-                    if e.status() >= 500 {
-                        "服务暂时不可用，请稍后再试"
-                    } else {
-                        e.message()
-                    },
-                )
-            })?;
+            .map_err(accountFailure)?;
         let expectedType = if music {
             "music"
         } else {
@@ -483,7 +485,7 @@ impl MediaTaskEngine {
                 ));
             }
             Ok((
-                upstreamCustomModel(customModel, &upstreamId),
+                upstreamModel(customModel, &upstreamId),
                 upstreamRequest(rawRequest, &upstreamId),
                 CompatBackend::Custom {
                     providers: Arc::clone(&self.providers),
@@ -525,12 +527,17 @@ impl MediaTaskEngine {
                 .account
                 .clone()
                 .ok_or_else(|| MediaFailure::unavailable("服务暂时不可用，请稍后再试"))?;
+            // 任务归提交它的那条关联，续查和下载都从记录里的编号取同一条。
+            let (request, source) = match LinkedModel::parse(&task.modelId).map_err(accountFailure)? {
+                Some(linked) => (upstreamRequest(rawRequest, &linked.entry), Some(linked.source)),
+                None => (rawRequest, None),
+            };
             Ok((
                 rawModel,
-                rawRequest,
+                request,
                 CompatBackend::Online {
                     account: authority,
-                    snapshot: session,
+                    payer: GatewayPayer { account: session, source },
                 },
             ))
         }
@@ -561,13 +568,13 @@ impl MediaTaskEngine {
         ));
         let mut results = Vec::with_capacity(assets.len());
         let checkAccount = || async {
-            if let CompatBackend::Online { account, snapshot } = &run.transport.backend
+            if let CompatBackend::Online { account, payer } = &run.transport.backend
             {
                 tokio::select! {
                     biased;
                     _ = self.stopped.cancelled() => return Err(MediaFailure::new(499, "任务已取消")),
                     _ = cancel.cancelled() => return Err(MediaFailure::new(499, "任务已取消")),
-                    result = verifyAccount(account, snapshot) => result?,
+                    result = verifyAccount(account, &payer.account) => result?,
                 };
             }
             Ok::<(), MediaFailure>(())

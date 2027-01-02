@@ -24,7 +24,7 @@
 - 展示模型目录按 `isPrimary` 去重并优先主条目。已保存的旧编号仅在内存对回主条目，不擅自批量改写用户文件，找不到时提示「模型已下线，请重选」：旧 `<模型 ID>@<UUID>` 计费分组条目归到 `isPrimary` 或裸模型 ID 条目，所在分组已成为主分组的 `<模型 ID>@<分组>` 归到该分组的 `isPrimary` 条目。
 - 只支持 Anthropic / Gemini 的条目按声明协议选路。
 - 客户端任何生成、展示或注入 Claude Code 连接 Coda 网关的配置，须同时设置 `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1` 并优先使用主分组裸模型 ID。
-- 桌面画布图片、视频、语音与音乐生成按当前账号的网关目录与操作权限开放，见[媒体兼容层](../mediaCompatibilityLayer.md)。
+- 桌面画布图片、视频、语音与音乐生成按当前账号及其关联来源的网关目录与操作权限开放，见[媒体兼容层](../mediaCompatibilityLayer.md)。
 - 独立 Web 画布只按当前账号的网关目录开放图片、音乐和视频生成。
 - 原生移动端本机的线上图片、视频和语音生成继续隐藏或提示暂未开放，离线自定义供应商不受影响。
 - 线上向量模型、音乐伙伴连接、钱包额度 / 充值与注册 / 找回密码 / 改密入口，由客户端隐藏或明确提示暂未开放（离线自定义供应商不受影响）。
@@ -49,7 +49,7 @@
 
 | 状态码 | 含义 |
 | --- | --- |
-| 401 | 会话失效，按 `missing_api_key`、`invalid_api_key`、`session_revoked` 区分处理 |
+| 401 | 会话失效，按 `missing_api_key`、`invalid_api_key`、`session_revoked` 区分处理。关联来源的 `source_token_expired` 只换来源令牌 |
 | 402 | 余额不足，区分 `insufficient_points` 与合作站点 `site_insufficient_quota` |
 | 403 | 权限不足或跨租户操作 |
 | 404 | 跨用户资源 |

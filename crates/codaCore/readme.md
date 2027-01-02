@@ -8,7 +8,7 @@
 
 [接力响应过滤](./src/lanTls/client.rs)检查响应头和跨数据块的凭据回显。请求头凭据不含换行时，完整的 NDJSON 授权卡立即发出，未结束的行仍保留固定长度的检查窗口。
 
-[关联来源](./src/desktopAccount/sources.rs)在主账号获准时读取已连接的文本目录，按关联编号和版本缓存独立短期凭据。来源列表与目录短时复用，慢站点不拖住官方目录。已选条目只访问指定账号，规则见[原生端接入](../../docs/unifiedAccountPlan.md#原生端接入)。支持关联的回调等待 10 分钟，兼容首次授权的邮箱验证。令牌只留在 Rust，主身份仍负责接力与账号状态。详见[统一登录](../../docs/unifiedAccountPlan.md)。
+[关联来源](./src/desktopAccount/sources.rs)在主账号获准时读取已关联站点账号的文本与媒体目录，按关联编号和版本缓存独立短期凭据。媒体调用用 `GatewayPayer` 写明由谁付费，同一任务的提交、续查和下载共用。来源列表与目录短时复用，慢站点不拖住官方目录。已选条目只访问指定账号，规则见[原生端接入](../../docs/unifiedAccountPlan.md#原生端接入)。支持关联的回调等待 10 分钟，兼容首次授权的邮箱验证。令牌只留在 Rust，主身份仍负责接力与账号状态。详见[统一登录](../../docs/unifiedAccountPlan.md)。
 
 [账号轮询](./src/desktopAccount.rs)只投影[登录处理进度](../../docs/botContinuity.md#登录处理)，等待本机凭据时不再次交换授权码。
 

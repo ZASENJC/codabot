@@ -8,7 +8,7 @@ mod oidcAuthority;
 pub mod proxy;
 pub mod relayAgent;
 pub(crate) mod sources;
-pub use sources::TextModels;
+pub use sources::{AccountModels, GatewayPayer, LinkedModel, SourceLink};
 
 use crate::{
     credentials::{CredentialHandle, Vault, VaultError},
@@ -28,6 +28,7 @@ use oidcAuthority::{
 };
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, ORIGIN};
 use serde::{Deserialize, Serialize};
+use sources::{GatewayAccess, TokenHolder};
 use std::{
     collections::{HashMap, HashSet},
     fmt,
@@ -60,6 +61,8 @@ const refreshTransientCooldownMs: u64 = 5_000;
 const refreshRateLimitDefaultCooldownMs: u64 = 10_000;
 const refreshRateLimitMaxCooldownMs: u64 = 30_000;
 const gatewayModelsTtlMs: u64 = 30_000;
+/// 网关正在受理、还没有登记的请求。稍后再查就有结果，不能当成没有提交。
+pub const requestPending: &str = "REQUEST_PENDING";
 const gatewayModelsMaxItems: usize = 8192;
 const gatewayModelsMaxBytes: usize = 8 * 1024 * 1024;
 const relayOriginTtlMs: u64 = 60_000;
@@ -3070,55 +3073,94 @@ impl DesktopAccountAuthority {
         })
     }
 
+    /// 按请求编号读一次网关登记，返回令牌持有者与正文。关联来源的凭据刚过期时换一次再读。
+    /// 查任务本身（`suffix` 为空）时，只有带「未扣费」标记的 404 才说明没有提交过，其余拒绝都不能当成可以重新提交。
+    async fn requestRecord(
+        self: &Arc<Self>,
+        payer: &GatewayPayer,
+        requestId: &str,
+        suffix: &str,
+        failure: (&'static str, &str),
+    ) -> Result<(TokenHolder, Vec<u8>), DesktopAccountError> {
+        let (code, rejected) = failure;
+        let unavailable = || DesktopAccountError::unavailable(code, serviceUnavailableMessage);
+        let url = Url::parse(&format!(
+            "{}/v1/requests/{requestId}{suffix}",
+            self.gatewayOrigin
+        ))
+        .map_err(|_| {
+            DesktopAccountError::unavailable("INVALID_GATEWAY_URL", serviceUnavailableMessage)
+        })?;
+        for attempt in 0..2 {
+            let access = self
+                .gatewayAccess(payer.account.tenant, payer.source.as_ref())
+                .await?;
+            // 换了账号再查会得到「没有提交过」，不能拿来给原账号的任务下结论。
+            if !sameAccountSnapshot(&access.account, &payer.account) {
+                return Err(DesktopAccountError::conflict("提交任务的账号已切换，请切回原账号后查询"));
+            }
+            let dest = connectOrigin(&url).await?;
+            let authHeader = Zeroizing::new(format!("Bearer {}", access.token.as_str()));
+            let response = timeout(
+                Duration::from_secs(30),
+                dest.client
+                    .get(url.clone())
+                    .header(AUTHORIZATION, authHeader.as_str())
+                    .header(ACCEPT, "application/json")
+                    .header(ORIGIN, &self.gatewayOrigin)
+                    .send(),
+            )
+            .await
+            .map_err(|_| unavailable())?
+            .map_err(|_| unavailable())?;
+            let status = response.status().as_u16();
+            let uncharged = response.headers().get("x-coda-no-charge").is_some_and(|v| v == "true");
+            let bytes = readResponseBytesLimited(response, defaultBodyLimit).await?;
+            if (200..300).contains(&status) {
+                return Ok((access.holder, bytes));
+            }
+            let reply = extractGatewayErrorCode(&bytes);
+            if let Some(source) = &payer.source {
+                let retry = self
+                    .sourceRefused(source, &access.token, status, reply.as_deref(), true)
+                    .await;
+                if retry && attempt == 0 {
+                    continue;
+                }
+            }
+            return Err(match reply.as_deref() {
+                Some("request_pending") => DesktopAccountError::withStatus(
+                    409,
+                    requestPending,
+                    "这个请求正在受理，请稍后再查，勿重复提交",
+                ),
+                Some("source_changed") => DesktopAccountError::withStatus(
+                    409,
+                    code,
+                    "这个请求由另一个账号提交，可能已经扣费，请勿重复提交",
+                ),
+                _ if status == 404 && uncharged && suffix.is_empty() => {
+                    DesktopAccountError::conflictTerminal("这次提交没有成功，也没有扣费，可以重新生成")
+                }
+                _ if status >= 500 => DesktopAccountError::withStatus(status, code, serviceUnavailableMessage),
+                _ => DesktopAccountError::withStatus(status, code, rejected),
+            });
+        }
+        Err(unavailable())
+    }
+
+    /// 按请求编号找视频任务。返回空表示已经登记，上游还没有给出任务编号。
     pub async fn gatewayVideoRequest(
-        &self,
+        self: &Arc<Self>,
+        payer: &GatewayPayer,
         requestId: &str,
         modelId: &str,
-        tenant: Option<Tenant>,
     ) -> Result<Option<String>, DesktopAccountError> {
         if uuid::Uuid::parse_str(requestId).is_err() {
             return Err(DesktopAccountError::badRequest("无效的视频请求 ID"));
         }
-        let (token, _, _) = self
-            .internalAccessToken(DesktopAudience::CodaGateway, tenant)
-            .await?;
-        let url = Url::parse(&format!("{}/v1/requests/{}", self.gatewayOrigin, requestId))
-            .map_err(|_| {
-                DesktopAccountError::unavailable("INVALID_GATEWAY_URL", serviceUnavailableMessage)
-            })?;
-        let dest = connectOrigin(&url).await?;
-        let authHeader = Zeroizing::new(format!("Bearer {}", token.as_str()));
-        let response = timeout(
-            Duration::from_secs(30),
-            dest.client
-                .get(url)
-                .header(AUTHORIZATION, authHeader.as_str())
-                .header(ACCEPT, "application/json")
-                .header(ORIGIN, &self.gatewayOrigin)
-                .send(),
-        )
-        .await
-        .map_err(|_| {
-            DesktopAccountError::unavailable("VIDEO_REQ_TIMEOUT", serviceUnavailableMessage)
-        })?
-        .map_err(|_| {
-            DesktopAccountError::unavailable("VIDEO_REQ_FAILED", serviceUnavailableMessage)
-        })?;
-
-        let status = response.status().as_u16();
-        if !(200..300).contains(&status) {
-            let msg = if status >= 500 {
-                serviceUnavailableMessage
-            } else {
-                "原视频请求暂时无法确认，请勿重复提交"
-            };
-            return Err(DesktopAccountError::withStatus(
-                status,
-                "VIDEO_REQ_ERROR",
-                msg,
-            ));
-        }
-        let bytes = readResponseBytesLimited(response, defaultBodyLimit).await?;
+        let failure = ("VIDEO_REQ_ERROR", "原视频请求暂时无法确认，请勿重复提交");
+        let (_, bytes) = self.requestRecord(payer, requestId, "", failure).await?;
         // 当前网关按调用和异步任务分别返回状态，旧网关沿用 request 对象。
         #[derive(Deserialize)]
         #[serde(untagged)]
@@ -3126,12 +3168,14 @@ impl DesktopAccountAuthority {
             Gateway {
                 requestId: String,
                 entryId: String,
-                mediaType: String,
+                endpoint: Option<String>,
+                // 有了任务才有媒体类型。
+                mediaType: Option<String>,
                 callId: String,
-                #[serde(default)]
                 taskId: Option<String>,
-                #[serde(default)]
                 taskState: Option<String>,
+                outcome: Option<String>,
+                finishedAt: Option<String>,
             },
             Legacy(VideoReqPayload),
         }
@@ -3149,19 +3193,30 @@ impl DesktopAccountAuthority {
         let invalid = || DesktopAccountError::unavailable("VIDEO_REQ_INVALID", serviceUnavailableMessage);
         let parsed = match serde_json::from_slice(&bytes).map_err(|_| invalid())? {
             VideoReceipt::Gateway {
-                requestId: original, entryId, mediaType, callId, taskId, taskState,
+                requestId: original, entryId, endpoint, mediaType, callId, taskId, taskState, outcome, finishedAt,
             } => {
-                if original != requestId || entryId != modelId || mediaType != "video"
+                let video = match mediaType {
+                    Some(kind) => kind == "video",
+                    None => matches!(endpoint.as_deref(), Some("openai-video" | "video-generation")),
+                };
+                if original != requestId || entryId != modelId || !video
                     || uuid::Uuid::parse_str(&callId).is_err()
                     || taskId.as_ref().is_some_and(|id| id != &callId)
                 {
                     return Err(invalid());
                 }
+                let unsuccessful = || {
+                    DesktopAccountError::conflictTerminal(if payer.source.is_some() {
+                        "原视频任务未成功，是否扣费以站点账单为准"
+                    } else {
+                        "原视频任务未成功"
+                    })
+                };
                 return match taskState.as_deref() {
-                    Some("failed" | "cancelled") =>
-                        Err(DesktopAccountError::conflictTerminal("原视频任务未成功")),
+                    Some("failed" | "cancelled") => Err(unsuccessful()),
                     Some("queued" | "running" | "succeeded" | "unknown") => taskId.map(Some).ok_or_else(invalid),
-                    None if taskId.is_none() => Ok(None),
+                    None if taskId.is_none() && finishedAt.is_none() => Ok(None),
+                    None if taskId.is_none() && outcome.as_deref() != Some("completed") => Err(unsuccessful()),
                     _ => Err(invalid()),
                 };
             }
@@ -3195,56 +3250,17 @@ impl DesktopAccountAuthority {
     }
 
     pub async fn gatewayDownloadPolicy(
-        &self,
+        self: &Arc<Self>,
+        payer: &GatewayPayer,
         requestId: &str,
-        tenant: Option<Tenant>,
     ) -> Result<GatewayDownloadPolicy, DesktopAccountError> {
         if uuid::Uuid::parse_str(requestId).is_err() {
             return Err(DesktopAccountError::badRequest("无效的请求 ID"));
         }
-        let (token, snapshot, _) = self
-            .internalAccessToken(DesktopAudience::CodaGateway, tenant)
+        let failure = ("DOWNLOAD_POLICY_ERROR", "生成素材下载策略不可用，请查询原任务");
+        let (holder, bytes) = self
+            .requestRecord(payer, requestId, "/downloadPolicy", failure)
             .await?;
-        let url = Url::parse(&format!(
-            "{}/v1/requests/{}/downloadPolicy",
-            self.gatewayOrigin, requestId
-        ))
-        .map_err(|_| {
-            DesktopAccountError::unavailable("INVALID_GATEWAY_URL", serviceUnavailableMessage)
-        })?;
-        let dest = connectOrigin(&url).await?;
-        let authHeader = Zeroizing::new(format!("Bearer {}", token.as_str()));
-        let response = timeout(
-            Duration::from_secs(30),
-            dest.client
-                .get(url)
-                .header(AUTHORIZATION, authHeader.as_str())
-                .header(ACCEPT, "application/json")
-                .header(ORIGIN, &self.gatewayOrigin)
-                .send(),
-        )
-        .await
-        .map_err(|_| {
-            DesktopAccountError::unavailable("DOWNLOAD_POLICY_TIMEOUT", serviceUnavailableMessage)
-        })?
-        .map_err(|_| {
-            DesktopAccountError::unavailable("DOWNLOAD_POLICY_FAILED", serviceUnavailableMessage)
-        })?;
-
-        let status = response.status().as_u16();
-        if !(200..300).contains(&status) {
-            let msg = if status >= 500 {
-                serviceUnavailableMessage
-            } else {
-                "生成素材下载策略不可用，请查询原任务"
-            };
-            return Err(DesktopAccountError::withStatus(
-                status,
-                "DOWNLOAD_POLICY_ERROR",
-                msg,
-            ));
-        }
-        let bytes = readResponseBytesLimited(response, defaultBodyLimit).await?;
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct RawPolicy {
@@ -3260,9 +3276,9 @@ impl DesktopAccountAuthority {
             DesktopAccountError::unavailable("DOWNLOAD_POLICY_INVALID", serviceUnavailableMessage)
         })?;
         if parsed.requestId != requestId
-            || parsed.userId != snapshot.userId
-            || parsed.tenant != snapshot.tenant
-            || parsed.sessionId != snapshot.sid
+            || parsed.userId != holder.userId
+            || parsed.tenant != holder.tenant
+            || parsed.sessionId != holder.sid
             || uuid::Uuid::parse_str(&parsed.taskId).is_err()
             || !matches!(parsed.mediaType.as_str(), "video" | "audio" | "music")
             || parsed.origins.len() > 256
@@ -3798,11 +3814,11 @@ impl DesktopAccountAuthority {
     }
 
     /// 经账号模型网关受信代发受限媒体接口请求（`/v1/images/*`、`/v1/videos*`、`/v1/audio/*`、`/v1/music/*` 等）。
-    /// 逐请求核对 `expected` 账号快照，令牌不出本模块，禁重定向且绑定已校验公网 IP。
+    /// 逐请求核对 `payer` 的主账号快照，令牌不出本模块，禁重定向且绑定已校验公网 IP。
     #[allow(clippy::too_many_arguments)]
     pub async fn gatewayMediaRequest(
-        &self,
-        expected: &DesktopAccountSnapshot,
+        self: &Arc<Self>,
+        payer: &GatewayPayer,
         method: &str,
         pathAndQuery: &str,
         contentType: Option<&str>,
@@ -3832,6 +3848,7 @@ impl DesktopAccountAuthority {
             ));
         }
 
+        let expected = &payer.account;
         self.assertAccountSnapshot(expected).await?;
         let requestTimeout = if queryOnly {
             Duration::from_secs(30)
@@ -3849,10 +3866,10 @@ impl DesktopAccountAuthority {
         };
 
         for attempt in 0..2 {
-            let (token, snapshot, _) = self
-                .internalAccessToken(DesktopAudience::CodaGateway, Some(expected.tenant))
+            let GatewayAccess { token, account, .. } = self
+                .gatewayAccess(expected.tenant, payer.source.as_ref())
                 .await?;
-            if !sameAccountSnapshot(&snapshot, expected) {
+            if !sameAccountSnapshot(&account, expected) {
                 return Err(DesktopAccountError::conflict(
                     "提交任务的账号已切换，请切回原账号后查询",
                 ));
@@ -3935,7 +3952,17 @@ impl DesktopAccountAuthority {
                         err
                     }
                 })?;
-            if status == 401 {
+            if let Some(source) = &payer.source {
+                if !(200..300).contains(&status) {
+                    let errCode = extractGatewayErrorCode(&body);
+                    let retry = self
+                        .sourceRefused(source, &token, status, errCode.as_deref(), queryOnly || xPartnerNoCharge)
+                        .await;
+                    if retry && attempt == 0 {
+                        continue;
+                    }
+                }
+            } else if status == 401 {
                 let errCode = extractGatewayErrorCode(&body);
                 if matches!(errCode.as_deref(), Some("session_revoked")) {
                     self.handleSessionRevoked(expected.epoch).await;
@@ -4580,8 +4607,8 @@ pub fn dedupAndSortGatewayModels(
     modelIds: &[String],
     modelMetadata: &HashMap<String, serde_json::Value>,
 ) -> Vec<String> {
-    let keyFor = |id: &str, base: &str| match sources::Choice::parse(id) {
-        Ok(Some(link)) => format!("{linkedPrefix}{}:{}:{base}", link.link, link.version),
+    let keyFor = |id: &str, base: &str| match LinkedModel::parse(id) {
+        Ok(Some(linked)) => format!("{linkedPrefix}{}:{base}", linked.source.key()),
         _ => base.to_owned(),
     };
     let mut primaryGroupKeys: HashSet<(String, String)> = HashSet::new();

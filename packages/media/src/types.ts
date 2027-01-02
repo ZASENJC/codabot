@@ -204,6 +204,12 @@ export interface MediaModel {
   customProviderId?: string;
   isPrimary?: boolean;
   upstreamModelId?: string;
+  // 关联站点账号的模型带这几项，仅用于展示站点与账号。调用仍以完整 modelId 核对。
+  sourceId?: string;
+  sourceTenant?: string;
+  sourceLabel?: string;
+  sourceAccount?: string;
+  sourceModelLabel?: string;
 }
 
 // path 是所属存储适配器内的资源标识，核心不解析本机绝对路径。
