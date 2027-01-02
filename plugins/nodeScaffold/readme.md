@@ -124,12 +124,14 @@ nodeEvent.on("canConnect", (connection, { edges }) =>
 
 ### AI 模型调用
 
-`useNode().ai`（或 `useNodeAi()`）只使用当前站点目录与账号权益交集内的模型，请求不传供应商或用户 Key；组件卸载会中止请求，也可传 `signal`。
+`useNode().ai`（或 `useNodeAi()`）只使用当前账号、它关联的站点账号和本机自定义供应商可用的模型，请求不传供应商或用户 Key；组件卸载会中止请求，也可传 `signal`。
 
 ```ts
+import { autoModels } from "@coda/nodes-scaffold/nodeAi";
+
 const { ai } = useNode();
-const [model] = await ai.getModels();
-if (!model) throw new Error("当前站点没有可用模型");
+const [model] = autoModels(await ai.getModels());
+if (!model) throw new Error("请先选择模型");
 let text = "";
 const result = await ai.generate({
   modelId: model.modelId,
@@ -138,7 +140,7 @@ const result = await ai.generate({
 });
 ```
 
-- `getModels(signal?)`：返回 `providerLabel`、`modelId`、`label`、`protocol` 与可选上下文 / 输出长度，不含密钥或地址。分组、显示名和已保存编号的对应关系用同一入口转出的 `groupModels`、`createModelNamer`、`resolveModelChoice`，不要直接比较编号。
+- `getModels(signal?)`：返回 `providerLabel`、`modelId`、`label`、`protocol` 与可选上下文 / 输出长度，不含密钥或地址。分组、显示名和已保存编号的对应关系用同一入口转出的 `groupModels`、`createModelNamer`、`resolveModelChoice`，不要直接比较编号。关联站点账号的模型也在列表里，由那个账号付费：没有用户指定时用 `autoModels` 排除它们；已选模型不支持某项操作、要另挑一个时用 `peerModels(modelId, models)`，选的是关联账号的就只在那个账号里挑。`getMediaModels` 同理。
 - `generate(input)`：文本生成唯一入口，返回 `{ text, reasoning? }`。`input` 含 `modelId`、`prompt`，可选 `systemPrompt`、`references`、`directory`、`tools`、`onEvent`、`signal`。`onEvent` 接收 `text` / `reasoning` 增量与 `toolStart` / `toolEnd`。`references` 按顺序对应 `{{ref 1}}` 等编号，文本带原文、媒体带工作区相对路径与 MIME（媒体参考必须传工作区绝对路径 `directory`，视频走 Chat Completions `video_url`，是否接受由站点模型决定）。HTTP 错误、流内错误与断流都会抛错，不自动重试。
 - **私有工具**：`tools: NodeAiTool[]`，每项 `{ name, description, parameters, execute(args, signal) }`（`parameters` 为 JSON Schema）。脚手架经 `NodeAiHost.run` 调用宿主（桌面为 `apps/desktop/ui/src/lib/workbenchAi.ts`），宿主按 schema 校验参数，失败时把工具错误返回模型。带工具的调用最多 40 轮、10 分钟超时；异步工具须响应 `signal`。需要原子提交时只改私有草稿、成功后再保存，脚手架不会回滚外部副作用。私有工具不进入 `nodeTools`。
 - **媒体**：`getMediaModels`（图片模型可声明 `imageSizes`、`imageRatios`）、`getMediaPrice(input)`（返回 `{ price, tips }` 或 `null`）、`generateImage` / `generateVideo` / `generateAudio(input, signal?, requestId?)`（`input` 含工作区绝对路径 `directory`、`modelId`、`prompt`、相对目录 `outputDirectory` 及各类型参数，素材一律为工作区内 `{ path, mimeType }`；返回 `{ path, mimeType, mediaType }[]`，文件位于 `assets/generated/<assetId>.<ext>`）、`resumeMedia(mediaType, task)` 按原 `requestId` 继续查询、`cancelMedia(directory, requestId)`。
