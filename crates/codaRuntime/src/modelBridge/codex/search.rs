@@ -79,7 +79,7 @@ pub(super) async fn run(codex: &Codex, thread: &str, writer: &Mutex<SseWriter>, 
         calls.iter().map(|call| writer.begin(shown(call, "in_progress", None))).collect::<anyhow::Result<Vec<_>>>()?
     };
     let settings = crate::productState::readSettingsJson(&codex.data);
-    let account = codex.model.as_ref().map(|model| model.account().as_ref());
+    let account = codex.model.as_ref().map(|model| model.account());
     let gate = codex.searchGate.lock().clone();
     let found = join_all(calls.iter().enumerate().map(|(at, call)| {
         let (settings, gate) = (&settings, gate.clone());

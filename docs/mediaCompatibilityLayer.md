@@ -6,7 +6,7 @@
 
 四层架构依次为：**在线网关鉴权层（外部服务） → 本项目固定通用端口层（`fixedCanonicalPorts`） → 独立兼容层模块 `@coda/providers/compat` → 上游官方端口层**。兼容层负责上游地址解析、请求结构转换、上游鉴权注入、响应校验、状态映射和产物归一，不负责用户身份会话、S3 素材持久化或工作台节点 UI。
 
-- **在线模式（经模型网关）**：客户端的在线生成一律调用在线 `/v1` 网关（见[在线网关](./rules/identity.md#在线网关)），不持有站点会话或上游 Key，也不直连上游站点；模型目录消费经 `modelCatalogEntrySchema` 校验的声明，视频参数预检与请求组装复用 `videoChannels/` 适配器（Rust 侧镜像为 `crates/codaRuntime/src/media/videoChannels.rs`，登记规则见[兼容层适配器登记](./rules/identity.md#兼容层适配器登记)），生成产物由桌面下载到本地工作区 `assets/generated/` 并登记 `.coda.json`。[独立 Web 画布](../apps/web/readme.md) 的同源服务以 `mode: "site"` 访问账号模型网关，使用统一的图片、音乐创作和视频通道适配器，结果由浏览器保存。桌面端从 `/v1/models` 读取类型为 `image`、`video` 与 `audio`（含协议为 `newApiMusicAsync` 且音乐能力有效的条目）的账号模型。视频按目录选择统一端点，显式声明的时长、分辨率和比例参与预检。按请求编号续查时核对原模型及任务绑定。画布音乐按操作筛选，提交时核对账号、租户与工程绑定，通过 `/v1/music/tasks` 提交和查询，下载前校验任务与来源白名单。画布区分音乐参数拒绝和无详情的 502，精简排除风格仅作建议，不截断输入，也不据此判定未扣费或重发。
+- **在线模式（经模型网关）**：客户端的在线生成一律调用在线 `/v1` 网关（见[在线网关](./rules/identity.md#在线网关)），不持有站点会话或上游 Key，也不直连上游站点；模型目录消费经 `modelCatalogEntrySchema` 校验的声明，视频参数预检与请求组装复用 `videoChannels/` 适配器（Rust 侧镜像为 `crates/codaRuntime/src/media/videoChannels.rs`，登记规则见[兼容层适配器登记](./rules/identity.md#兼容层适配器登记)），生成产物由桌面下载到本地工作区 `assets/generated/` 并登记 `.coda.json`。[独立 Web 画布](../apps/web/readme.md) 的同源服务以 `mode: "site"` 访问账号模型网关，使用统一的图片、音乐创作和视频通道适配器，结果由浏览器保存。桌面端从 `/v1/models` 读取类型为 `image`、`video` 与 `audio`（含协议为 `newApiMusicAsync` 且音乐能力有效的条目）的账号模型。视频按目录选择统一端点，显式声明的时长、分辨率和比例参与预检。按请求编号续查时核对原模型及任务绑定。画布音乐按操作筛选，提交时核对账号、租户与工程绑定，通过 `/v1/music/tasks` 提交和查询，下载前校验任务与来源白名单。画布区分音乐参数拒绝和无详情的 502，精简排除风格仅作建议，不截断输入，也不据此判定未扣费或重发。关联站点账号的媒体模型以 `linked:` 开头，提交时还原成站点自己的条目编号，任务、音源和下载授权都归那个账号，见[图片、视频、语音和音乐](./unifiedAccountPlan.md#图片视频语音和音乐)。
 - **离线自定义 Provider 模式（`mode: "custom"`，桌面端已开放）**：兼容层 `CompatAuthContext` 原生支持传入 `{ mode: "custom", baseUrl, apiKey, endpointStyle, vendor }`。桌面端在任何登录状态下（未登录、已登录、断网、网关故障）都可直接使用已启用的自定义供应商。模型目录先列账号模型，再追加全部自定义模型；自定义模型的目录标识为 `custom:<供应商 ID>:<上游模型 ID>`（`@coda/contracts/customModel`），与网关模型 ID 互不重叠，同名模型并列显示、互不顶替，选中即决定路由与计费来源，网关故障时不会静默切换。选中自定义模型时只读本机供应商配置，不读取账号会话、不请求网关，也不受工程绑定限制；发往供应商的请求使用上游模型 ID，界面与图标也只显示上游模型 ID。旧媒体任务记录的是上游模型 ID，凭任务保存的 `customProviderId` 恢复。图片、视频、语音与音乐统一走同一媒体提交与任务流程；音频模型带音乐能力档案（`@coda/music`）时按音乐任务执行，否则按语音处理。自定义模型 ID 上限 256 字符，不能含逗号或空白（`crates/codaCore/src/offlineProviders.rs` 的 `validateModel`）。
 
 「设置 → 模型供应商」中新建与编辑自定义供应商在宽 560 的工作窗中进行（手机为底部弹层）：「连接」区是名称、接口协议（下方说明所选协议的行为）、Base URL 与 API Key；「模型」区可手动添加，也可点击「获取模型」在带搜索与全选的勾选弹窗中拉取并静默补全上下文窗口与思考程度，已选模型可在行内改类型（仅文本协议下固定为文本：主人主动切换到文本协议时统一改为文本，编辑回填已有配置时保留原分类）并支持经 `/api/desktop/providers/testModel` 执行单模型或批量连通测试。「获取模型」与连通测试的探测请求会携带 API Key，公网地址必须使用 `https`（`http` 直接返回 400），本机与内网服务仍可使用 `http`。供应商未填 API Key 时，拉取模型列表、Agent 对话（OpenAI 兼容与 Anthropic Messages）与媒体请求都不带 `Authorization` / `x-api-key` 头；需要 Key 的上游会直接拒绝（如 HTTP 401），不会收到占位凭据。
@@ -34,6 +34,21 @@ Magpie 也能反过来把 Coda Bot 当作自己的 Agent（Magpie 插件 `@magpi
 
 状态统一为 `queued | running | succeeded | failed | cancelled`，未知或无法解析的上游状态不得猜成成功；同步响应可由兼容层归一为已完成任务，具体任务保存由宿主负责。URL 的下载、来源授权、大小和 MIME 校验由宿主执行；日志和对外错误不得泄露密钥或完整签名 URL。上游成功但所需媒体或文本缺失时不得返回完整成功。
 
+### 按请求编号续查
+
+提交后没有拿到任务编号时，客户端用原请求编号查网关，不重新提交。视频查 `/v1/requests/{requestId}`，音乐查 `/v1/music/requests/{requestId}`。Web 画布重启后只知道请求编号，音乐也先查前者。
+
+| 网关答复 | 客户端处理 |
+| --- | --- |
+| 200，有任务编号 | 按任务编号续查 |
+| 200，已结束却没有任务 | 提交没有成功，结束为失败。关联账号的注明是否扣费以站点账单为准 |
+| 200，没结束也没有任务编号 | 先等，等不到仍为待确认。关联账号提交超过 10 分钟还是这样，说明中途断开，结束为失败并提示到站点核对 |
+| 404 且 `X-Coda-No-Charge: true` | 没有提交过，也没有扣费。桌面结束为失败，Web 画布可沿用原编号重传 |
+| 404 但没有这个标记 | 仍为待确认，不能当成没有提交 |
+| 503 `request_pending`，音乐为 200 `pending` | 正在受理。等它登记完再续查，超时后仍为待确认 |
+| 409 `source_changed` | 由另一个账号提交，可能已经扣费。保留待确认，不写未扣费，也不提供重传 |
+| 音乐 409 `submission_rejected` | 站点没有受理，任务不会再出现。结束为失败，是否扣费以站点账单为准 |
+
 ### 图片尺寸登记
 
 图片接口没有通用的比例字段。OpenAI 与火山方舟的接口都接受像素尺寸，[`imagePresets.json`](../packages/providers/src/compat/imagePresets.json) 按精确的上游模型 ID 登记可选的分辨率档位、比例和对应的像素尺寸。网页由 [TypeScript](../packages/providers/src/compat/imagePresets.ts) 读取，桌面和手机由 [Rust](../crates/codaRuntime/src/media/imagePresets.rs) 读取，用的是同一份文件。
@@ -52,7 +67,7 @@ Magpie 也能反过来把 Coda Bot 当作自己的 Agent（Magpie 插件 `@magpi
 
 对话、MCP 和画布共用[音乐来源服务](../crates/codaRuntime/src/routes/music/service.rs)。C1 插件调用由[当前回合](../crates/codaRuntime/src/plugins/services/turn.rs)按实际动作和参数重新审批，提取时传递工程租约。新请求通过[账号模型目录](../crates/codaRuntime/src/media/tasks.rs)核对上传权益，目录过期时返回 503。
 
-[上传服务](../crates/codaRuntime/src/routes/music/upload.rs)先在工程的 `.coda/musicUploads` 写入收据，再向 `/v1/music/sources` 提交。收据绑定请求标识、工程、账号、租户和视频分 P。已有收据的同一请求只查网关，音源变更时拒绝复用标识。
+[上传服务](../crates/codaRuntime/src/routes/music/upload.rs)先在工程的 `.coda/musicUploads` 写入收据，再向 `/v1/music/sources` 提交。收据绑定请求标识、工程、账号、租户和视频分 P。音源给关联账号的模型用时，请求要带上那个 `modelId`，收据也记下它，上传和续查都用同一条关联。已有收据的同一请求只查网关，音源变更时拒绝复用标识。
 
 ## 3. 默认内置厂商与官方端口映射
 

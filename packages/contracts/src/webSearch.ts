@@ -1,6 +1,6 @@
 /** 当前账号能否使用 Coda 搜索；`price` 为每次所需积分。 */
 export type CodaSearchStatus = {
-  state: "available" | "signedOut" | "siteAccount" | "notConfigured" | "unknown";
+  state: "available" | "signedOut" | "notConfigured" | "unknown";
   price?: string;
 };
 

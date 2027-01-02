@@ -32,23 +32,13 @@
           <button aria-label="关闭" @click="loginDialog?.close()"><icon-x /></button>
         </div>
         <template v-if="account">
-          <span>{{ platform }} · {{ account.name }}</span>
+          <span>{{ account.name }}</span>
           <button class="choice" @click="leave" :disabled="busy"><icon-logout />退出登录</button>
         </template>
         <template v-else>
           <label v-if="guestBoards.length"><input type="checkbox" v-model="carry">{{ current ? "登录后复制当前画布到账号" : "登录后复制访客画布到账号" }}</label>
-          <div class="loginSites" aria-live="polite" :aria-busy="loadingSites">
-            <span v-if="loadingSites" role="status">正在获取登录平台…</span>
-            <button v-for="site in sites" :key="site.tenant" class="choice" @click="login(site)" :disabled="busy">
-              <icon-user-circle v-if="site.tenant === 'coda'" /><icon-building-community v-else />
-              {{ site.label }} 账号<icon-arrow-up-right />
-            </button>
-            <div v-for="name in unavailablePartners" :key="name" class="partnerState">
-              <icon-building-community />{{ name }}<span>当前 SSO 未开放</span>
-            </div>
-          </div>
+          <button class="choice" @click="login" :disabled="busy"><icon-user-circle />Coda 账号<icon-arrow-up-right /></button>
         </template>
-        <button v-if="siteError" class="choice" @click="loadSites" :disabled="busy"><icon-refresh />重新获取登录平台</button>
         <span v-if="loginMessage" role="alert">{{ loginMessage }}</span>
       </div>
     </dialog>
@@ -60,15 +50,13 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref, shallowRef, watch } from "vue";
-import { IconArrowUpRight, IconBuildingCommunity, IconDeviceDesktopShare, IconLayoutGrid, IconLogout, IconRefresh,
-  IconUserCircle, IconX } from "@tabler/icons-vue";
-import { tenantLabels } from "@coda/identity/types";
+import { IconArrowUpRight, IconDeviceDesktopShare, IconLayoutGrid, IconLogout, IconUserCircle, IconX } from "@tabler/icons-vue";
 import gallerySwitch from "@coda/canvas/gallerySwitch";
 import type { GalleryMode } from "@coda/canvas/galleryTypes";
 import { api, ApiError } from "./api";
 import { createBoard, listBoards, loadBoard, nextName, openBoard, owner, removeBoard, renameBoard,
   type Board, type BoardEntry, type BoardKey } from "./board";
-import type { Account, Model, Site } from "./types";
+import type { Account, Model } from "./types";
 import { webMediaClient, type WebMediaClient } from "./canvasHost";
 import canvasBoard from "./canvasBoard.vue";
 import boardHome from "./boardHome.vue";
@@ -88,21 +76,7 @@ const opening = ref(false);
 const modeKey = "codaCanvasView";
 const mode = ref<GalleryMode>(localStorage.getItem(modeKey) === "film" ? "film" : "grid");
 watch(mode, value => localStorage.setItem(modeKey, value));
-const sites = shallowRef<Site[]>([]);
-const loadingSites = ref(false);
-const platformNames = { ...tenantLabels, coda: "Coda", siteB: "PeachCode" };
-// 未开放的租户只显示状态。登录按钮与提交参数均取自 SSO 发布的列表。
-const unavailablePartners = computed(() => {
-  if (!sites.value.length) return [];
-  return Object.entries(platformNames)
-    .filter(([tenant]) => tenant !== "coda" && !sites.value.some(site => site.tenant === tenant))
-    .map(([, label]) => label);
-});
 const account = shallowRef<Account | null>(null);
-const platform = computed(() => {
-  const tenant = account.value?.tenant;
-  if (tenant) return sites.value.find(item => item.tenant === tenant)?.label ?? platformNames[tenant];
-});
 const media = shallowRef<WebMediaClient>();
 const models = shallowRef<Model[]>([]);
 const busy = ref(false);
@@ -110,27 +84,11 @@ const guestBoards = shallowRef<string[]>([]);
 const carry = ref(false);
 const message = ref("");
 const loginMessage = ref("");
-const siteError = ref(false);
 const loadingModels = ref(false);
 const identityChannel = new BroadcastChannel("codaCanvasAccount");
 
 function warn(reason: unknown) {
   message.value = reason instanceof Error ? reason.message : String(reason);
-}
-
-async function loadSites() {
-  if (loadingSites.value) return;
-  loadingSites.value = true;
-  sites.value = [];
-  siteError.value = false;
-  loginMessage.value = "";
-  try { sites.value = await api<Site[]>("cloud/auth/sites"); }
-  catch {
-    siteError.value = true;
-    loginMessage.value = "登录服务暂时不可用";
-  } finally {
-    loadingSites.value = false;
-  }
 }
 
 // reason 说明为什么需要登录，此时默认带上正在编辑的画布。
@@ -139,9 +97,8 @@ function openLogin(reason = "") {
   else if (current.value) guestBoards.value = editor.value?.hasNodes() ? [current.value.key[1]] : [];
   else guestBoards.value = entries.value.map(item => item.id);
   carry.value = !!reason;
-  loginDialog.value?.showModal();
-  void loadSites();
   loginMessage.value = reason;
+  loginDialog.value?.showModal();
 }
 
 async function identityChange(change: () => Promise<void>) {
@@ -159,11 +116,11 @@ async function identityChange(change: () => Promise<void>) {
 }
 
 const carryKey = "copyGuest";
-function login(site: Site) {
+function login() {
   return identityChange(async () => {
     await editor.value?.flush();
     await closing;
-    const url = await api<string>("cloud/auth/login", null, { tenant: site.tenant });
+    const url = await api<string>("cloud/auth/login", null, {});
     if (carry.value) sessionStorage.setItem(carryKey, JSON.stringify(guestBoards.value));
     else sessionStorage.removeItem(carryKey);
     location.assign(url);
@@ -331,8 +288,12 @@ function openLocal() {
 let modelsLoaded = Promise.resolve();
 async function loadModels(client: WebMediaClient, ticket: number) {
   try {
-    const items = await client.listModels();
-    if (ticket === revision) models.value = items;
+    const own = await client.listModels();
+    if (ticket !== revision) return;
+    models.value = own;
+    // 关联账号的目录要等各站点答复，先让主账号的模型可用。
+    const linked = await client.listLinkedModels();
+    if (ticket === revision) models.value = [...own, ...linked];
   } catch (cause) {
     if (ticket === revision) warn(cause);
   } finally {
@@ -402,7 +363,7 @@ onMounted(() => {
   const guests = signedIn ? savedGuests() : [];
   sessionStorage.removeItem(carryKey);
   if (signedIn) identityChannel.postMessage("changed");
-  if (location.hash === "#loginFailed") warn("登录未完成，请重新选择账号");
+  if (location.hash === "#loginFailed") warn("登录未完成，请重新登录");
   if (!addressId()) history.replaceState(null, "", "/");
   identityChannel.onmessage = () => void updateAccount();
   window.addEventListener("popstate", () => void follow());

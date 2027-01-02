@@ -1,29 +1,12 @@
 import { compareVideoResolutions } from "@coda/media/types";
-import { createSafeOutboundFetch } from "@coda/identity/oidc";
 import { modelCatalogEntrySchema, resolveUpstreamCompatModel, findVideoChannelAdapter, imageOptions } from "@coda/providers/compat";
 import type { VideoMode } from "@coda/providers/types";
 import type { NewApiMediaModel } from "@coda/providers/media/newApi";
 import type { MusicModelCapabilities } from "@coda/music/types";
 import { z } from "zod";
-import { access, gateway, reject, type Session } from "./auth";
+import type { Session, Source } from "./auth";
+import { linkedSources, query, remember, type Payer } from "./sources";
 import type { Model } from "../src/types";
-
-export const fetchGateway = createSafeOutboundFetch([gateway], 12 * 1024 * 1024, { timeoutMs: 125000 });
-// 图片直接放在响应里，按 base64 计大约能容下 48 MiB 的原图。
-export const fetchPicture = createSafeOutboundFetch([gateway], 64 * 1024 * 1024, { timeoutMs: 125000 });
-
-export async function query(session: Session, path: string) {
-  const response = await fetchGateway(gateway + path, {
-    headers: { Authorization: `Bearer ${await access(session)}` },
-    signal: AbortSignal.any([session.lifetime.signal, AbortSignal.timeout(30000)]),
-  });
-  if (!response.ok) {
-    await response.body?.cancel();
-    if (response.status === 401) session.lifetime.abort();
-    reject(response.status, response.status === 401 ? "请重新登录" : "网关暂时无法查询该资源");
-  }
-  return response.json();
-}
 
 const entrySchema = z.object({
   id: z.string(),
@@ -46,6 +29,7 @@ const entrySchema = z.object({
     }).nullish(),
   }),
 });
+// `view` 给页面，`provider` 用于提交，里面是网关自己的条目编号。
 export type Choice = { view: Model; provider: NewApiMediaModel };
 
 function choice(raw: unknown): Choice | undefined {
@@ -147,10 +131,20 @@ function choice(raw: unknown): Choice | undefined {
   };
 }
 
-const catalogs = new WeakMap<Session, { expires: number; pending: Promise<Choice[]> }>();
+// 关联账号的模型写明站点和账号，编号带上是哪条关联。
+function linkedChoice({ view, provider }: Choice, { key, id, tenant, label, account }: Source): Choice {
+  return {
+    provider,
+    view: {
+      ...view, modelId: key + view.modelId,
+      label: [view.label, label, account].join(" · "), category: [label, account, view.category].join(" · "),
+      sourceId: id, sourceTenant: tenant, sourceLabel: label, sourceAccount: account, sourceModelLabel: view.label,
+    },
+  };
+}
 
-async function load(session: Session) {
-  const { data } = z.object({ data: z.array(z.unknown()) }).parse(await query(session, "/v1/models"));
+async function load(payer: Payer) {
+  const { data } = z.object({ data: z.array(z.unknown()) }).parse(await query(payer, "/v1/models"));
   const entries = new Map<string, Choice>();
   for (const raw of data) {
     const item = choice(raw);
@@ -159,16 +153,18 @@ async function load(session: Session) {
     const key = JSON.stringify([upstreamModelId, group]);
     if (isPrimary || !entries.has(key)) entries.set(key, item);
   }
-  return Array.from(entries.values());
+  const { source } = payer;
+  return Array.from(entries.values(), item => source ? linkedChoice(item, source) : item);
 }
 
-export function catalog(session: Session) {
-  const cached = catalogs.get(session);
-  if (cached && cached.expires > Date.now()) return cached.pending;
-  const pending = load(session).catch(cause => {
-    catalogs.delete(session);
-    throw cause;
-  });
-  catalogs.set(session, { expires: Date.now() + 30000, pending });
-  return pending;
+// 一个付款账号的目录。
+export function catalog(payer: Payer) {
+  return remember(payer.session, payer.source?.key ?? "models", () => load(payer));
+}
+
+// 全部关联账号的目录。各站点互不影响，读不到的先不列。
+export async function linkedCatalog(session: Session) {
+  const sources = (await linkedSources(session)).filter(source => source.media);
+  const found = await Promise.allSettled(sources.map(source => catalog({ session, source })));
+  return found.flatMap(item => item.status === "fulfilled" ? item.value : []);
 }

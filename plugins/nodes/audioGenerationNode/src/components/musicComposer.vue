@@ -93,7 +93,7 @@
 import { computed, watch } from "vue";
 import { musicCategories, musicOperations, musicOperationDescriptions, resolveMusicVersionTier, type MusicCategory, type MusicDraft, type MusicOperation } from "@coda/music";
 import { estimateMediaPrice } from "@coda/media/types";
-import { resolveModelChoice, type NodeMediaModel } from "@coda/nodes-scaffold/runtime";
+import { peerModels, resolveModelChoice, type NodeMediaModel } from "@coda/nodes-scaffold/runtime";
 import modelSelect from "@coda/node-shared/modelSelect";
 import composerPanel from "@coda/canvas/musicComposer";
 import musicEditor from "@coda/canvas/musicEditor";
@@ -260,18 +260,21 @@ function selectOperation(value: string) {
   if (!op || op === draft.value.op) return;
   draft.value.op = op;
   if (op === "speech") draft.value.mode = "custom";
-  if (!resolveModelChoice(draft.value.modelId, props.models)?.music?.operations.includes(op)) {
-    draft.value.modelId = props.models.find(model => model.music?.operations.includes(op))?.modelId ?? "";
-  }
+  if (!resolveModelChoice(draft.value.modelId, props.models)?.music?.operations.includes(op)) useSupported(props.models.filter(model => model.music?.operations.includes(op)));
 }
 function selectCategory(category: MusicCategory) {
   const next = musicOperations.find(item => item.category === category && props.models.some(model => model.music?.operations.includes(item.op))) ?? musicOperations.find(item => item.category === category);
   if (next) selectOperation(next.op);
 }
+// 原来选的是关联账号的模型时只在那个账号里改选，没有就保留原选择等主人重选，不换成别的付费账号。
+function useSupported(models: NodeMediaModel[]) {
+  const next = peerModels(draft.value.modelId, models)[0];
+  if (next) draft.value.modelId = next.modelId;
+}
 // 当前模型存在但不支持此功能时改选支持的模型；模型暂未出现在目录中时保留原选择。
 watch(available, models => {
   const current = draft.value.modelId;
-  if (models.length && (!current || (resolveModelChoice(current, props.models) && !resolveModelChoice(current, models)))) draft.value.modelId = models[0]!.modelId;
+  if (!current || (resolveModelChoice(current, props.models) && !resolveModelChoice(current, models))) useSupported(models);
 }, { immediate: true });
 watch(() => [draft.value.modelId, selected.value?.music] as const, ([, capabilities]) => {
   if (!capabilities) return;

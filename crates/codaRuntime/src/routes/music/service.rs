@@ -115,7 +115,7 @@ pub(super) async fn execute(
     let account = engine.account();
     if matches!(
         &request,
-        MusicRequest::BilibiliResolve(_) | MusicRequest::BilibiliExtract { .. }
+        MusicRequest::BilibiliResolve { .. } | MusicRequest::BilibiliExtract { .. }
     ) && !tools.is_some_and(|(data, settings)| audioEnabled(data, settings))
     {
         return Err(super::fsPath::forbidden("未启用媒体生成插件的音频工具"));
@@ -136,8 +136,10 @@ pub(super) async fn execute(
             requestId,
             path,
             op,
+            modelId,
         } => {
-            upload::createInDirectory(dir, requestId, path, site, account, tools.cloned(), op).await
+            upload::createInDirectory(dir, requestId, path, site, account, tools.cloned(), op, modelId)
+                .await
         }
         MusicRequest::UploadStatus(requestId) => {
             upload::statusInDirectory(dir, requestId, site, account).await
@@ -145,17 +147,18 @@ pub(super) async fn execute(
         MusicRequest::UploadRemove(requestId) => {
             upload::removeInDirectory(dir, requestId, site, account).await
         }
-        MusicRequest::BilibiliResolve(link) => {
-            upload::resolveBilibili(dir, site, engine, &link).await
+        MusicRequest::BilibiliResolve { input, modelId } => {
+            upload::resolveBilibili(dir, site, engine, &input, modelId).await
         }
         MusicRequest::BilibiliExtract {
             leaseClient,
             requestId,
             id,
             page,
+            modelId,
         } => {
             let source = bilibili::Source::new(&id, page).map_err(sourceError)?;
-            upload::extractBilibili(dir, site, engine, requestId, source, leaseClient).await
+            upload::extractBilibili(dir, site, engine, requestId, source, leaseClient, modelId).await
         }
     }
 }

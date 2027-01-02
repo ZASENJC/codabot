@@ -126,7 +126,7 @@ import popoverPanel from "@coda/ui/popoverPanel";
 import { toast } from "@/components/ui/toast";
 import settings from "@/components/settings/index.vue";
 import accountPanel from "@/components/settings/panels/account.vue";
-import { isStaleAccountError, peekDesktopAccount, readAccount, readEntitlement, selectedSite, signOutAccount, type DesktopAccount } from "@/lib/cloudClient";
+import { isStaleAccountError, peekDesktopAccount, readAccount, readEntitlement, signOutAccount, type DesktopAccount } from "@/lib/cloudClient";
 import { hostCapabilities } from "@/lib/host";
 import { deviceHubEnabled, mobileConnection, mobileConnectionLabel } from "@/lib/mobile";
 import { isCloudRelay } from "@/lib/platform";
@@ -204,7 +204,7 @@ async function loadAccount() {
     entitlement.value = undefined;
   }
   try {
-    const status = await readAccount(selectedSite());
+    const status = await readAccount();
     if (current !== accountRequest) return;
     account.value = status;
     if (!status.signedIn) entitlement.value = undefined;
@@ -229,12 +229,11 @@ async function refresh() {
   if (!entitlement.value) quotaLoading.value = true;
   try {
     await loadAccount();
-    const tenant = account.value.tenant;
-    if (!canLoadQuota.value || !tenant) return;
+    if (!canLoadQuota.value) return;
     const current = accountRequest;
     quotaLoading.value = true;
     try {
-      const result = await readEntitlement(tenant);
+      const result = await readEntitlement();
       if (current === accountRequest) entitlement.value = result ?? undefined;
     } catch {
       if (current === accountRequest) entitlement.value = undefined;
@@ -337,7 +336,7 @@ async function signOut() {
   if (signingOut.value) return;
   signingOut.value = true;
   try {
-    const confirmed = await signOutAccount(account.value.tenant ?? selectedSite());
+    const confirmed = await signOutAccount();
     open.value = false;
     if (!confirmed) toast.warning("本机已退出，云端暂未确认撤销设备授权");
   } catch (error) {

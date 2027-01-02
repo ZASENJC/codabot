@@ -345,7 +345,7 @@ pub(crate) async fn searchForKernel(
     settings: &Value,
     query: &str,
     limit: Option<usize>,
-    account: Option<&DesktopAccountAuthority>,
+    account: Option<&std::sync::Arc<DesktopAccountAuthority>>,
 ) -> Result<Value, HostFailure> {
     let saved = settings.pointer("/toolConfigs/webSearch").and_then(Value::as_object).cloned();
     let cfg = parseConfig(&saved.unwrap_or_default()).map_err(badRequest)?;

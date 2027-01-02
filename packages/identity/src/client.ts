@@ -21,10 +21,8 @@ export function createIdentityClient(fetchRequest: typeof fetch = fetch, basePat
     if (!response.ok || !result || result.code !== 200) throw Object.assign(new Error(result?.message || "账号请求失败"), { status: response.status });
     return result.data as T;
   }
-  function query(siteId: TenantId) { return new URLSearchParams({ siteId }).toString(); }
   return {
-    // 网页会话由 Cookie 决定站点；桌面按站点读取本机记录时才需要显式查询参数。
-    me: (siteId?: TenantId) => request<IdentityUser>(siteId ? `me?${query(siteId)}` : "me"),
-    logout: (siteId?: TenantId) => request<{ upstreamSignedOut: boolean }>("logout", siteId ? { siteId } : {}),
+    me: () => request<IdentityUser>("me"),
+    logout: () => request<{ upstreamSignedOut: boolean }>("logout", {}),
   };
 }

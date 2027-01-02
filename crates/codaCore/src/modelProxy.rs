@@ -792,7 +792,7 @@ async fn handleOnlineProxy(State(state): State<OnlineModelState>, req: Request) 
 
     // 先校验本机选定的完整条目，再还原单个来源的网关编号。解析失败绝不换成官方令牌。
     let selection =
-        match crate::desktopAccount::sources::Choice::parse(bodyModelId.as_deref().unwrap_or("")) {
+        match crate::desktopAccount::LinkedModel::parse(bodyModelId.as_deref().unwrap_or("")) {
             Ok(value) => value,
             Err(error) => return accountErrorResponse(error),
         };
@@ -869,23 +869,16 @@ async fn handleOnlineProxy(State(state): State<OnlineModelState>, req: Request) 
 
     let cancelToken = cancelGuard.token();
     for attempt in 0..2 {
-        // 取消只结束当前请求的等待，不能中断已经开始的刷新令牌轮换和钥匙串写回。
-        let authority = state.authority.clone();
-        let choice = selection.clone();
-        let tokenResult = tokio::select! {
+        let source = selection.as_ref().map(|choice| &choice.source);
+        let access = tokio::select! {
             biased;
             _ = cancelToken.cancelled() => {
                 return modelErrorResponse(ModelError::Cancelled, "请求已取消");
             }
-            res = tokio::spawn(async move { authority.textAccess(parsedTenant, choice.as_ref()).await }) => {
-                match res {
-                    Ok(result) => result,
-                    Err(_) => return modelErrorResponse(ModelError::Denied, "登录状态不可用"),
-                }
-            }
+            res = state.authority.gatewayAccess(parsedTenant, source) => res,
         };
-        let (token, snapshot, _) = match tokenResult {
-            Ok(v) => v,
+        let (token, snapshot) = match access {
+            Ok(access) => (access.token, access.account),
             Err(err) => return accountErrorResponse(err),
         };
         if snapshot.epoch.to_string() != epoch {
@@ -980,19 +973,16 @@ async fn handleOnlineProxy(State(state): State<OnlineModelState>, req: Request) 
                 &rawErrBody,
                 &secretRefs,
             );
-            if let Some(choice) = &selection {
-                if matches!(statusCode, 401 | 403 | 404) {
-                    state.authority.forgetSource(choice, &token).await;
-                }
-                // 站点会话失败不影响主账号。仅网关明确未受理的过期令牌可以原请求号重试。
-                if attempt == 0
-                    && statusCode == 401
-                    && sanitized.code.as_deref() == Some("source_token_expired")
-                    && upstream
-                        .headers()
-                        .get("x-coda-no-charge")
-                        .is_some_and(|v| v == "true")
-                {
+            if let Some(source) = source {
+                let untouched = upstream
+                    .headers()
+                    .get("x-coda-no-charge")
+                    .is_some_and(|v| v == "true");
+                let retry = state
+                    .authority
+                    .sourceRefused(source, &token, statusCode, sanitized.code.as_deref(), untouched)
+                    .await;
+                if retry && attempt == 0 {
                     continue;
                 }
                 return gatewayErrorResponse(
@@ -1007,15 +997,6 @@ async fn handleOnlineProxy(State(state): State<OnlineModelState>, req: Request) 
                 match sanitized.code.as_deref() {
                     Some("session_revoked") => {
                         state.authority.handleSessionRevoked(snapshot.epoch).await;
-                        return gatewayErrorResponse(
-                            statusCode,
-                            upstream.headers(),
-                            &rawErrBody,
-                            &sanitized,
-                            &secretRefs,
-                        );
-                    }
-                    Some("site_session_expired") => {
                         return gatewayErrorResponse(
                             statusCode,
                             upstream.headers(),

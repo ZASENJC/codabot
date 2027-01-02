@@ -17,7 +17,7 @@ import { computed, onMounted, onScopeDispose, ref, watch } from "vue";
 import { useNode, useVueFlow } from "@vue-flow/core";
 import { ElButton, ElOption, ElPopover, ElSelect } from "element-plus";
 import { IconSparkles } from "@tabler/icons-vue";
-import { resolveModelChoice, useNodeAi, useNodeToolsContext, type NodeMediaModel, type NodeMediaValue } from "@coda/nodes-scaffold/runtime";
+import { autoModels, resolveModelChoice, useNodeAi, useNodeToolsContext, type NodeMediaModel, type NodeMediaValue } from "@coda/nodes-scaffold/runtime";
 import { readNodeModelId } from "@coda/node-shared/groupNodeModels";
 import modelSelect from "@coda/node-shared/modelSelect";
 import { showNodeError } from "@coda/node-shared/showNodeError";
@@ -61,8 +61,15 @@ watch(() => props.aspectRatio, value => {
   if (value && ratioFromSource && selectedModel.value) { props.settings.ratio = nearestRatio(props.aspectRatio, ratioOptions.value); ratioFromSource = false; }
 });
 watch(() => [props.source?.url, props.source?.mimeType], () => generationController?.abort(), { flush: "sync" });
-onMounted(refreshModels);
-onScopeDispose(() => { disposed = true; generationController?.abort(); });
+onMounted(() => {
+  window.addEventListener("coda:linked-models-ready", refreshModels);
+  void refreshModels();
+});
+onScopeDispose(() => {
+  disposed = true;
+  window.removeEventListener("coda:linked-models-ready", refreshModels);
+  generationController?.abort();
+});
 
 async function refreshModels() {
   if (modelsLoading.value || busy.value) return;
@@ -80,7 +87,7 @@ async function refreshModels() {
     }
     models.value = result.filter(item => item.type === "image");
     if (!props.settings.model) {
-      const choice = models.value[0];
+      const choice = autoModels(models.value)[0];
       props.settings.model = choice ? choice.modelId : "";
     }
   } catch (error) { if (!disposed) showNodeError(error, "模型读取失败"); }

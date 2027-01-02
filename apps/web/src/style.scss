@@ -195,22 +195,6 @@ main {
         align-items: center;
         font-size: var(--uiFontTitle);
       }
-      .loginSites {
-        display: grid;
-        gap: 8px;
-        .partnerState {
-          display: flex;
-          align-items: center;
-          gap: 7px;
-          padding: 0 16px;
-          min-height: 40px;
-          color: var(--uiTextSecondary);
-          span {
-            margin-left: auto;
-            font-size: var(--uiFontLabel);
-          }
-        }
-      }
       .choice {
         background: var(--uiFillSubtle);
         justify-content: flex-start;

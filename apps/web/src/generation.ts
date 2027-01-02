@@ -1,14 +1,14 @@
 import { defaultImageRatio, defaultImageSize, imageRatios } from "@coda/canvas/image";
-import { resolveModelChoice } from "@coda/contracts/modelCatalog";
+import { autoModels, resolveModelChoice } from "@coda/contracts/modelCatalog";
 import type { Card } from "./board";
 import type { Model, Parameters } from "./types";
 
 // 生成表单与「在本地 Coda 中打开」共用，带到桌面的内容与网页提交的一致。
 
-// 没选过模型时用目录里的第一个。
+// 没选过模型时用目录里的第一个，关联账号的只在亲自选过时用。
 export function modelOf({ kind, params }: Card, models: Model[]) {
   const choices = models.filter(item => item.kind === kind);
-  return params.modelId ? resolveModelChoice(params.modelId, choices) : choices[0];
+  return params.modelId ? resolveModelChoice(params.modelId, choices) : autoModels(choices)[0];
 }
 
 // 有些音乐模型只支持自定义模式，不看用户上次选的是哪种。

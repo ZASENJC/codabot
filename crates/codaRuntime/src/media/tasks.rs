@@ -12,7 +12,7 @@ mod execution;
 use super::{
     compat::{
         CompatBackend, CompatTransport, MusicOutcome, MusicRecoverId, ReportTaskFn,
-        assertCompatAudioRequest, assertCompatImageRequest, assertCompatMusicRequest,
+        accountFailure, assertCompatAudioRequest, assertCompatImageRequest, assertCompatMusicRequest,
         assertCompatVideoRequest, executeCompatAudio, executeCompatImage, executeCompatMusic,
         executeCompatVideo, recoverCompatAudio, recoverCompatMusic, recoverCompatVideo,
     },
@@ -37,8 +37,8 @@ use super::{
 use crate::turnError::TurnError;
 use coda_core::{
     desktopAccount::{
-        DesktopAccountAuthority, DesktopAccountSnapshot, GatewayModelsResult,
-        dedupAndSortGatewayModels, gatewayGroupTitle,
+        AccountModels, DesktopAccountAuthority, DesktopAccountSnapshot, GatewayModelsResult, GatewayPayer,
+        LinkedModel, dedupAndSortGatewayModels, gatewayGroupTitle, requestPending,
     },
     offlineProviders::{OfflineModelType, OfflineProviderProtocol, OfflineProviderStore},
     oidc::Tenant,
@@ -63,6 +63,28 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 const autoRecoveryCooldown: Duration = Duration::from_secs(30);
+/// 视频提交还没有任务编号时最多等多久。受理期间网关先没有登记，登记后也要等上游答复。
+const videoPendingLimit: Duration = Duration::from_secs(60);
+/// 网关等站点受理一次提交的时间远短于此。超过还没有任务编号，说明中途断开，不会再有结论。
+const siteSubmitLimit: Duration = Duration::from_secs(10 * 60);
+
+/// 怎样取账号的媒体目录。
+#[derive(Clone, Copy)]
+enum Pick<'a> {
+    /// 给人或 Agent 挑选：带上关联账号的，同一分组的 `模型@分组` 副本不再列一遍。
+    /// `partial` 表示调用方会稍后再取，不必等没响应的关联站点。
+    List { partial: bool },
+    /// 按编号取用：关联账号的只查它自己的来源，其余给官方目录的全部条目，旧草稿里存的可能就是副本。
+    Model(&'a str),
+}
+
+struct AccountMedia {
+    models: Vec<Value>,
+    snapshot: DesktopAccountSnapshot,
+    stale: bool,
+    /// 还有关联站点没读到，过一会儿再取就有。
+    pending: bool,
+}
 
 /// 原生宿主按生命周期控制本机任务准入。桌面沿用自己的停机流程。
 pub trait BackgroundActivityHost: Send + Sync {
@@ -242,6 +264,11 @@ fn canonicalDir(directory: &Path) -> Result<PathBuf, MediaFailure> {
         .map_err(|_| MediaFailure::new(404, "工作目录不存在，请重新选择文件夹"))
 }
 
+/// 合作站点账号已不能单独登录，绑定到它的旧工程无法再切回原账号。按未绑定处理，跟随当前账号，清单不改写。
+pub(crate) fn retiredBinding(site: Option<Tenant>) -> bool {
+    site.is_some_and(|tenant| tenant != Tenant::Coda)
+}
+
 pub fn readProjectManifestAllowOffline(directory: &Path) -> Result<DesktopProjectInfo, MediaFailure> {
     let target = resolveSafePath(directory, ".coda.json", false)
         .map_err(|_| MediaFailure::conflict("项目清单缺失，不能进行生产"))?;
@@ -272,25 +299,30 @@ pub fn readProjectManifestAllowOffline(directory: &Path) -> Result<DesktopProjec
         .filter(|s| isValidUuid(s))
         .ok_or_else(|| MediaFailure::conflict("项目清单无效，不能进行生产"))?
         .to_owned();
-    let origin = match obj.get("origin").and_then(Value::as_str) {
+    let mut origin = match obj.get("origin").and_then(Value::as_str) {
         Some("cloud") => "cloud".to_owned(),
         Some("desktop") => "desktop".to_owned(),
         _ => return Err(MediaFailure::conflict("项目清单无效，不能进行生产")),
     };
-    let boundSiteId = match obj.get("siteId") {
+    let mut boundSiteId = match obj.get("siteId") {
         Some(Value::Null) => None,
         Some(Value::String(s)) => {
             Some(parseTenantStr(s).ok_or_else(|| MediaFailure::conflict("项目清单无效，不能进行生产"))?)
         }
         _ => return Err(MediaFailure::conflict("项目清单无效，不能进行生产")),
     };
-    let userId = match obj.get("userId") {
+    let mut userId = match obj.get("userId") {
         Some(Value::Null) => None,
         Some(Value::String(s)) if isValidUuid(s) => Some(s.clone()),
         _ => return Err(MediaFailure::conflict("项目清单无效，不能进行生产")),
     };
     if boundSiteId.is_none() != userId.is_none() {
         return Err(MediaFailure::conflict("项目清单无效，不能进行生产"));
+    }
+    if retiredBinding(boundSiteId) {
+        origin = "desktop".to_owned();
+        boundSiteId = None;
+        userId = None;
     }
     Ok(DesktopProjectInfo {
         projectId,
@@ -375,6 +407,11 @@ pub fn projectGatewayMediaModels(result: GatewayModelsResult) -> Result<Vec<Valu
             "pricing",
             "isPrimary",
             "upstreamModelId",
+            "sourceId",
+            "sourceTenant",
+            "sourceLabel",
+            "sourceAccount",
+            "sourceModelLabel",
         ] {
             if let Some(val) = meta.get(key)
                 && !val.is_null()
@@ -628,7 +665,8 @@ pub fn projectGatewayMediaModels(result: GatewayModelsResult) -> Result<Vec<Valu
     Ok(indexed.into_iter().map(|(_, _, _, item)| item).collect())
 }
 
-fn upstreamCustomModel(mut model: Value, upstreamModelId: &str) -> Value {
+/// 目录条目换成发给上游的模型编号：自定义供应商去掉供应商前缀，关联账号去掉关联前缀。
+fn upstreamModel(mut model: Value, upstreamModelId: &str) -> Value {
     if let Some(obj) = model.as_object_mut() {
         obj.insert("modelId".into(), json!(upstreamModelId));
         if let Some(music) = obj.get_mut("music").and_then(Value::as_object_mut) {
@@ -1118,28 +1156,27 @@ impl MediaTaskEngine {
         Some((p.id, upstream, entry))
     }
 
-    /// `listing` 为给人或 Agent 挑选用的列表：主条目之外，同一分组的 `模型@分组` 副本不再列一遍。
-    /// 按编号取用时要全部条目，旧草稿里存的可能就是副本。
     async fn gatewayMediaModels(
         &self,
         project: Option<&DesktopProjectInfo>,
         siteId: Option<Tenant>,
         fresh: bool,
-        listing: bool,
-    ) -> Result<(Vec<Value>, DesktopAccountSnapshot, bool), MediaFailure> {
+        pick: Pick<'_>,
+    ) -> Result<AccountMedia, MediaFailure> {
         let bound = project.filter(|p| p.origin == "cloud");
         if bound.is_some_and(|p| p.boundSiteId.is_none() || p.userId.is_none()) {
             return Err(MediaFailure::conflict("工程尚未完成站点绑定，不能进行联网生产"));
         }
         let authority = self.account.as_ref().ok_or_else(|| MediaFailure::new(401, "尚未登录账号"))?;
         let tenant = bound.map(|p| p.siteId).or(siteId);
-        let mut result = authority.listGatewayModels(tenant, fresh).await.map_err(|err| {
-            MediaFailure::new(err.status(), if err.status() >= 500 {
-                "服务暂时不可用，请稍后再试"
-            } else {
-                err.message()
-            })
-        })?;
+        // 手机本机只开放官方目录里的音乐。
+        let whole = |catalog| AccountModels { catalog, pending: false };
+        let found = match pick {
+            _ if self.onlineMusicOnly => authority.listGatewayModels(tenant, fresh).await.map(whole),
+            Pick::Model(modelId) => authority.mediaModel(tenant, fresh, modelId).await.map(whole),
+            Pick::List { partial } => authority.listMediaModels(tenant, fresh, partial).await,
+        };
+        let AccountModels { catalog: mut result, pending } = found.map_err(accountFailure)?;
         let snapshot = result.snapshot.clone();
         if snapshot.issuer != authority.issuer()
             || result.user.id != snapshot.userId
@@ -1151,7 +1188,7 @@ impl MediaTaskEngine {
         if bound.is_some_and(|p| p.userId.as_ref() != Some(&snapshot.userId)) {
             return Err(MediaFailure::conflict("工程绑定的账号已切换，请切回原账号"));
         }
-        if listing {
+        if matches!(pick, Pick::List { .. }) {
             result.modelIds = dedupAndSortGatewayModels(&result.modelIds, &result.modelMetadata);
         }
         let stale = result.stale == Some(true);
@@ -1168,7 +1205,7 @@ impl MediaTaskEngine {
             }
             _ => false,
         });
-        Ok((models, snapshot, stale))
+        Ok(AccountMedia { models, snapshot, stale, pending })
     }
 
     async fn gatewayMusicModels(
@@ -1176,28 +1213,29 @@ impl MediaTaskEngine {
         project: Option<&DesktopProjectInfo>,
         siteId: Option<Tenant>,
         fresh: bool,
-        listing: bool,
-    ) -> Result<(Vec<Value>, DesktopAccountSnapshot, bool), MediaFailure> {
-        let (mut models, snapshot, stale) = self
-            .gatewayMediaModels(project, siteId, fresh, listing)
-            .await?;
-        models.retain(|m| {
+        pick: Pick<'_>,
+    ) -> Result<AccountMedia, MediaFailure> {
+        let mut media = self.gatewayMediaModels(project, siteId, fresh, pick).await?;
+        media.models.retain(|m| {
             m["type"] == "audio"
                 && m["protocol"] == "newApiMusicAsync"
                 && m["music"]["modelId"] == m["modelId"]
                 && validateMusicCapabilities(&m["music"]).is_ok()
         });
-        Ok((models, snapshot, stale))
+        Ok(media)
     }
 
-    /// 与画布共用账号模型目录，提取前强制刷新并检查同一账号快照。
+    /// 与画布共用账号模型目录，提取前强制刷新并检查同一账号快照。音源归付费账号保管，
+    /// 给出 `modelId` 时只看它所属的账号，不给时看所有能选的模型。
     pub(crate) async fn musicSourceUpload(
         &self,
         site: Tenant,
         expected: Option<&DesktopAccountSnapshot>,
+        modelId: Option<&str>,
     ) -> Result<bool, MediaFailure> {
-        let (models, snapshot, stale) = self
-            .gatewayMusicModels(None, Some(site), expected.is_some(), true)
+        let pick = modelId.map_or(Pick::List { partial: true }, Pick::Model);
+        let AccountMedia { models, snapshot, stale, .. } = self
+            .gatewayMusicModels(None, Some(site), expected.is_some(), pick)
             .await?;
         // 过期目录仅用于展示，不能据此批准新的来源请求。
         if stale && expected.is_some() {
@@ -1209,15 +1247,18 @@ impl MediaTaskEngine {
         Ok(models.iter().any(|model| model["music"]["sources"]["upload"] == true))
     }
 
-    /// 供 `/api/ai/media/models` 与插件 `media.listModels` 共用。
+    /// 供插件 `media.listModels` 与 Agent 使用，只取这一次，等关联站点读完。
     pub async fn listMediaModels(
         &self,
         project: Option<&DesktopProjectInfo>,
-        siteId: Option<Tenant>,
         allowCustom: bool,
-        fresh: bool,
     ) -> Vec<Value> {
-        self.mediaModels(project, siteId, allowCustom, fresh, true).await
+        self.mediaModels(project, None, allowCustom, false, Pick::List { partial: false }).await.0
+    }
+
+    /// 供页面的 `/api/ai/media/models` 使用。第二项表示还有关联站点没读到，过一会儿再取就有。
+    pub async fn pageMediaModels(&self, siteId: Option<Tenant>, allowCustom: bool) -> (Vec<Value>, bool) {
+        self.mediaModels(None, siteId, allowCustom, true, Pick::List { partial: true }).await
     }
 
     /// 按编号找模型，只认当前目录里的。
@@ -1228,7 +1269,7 @@ impl MediaTaskEngine {
         allowCustom: bool,
         modelId: &str,
     ) -> Option<Value> {
-        let models = self.mediaModels(project, siteId, allowCustom, false, false).await;
+        let (models, _) = self.mediaModels(project, siteId, allowCustom, false, Pick::Model(modelId)).await;
         models.into_iter().find(|model| model["modelId"] == modelId)
     }
 
@@ -1238,17 +1279,17 @@ impl MediaTaskEngine {
         siteId: Option<Tenant>,
         allowCustom: bool,
         fresh: bool,
-        listing: bool,
-    ) -> Vec<Value> {
-        let mut models = self
-            .gatewayMediaModels(project, siteId, fresh, listing)
+        pick: Pick<'_>,
+    ) -> (Vec<Value>, bool) {
+        let (mut models, pending) = self
+            .gatewayMediaModels(project, siteId, fresh, pick)
             .await
-            .map(|(models, _, _)| models)
+            .map(|media| (media.models, media.pending))
             .unwrap_or_default();
         if allowCustom {
             models.extend(self.listCustomMediaModels().await);
         }
-        models
+        (models, pending)
     }
 
     /// 供 `/api/ai/media/price` 使用。
@@ -1292,16 +1333,7 @@ impl MediaTaskEngine {
             return Ok(None);
         };
         let targetTenant = (project.origin == "cloud").then_some(project.siteId);
-        let current = authority.currentAccount().await.map_err(|e| {
-            MediaFailure::new(
-                e.status(),
-                if e.status() >= 500 {
-                    "服务暂时不可用，请稍后再试"
-                } else {
-                    e.message()
-                },
-            )
-        })?;
+        let current = authority.currentAccount().await.map_err(accountFailure)?;
         if !current.signedIn {
             return Ok(None);
         }
@@ -1345,27 +1377,29 @@ impl MediaTaskEngine {
                     "所选自定义供应商已停用或模型已移除，请重新选择",
                 ));
             };
-            return Ok((upstreamCustomModel(model, &upstream), Some(providerId), None));
+            return Ok((upstreamModel(model, &upstream), Some(providerId), None));
         }
-        if music {
-            let (models, snapshot, _) = self
-                .gatewayMusicModels(Some(project), None, false, false)
-                .await?;
-            let model = models
-                .into_iter()
-                .find(|m| m["modelId"] == modelId)
-                .ok_or_else(|| {
-                    MediaFailure::bad("当前账号没有可用的所选音乐模型，请刷新模型列表")
-                })?;
-            return Ok((model, None, Some(snapshot)));
-        }
-        let (models, snapshot, _) = self
-            .gatewayMediaModels(Some(project), None, false, false)
-            .await?;
+        let linked = LinkedModel::parse(modelId).map_err(accountFailure)?;
+        let pick = Pick::Model(modelId);
+        let AccountMedia { models, snapshot, .. } = if music {
+            self.gatewayMusicModels(Some(project), None, false, pick).await?
+        } else {
+            self.gatewayMediaModels(Some(project), None, false, pick).await?
+        };
         let model = models
             .into_iter()
-            .find(|m| m["modelId"] == modelId && m["type"] == mediaType)
-            .ok_or_else(|| MediaFailure::bad("当前账号没有可用的所选媒体模型，请刷新模型列表"))?;
+            .find(|m| m["modelId"] == modelId && (music || m["type"] == mediaType))
+            .ok_or_else(|| {
+                MediaFailure::bad(match (&linked, music) {
+                    (Some(_), _) => "所选关联账号或模型不可用，请重新选择",
+                    (None, true) => "当前账号没有可用的所选音乐模型，请刷新模型列表",
+                    (None, false) => "当前账号没有可用的所选媒体模型，请刷新模型列表",
+                })
+            })?;
+        let model = match linked {
+            Some(linked) => upstreamModel(model, &linked.entry),
+            None => model,
+        };
         Ok((model, None, Some(snapshot)))
     }
 
@@ -2189,16 +2223,7 @@ impl MediaTaskEngine {
             ));
         }
         if let Some(acc) = &self.account {
-            acc.me().await.map_err(|e| {
-                MediaFailure::new(
-                    e.status(),
-                    if e.status() >= 500 {
-                        "服务暂时不可用，请稍后再试"
-                    } else {
-                        e.message()
-                    },
-                )
-            })?;
+            acc.me().await.map_err(accountFailure)?;
         }
         Err(MediaFailure::conflict("结果待确认，请查询原请求；勿重复提交"))
     }

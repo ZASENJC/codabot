@@ -14,7 +14,7 @@ use super::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use coda_core::{
-    desktopAccount::{DesktopAccountAuthority, DesktopAccountSnapshot},
+    desktopAccount::{DesktopAccountAuthority, DesktopAccountError, GatewayPayer},
     offlineProviders::OfflineProviderStore,
 };
 use regex::Regex;
@@ -128,7 +128,7 @@ pub fn audioFormatMime(format: &str) -> Option<&'static str> {
 pub enum CompatBackend {
     Online {
         account: Arc<DesktopAccountAuthority>,
-        snapshot: DesktopAccountSnapshot,
+        payer: GatewayPayer,
     },
     Custom {
         providers: Arc<OfflineProviderStore>,
@@ -151,6 +151,22 @@ pub struct CompatTransport {
 pub struct RawHttpReply {
     pub contentType: String,
     pub body: Vec<u8>,
+}
+
+/// 账号层的失败转成任务失败。关联来源用不了要照原话告诉主人，其他服务端错误不透露细节。
+pub(super) fn accountFailure(err: DesktopAccountError) -> MediaFailure {
+    let message = if err.status() >= 500 && !sourceAway(&err) {
+        "服务暂时不可用，请稍后再试"
+    } else {
+        err.message()
+    };
+    let mut failure = MediaFailure::new(err.status(), message);
+    failure.upstreamTerminal = err.upstreamTerminal();
+    failure
+}
+
+fn sourceAway(err: &DesktopAccountError) -> bool {
+    err.code() == "SOURCE_UNAVAILABLE"
 }
 
 fn percentEncodeSegment(raw: &str) -> String {
@@ -198,9 +214,9 @@ impl CompatTransport {
         };
 
         let (status, respCt, xCodaRequestId, xPartnerNoCharge, respBody) = match &self.backend {
-            CompatBackend::Online { account, snapshot } => {
+            CompatBackend::Online { account, payer } => {
                 let fut = account.gatewayMediaRequest(
-                    snapshot,
+                    payer,
                     method,
                     &targetPath,
                     ct.as_deref(),
@@ -213,13 +229,14 @@ impl CompatTransport {
                     biased;
                     _ = self.cancel.cancelled() => return Err(MediaFailure::new(499, "任务已取消")),
                     res = fut => res.map_err(|err| {
-                        let mut f = MediaFailure::new(err.status(), if err.status() >= 500 { "服务暂时不可用，请稍后再试" } else { err.message() });
-                        if matches!(err.code(), "upstream_redirect_rejected" | "upstream_response_too_large") {
-                            f.code = Some(err.code().to_owned());
+                        let code = err.code();
+                        // 关联来源的凭据没拿到时请求还没有发出，任务确定没有创建。
+                        let unsent = !queryOnly && sourceAway(&err);
+                        let mut f = accountFailure(err);
+                        if matches!(code, "upstream_redirect_rejected" | "upstream_response_too_large") {
+                            f.code = Some(code.to_owned());
                         }
-                        if err.upstreamTerminal() {
-                            f.upstreamTerminal = true;
-                        }
+                        f.upstreamRejected = unsent;
                         f
                     })?,
                 };
@@ -290,8 +307,11 @@ impl CompatTransport {
             502
         };
         let musicSubmission = !queryOnly && path == "/music/v1/tasks";
-        let voided =
-            useGatewayMusic && path.starts_with("/api/partner/coda/v1/tasks?") && status == 404 && noCharge;
+        let byRequest = useGatewayMusic && path.starts_with("/api/partner/coda/v1/tasks?");
+        let voided = byRequest && status == 404 && noCharge;
+        // 站点没有受理，任务不会再出现。站点扣没扣费网关不知道，不能写成未扣费。
+        let refused = byRequest && status == 409 && code == "submission_rejected";
+        let elsewhere = byRequest && status == 409 && code == "source_changed";
         let missingDirectSource = musicSubmission && status == 404 && code == "source_not_found";
         let suffix = if reason.is_empty() {
             String::new()
@@ -300,6 +320,10 @@ impl CompatTransport {
         };
         let message = if missingDirectSource {
             "来源音频不存在或已失效，请重新上传后再提交".to_owned()
+        } else if refused {
+            "站点没有受理这次提交，音乐任务未创建。是否扣费以站点账单为准".to_owned()
+        } else if elsewhere {
+            "这个请求由另一个账号提交，可能已经扣费，请勿重复提交".to_owned()
         } else {
             format!("站点媒体请求被拒绝（HTTP {status}）{suffix}")
         };
@@ -308,6 +332,9 @@ impl CompatTransport {
         if voided {
             fail.code = Some("E_NO_TASK".into());
             fail.noCharge = true;
+            fail.upstreamTerminal = true;
+        } else if refused {
+            fail.code = Some(code);
             fail.upstreamTerminal = true;
         } else if musicSubmission {
             if missingDirectSource {
@@ -2646,7 +2673,7 @@ pub async fn executeCompatMusic(
             }
         },
         Err(err) => {
-            if err.submissionOutcome.is_some() {
+            if err.submissionOutcome.is_some() || err.upstreamRejected {
                 return Err(err);
             }
             let mut f = MediaFailure::unavailable("音乐提交结果未确认");

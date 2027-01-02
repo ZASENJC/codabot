@@ -2063,7 +2063,7 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         let id = searchCall
         searchTask = Task { [weak self] in
             guard let found = try? await CodaSearch.load(), !Task.isCancelled, let self, searchCall == id else { return }
-            let shown = found.provider != "coda" && !["siteAccount", "notConfigured"].contains(found.state)
+            let shown = found.provider != "coda" && found.state != "notConfigured"
             searchState = shown ? found.state : ""
             searchHint = found.hint
             render()

@@ -147,11 +147,13 @@ pub(super) async fn handleModels(
     strictObject(input, &["siteId"])?;
     let isLocal = matches!(caller.source, RequestSource::Local);
     let siteId = if isLocal { parseTenantOpt(input)? } else { None };
-    let models = control
-        .media
-        .listMediaModels(None, siteId, allowCustomModels(caller), true)
-        .await;
-    Ok(Out::Data(Value::Array(models)))
+    let (models, pending) = control.media.pageMediaModels(siteId, allowCustomModels(caller)).await;
+    let mut response = Json(json!({ "code": 200, "data": models, "message": "成功" })).into_response();
+    if pending {
+        // 与文本目录相同：页面看到后稍后再取一次。
+        response.headers_mut().insert("x-coda-linked-models", HeaderValue::from_static("pending"));
+    }
+    Ok(Out::Raw(response))
 }
 
 pub(super) async fn handlePrice(

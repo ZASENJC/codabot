@@ -143,7 +143,7 @@ import popoverPanel from "@coda/ui/popoverPanel";
 import { toast } from "@/components/ui/toast";
 import qqCommunityQr from "@/assets/qqCommunity.png";
 import { writeClipboardText } from "@/lib/clipboard";
-import { peekDesktopAccount, readAccount, selectedSite, type DesktopAccount } from "@/lib/cloudClient";
+import { peekDesktopAccount, readAccount, type DesktopAccount } from "@/lib/cloudClient";
 import { hostCapabilities } from "@/lib/host";
 import { isLinuxWindow } from "@/lib/platform";
 
@@ -176,7 +176,7 @@ const providerCount = ref(0);
 async function refreshAccount() {
   if (!hostCapabilities.desktopAccount) return;
   try {
-    account.value = await readAccount(selectedSite());
+    account.value = await readAccount();
   } catch {
     const latest = peekDesktopAccount();
     if (latest) account.value = latest;

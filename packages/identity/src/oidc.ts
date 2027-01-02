@@ -21,7 +21,7 @@ export type OidcPublicJwk = {
   alg: "ES256";
 };
 
-export type OidcTokenAudience = "codaGateway" | "codaWorkbench" | "oidcUserinfo";
+export type OidcTokenAudience = "codaGateway" | "codaWorkbench" | "codaSources" | "oidcUserinfo";
 
 const baseClaimsSchema = z.object({
   iss: z.string().min(1).max(512),
@@ -37,12 +37,24 @@ const baseClaimsSchema = z.object({
 });
 
 export const oidcAccessTokenClaimsSchema = baseClaimsSchema.extend({
-  aud: z.enum(["codaGateway", "codaWorkbench", "oidcUserinfo"]),
+  aud: z.enum(["codaGateway", "codaWorkbench", "codaSources", "oidcUserinfo"]),
   scope: z.string().min(1).max(512),
   familyId: z.uuid().optional(),
 });
 
 export type OidcAccessTokenClaims = z.infer<typeof oidcAccessTokenClaimsSchema>;
+
+/** 关联来源的执行令牌：持有者是站点账号，`actorId` 是发起调用的 Coda 账号。 */
+export const oidcSourceTokenClaimsSchema = baseClaimsSchema.extend({
+  aud: z.literal("codaGateway"),
+  scope: z.literal("coda.gateway"),
+  tenant: z.enum(["siteA", "siteB"]),
+  actorId: z.uuid(),
+  linkId: z.uuid(),
+  linkVersion: z.number().int().positive(),
+});
+
+export type OidcSourceTokenClaims = z.infer<typeof oidcSourceTokenClaimsSchema>;
 
 export const oidcIdTokenClaimsSchema = baseClaimsSchema.extend({
   nonce: z.string().min(1).max(256).optional(),
@@ -96,9 +108,13 @@ export type OidcIntrospectionResult = z.infer<typeof oidcIntrospectionSchema>;
 
 const headerSchema = z.object({
   alg: z.literal("ES256"),
-  typ: z.enum(["at+jwt", "JWT"]),
+  typ: z.enum(["at+jwt", "JWT", "coda-source+jwt"]),
   kid: z.string().min(1).max(128),
 });
+
+const claimsSchemas = {
+  "at+jwt": oidcAccessTokenClaimsSchema, JWT: oidcIdTokenClaimsSchema, "coda-source+jwt": oidcSourceTokenClaimsSchema,
+};
 
 function unauthorized(message: string) {
   return Object.assign(new Error(message), { status: 401 });
@@ -161,6 +177,13 @@ export function verifyEs256Jwt(input: {
   token: string;
   keys: OidcPublicJwk[];
   issuer: string;
+  audience: "codaGateway";
+  expectedTyp: "coda-source+jwt";
+}): OidcSourceTokenClaims;
+export function verifyEs256Jwt(input: {
+  token: string;
+  keys: OidcPublicJwk[];
+  issuer: string;
   audience: string;
   expectedTyp: "JWT";
   expectedNonce?: string;
@@ -183,12 +206,12 @@ export function verifyEs256Jwt({
   keys: OidcPublicJwk[];
   issuer: string;
   audience: string;
-  expectedTyp: "at+jwt" | "JWT";
+  expectedTyp: keyof typeof claimsSchemas;
   expectedNonce?: string;
   clockToleranceSeconds?: number;
   nowSeconds?: number;
   ignoreExpiration?: boolean;
-}): OidcAccessTokenClaims | OidcIdTokenClaims {
+}): OidcAccessTokenClaims | OidcSourceTokenClaims | OidcIdTokenClaims {
   if (typeof token !== "string" || token.length > 16384) throw unauthorized("令牌无效");
   const parts = token.split(".");
   if (parts.length !== 3 || parts.some(part => !part || !/^[A-Za-z0-9_-]+$/.test(part))) {
@@ -212,7 +235,7 @@ export function verifyEs256Jwt({
   if (!verified) throw unauthorized("令牌签名校验失败");
 
   const tolerance = Math.min(Math.max(0, clockToleranceSeconds), 30);
-  const parsed = (expectedTyp === "at+jwt" ? oidcAccessTokenClaimsSchema : oidcIdTokenClaimsSchema).safeParse(rawPayload);
+  const parsed = claimsSchemas[expectedTyp].safeParse(rawPayload);
   if (!parsed.success) throw unauthorized("令牌声明不完整");
   const claims = parsed.data;
   if (claims.iss !== issuer) throw unauthorized("令牌签发方不匹配");
@@ -949,7 +972,6 @@ export function createOidcClient({
     nonce,
     codeChallenge,
     scope = "openid profile email offline_access",
-    tenantHint,
     audience,
     prompt,
     overrideRedirectUri,
@@ -958,7 +980,6 @@ export function createOidcClient({
     nonce?: string;
     codeChallenge: string;
     scope?: string;
-    tenantHint?: TenantId;
     audience?: OidcTokenAudience;
     prompt?: "login" | "consent" | "select_account";
     overrideRedirectUri?: string;
@@ -974,7 +995,6 @@ export function createOidcClient({
     url.searchParams.set("code_challenge", codeChallenge);
     url.searchParams.set("code_challenge_method", "S256");
     if (nonce) url.searchParams.set("nonce", nonce);
-    if (tenantHint) url.searchParams.set("tenant_hint", tenantHint);
     if (audience) url.searchParams.set("audience", audience);
     if (prompt) url.searchParams.set("prompt", prompt);
     return url.toString();

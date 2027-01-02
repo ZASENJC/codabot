@@ -10,12 +10,15 @@ use crate::tools::trimJs;
 use coda_contracts::HostFailure;
 use coda_core::desktopAccount::{
     DesktopAccountAuthority, DesktopAccountError, DesktopAccountSnapshot, GatewayMediaResponse,
-    mapGatewayErrorMessage,
+    GatewayPayer, mapGatewayErrorMessage,
 };
-use coda_core::oidc::Tenant;
 use regex::Regex;
 use serde_json::{Map, Value, json};
-use std::{collections::HashSet, sync::LazyLock, time::Duration};
+use std::{
+    collections::HashSet,
+    sync::{Arc, LazyLock},
+    time::Duration,
+};
 use url::Url;
 
 const maxBody: usize = 4 * 1024 * 1024;
@@ -833,7 +836,6 @@ fn codaReplyFailure(reply: &GatewayMediaResponse) -> HostFailure {
             403,
             "Coda 积分不足，搜索未执行。请告诉用户充值，或在联网搜索设置里换用其他服务，本轮不要重复搜索。".to_owned(),
         ),
-        (Some("endpoint_not_supported"), _) => (403, codaSiteAccount.to_owned()),
         (Some("search_not_configured"), _) | (None, 404) => (503, "Coda 搜索暂未开放。".to_owned()),
         (Some("upstream_unavailable"), _) => {
             (503, "Coda 搜索暂时不可用，本次未扣积分，请稍后再试。".to_owned())
@@ -849,19 +851,14 @@ fn codaReplyFailure(reply: &GatewayMediaResponse) -> HostFailure {
     byStatus(status, message)
 }
 
-const codaSiteAccount: &str = "合作站点账号暂不支持 Coda 搜索，请改用其他搜索服务。";
-
 async fn codaSearch(
     request: &Request,
-    account: Option<&DesktopAccountAuthority>,
+    account: Option<&Arc<DesktopAccountAuthority>>,
 ) -> Result<Vec<Value>, HostFailure> {
     let account = account.ok_or_else(|| byStatus(403, "Coda 搜索只供内置的联网搜索使用。"))?;
     let snapshot = codaSnapshot(account)
         .await?
         .ok_or_else(|| byStatus(403, "尚未登录 Coda，无法使用 Coda 搜索。请先登录，或在联网搜索设置里换用其他服务。"))?;
-    if snapshot.tenant != Tenant::Coda {
-        return Err(byStatus(403, codaSiteAccount));
-    }
     let mut payload = json!({"query": request.query, "maxResults": request.maxResults});
     if let Some(range) = &request.timeRange {
         payload["timeRange"] = json!(range);
@@ -873,9 +870,10 @@ async fn codaSearch(
         payload["excludeDomains"] = json!(request.excludeDomains);
     }
     let requestId = uuid::Uuid::new_v4().to_string();
+    let payer = GatewayPayer { account: snapshot, source: None };
     let reply = account
         .gatewayMediaRequest(
-            &snapshot,
+            &payer,
             "POST",
             "/v1/search",
             Some("application/json"),
@@ -907,7 +905,7 @@ async fn codaSearch(
 }
 
 /// 当前账号能否使用 Coda 搜索与每次所需积分，供两端的设置页和会话内提示使用，不计费。
-pub(crate) async fn codaStatus(account: Option<&DesktopAccountAuthority>) -> Value {
+pub(crate) async fn codaStatus(account: Option<&Arc<DesktopAccountAuthority>>) -> Value {
     let check = async {
         let Some(account) = account else {
             return Ok(json!({"state": "unknown"}));
@@ -915,17 +913,14 @@ pub(crate) async fn codaStatus(account: Option<&DesktopAccountAuthority>) -> Val
         let Some(snapshot) = codaSnapshot(account).await? else {
             return Ok(json!({"state": "signedOut"}));
         };
-        if snapshot.tenant != Tenant::Coda {
-            return Ok(json!({"state": "siteAccount"}));
-        }
+        let payer = GatewayPayer { account: snapshot, source: None };
         let reply = account
-            .gatewayMediaRequest(&snapshot, "GET", "/v1/search", None, None, None, true, 64 * 1024)
+            .gatewayMediaRequest(&payer, "GET", "/v1/search", None, None, None, true, 64 * 1024)
             .await
             .map_err(|e| codaAccountFailure(&e))?;
         let body: Value = serde_json::from_slice(&reply.body).unwrap_or(Value::Null);
         Ok::<_, HostFailure>(match (reply.status, body["available"].as_bool()) {
             (200, Some(true)) => json!({"state": "available", "price": body["price"]}),
-            (200, Some(false)) if body["reason"] == "siteAccount" => json!({"state": "siteAccount"}),
             (200, Some(false)) | (404, _) => json!({"state": "notConfigured"}),
             (401, _) => json!({"state": "signedOut"}),
             _ => json!({"state": "unknown"}),
@@ -940,7 +935,7 @@ pub(crate) async fn codaStatus(account: Option<&DesktopAccountAuthority>) -> Val
 /// `account` 只由内置的联网搜索传入；第三方插件经宿主服务调用时没有账号，不能花用户的积分。
 pub(crate) async fn query(
     args: Map<String, Value>,
-    account: Option<&DesktopAccountAuthority>,
+    account: Option<&Arc<DesktopAccountAuthority>>,
 ) -> Result<Value, HostFailure> {
     let mut request = parseRequest(args)?;
     if request.provider == "coda" {

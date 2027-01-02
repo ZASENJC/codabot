@@ -956,7 +956,8 @@ impl MediaChoices {
             .iter()
             .map(|model| {
                 let raw = jsString(model.get("label"));
-                let modelId = jsString(model.get("modelId"));
+                // 关联账号的编号带着关联前缀，按上游模型 ID 认档位。
+                let modelId = jsString(nullish(model.get("upstreamModelId")).or_else(|| model.get("modelId")));
                 if name == "generateMusic" {
                     if let Some(tier) = musicVersionTierShort(&modelId) {
                         if !raw.contains(tier) {
@@ -974,7 +975,9 @@ impl MediaChoices {
             .map(|(index, model)| {
                 let base = &baseLabels[index];
                 let count = baseLabels.iter().filter(|other| *other == base).count();
-                let provider = model.get("providerLabel");
+                // 关联账号的模型名里已有站点与账号，重名只差分组。
+                let linked = truthy(model.get("sourceId"));
+                let provider = model.get(if linked { "group" } else { "providerLabel" });
                 let mut label = if count > 1 && truthy(provider) {
                     format!("{base} · {}", jsString(provider))
                 } else {

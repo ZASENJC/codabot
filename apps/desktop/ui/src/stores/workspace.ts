@@ -29,10 +29,11 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   // 当前工程的清单快照，供工作区页面读取 projectId/origin 与素材映射。
   const manifest = ref<ProjectManifest | null>(null);
   const editing = ref(false);
-  const isDesktopProject = computed(() => manifest.value?.origin === "desktop");
-  const boundCloudSite = computed<SiteId | null>(() =>
-    editing.value && !isDesktopProject.value ? (manifest.value?.siteId ?? project.value?.siteId ?? null) : null,
-  );
+  // 线上来源工程固定使用的账号租户。站点账号已不能单独登录，绑定到它们的旧工程跟随当前账号。
+  const boundCloudSite = computed<SiteId | null>(() => {
+    if (!editing.value || manifest.value?.origin === "desktop") return null;
+    return (manifest.value?.siteId ?? project.value?.siteId) === "coda" ? "coda" : null;
+  });
   watch(boundCloudSite, (next, prev) => {
     if ((next ?? selectedSite()) !== (prev ?? selectedSite())) {
       window.dispatchEvent(new Event("coda:cloud-site-changed"));
@@ -168,7 +169,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
 
   return {
     project, projectList, projectLoading, projectLoadingVisible,
-    manifest, editing, isDesktopProject, defaultCanvasName, blankCanvas,
+    manifest, editing, boundCloudSite, defaultCanvasName, blankCanvas,
     addProject, openProject, updateManifest, renameProject, removeProject, setEditing, loadRelayProjects,
   };
 }, {

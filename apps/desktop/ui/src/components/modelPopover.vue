@@ -119,7 +119,7 @@ import { IconAdjustmentsHorizontal, IconAlertTriangle, IconSearch, IconSparkles 
 import { modelIcon } from "@coda/model-icons";
 import { modelThinkingLevels, type ThinkingLevel } from "@coda/contracts/modelReasoning";
 import { buildModelPricingRows, readNodeModelId } from "@coda/nodes-scaffold/nodeAi";
-import { autoModels, groupModels, isLinkedModel, modelGroupTitle, offlineModelHint } from "@coda/contracts/modelCatalog";
+import { autoModels, groupCaption, groupModels, isLinkedModel, modelGroupTitle, offlineModelHint } from "@coda/contracts/modelCatalog";
 import { aiModelGroups, ensureAiModelsLoaded, isChoiceOffline, modelChoices, modelNamer, modelSourceAway, resolveModelChoice, type ResolvedAiModel } from "@/stores/settings";
 import { filterAndRankModels, suggestModelCompletion } from "@/lib/modelSearch";
 import { reasoningLabels, resolveThinkingBadge, supportsThinkingAdjustment } from "@/lib/thinkingLevel";
@@ -132,7 +132,7 @@ import selectOption from "@coda/ui/selectOption";
 import modelDetails from "./modelDetails.vue";
 import modelRow from "./modelRow.vue";
 import modelSourceFilter from "./modelSourceFilter.vue";
-import { groupCaption, selectedCaption, useModelSources } from "@/lib/modelSources";
+import { selectedCaption, useModelSources } from "@/lib/modelSources";
 
 const selectedModel = defineModel<string>({ default: "" });
 const reasoningEffort = defineModel<string>("reasoningEffort", { default: "" });

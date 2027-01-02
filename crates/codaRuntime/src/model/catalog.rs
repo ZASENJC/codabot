@@ -3,7 +3,7 @@ use super::{CatalogDefaults, MagpieBridge, ModelAuthority, ModelProtocol, Tenant
 use axum::http::StatusCode;
 use coda_contracts::RunOptionsThinkingLevel;
 use coda_core::{
-    desktopAccount::{GatewayModelsResult, TextModels},
+    desktopAccount::{AccountModels, GatewayModelsResult},
     modelId::{ModelEntry, resolveModelEntry},
     offlineProviders::{OfflineModelType, OfflineProviderProtocol},
     storage::ScopedFiles,
@@ -345,7 +345,7 @@ impl ModelAuthority {
 
         let account = self.account();
         let (mut models, stale, pending) = match account.listTextModels(site, fresh, partial).await {
-            Ok(TextModels { catalog: r, pending }) => {
+            Ok(AccountModels { catalog: r, pending }) => {
                 if r.snapshot.issuer != account.issuer()
                     || r.user.id != r.snapshot.userId
                     || r.user.tenant != r.snapshot.tenant

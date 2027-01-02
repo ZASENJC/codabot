@@ -47,11 +47,7 @@ final class SettingsPage: ListPage, SFSafariViewControllerDelegate {
         let user = status.object("user")
         var account: [Item] = []
         if status.flag("signedIn") {
-            let sites = status.rows("sites")
-            func channel(_ id: String) -> String {
-                sites.first { $0.text("id") == id }?.text("label", id) ?? id
-            }
-            account.append(Item(user.text("displayName", user.text("username", "Coda")), channel(status.text("tenant")), symbol: "person.circle.fill"))
+            account.append(Item(user.text("displayName", user.text("username", "Coda")), "Coda Bot 账号", symbol: "person.circle.fill"))
             if status.text("tenant") == "coda",
                let origin = URL(string: status.text("origin")),
                origin.scheme == "https", origin.host != nil, origin.user == nil, origin.password == nil,

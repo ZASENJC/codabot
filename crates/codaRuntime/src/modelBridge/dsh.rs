@@ -442,7 +442,7 @@ impl Dsh {
         let input = serde_json::from_slice::<Value>(body).unwrap_or_default();
         let settings = crate::productState::readSettingsJson(&self.data);
         let limit = input["maxResults"].as_u64().and_then(|n| usize::try_from(n).ok());
-        let account = self.model.as_ref().map(|model| model.account().as_ref());
+        let account = self.model.as_ref().map(|model| model.account());
         match searchForKernel(&settings, input["query"].as_str().unwrap_or_default(), limit, account).await {
             Ok(found) => axum::Json(found).into_response(),
             Err(error) => {

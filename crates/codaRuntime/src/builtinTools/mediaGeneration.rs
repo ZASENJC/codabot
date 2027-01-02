@@ -17,7 +17,7 @@ pub struct MediaGenerationPlugin;
 pub(super) static mediaGenerationPlugin: MediaGenerationPlugin = MediaGenerationPlugin;
 
 const mediaPrompt: &str = "\
-生成前使用可用的 listMediaModels 查询模型，modelId、模式、画幅、分辨率、时长和音频能力以返回值为准，不根据模型名称猜测。
+生成前使用可用的 listMediaModels 查询模型，modelId、模式、画幅、分辨率、时长和音频能力以返回值为准，不根据模型名称猜测。带 sourceAccount 的模型由主人关联的站点账号付费，主人点名要用那个账号或模型时才选。
 参考图片、视频、音频及首尾帧使用已存在的工作区相对路径，并确认所选模型支持相应输入。附件消息只提供文件信息，不表示模型已经看过图片或播放过视频。
 本轮具备工作台节点工具且用户要求在节点内制作时，优先使用该节点已经注册的生成函数，让结果保留在对应节点；独立素材制作使用本轮可用的媒体生成工具。
 只生成用户要求的数量与范围，优先复用已有结果；失败后先处理原因，避免重复消耗算力。等待工具返回已保存的文件路径后再交付，不编造文件或用 Base64 代替产物链接。注意除非用户明确要求让Agent生成，否则统一在工作台中处理";
@@ -31,7 +31,7 @@ const mediaReadme: &str = "\
 
 ## 接口与能力
 
-- 模型与通用任务：`listMediaModels`、`getMediaStatus`。
+- 模型与通用任务：`listMediaModels`、`getMediaStatus`。列表含主人关联的站点账号的模型，带 `sourceAccount`，费用由那个账号支付。
 - 媒体生成（受权限开关控制，顺序执行）：`generateImage`、`generateVideo`、`generateAudio`。
 - 音乐任务与来源（受 `allowAudio` 控制）：`generateMusic`、`getMusicStatus`、`recoverMusic`、`stopMusic`、`getMusicConnection`、`listMusicWorks`、`createMusicUpload`、`sendMusicUpload`、`getMusicUpload`、`removeMusicUpload`、`resolveMusicBilibili`、`extractMusicBilibili`。
 

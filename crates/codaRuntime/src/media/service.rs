@@ -16,6 +16,7 @@ use std::{
 use tokio_util::sync::CancellationToken;
 
 /// 仅允许已解析的音乐业务操作。调用方不能提交任意云端动作或自行指定工程 ID。
+/// 音源归付费账号保管，`modelId` 是要配它使用的音乐模型，据此决定传到哪个账号，不给时用主账号。
 pub(crate) enum MusicRequest {
     ConnectionStatus,
     Works,
@@ -23,15 +24,20 @@ pub(crate) enum MusicRequest {
         requestId: String,
         path: String,
         op: Option<String>,
+        modelId: Option<String>,
     },
     UploadStatus(String),
     UploadRemove(String),
-    BilibiliResolve(String),
+    BilibiliResolve {
+        input: String,
+        modelId: Option<String>,
+    },
     BilibiliExtract {
         leaseClient: Option<String>,
         requestId: String,
         id: String,
         page: i64,
+        modelId: Option<String>,
     },
 }
 
@@ -109,7 +115,7 @@ impl NativeMediaTasks {
                         .map_err(|e| mapMediaError(e, None))?;
                 let models = self
                     .engine
-                    .listMediaModels(Some(&project), None, allowCustom, false)
+                    .listMediaModels(Some(&project), allowCustom)
                     .await;
                 return Ok(Value::Array(models));
             }
@@ -326,6 +332,7 @@ fn musicRequest(
             .ok_or_else(|| hostFail(400, "INVALID_INPUT", format!("缺少 {key}")))
     };
     let site = || parseTenantOpt(args.get("siteId").and_then(Value::as_str));
+    let modelId = args.get("modelId").and_then(Value::as_str).map(str::to_owned);
     match action {
         "musicWorks" => Ok((None, MusicRequest::Works)),
         "musicUploadCreate" => {
@@ -342,6 +349,7 @@ fn musicRequest(
                     requestId,
                     path,
                     op,
+                    modelId,
                 },
             ))
         }
@@ -353,7 +361,10 @@ fn musicRequest(
             let id = required("requestId")?;
             Ok((site()?, MusicRequest::UploadRemove(id)))
         }
-        "musicBilibiliResolve" => Ok((site()?, MusicRequest::BilibiliResolve(required("input")?))),
+        "musicBilibiliResolve" => {
+            let input = required("input")?;
+            Ok((site()?, MusicRequest::BilibiliResolve { input, modelId }))
+        }
         "musicBilibiliExtract" => {
             let requestId = required("requestId")?;
             let id = required("id")?;
@@ -369,6 +380,7 @@ fn musicRequest(
                     requestId,
                     id,
                     page,
+                    modelId,
                 },
             ))
         }

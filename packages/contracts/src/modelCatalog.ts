@@ -34,6 +34,19 @@ const linkedPrefix = "linked:";
 export const isLinkedModel = (modelId: string) => modelId.trim().startsWith(linkedPrefix);
 /** 没有人指定时能自动选用的模型。关联账号的只在主人亲自选过时用，默认值、预设和替补都不挑它们。 */
 export const autoModels = <T extends EntryKey>(models: readonly T[]) => models.filter(item => !isLinkedModel(entryId(item)));
+/** 编号里的关联部分，同一个关联账号的模型都相同；不是关联账号的返回空。 */
+export const linkedAccountOf = (modelId: string) => /^linked:[^:]+:\d+:/.exec(modelId.trim())?.[0] ?? "";
+/** 现在选的模型不支持某项操作、要另挑一个时的候选：选的是关联账号的，就只在那个账号里挑，其余同 `autoModels`。 */
+export function peerModels<T extends EntryKey>(modelId: string, models: readonly T[]): T[] {
+  const account = linkedAccountOf(modelId);
+  return account ? models.filter(item => entryId(item).startsWith(account)) : autoModels(models);
+}
+/** 关联账号的分组名里带着站点与账号，旁边已经写了它们时只留分组。 */
+export function groupCaption(group: string, model?: Omit<CatalogEntry, "label">) {
+  if (!model?.sourceId) return group;
+  const prefix = [model.sourceLabel, model.sourceAccount, ""].join(" · ");
+  return group.startsWith(prefix) ? group.slice(prefix.length) : group;
+}
 
 export const offlineModelHint = "模型已下线，请重选";
 export const offlineModelTag = "已下线";

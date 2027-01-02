@@ -18,10 +18,8 @@ pub(super) fn asset(method: &Method, path: &str) -> Option<(String, &'static str
         "/deviceScreen.html"
         | "/favicon.svg"
         | "/logoMark.svg"
-        | "/aitreezLogo.png"
         | "/appleTouchIcon.png"
-        | "/icon512.png"
-        | "/xpeachLogo.png" => &path[1..],
+        | "/icon512.png" => &path[1..],
         _ if path.starts_with("/assets/")
             && path[1..].split('/').all(|s| {
                 !s.is_empty()

@@ -112,15 +112,14 @@ export function syncDesktopAccountSnapshot(account: DesktopAccount, expectedRevi
 }
 
 // 账号状态只用于展示和清单绑定，不作为授权；真正的权限在云端按会话判定。
-export async function readAccount(siteId?: TenantId): Promise<DesktopAccount> {
+export async function readAccount(): Promise<DesktopAccount> {
   const requestEpoch = accountEpoch;
   const scopeKey = currentAccountScopeKey();
   const client = axios.create({ baseURL: "/api/desktop/account", headers: localHeaders, timeout: 20000 });
-  const params = siteId ? { siteId } : undefined;
   try {
     const { data } = await client.get<{
       data: { enabled: boolean; signedIn?: boolean; tenant?: TenantId | null; user?: DesktopAccountUser };
-    }>("/status", { params });
+    }>("/status");
     if (requestEpoch !== accountEpoch || scopeKey !== currentAccountScopeKey()) {
       throw createStaleAccountError();
     }
@@ -135,7 +134,7 @@ export async function readAccount(siteId?: TenantId): Promise<DesktopAccount> {
       syncDesktopAccountSnapshot(signedOutResult, requestEpoch, scopeKey);
       return signedOutResult;
     }
-    const user = data.data.user ?? (await client.get<{ data: DesktopAccountUser }>("/me", { params })).data.data;
+    const user = data.data.user ?? (await client.get<{ data: DesktopAccountUser }>("/me")).data.data;
     if (requestEpoch !== accountEpoch || scopeKey !== currentAccountScopeKey()) {
       throw createStaleAccountError();
     }
@@ -159,29 +158,28 @@ export async function readAccount(siteId?: TenantId): Promise<DesktopAccount> {
 }
 
 // 账号的实时权益（积分、套餐与充值地址），只用于展示。
-export async function readEntitlement(siteId?: TenantId): Promise<SiteEntitlement | null> {
+export async function readEntitlement(): Promise<SiteEntitlement | null> {
   const { data } = await axios.get<{ data: SiteEntitlement }>("/api/desktop/account/entitlement", {
     headers: localHeaders,
-    params: siteId ? { siteId } : undefined,
     timeout: 30000,
   });
   return data.data;
 }
 
 // 退出当前账号，返回云端是否确认撤销。
-export async function signOutAccount(siteId: TenantId) {
-  const { data } = await axios.post<{ data: { upstreamSignedOut: boolean } }>(clientApi.desktopAccountLogout.path, { siteId }, { headers: localHeaders, timeout: 30000 });
+export async function signOutAccount() {
+  const { data } = await axios.post<{ data: { upstreamSignedOut: boolean } }>(clientApi.desktopAccountLogout.path, {}, { headers: localHeaders, timeout: 30000 });
   invalidateDesktopAccountCache();
-  selectSite(siteId);
+  selectSite("coda");
   window.dispatchEvent(new Event("coda:account-authenticated"));
   return data.data.upstreamSignedOut;
 }
 
-// 联网生产前确认清单存在；桌面来源工程跟随当前租户，以前线上接手的工程固定为清单绑定租户。
+// 联网生产前确认清单存在。以前线上接手、绑定到 Coda 账号的工程固定用它，其余跟随当前账号。
 export async function prepareCloudProject(directory: string) {
   const manifest = await readManifest(useWorkspaceFiles(directory));
   if (!manifest) throw new Error("项目清单缺失，不能进行联网生产");
-  return { siteId: manifest.origin === "desktop" ? selectedSite() : manifest.siteId ?? selectedSite(), manifest };
+  return { siteId: manifest.origin === "cloud" && manifest.siteId === "coda" ? manifest.siteId : selectedSite(), manifest };
 }
 
 const siteKey = "coda.cloudSite";

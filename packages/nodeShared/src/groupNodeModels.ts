@@ -1,5 +1,5 @@
 import { getMusicOperationMeta, resolveMusicVersionTier, type MusicModelCapabilities } from "@coda/music";
-import { buildModelPricingRows, modelGroupTitle, readNodeModelId, type NodeModelPricing } from "@coda/nodes-scaffold/nodeAi";
+import { buildModelPricingRows, groupCaption, modelGroupTitle, readNodeModelId, type NodeModelPricing } from "@coda/nodes-scaffold/nodeAi";
 
 export { readNodeModelId, type NodeModelPricing };
 
@@ -32,6 +32,11 @@ export type SelectableModelItem = {
   customProviderId?: string;
   isPrimary?: boolean;
   upstreamModelId?: string;
+  sourceId?: string;
+  sourceTenant?: string;
+  sourceLabel?: string;
+  sourceAccount?: string;
+  sourceModelLabel?: string;
 };
 
 export type ModelTooltipDetail = {
@@ -180,13 +185,17 @@ export function buildModelTooltipDetail(model: SelectableModelItem): ModelToolti
     if (model.voices?.length) specs.push({ label: "可选音色", value: model.voices.map(item => item.title).join("、") });
   }
 
-  specs.unshift({ label: model.customProviderId ? "供应商" : "分组", value: modelGroupTitle(model) });
+  specs.unshift(
+    ...(model.sourceLabel ? [{ label: "站点", value: model.sourceLabel }] : []),
+    ...(model.sourceAccount ? [{ label: "账号", value: model.sourceAccount }] : []),
+    { label: model.customProviderId ? "供应商" : "分组", value: groupCaption(modelGroupTitle(model), model) },
+  );
 
   const pricingRows = buildModelPricingRows(model.pricing);
 
   return {
     modelId: model.modelId,
-    label: model.label,
+    label: model.sourceModelLabel || model.label,
     typeLabel,
     badges,
     specs,

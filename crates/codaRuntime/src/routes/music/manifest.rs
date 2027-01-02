@@ -4,6 +4,7 @@ use super::super::{
     Control, Fail,
     files::fsPath::{self, coded, fail},
 };
+use crate::media::tasks::retiredBinding;
 use axum::http::StatusCode;
 use coda_core::{
     desktopAccount::{DesktopAccountAuthority, DesktopAccountError},
@@ -317,6 +318,14 @@ pub(super) fn parseProjectManifest(value: &Value) -> Option<ProjectManifest> {
         if !ids.insert(id) || !paths.insert(path) {
             return None;
         }
+    }
+    if retiredBinding(siteId) {
+        return Some(ProjectManifest {
+            projectId,
+            origin: ProjectOrigin::Desktop,
+            siteId: None,
+            userId: None,
+        });
     }
     Some(ProjectManifest {
         projectId,

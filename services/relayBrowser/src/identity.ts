@@ -123,7 +123,7 @@ export function createRelayIdentity(store: IdentityStore, origin: string) {
     return parsed.data;
   }
 
-  async function beginLogin(loginNonce: string, tenantHint?: TenantId, prompt?: "select_account" | "login") {
+  async function beginLogin(loginNonce: string, prompt?: "select_account" | "login") {
     if (!nonceFormatRegex.test(loginNonce)) {
       throw Object.assign(new Error("登录防伪随机数无效"), { status: 400 });
     }
@@ -153,7 +153,6 @@ export function createRelayIdentity(store: IdentityStore, origin: string) {
       nonce,
       codeChallenge: pkce.challenge,
       scope: "openid profile email offline_access coda.workbench coda.gateway",
-      tenantHint,
       audience: "codaWorkbench",
       ...(prompt ? { prompt } : {}),
     });

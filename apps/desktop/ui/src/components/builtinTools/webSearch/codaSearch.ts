@@ -20,7 +20,6 @@ export function codaSearchHint(status: CodaSearchStatus): string {
   switch (status.state) {
     case "available": return status.price ? `每次搜索 ${status.price} 积分，搜索失败或没有结果不扣。` : "按次扣积分，搜索失败或没有结果不扣。";
     case "signedOut": return "登录 Coda 账号后可用，请先到「设置 → 账号」登录。";
-    case "siteAccount": return "合作站点账号暂不支持 Coda 搜索。";
     case "notConfigured": return "Coda 搜索暂未开放。";
     default: return "暂时查不到价格，请检查网络后重试。";
   }

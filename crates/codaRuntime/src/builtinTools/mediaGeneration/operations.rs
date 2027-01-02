@@ -86,7 +86,7 @@ pub fn mediaDescriptors(perms: MediaPermissions) -> Vec<Value> {
     out.push(json!({
         "name": "listMediaModels",
         "label": "查询媒体模型",
-        "description": "List media models allowed for generation, with modelId, type, modes, and supported aspect ratios, durations, resolutions, or voices. Call before generating; never guess model IDs.",
+        "description": "List media models allowed for generation, with modelId, type, modes, and supported aspect ratios, durations, resolutions, or voices. Call before generating; never guess model IDs. Entries with sourceAccount belong to a site account the owner linked and are billed to that account: pick one only when the owner asked for that account or model.",
         "parameters": schemas["listModels"],
     }));
     out.push(json!({

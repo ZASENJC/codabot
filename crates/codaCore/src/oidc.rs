@@ -190,13 +190,12 @@ pub struct OidcConfig {
 pub struct AuthRequest {
     pub scopes: Vec<String>,
     pub audience: OidcAudience,
-    pub tenantHint: Option<Tenant>,
     pub prompt: Option<Prompt>,
     pub timeout: Option<Duration>,
 }
 
 impl AuthRequest {
-    pub fn desktop(tenantHint: Option<Tenant>) -> Self {
+    pub fn desktop() -> Self {
         Self {
             scopes: vec![
                 "openid".into(),
@@ -207,7 +206,6 @@ impl AuthRequest {
                 "coda.workbench".into(),
             ],
             audience: OidcAudience::CodaGateway,
-            tenantHint,
             prompt: Some(Prompt::SelectAccount),
             timeout: None,
         }
@@ -411,9 +409,6 @@ impl OidcClient {
             query.append_pair("code_challenge_method", "S256");
             if let Some(n) = &nonce {
                 query.append_pair("nonce", n);
-            }
-            if let Some(hint) = request.tenantHint {
-                query.append_pair("tenant_hint", hint.asStr());
             }
             query.append_pair("audience", request.audience.asStr());
             if let Some(prompt) = request.prompt {

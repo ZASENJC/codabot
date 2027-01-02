@@ -61,19 +61,19 @@
               </div>
             </template>
             <template #sources>
-              <musicSources v-if="musicContext" v-model:sources="musicSourcesValue" :capabilities="sourceCapabilities" :disabled="busy || !!data.musicTaskId" :features="effectiveMusicFeatures" :contextKey="musicContext" :request="sourceRequest" :upload="sourceUpload" />
+              <musicSources v-if="sourceContext" v-model:sources="musicSourcesValue" :capabilities="sourceCapabilities" :disabled="busy || !!data.musicTaskId" :features="effectiveMusicFeatures" :contextKey="sourceContext" :request="sourceRequest" :upload="sourceUpload" />
             </template>
           </musicComposer>
         </section>
         <musicTemplates v-else-if="audioTab === 'template'" :draft="data.musicDraft" :state="data.sifengDraft" :models="models" :loading="modelsLoading" :showSources="!!sourceCapabilities?.sources.max || !!data.musicDraft.sources?.length" :disabled="busy || !!data.musicTaskId || !musicFeaturesReady" :feature="musicFeatures.sifeng" :featureReady="musicFeaturesReady" :netease="musicFeatures.neteaseLyrics" @refreshModels="loadMusicModels" @generate="startMusic().catch(error => showNodeError(error, '音乐生成失败'))" @netease="openNetease().catch(error => showNodeError(error, '工作区读取失败'))" @error="message => showNodeError(message, '司凤化失败')">
           <template #sources>
-            <musicSources v-if="musicContext" v-model:sources="musicSourcesValue" :capabilities="sourceCapabilities" :disabled="busy || !!data.musicTaskId" :features="effectiveMusicFeatures" :contextKey="musicContext" :request="sourceRequest" :upload="sourceUpload" />
+            <musicSources v-if="sourceContext" v-model:sources="musicSourcesValue" :capabilities="sourceCapabilities" :disabled="busy || !!data.musicTaskId" :features="effectiveMusicFeatures" :contextKey="sourceContext" :request="sourceRequest" :upload="sourceUpload" />
           </template>
         </musicTemplates>
         <template v-else-if="audioTab === 'music'">
           <musicComposer :draft="data.musicDraft" :models="models" :loading="modelsLoading" :showSources="!!sourceCapabilities?.sources.max || !!data.musicDraft.sources?.length" :disabled="busy || !!data.musicTaskId" :sourceAudio="connectedAudioName" @refreshModels="loadMusicModels" @generate="startMusic().catch(error => showNodeError(error, '音乐生成失败'))">
             <template #sources>
-              <musicSources v-if="musicContext" v-model:sources="musicSourcesValue" :capabilities="sourceCapabilities" :disabled="busy || !!data.musicTaskId" :features="effectiveMusicFeatures" :contextKey="musicContext" :request="sourceRequest" :upload="sourceUpload" />
+              <musicSources v-if="sourceContext" v-model:sources="musicSourcesValue" :capabilities="sourceCapabilities" :disabled="busy || !!data.musicTaskId" :features="effectiveMusicFeatures" :contextKey="sourceContext" :request="sourceRequest" :upload="sourceUpload" />
             </template>
           </musicComposer>
         </template>
@@ -121,7 +121,7 @@ import { ElButton, ElLoading } from "element-plus";
 import { IconArrowUp, IconMusicBolt, IconPlayerStop, IconTransfer, IconTextRecognition, IconWaveSine } from "@tabler/icons-vue";
 import { getTargetValues, isTypeCompatible, nodeSkeleton, nodeTools, useNode, z, type NodeAiHost, type NodeAiModel, type NodeAudioRequest, type NodeHandle, type NodeInputValue, type NodeMediaModel, type NodeMediaValue, type NodeMusicAction, type NodeMusicUpload, type NodeOutput } from "@coda/nodes-scaffold/runtime";
 import { readNodeModelId } from "@coda/node-shared/groupNodeModels";
-import { autoModels, invalidateNodeModels, modelGroupTitle, offlineModelHint, resolveModelChoice } from "@coda/nodes-scaffold/nodeAi";
+import { autoModels, invalidateNodeModels, linkedAccountOf, modelGroupTitle, offlineModelHint, peerModels, resolveModelChoice } from "@coda/nodes-scaffold/nodeAi";
 import modelSelect from "@coda/node-shared/modelSelect";
 import { showNodeError } from "@coda/node-shared/showNodeError";
 import { useNodeGeneration } from "@coda/node-shared/useNodeGeneration";
@@ -309,13 +309,19 @@ let musicIdentityRevision = 0;
 let musicIdentityEvent = 0;
 let musicIdentity: string | undefined;
 const musicContext = ref("");
+// 音源归付费账号保管：换成另一个账号的模型后，已选的来源用不了，上传记录也各列各的。
+const sourceAccount = computed(() => linkedAccountOf(data.value.musicDraft.modelId));
+const sourceContext = computed(() => musicContext.value && musicContext.value + sourceAccount.value);
+watch([() => data.value.musicDraft, sourceAccount], ([draft], [previous]) => {
+  if (draft === previous && draft.sources?.length) draft.sources = [];
+}, { flush: "sync" });
 const musicSourcesValue = computed<MusicSource[]>({ get: () => data.value.musicDraft.sources ?? [], set: value => { data.value.musicDraft.sources = value; } });
 const sifengGenerateModelId = ref("");
 const sifengModels = computed(() => models.value.filter(item => isV6MusicModel(item.modelId)));
 const sifengGenerateModel = computed(() => sifengModels.value.find(item => item.modelId === sifengGenerateModelId.value));
 // 创作与翻唱配对时先取同一分组的，免得悄悄换到倍率不同的分组。
 function findSifengPair(model: NodeMediaModel, matches: (music: MusicModelCapabilities) => boolean) {
-  const paired = sifengModels.value.filter(item => item.music && matches(item.music));
+  const paired = peerModels(model.modelId, sifengModels.value).filter(item => item.music && matches(item.music));
   return paired.find(item => modelGroupTitle(item) === modelGroupTitle(model)) ?? paired[0];
 }
 const sourceCapabilities = computed(() => {
@@ -329,10 +335,12 @@ watch(() => [data.value.sifengDraft.enabled, data.value.musicDraft.sources?.leng
   const draft = data.value.musicDraft;
   const current = resolveModelChoice(draft.modelId, sifengModels.value);
   const currentMusic = current?.music;
-  if (!sifengGenerateModel.value) sifengGenerateModelId.value = "";
+  // 换成另一个账号的模型时重新配对，不能改回原账号的创作模型。
+  const moved = current && linkedAccountOf(current.modelId) !== linkedAccountOf(sifengGenerateModelId.value);
+  if (!sifengGenerateModel.value || moved) sifengGenerateModelId.value = "";
   if (current && currentMusic?.operations.includes("generate")) sifengGenerateModelId.value = current.modelId;
   if (!sifengGenerateModelId.value && current && currentMusic?.operations.includes("cover")) sifengGenerateModelId.value = findSifengPair(current, music => pairMusicModels(music, currentMusic))?.modelId ?? "";
-  if (!sifengGenerateModelId.value) sifengGenerateModelId.value = sifengModels.value.find(item => item.music?.operations.includes("generate"))?.modelId ?? "";
+  if (!sifengGenerateModelId.value) sifengGenerateModelId.value = peerModels(draft.modelId, sifengModels.value).find(item => item.music?.operations.includes("generate"))?.modelId ?? "";
   const generate = sifengGenerateModel.value;
   const generateMusic = generate?.music;
   draft.op = count ? "cover" : "generate";
@@ -371,7 +379,7 @@ const generationInput = computed<Omit<NodeAudioRequest, "directory"> | undefined
   return {
     modelId: choice.modelId,
     prompt: generationPrompt.value,
-    format: choice.modelId === "seed-audio-1.0" ? data.value.format : (data.value.format === "ogg_opus" ? "opus" : data.value.format),
+    format: (choice.upstreamModelId ?? choice.modelId) === "seed-audio-1.0" ? data.value.format : (data.value.format === "ogg_opus" ? "opus" : data.value.format),
     duration: effectiveVideoDuration.value ?? data.value.duration,
     outputDirectory: `assets/${id}`,
     images: refList.value.flatMap(item => item.dataType === "IMAGE" && item.value ? [{ path: item.value.url, mimeType: item.value.mimeType }] : []),
@@ -464,15 +472,21 @@ async function musicIdentityCurrent(revision: number) {
 }
 
 async function sourceRequest(action: string, input?: Record<string, unknown>) {
+  const target = sourceModel();
   refreshMusicIdentity();
   const identityRevision = await captureMusicIdentity();
   const directory = currentWorkspaceDirectory();
   if (!directory) throw new Error("请先选择工作目录");
   const actions: readonly string[] = ["connection/status", "connection/start", "connection/disconnect", "works", "uploads/content", "uploads/status", "uploads/remove", "bilibili/resolve", "bilibili/extract"];
   if (!actions.includes(action)) throw new Error("不支持的音乐来源操作");
-  const result = await ai.musicRequest(directory, action as NodeMusicAction, input);
+  const result = await ai.musicRequest(directory, action as NodeMusicAction, action.startsWith("bilibili/") ? { ...input, ...target } : input);
   if (!await musicIdentityCurrent(identityRevision) || directory !== currentWorkspaceDirectory()) throw new Error("账号或工程已变化");
   return result;
+}
+/** 音源要传到所选模型的付费账号下，由宿主按模型编号判断。准备上传要几秒，开始时就取好，免得中途换了账号。 */
+function sourceModel() {
+  const modelId = data.value.musicDraft.modelId;
+  return modelId ? { modelId } : {};
 }
 const maxDirectMusicSourceBytes = 20 * 1024 * 1024;
 const maxDirectMusicSourceSeconds = 600;
@@ -497,6 +511,7 @@ async function probeAudioElementDuration(src: string): Promise<number | undefine
 }
 
 async function sourceUpload(file: File, requestId: string) {
+  const target = sourceModel();
   if (!file.size) throw new Error("不能上传空音频文件");
   if (file.size > maxDirectMusicSourceBytes) throw new Error("来源音频大小不能超过 20 MiB");
   const opMaxSeconds = data.value.musicDraft.op === "cover" || data.value.musicDraft.op === "extend" ? 480 : maxDirectMusicSourceSeconds;
@@ -518,12 +533,13 @@ async function sourceUpload(file: File, requestId: string) {
   const path = await files.uploadFile(file);
   if (!await musicIdentityCurrent(identityRevision)) throw new Error("账号或工程已变化");
   // ACT: 上传时携带当前操作类型，供宿主对分轨提取类非二次创作操作豁免上传预处理。
-  const result = await ai.musicRequest<Awaited<ReturnType<InstanceType<typeof musicSources>["$props"]["upload"]>>>(directory, "uploads/create", { path, requestId, op: data.value.musicDraft.op });
+  const result = await ai.musicRequest<Awaited<ReturnType<InstanceType<typeof musicSources>["$props"]["upload"]>>>(directory, "uploads/create", { path, requestId, op: data.value.musicDraft.op, ...target });
   if (!await musicIdentityCurrent(identityRevision)) throw new Error("账号或工程已变化");
   return result;
 }
 // ACT: 每次提交都为连线音频经直连网关新建来源上传，避免复用已过期或文件已变化的来源；重复提交会重新上传，最多等待 2 分钟处理完成。
 async function uploadConnectedAudio(audio: NodeMediaValue, identityRevision: number, op?: string): Promise<MusicSource> {
+  const target = sourceModel();
   const directory = currentWorkspaceDirectory();
   if (!directory || !nodeAiHost) throw new Error("请先选择工作目录");
   if (connectedAudioUrl.value) {
@@ -535,7 +551,7 @@ async function uploadConnectedAudio(audio: NodeMediaValue, identityRevision: num
   }
   await nodeAiHost.prepare(directory);
   const requestId = crypto.randomUUID();
-  let upload = await ai.musicRequest<NodeMusicUpload>(directory, "uploads/create", { path: audio.url, requestId, op });
+  let upload = await ai.musicRequest<NodeMusicUpload>(directory, "uploads/create", { path: audio.url, requestId, op, ...target });
   const deadline = Date.now() + 120000;
   for (;;) {
     if (!await musicIdentityCurrent(identityRevision) || directory !== currentWorkspaceDirectory()) throw new Error("账号或工程已变化，请重新操作");
@@ -551,6 +567,9 @@ function loadMusicModels() {
   if (!modelsRequest) invalidateNodeModels("media");
   loadModels().catch(error => showNodeError(error, "模型读取失败"));
 }
+
+// 只有关联账号的模型能上传音源时，要等它们读到才知道。
+function retryMusicFeatures() { if (musicFeaturesReady.value && !musicFeatures.value.sourceUpload) void loadMusicFeatures(); }
 
 async function loadMusicFeatures() {
   const revision = ++musicFeaturesRevision;
@@ -571,6 +590,8 @@ async function loadMusicFeatures() {
 onMounted(() => {
   window.addEventListener("coda:plugin-installed", refreshProviderModels);
   window.addEventListener("coda:cloud-site-changed", refreshProviderModels);
+  window.addEventListener("coda:linked-models-ready", refreshProviderModels);
+  window.addEventListener("coda:linked-models-ready", retryMusicFeatures);
   window.addEventListener("coda:cloud-site-changed", loadVisionModels);
   window.addEventListener("coda:cloud-site-changed", loadMusicFeatures);
   window.addEventListener("coda:account-authenticated", loadMusicFeatures);
@@ -588,6 +609,8 @@ onScopeDispose(() => {
   closeNetease();
   window.removeEventListener("coda:plugin-installed", refreshProviderModels);
   window.removeEventListener("coda:cloud-site-changed", refreshProviderModels);
+  window.removeEventListener("coda:linked-models-ready", refreshProviderModels);
+  window.removeEventListener("coda:linked-models-ready", retryMusicFeatures);
   window.removeEventListener("coda:cloud-site-changed", loadVisionModels);
   window.removeEventListener("coda:cloud-site-changed", loadMusicFeatures);
   window.removeEventListener("coda:account-authenticated", loadMusicFeatures);
@@ -625,7 +648,8 @@ function loadModels() {
     models.value = items.filter(item => item.type === "audio");
     // ACT: 仅空配置选择默认模型，临时不可用的模型保持原选择，避免静默换供应商。
     if (!data.value.model) {
-      const first = speechModels.value.find(item => item.vendor === "seedAudio") ?? speechModels.value[0];
+      const own = autoModels(speechModels.value);
+      const first = own.find(item => item.vendor === "seedAudio") ?? own[0];
       data.value.model = first ? first.modelId : "";
     }
   }).finally(() => {

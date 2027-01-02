@@ -20,7 +20,6 @@ struct CodaSearch {
         switch state {
         case "available": (price.map { "每次 \($0) 积分" } ?? "按次扣积分") + "，失败或没有结果不扣。"
         case "signedOut": "登录 Coda 账号后可用，按次扣积分。"
-        case "siteAccount": "合作站点账号暂不支持。"
         case "notConfigured": "暂未开放。"
         default: "暂时查不到价格，请检查网络。"
         }

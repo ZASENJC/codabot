@@ -1,6 +1,6 @@
 //! 桌面回合与模型桥共享的工程清单绑定。
 use super::ProjectBinding;
-use crate::turnError::TurnError;
+use crate::{media::tasks::retiredBinding, turnError::TurnError};
 use anyhow::Result;
 use coda_core::storage::ScopedFiles;
 use rquickjs::{Context, Function, Module, Runtime};
@@ -32,6 +32,10 @@ pub(crate) fn project(files: &ScopedFiles) -> Result<ProjectBinding> {
         let siteId = site
             .map(|site| serde_json::from_value(json!(site)))
             .transpose()?;
+        if retiredBinding(siteId) {
+            let projectId = value.get("projectId")?;
+            return Ok(ProjectBinding { projectId, cloud: false, siteId: None, userId: None });
+        }
         Ok(ProjectBinding {
             projectId: value.get("projectId")?,
             cloud: value.get::<_, String>("origin")? == "cloud",
