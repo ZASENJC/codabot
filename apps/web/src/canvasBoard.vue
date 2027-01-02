@@ -381,23 +381,24 @@ async function track(card: Card, action: "submit" | "recover" | "resume") {
   const pending = action === "submit" ? card.pending : undefined;
   const requestId = pending?.requestId ?? card.task?.requestId;
   if (!requestId || (action === "submit" && !pending)) return;
-  update(card, { requestId, state: "running" });
+  const modelId = pending?.params.modelId ?? card.task?.modelId;
+  update(card, { requestId, modelId, state: "running" });
   let waitingForSave = !!pending;
   try {
     if (pending) await canvas.flush();
     waitingForSave = false;
     const { task, outputs } = pending
       ? await media.submit({ requestId }, { params: pending.params, files: pending.files, kind: card.kind }, signal)
-      : await media.resume({ requestId, recover: action === "recover" }, signal);
+      : await media.resume({ requestId, modelId, recover: action === "recover" }, signal);
     if (signal.aborted || card.task?.requestId !== requestId) return;
     if (outputs.length) {
       card.outputIndex = card.outputs.length;
       card.outputs.push(...outputs);
     }
-    update(card, task);
+    update(card, { ...task, modelId });
   } catch (cause) {
     if (signal.aborted || card.task?.requestId !== requestId) return;
-    update(card, { requestId, state: waitingForSave ? "failed" : "unknown", message: (cause as Error).message });
+    update(card, { requestId, modelId, state: waitingForSave ? "failed" : "unknown", message: (cause as Error).message });
   }
 }
 

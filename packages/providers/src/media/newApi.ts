@@ -62,7 +62,8 @@ export function validateMusicModelPair(generate: NewApiMediaModel, cover: NewApi
 
 async function responseReason(response: Response, apiKey?: string) {
   const reader = response.body?.getReader();
-  if (!reader) return { reason: "", code: "", noCharge: response.headers.get("X-Partner-No-Charge")?.toLowerCase() === "true" };
+  const uncharged = ["X-Coda-No-Charge", "X-Partner-No-Charge"].some(name => response.headers.get(name)?.toLowerCase() === "true");
+  if (!reader) return { reason: "", code: "", noCharge: uncharged };
   const chunks: Uint8Array[] = [];
   let size = 0;
   try {
@@ -77,7 +78,7 @@ async function responseReason(response: Response, apiKey?: string) {
   finally { try { await reader.cancel(); } catch { /* 响应已经关闭。 */ } }
   const text = new TextDecoder().decode(Buffer.concat(chunks, size));
   let message = text;
-  let noCharge = response.headers.get("X-Partner-No-Charge")?.toLowerCase() === "true";
+  let noCharge = uncharged;
   let code = "";
   try {
     const parsed = JSON.parse(text);
@@ -160,14 +161,20 @@ export function createNewApiMediaProvider({ origin, model, authorize, reportTask
       const rejected = response.status >= 400 && response.status < 500 && response.status !== 429 && !taskChanged;
       const status = taskChanged ? 503 : rejected ? ([401, 402, 403, 404].includes(response.status) || (partner && response.status === 410) ? response.status : 400) : response.status === 429 ? 429 : response.status >= 500 ? 503 : 502;
       const musicSubmission = !queryOnly && path === "/music/v1/tasks";
-      const voided = (partner || useGatewayMusic) && path.startsWith("/api/partner/coda/v1/tasks?") && response.status === 404 && noCharge;
+      const byRequest = (partner || useGatewayMusic) && path.startsWith("/api/partner/coda/v1/tasks?");
+      const voided = byRequest && response.status === 404 && noCharge;
+      // 站点没有受理，任务不会再出现。站点扣没扣费网关不知道，不能写成未扣费。
+      const refused = byRequest && response.status === 409 && code === "submission_rejected";
+      const elsewhere = byRequest && response.status === 409 && code === "source_changed";
       const missingDirectSource = musicSubmission && response.status === 404 && code === "source_not_found";
       const message = missingDirectSource
         ? "来源音频不存在或已失效，请重新上传后再提交"
+        : refused ? "站点没有受理这次提交，音乐任务未创建。是否扣费以站点账单为准"
+        : elsewhere ? "这个请求由另一个账号提交，可能已经扣费，请勿重复提交"
         : `站点媒体请求被拒绝（HTTP ${response.status}）${!partner && reason ? `：${reason}` : ""}`;
       throw failure(message, status, {
         httpStatus: response.status, upstreamAuth: response.status === 401,
-        ...(voided ? { code: "E_NO_TASK", noCharge: true, upstreamTerminal: true } : musicSubmission ? { ...(missingDirectSource ? { code: "source_not_found" } : {}), noCharge, submissionOutcome: noCharge ? "rejected" : "unknown", ...(noCharge ? { upstreamRejected: true } : {}) } : queryOnly ? {} : { ...(rejected ? { upstreamRejected: true } : {}), ...(noCharge ? { noCharge: true } : {}) }),
+        ...(voided ? { code: "E_NO_TASK", noCharge: true, upstreamTerminal: true } : refused ? { code, upstreamTerminal: true } : musicSubmission ? { ...(missingDirectSource ? { code: "source_not_found" } : {}), noCharge, submissionOutcome: noCharge ? "rejected" : "unknown", ...(noCharge ? { upstreamRejected: true } : {}) } : queryOnly ? {} : { ...(rejected ? { upstreamRejected: true } : {}), ...(noCharge ? { noCharge: true } : {}) }),
       });
     }
     return response;

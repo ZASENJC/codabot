@@ -88,7 +88,7 @@ import mediaPreview from "@coda/canvas/mediaPreview";
 import musicEditor from "@coda/canvas/musicEditor";
 import { songFields } from "@coda/canvas/music";
 import { IconAdjustmentsHorizontal, IconArrowUp, IconFileText, IconMusic, IconRefresh, IconX } from "@tabler/icons-vue";
-import { offlineModelHint } from "@coda/contracts/modelCatalog";
+import { isLinkedModel, offlineModelHint } from "@coda/contracts/modelCatalog";
 import imageSettings from "@coda/canvas/imageSettings";
 import videoSettings from "@coda/canvas/videoSettings";
 import { defaultDuration, referenceCounts, videoDurations, videoRatios, videoResolutions } from "@coda/canvas/video";
@@ -147,7 +147,7 @@ const choices = computed(() => props.models.filter(item => item.kind === props.c
 const choice = computed(() => modelOf(props.card, props.models));
 const modelHint = computed(() => {
   if (props.loading) return "加载模型中";
-  if (params.value.modelId) return offlineModelHint;
+  if (params.value.modelId) return isLinkedModel(params.value.modelId) ? "关联账号或模型不可用" : offlineModelHint;
   return choices.value.length ? "选择模型" : "当前账号暂无可用模型";
 });
 const unknown = computed(() => props.card.task?.state === "unknown");

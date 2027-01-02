@@ -5,8 +5,8 @@ import { detectMimeType } from "@coda/media/assets";
 import { encodeCompatMultipart } from "@coda/providers/compat";
 import type { MediaInput } from "@coda/providers/types";
 import { referenceError, referenceKind, type ReferenceKind } from "../src/references";
-import { access, gateway, reject, type Session } from "./auth";
-import { fetchGateway, query } from "./catalog";
+import { gateway, reject } from "./auth";
+import { query, relay, type Payer } from "./sources";
 
 export type Reference = Extract<MediaInput, { type: "binary" }> & { kind: ReferenceKind };
 
@@ -84,23 +84,18 @@ const uploadResponse = z.object({
   state: z.enum(["ready", "uploading", "failed"]),
 });
 
-export async function uploadAudio(session: Session, audio: Reference, requestId: string) {
+// 音源归上传它的账号，要和生成用同一个付款账号。
+export async function uploadAudio(payer: Payer, audio: Reference, requestId: string) {
+  const { signal } = payer.session.lifetime;
   const body = encodeCompatMultipart([["request_id", requestId]], [{
     name: "file", filename: "source." + audio.mimeType.split("/")[1], contentType: audio.mimeType, bytes: audio.data,
   }]);
-  const response = await fetchGateway(gateway + "/v1/music/sources", {
+  const response = await relay(payer, gateway + "/v1/music/sources", {
     method: "POST",
-    headers: {
-      Authorization: `Bearer ${await access(session)}`,
-      "Idempotency-Key": requestId,
-      "Content-Type": body.contentType,
-    },
-    body: body.bytes,
-    signal: session.lifetime.signal,
-    redirect: "error",
+    headers: { "Idempotency-Key": requestId, "Content-Type": body.contentType },
+    body: body.bytes, signal, redirect: "error",
   });
   if (!response.ok) {
-    if (response.status === 401) session.lifetime.abort();
     await response.body?.cancel();
     reject(response.status, "音频上传失败，请核对音源格式、时长与账号权限");
   }
@@ -112,7 +107,7 @@ export async function uploadAudio(session: Session, audio: Reference, requestId:
     if (receipt.state === "ready") return { kind: "upload" as const, uploadId };
     if (receipt.state === "failed") reject(400, "网关无法处理参考音频");
     if (Date.now() >= deadline) reject(504, "音频来源等待超时，生成请求尚未发出");
-    await setTimeout(2000, undefined, { signal: session.lifetime.signal });
-    receipt = uploadResponse.parse(await query(session, "/v1/music/sources/" + uploadId));
+    await setTimeout(2000, undefined, { signal });
+    receipt = uploadResponse.parse(await query(payer, "/v1/music/sources/" + uploadId));
   }
 }
